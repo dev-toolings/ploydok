@@ -249,7 +249,7 @@ app.use("*", async (c, next) => {
   }
 
   // /auth/dev-login is gated hard by NODE_ENV !== "prod" inside the handler
-  // and by a loopback-Origin check. No CSRF cookie exists yet at first call.
+  // and by a loopback socket check. No CSRF cookie exists yet at first call.
   if (c.req.path === "/auth/dev-login" && env.NODE_ENV !== "prod") {
     return next()
   }

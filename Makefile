@@ -253,7 +253,7 @@ infra-logs: ## Affiche les logs Caddy
 # le token de .env.local. Sort en 1 si une brique requise est morte.
 # ─── Build / Check ───
 check: ## Sonde la stack et affiche l'URL /setup avec son token
-	@bun run scripts/check-stack.ts
+	@bun run scripts/check-stack.ts "$(BUILDX_BUILDER)"
 
 build: ## Construit les paquets via turbo
 	bunx turbo build

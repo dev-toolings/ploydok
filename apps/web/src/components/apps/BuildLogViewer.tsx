@@ -214,7 +214,7 @@ function FollowButton({
       variant="default"
       size="lg"
       onClick={onClick}
-      className="absolute right-4 bottom-4 left-4 mx-auto w-fit max-w-[calc(100%-2rem)] rounded-full text-xs whitespace-normal shadow-lg"
+      className="absolute right-4 bottom-4 left-4 mx-auto w-fit max-w-[calc(100%-2rem)] text-xs whitespace-normal shadow-lg"
       title={t("logs.returnToLive", { count: newCount })}
     >
       <RiArrowDownLine aria-hidden="true" />

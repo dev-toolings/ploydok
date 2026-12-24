@@ -30,6 +30,14 @@ import {
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "../../i18n/dialog"
+import {
   useCreateGitHubAppFlow,
   useForgetLocalGitHubApp,
   useGitHubAppConfig,
@@ -94,15 +102,20 @@ export function canLoadGitHubInstallations(
 
 export function GitHubCredentialsRecovery({
   unreadable,
+  apps,
+  onImported,
 }: {
   unreadable: boolean
+  apps?: Array<GitHubAppSummary>
+  onImported?: () => void
 }): React.JSX.Element | null {
   const { t } = useTranslation("settings")
   const [dialogOpen, setDialogOpen] = React.useState(false)
   const [dialogDismissed, setDialogDismissed] = React.useState(false)
   const [forgetDialogOpen, setForgetDialogOpen] = React.useState(false)
+  const [reconnectOpen, setReconnectOpen] = React.useState(false)
   const forgetLocalApp = useForgetLocalGitHubApp()
-  const reconnectApp = useCreateGitHubAppFlow("/settings/git-providers/github")
+  const canReconnect = Boolean(apps?.length)
 
   React.useEffect(() => {
     if (
@@ -117,6 +130,7 @@ export function GitHubCredentialsRecovery({
       setDialogOpen(false)
       setDialogDismissed(false)
       setForgetDialogOpen(false)
+      setReconnectOpen(false)
     }
   }, [dialogDismissed, unreadable])
 
@@ -146,18 +160,34 @@ export function GitHubCredentialsRecovery({
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            loading={reconnectApp.isPending}
-            onClick={() => void reconnectApp.start()}
-          >
-            {t("github.reconnectApp")}
-          </Button>
+          <Dialog open={reconnectOpen} onOpenChange={setReconnectOpen}>
+            <DialogTrigger asChild>
+              <Button size="sm" variant="outline" disabled={!canReconnect}>
+                {t("github.reconnectApp")}
+              </Button>
+            </DialogTrigger>
+            {apps && (
+              <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl">
+                <DialogHeader>
+                  <DialogTitle>{t("github.reconnectTitle")}</DialogTitle>
+                  <DialogDescription>
+                    {t("github.reconnectHint")}
+                  </DialogDescription>
+                </DialogHeader>
+                <GitHubAppSetupCard
+                  mode="reconnect"
+                  registeredApps={apps}
+                  onImported={() => {
+                    setReconnectOpen(false)
+                    onImported?.()
+                  }}
+                />
+              </DialogContent>
+            )}
+          </Dialog>
           <Button
             size="sm"
             variant="destructive"
-            disabled={reconnectApp.isPending}
             onClick={() => {
               forgetLocalApp.reset()
               setForgetDialogOpen(true)
@@ -166,17 +196,11 @@ export function GitHubCredentialsRecovery({
             {t("github.resetLocal")}
           </Button>
         </div>
-        {reconnectApp.error && (
-          <p className="text-sm text-destructive" role="alert">
-            {reconnectApp.error}
-          </p>
-        )}
       </div>
 
       <AlertDialog
         open={dialogOpen}
         onOpenChange={(open) => {
-          if (reconnectApp.isPending) return
           setDialogOpen(open)
           if (!open) setDialogDismissed(true)
         }}
@@ -190,14 +214,8 @@ export function GitHubCredentialsRecovery({
               {t("github.credentialsNeedAttentionHint")}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {reconnectApp.error && (
-            <p className="text-sm text-destructive" role="alert">
-              {reconnectApp.error}
-            </p>
-          )}
           <AlertDialogFooter className="grid grid-cols-1 @min-[28rem]/github-recovery:grid-cols-2 @min-[38rem]/github-recovery:grid-cols-[auto_minmax(0,1fr)_minmax(0,1fr)]">
             <AlertDialogCancel
-              disabled={reconnectApp.isPending}
               className={cn(
                 recoveryDialogActionClassName,
                 "col-start-1 row-start-3 @min-[28rem]/github-recovery:row-start-2 @min-[38rem]/github-recovery:row-start-1"
@@ -211,7 +229,6 @@ export function GitHubCredentialsRecovery({
                 "row-start-2 @min-[28rem]/github-recovery:col-start-2 @min-[38rem]/github-recovery:row-start-1"
               )}
               variant="destructive"
-              disabled={reconnectApp.isPending}
               onClick={() => {
                 setDialogOpen(false)
                 setDialogDismissed(true)
@@ -226,8 +243,12 @@ export function GitHubCredentialsRecovery({
                 recoveryDialogActionClassName,
                 "col-start-1 row-start-1 @min-[28rem]/github-recovery:col-span-2 @min-[38rem]/github-recovery:col-span-1 @min-[38rem]/github-recovery:col-start-3"
               )}
-              loading={reconnectApp.isPending}
-              onClick={() => void reconnectApp.start()}
+              disabled={!canReconnect}
+              onClick={() => {
+                setDialogOpen(false)
+                setDialogDismissed(true)
+                setReconnectOpen(true)
+              }}
             >
               {t("github.reconnectApp")}
             </Button>
@@ -358,11 +379,13 @@ export function GitHubPanel(): React.JSX.Element {
 
   return (
     <div className="space-y-6">
-      {appSuccess && (
-        <p className="text-sm text-green-600 dark:text-green-400" role="status">
-          {t("github.configuredSuccess")}
-        </p>
-      )}
+      {appSuccess &&
+        appConfig?.configured &&
+        credentialsStatus.data?.status === "readable" && (
+          <p className="text-sm text-green-600 dark:text-green-400" role="status">
+            {t("github.configuredSuccess")}
+          </p>
+        )}
 
       {appConfig?.configured ? (
         <InstallationsCard
@@ -381,25 +404,22 @@ export function GitHubPanel(): React.JSX.Element {
           }}
         />
       ) : (
-        <section className="space-y-4">
-          <div>
-            <h2 className="text-base font-medium">{t("github.appTitle")}</h2>
-            <p className="text-sm text-muted-foreground">
-              {t("github.appDescription")}
-            </p>
-          </div>
-          <div className="rounded-2xl bg-panel p-6">
-            <GitHubAppSetupCard
-              isPending={createApp.isPending}
-              onCreate={() => void createApp.start()}
-              onImported={() => setAppSuccess(true)}
-              error={createApp.error}
-            />
-          </div>
-        </section>
+        <div className="rounded-2xl bg-panel p-4 sm:p-5">
+          <GitHubAppSetupCard
+            compact
+            isPending={createApp.isPending}
+            onCreate={() => void createApp.start()}
+            onImported={() => setAppSuccess(true)}
+            error={createApp.error}
+          />
+        </div>
       )}
 
-      <GitHubCredentialsRecovery unreadable={credentialsUnreadable} />
+      <GitHubCredentialsRecovery
+        unreadable={credentialsUnreadable}
+        apps={appConfig?.apps}
+        onImported={() => setAppSuccess(true)}
+      />
 
       {appConfig?.configured && credentialsStatus.isError && (
         <p className="text-sm text-destructive" role="alert">

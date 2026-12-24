@@ -91,6 +91,29 @@ L'auth est **centralisée dans deux layouts** (voir `.claude/rules/monorepo.md` 
 
 Les helpers `requireMe()` et `redirectIfAuthenticated()` vivent dans `apps/web/src/lib/auth-guards.ts`. **Ne JAMAIS** les dupliquer dans une route enfant — le layout parent s'en charge.
 
+## Dev-login (hors prod)
+
+`/auth/dev-login` ouvre une session sans aucun secret, pour les agents, les
+scripts et l'e2e : `GET ?next=/chemin&email=` redirige vers `WEB_ORIGIN`,
+`POST` répond en JSON. Sans `email`, le compte est l'admin d'instance, sinon le
+plus ancien. Mode d'emploi : `AGENTS.md` § Local Browser Access For Agents.
+
+Invariants (`devLoginRefusal`, `apps/api/src/routes/auth.ts`), n'en retirer
+aucun :
+
+- **404 en prod** (`NODE_ENV === "prod"`).
+- **Pair loopback, lu sur le socket** (`c.env.remoteAddress`) : Bun écoute sur
+  toutes les interfaces, et `Host` comme `X-Forwarded-For` se forgent depuis le
+  réseau.
+- **Pas de requête cross-site** : `Origin` absent, égal à `WEB_ORIGIN` ou
+  loopback ; un `GET` exige `Sec-Fetch-Site` à `none`, `same-origin` ou
+  `same-site`, donc une navigation directe.
+- **`next` reste dans l'app web** : résolu contre `WEB_ORIGIN`, toute autre
+  origine retombe sur `/dashboard`.
+
+Tests : `apps/api/src/routes/auth.test.ts` (refus sans base ; parcours complet
+avec `make test-pg`).
+
 ## Backup codes and recovery
 
 - Générés côté serveur, **bcrypt hashés** (cost ≥ 10), one-shot (marqués `consumed_at`).

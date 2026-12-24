@@ -82,6 +82,20 @@ describe("parseComposePs", () => {
 })
 
 describe("checkServices", () => {
+  test("accepts the current Compose stack when legacy BuildKit has exited", () => {
+    const statuses = parseComposePs(
+      [
+        psLine("postgres", "running", "healthy"),
+        psLine("redis", "running", "healthy"),
+        psLine("caddy", "running", "healthy"),
+        psLine("registry", "running", "healthy"),
+        psLine("agent", "running", "healthy"),
+        psLine("buildkitd", "exited"),
+      ].join("\n")
+    )
+    expect(checkServices(statuses).level).toBe("ok")
+  })
+
   test("fails on a missing service", () => {
     const check = checkServices(new Map(), ["postgres"])
     expect(check.level).toBe("fail")

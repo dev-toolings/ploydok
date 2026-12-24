@@ -88,7 +88,7 @@ export const ghProvider = new GitHubProvider(ghCache)
 const log = childLogger("github.routes")
 
 const GITHUB_APP_CREDENTIALS_UNREADABLE_MESSAGE =
-  "The stored GitHub App private key cannot be decrypted. MASTER_KEY may have changed; restore the original key or recreate the GitHub App. No GitHub installation was modified."
+  "The stored GitHub App private key cannot be decrypted. If MASTER_KEY changed, restore the original key or re-import the credentials of the existing GitHub App."
 
 const ImportGitHubAppConfigBody = z.object({
   appId: z.string().trim().regex(/^\d+$/, "appId must be numeric"),

@@ -33,20 +33,20 @@ function AppDetailLayout(): React.JSX.Element {
   const isShellRoute =
     pathname === `/apps/${appId}/shell` ||
     pathname === `/orgs/${currentOrgSlug}/apps/${appId}/shell`
+  const fillsAvailableHeight = isLogsRoute || isShellRoute
 
   return (
     <div
       className={cn(
         "flex w-full flex-1 flex-col bg-background pb-[calc(6rem+env(safe-area-inset-bottom))]",
-        !isShellRoute && "mx-auto max-w-[1348px]",
-        (isLogsRoute || isShellRoute) && "min-h-0"
+        fillsAvailableHeight && "min-h-0"
       )}
     >
       {currentApp ? <AppBar app={currentApp} /> : null}
 
       <main
         className={
-          isLogsRoute || isShellRoute
+          fillsAvailableHeight
             ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
             : "min-w-0 flex-1"
         }

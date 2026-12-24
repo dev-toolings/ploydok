@@ -17,12 +17,14 @@ import {
   waitFor,
 } from "@testing-library/react"
 import { invalidateGetCache, resetCsrfToken } from "../../../lib/api"
+import type { GitHubAppSummary } from "../../../lib/github"
 
 type CredentialsStatus =
   "not_configured" | "readable" | "unreadable" | undefined
 
 let GitHubCredentialsRecovery: React.ComponentType<{
   unreadable: boolean
+  apps?: Array<GitHubAppSummary>
 }>
 let InstallationsCard: React.ComponentType<{
   role: "admin" | "member"
@@ -275,7 +277,7 @@ describe("GitHubPanel credentials guard", () => {
     )
   })
 
-  it("opens the modal, keeps a warning after dismissal, and exposes reconnect", async () => {
+  it("opens the modal and exposes import for the existing App after dismissal", async () => {
     const queryClient = new QueryClient({
       defaultOptions: { mutations: { retry: false } },
     })
@@ -285,6 +287,15 @@ describe("GitHubPanel credentials guard", () => {
         { client: queryClient },
         React.createElement(GitHubCredentialsRecovery, {
           unreadable,
+          apps: [{
+            id: "singleton",
+            name: "Existing App",
+            slug: "existing-app",
+            app_id: "42",
+            owner_login: null,
+            owner_type: null,
+            install_url: "/github/installations/start",
+          }],
         })
       )
 
@@ -312,50 +323,12 @@ describe("GitHubPanel credentials guard", () => {
     )
 
     expect(view.getByRole("alert")).toBeTruthy()
-    const requests: Array<{ url: string; body: string | null }> = []
-    globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString()
-      requests.push({
-        url,
-        body: typeof init?.body === "string" ? init.body : null,
-      })
-      return Promise.resolve(
-        new Response(
-          JSON.stringify(
-            url.endsWith("/auth/csrf")
-              ? { token: "csrf-token" }
-              : {
-                  post_url: "https://github.com/settings/apps/new",
-                  manifest: { name: "Ploydok" },
-                }
-          ),
-          { status: 200, headers: { "content-type": "application/json" } }
-        )
-      )
-    }) as typeof fetch
-    const originalSubmit = HTMLFormElement.prototype.submit
-    let submittedForm: HTMLFormElement | undefined
-    HTMLFormElement.prototype.submit = function () {
-      submittedForm = this
-    }
-    try {
-      fireEvent.click(
-        view.getByRole("button", { name: "Reconnect GitHub App" })
-      )
-      await waitFor(() =>
-        expect(submittedForm?.action).toBe(
-          "https://github.com/settings/apps/new"
-        )
-      )
-      expect(
-        requests.find(({ url }) => url.endsWith("/github/app/manifest"))?.body
-      ).toBe(JSON.stringify({ return_to: "/settings/git-providers/github" }))
-      expect(view.queryByLabelText("App ID")).toBeNull()
-    } finally {
-      HTMLFormElement.prototype.submit = originalSubmit
-      submittedForm?.remove()
-    }
-    expect(view.queryByRole("button", { name: "Create GitHub App" })).toBeNull()
+    fireEvent.click(view.getByRole("button", { name: "Reconnect GitHub App" }))
+    const appId = (await view.findByLabelText("App ID")) as HTMLInputElement
+    expect(appId.value).toBe("42")
+    expect(appId.readOnly).toBe(true)
+    expect(view.getByRole("button", { name: "Save existing App" })).toBeTruthy()
+    expect(view.queryByRole("button", { name: "Create an app" })).toBeNull()
 
     view.rerender(renderRecovery(false))
     expect(view.queryByRole("alert")).toBeNull()

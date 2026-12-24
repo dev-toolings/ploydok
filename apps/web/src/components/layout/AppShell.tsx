@@ -1295,9 +1295,7 @@ export function AppShell({ children }: AppShellProps): React.JSX.Element {
             {APP_DETAIL_RE.test(renderedPathname) ? (
               children
             ) : (
-              // BoardUI caps page content at 1300px and centers it; the 48px
-              // covers ShellPage's horizontal padding.
-              <div className="mx-auto flex w-full max-w-[1348px] min-w-0 flex-1 flex-col gap-4">
+              <div className="flex w-full min-w-0 flex-1 flex-col gap-4">
                 {children}
               </div>
             )}

@@ -352,12 +352,7 @@ export function useImportGitHubApp() {
         body: payload,
         headers: { "content-type": "application/json" },
       }),
-    onSuccess: async (config) => {
-      qc.setQueryData(["github", "app", "config"], config)
-      qc.setQueryData<GitHubAppCredentialsStatus>(
-        ["github", "app", "credentials", "status"],
-        { status: "readable" }
-      )
+    onSuccess: async () => {
       await Promise.all([
         qc.invalidateQueries({ queryKey: ["github", "app"] }),
         qc.invalidateQueries({ queryKey: ["github", "installations"] }),

@@ -16,14 +16,7 @@ const REGISTRY_URL = "http://127.0.0.1:5000/v2/"
 const API_ORIGIN = "http://localhost:3335"
 const DEFAULT_WEB_ORIGIN = "http://localhost:5173"
 
-const REQUIRED_SERVICES = [
-  "postgres",
-  "redis",
-  "caddy",
-  "buildkitd",
-  "registry",
-  "agent",
-]
+const REQUIRED_SERVICES = ["postgres", "redis", "caddy", "registry", "agent"]
 
 const REQUIRED_ENV_KEYS = [
   "PLOYDOK_PG_PASSWORD",
@@ -345,6 +338,20 @@ async function main(): Promise<void> {
     report("compose", services)
   } catch (error) {
     report("compose", { level: "fail", detail: describe(error) })
+  }
+
+  const builderName = Bun.argv[2] ?? "ploydok-dev"
+  const builder = await run(["docker", "buildx", "inspect", "--", builderName])
+  if (
+    builder.code === 0 &&
+    /^BuildKit version:[ \t]+\S/m.test(builder.stdout)
+  ) {
+    report("buildx", { level: "ok", detail: `${builderName} répond` })
+  } else {
+    report("buildx", {
+      level: "fail",
+      detail: `${builderName} indisponible. Relance 'make infra-up'.`,
+    })
   }
 
   const databaseUrl = env.get("DATABASE_URL")!

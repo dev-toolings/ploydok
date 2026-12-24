@@ -220,11 +220,11 @@ The [release-images workflow](./.github/workflows/release-images.yml) builds
 `linux/amd64` and `linux/arm64` images at
 `ghcr.io/dev-toolings/ploydok-{api,web,agent,caddy,adminer}`.
 
-| Channel            | Trigger                      | Published image tags                | Gates                                         |
-| ------------------ | ---------------------------- | ----------------------------------- | --------------------------------------------- |
-| Stable             | Push `vX.Y.Z` Git tag        | `X.Y.Z`, `latest`                   | All gates                                     |
-| Edge               | Push to `main`               | `edge`, `main-<short-sha>`          | All gates                                     |
-| Develop prerelease | Manual dispatch on `develop` | Explicit version, e.g. `0.1.0-rc.1` | All gates by default; explicit skip available |
+| Channel    | Trigger                    | Published image tags                | Gates                                         |
+| ---------- | -------------------------- | ----------------------------------- | --------------------------------------------- |
+| Stable     | Push `vX.Y.Z` Git tag      | `X.Y.Z`, `latest`                   | All gates                                     |
+| Edge       | Push to `main`             | `edge`, `main-<short-sha>`          | All gates                                     |
+| Prerelease | Manual dispatch off `main` | Explicit version, e.g. `0.1.0-rc.1` | All gates by default; explicit skip available |
 
 A main push or Git tag always runs the repository quality, Rust security/test,
 installer, PostgreSQL/API integration, browser and accessibility gates.
@@ -278,10 +278,8 @@ docker run --rm -e TRIVY_USERNAME -e TRIVY_PASSWORD \
 
 Until the official release, development deployments to Proxmox use Deploy
 Shuttle from the local workstation. Validate changes locally before deployment.
-GitHub Actions does not run on pushes or PRs targeting `develop`; manual CI
-and image publication jobs also skip `develop`. Do not dispatch a prerelease
-workflow from that branch. Release workflows for `main` and `v*` tags remain
-enabled. Develop CI is restored only on explicit request.
+GitHub Actions runs on pull requests to `main`, on pushes to `main` and on
+`v*` tags.
 See [the local staging procedure](deploy/README.md) for the Shuttle configuration
 and verification commands.
 
@@ -511,7 +509,7 @@ release gates; take an independently stored backup before testing an upgrade.
 | User databases                                                   | not touched                            | Provisioned databases keep running.              |
 
 One-time ingress interruption: the first upgrade to a release that ships the
-standalone Caddy runtime (develop `4992951` and later) migrates the legacy
+standalone Caddy runtime (commit `4992951` and later) migrates the legacy
 `ploydok_caddy` Swarm task to the agent-managed `ploydok-caddy` container.
 Every public app is unreachable while the task stops and the container starts
 (about 12 seconds observed on staging). Schedule that upgrade in a maintenance

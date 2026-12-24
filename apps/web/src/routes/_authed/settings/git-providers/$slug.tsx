@@ -31,7 +31,7 @@ function ProviderDashboard(): React.JSX.Element {
   const providers = {
     github: {
       title: t("github.title"),
-      description: t("gitProviders.githubHint"),
+      description: t("github.pageDescription"),
     },
     gitlab: {
       title: t("gitlab.title"),

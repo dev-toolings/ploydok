@@ -3,7 +3,7 @@
 The existing Ploydok installation on VM 235 stays on its single-node Swarm.
 Deploy Shuttle transfers the five locally built images to the VM's existing
 loopback registry, then calls Ploydok's upgrader with a digest-pinned manifest.
-No GitHub Actions publication is used for develop deployments.
+No GitHub Actions publication is used for these deployments.
 
 The configuration is `deploy/shuttle-staging.json`. Its ED25519 key was verified
 on 2026-10-15 using `pvecli vm agent exec 235` and matches the existing SSH target.
@@ -18,7 +18,7 @@ bash scripts/deploy-shuttle.sh --dry-run
 bash scripts/deploy-shuttle.sh
 ```
 
-Run from a clean, reviewed develop checkout. The wrapper keeps dated Trivy JSON
+Run from a clean, reviewed `main` checkout. The wrapper keeps dated Trivy JSON
 reports under `~/.local/state/ploydok/shuttle-scans/` and refuses an image with a
 fixable critical vulnerability. Between runs it keeps the pinned scanner image,
 the Trivy cache under `~/.cache/ploydok/trivy` (layer analysis dropped above
@@ -98,7 +98,7 @@ already applied, so read the reported build error before retrying.
 
 One-time setup on the staging instance:
 
-1. Create an app from the `dev-toolings/ploydok` repository, branch `develop`,
+1. Create an app from the `dev-toolings/ploydok` repository, branch `main`,
    root directory `scripts/deploy-shuttle/smoke-app`, build method Dockerfile,
    runtime port 8080. Turn off deploy on push. When the instance has no GitHub
    installation covering `dev-toolings`, use a mirror of that folder that one
