@@ -91,6 +91,19 @@ stateful rescheduling are not supported for the first production milestone.
 - GitHub provider integration and webhook-driven auto-deploy.
 - GitLab provider integration in beta while its browser journey is completed.
 
+GitHub repository listing and cloning use short-lived installation access tokens
+minted for the selected GitHub App installation. Organization claims use a
+separate, short-lived GitHub user authorization only to prove that the user who
+started the claim is an administrator of the GitHub organization; that user
+token is not the repository or clone credential. Existing GitHub Apps must have
+the App permission `Members: read` enabled before an organization can be
+claimed. The owner of each existing organization installation must approve the
+updated permission on GitHub, then the owner can retry the claim in Ploydok.
+Personal `User` installations do not perform an organization membership check,
+so they do not need this permission approval. Updating the permission does not
+change the existing callback URLs: keep the App's `/github/app/callback` and
+`/github/app/setup` values aligned with the configured API origin.
+
 ### Scaling and Rollouts
 
 - Docker Swarm runtime mode for long-lived application services.
@@ -135,8 +148,37 @@ bun run apps/api/scripts/marketplace-catalog-report.ts --json /tmp/marketplace-r
 ```
 
 Add `--refresh` to fetch a new snapshot. Known limits are tracked in
-**DEV-355 through DEV-359**: mount support, multiple domains, configurable
-domain base, `depends_on: condition: service_healthy`, and unsupported fields.
+**DEV-355 through DEV-359**: mount support, multiple domains, and unsupported
+fields.
+
+New marketplace `${domain}` values use `<slug>-<hash>.<base>`, sharing the app
+domain source: `PLOYDOK_DOMAIN_BASE` first, otherwise an IPv4 public host becomes
+`<ip-with-hyphens>.sslip.io`, a normal public hostname uses `apps.<hostname>`,
+and local development falls back to `demo.localhost`. Generated public URLs use
+`PLOYDOK_PUBLIC_SCHEME` and `PLOYDOK_PUBLIC_PORT`, including HTTP on port 8181 in
+development or HTTP staging when configured. Caddy matches the hostname alone.
+Explicit URLs to unrelated hosts keep their original scheme and port.
+
+Existing installed services keep their stored domains and resolved Compose
+values. This change performs no automatic migration and supplies no migration
+script; an operator must explicitly reinstall or reconfigure an old service.
+
+Compose dependencies preserve `service_started`, `service_healthy` (an explicit
+usable healthcheck is required), and `service_completed_successfully`. Each
+dependency edge has its own 300-second wait limit, with serial waits: five
+successive waits can therefore take up to 25 minutes. Timeout errors identify
+the dependency and its individual wait budget. Completion jobs preserve explicit
+`restart: on-failure`; a nonzero exit is terminal immediately only with
+`restart: "no"`. Successful existing one-shot jobs are inspected on resume and
+are never restarted; resume is refused if the agent cannot inspect them.
+Swarm dependency inspection requires an active single-node manager. Multi-node
+clusters and unverifiable topologies are explicitly refused because container
+health is available only from the local Docker node. API and agent must be
+updated together for dependency readiness inspection.
+Dependency failures roll back resources created by the deployment. If the
+application deployment loses its lease during a wait, it stops creating services
+and leaves existing services untouched to protect a successor's resources.
+Inspect and reconcile any partial stack before retrying that deployment.
 
 ### Observability
 
@@ -178,11 +220,11 @@ The [release-images workflow](./.github/workflows/release-images.yml) builds
 `linux/amd64` and `linux/arm64` images at
 `ghcr.io/dev-toolings/ploydok-{api,web,agent,caddy,adminer}`.
 
-| Channel            | Trigger                      | Published image tags                | Gates                                         |
-| ------------------ | ---------------------------- | ----------------------------------- | --------------------------------------------- |
-| Stable             | Push `vX.Y.Z` Git tag        | `X.Y.Z`, `latest`                   | All gates                                     |
-| Edge               | Push to `main`               | `edge`, `main-<short-sha>`          | All gates                                     |
-| Develop prerelease | Manual dispatch on `develop` | Explicit version, e.g. `0.1.0-rc.1` | All gates by default; explicit skip available |
+| Channel    | Trigger                    | Published image tags                | Gates                                         |
+| ---------- | -------------------------- | ----------------------------------- | --------------------------------------------- |
+| Stable     | Push `vX.Y.Z` Git tag      | `X.Y.Z`, `latest`                   | All gates                                     |
+| Edge       | Push to `main`             | `edge`, `main-<short-sha>`          | All gates                                     |
+| Prerelease | Manual dispatch off `main` | Explicit version, e.g. `0.1.0-rc.1` | All gates by default; explicit skip available |
 
 A main push or Git tag always runs the repository quality, Rust security/test,
 installer, PostgreSQL/API integration, browser and accessibility gates.
@@ -232,21 +274,14 @@ docker run --rm -e TRIVY_USERNAME -e TRIVY_PASSWORD \
   aquasec/trivy:0.67.2 image --exit-code 1 --ignore-unfixed --severity CRITICAL "$IMAGE"
 ```
 
-### Cut a develop prerelease
+### Development deployments
 
-For a controlled staging release with the slower quality gates explicitly
-skipped:
-
-```bash
-gh workflow run release-images.yml --ref develop \
-  -f version=0.1.0-rc.1 -f skip_quality_gates=true
-```
-
-Omit `skip_quality_gates` to run every gate. The `gate-policy` job accepts the
-skip only for `workflow_dispatch` on a non-main ref with a version containing
-`-`; use it for develop prereleases only. Build, Trivy, cosign, the immutable
-manifest and promotion still run. A skipped-gate prerelease is for staging.
-Dispatch does not create a Git tag or publish a signed bootstrap bundle.
+Until the official release, development deployments to Proxmox use Deploy
+Shuttle from the local workstation. Validate changes locally before deployment.
+GitHub Actions runs on pull requests to `main`, on pushes to `main` and on
+`v*` tags.
+See [the local staging procedure](deploy/README.md) for the Shuttle configuration
+and verification commands.
 
 ### Install a prerelease
 
@@ -473,6 +508,14 @@ release gates; take an independently stored backup before testing an upgrade.
 | User apps                                                        | not touched                            | Runtime app containers keep serving traffic.     |
 | User databases                                                   | not touched                            | Provisioned databases keep running.              |
 
+One-time ingress interruption: the first upgrade to a release that ships the
+standalone Caddy runtime (commit `4992951` and later) migrates the legacy
+`ploydok_caddy` Swarm task to the agent-managed `ploydok-caddy` container.
+Every public app is unreachable while the task stops and the container starts
+(about 12 seconds observed on staging). Schedule that upgrade in a maintenance
+window and announce it to app owners. It happens once per host: later upgrades
+do not restart Caddy unless its image or runtime configuration changes.
+
 Safety checks:
 
 - control-plane database snapshot before upgrade;
@@ -519,7 +562,7 @@ Or run the steps individually:
 
 ```bash
 bun install          # workspace dependencies
-make infra-up        # postgres + redis + caddy + buildkitd + registry + agent
+make infra-up        # postgres + redis + caddy + registry + agent + buildx builder
 make db-ensure-auth  # wait for postgres, realign the role if the volume drifted
 make db-migrate      # apply database migrations
 make check           # probe the whole stack and print the /setup URL

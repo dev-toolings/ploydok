@@ -24,6 +24,15 @@ import {
 } from "@ploydok/db/queries"
 import type { ServiceRow, Db } from "@ploydok/db"
 import { childLogger } from "../logger"
+import { env } from "../env"
+import {
+  buildPublicOrigin,
+  deriveDefaultAppDomainBase,
+} from "../domains/app-domain"
+import {
+  assertDomainAvailable,
+  lockDomain,
+} from "../domains/availability"
 import { enqueueWithDbRow } from "../worker/queue-enqueue"
 import { serviceInstallQueue } from "../worker/queues"
 import { isAlreadyExists, isNotFound, toAgentError } from "../agent"
@@ -49,6 +58,10 @@ import {
   plannedServiceToSpec,
   removeComposeSwarmServices,
   swarmAgentFromGrpc,
+  waitForDockerContainerCondition,
+  waitForSwarmServiceCondition,
+  DependencyWaitError,
+  type DockerDependencyAgent,
   type ComposeSwarmAgent,
   type PlannedComposeStack,
 } from "../worker/compose-swarm.js"
@@ -64,7 +77,8 @@ export interface OrchestratorDeps {
     | "containerStop"
     | "containerRemove"
     | "listContainers"
-  >
+  > &
+    DockerDependencyAgent
   db: Db
   caddy?: Pick<CaddyClient, "upsertRoute" | "removeRoute">
   swarm?: ComposeSwarmAgent
@@ -180,6 +194,15 @@ export async function installFromTemplate(
   const serviceId = nanoid()
   const baseSlug = slugify(input.name) || "service"
   const slug = await uniqueServiceSlug(db, input.projectId, baseSlug)
+  const domainBase = deriveDefaultAppDomainBase({
+    explicitBase: env.PLOYDOK_DOMAIN_BASE,
+    publicHost: env.PLOYDOK_PUBLIC_HOST,
+  })
+  const publicOrigin = buildPublicOrigin({
+    scheme: env.PLOYDOK_PUBLIC_SCHEME,
+    host: env.PLOYDOK_PUBLIC_HOST,
+    port: env.PLOYDOK_PUBLIC_PORT,
+  })
 
   const prepared = prepareTemplateInstall({
     compose: input.compose,
@@ -188,6 +211,9 @@ export async function installFromTemplate(
       : {}),
     projectSlug: slug,
     serviceId,
+    domainBase,
+    publicOrigin,
+    publicScheme: env.PLOYDOK_PUBLIC_SCHEME,
   })
   const {
     composeResolved,
@@ -202,6 +228,11 @@ export async function installFromTemplate(
     queue: serviceInstallQueue,
     jobName: "service.install.requested",
     insertRow: async (tx) => {
+      const txDb = tx as unknown as Db
+      if (domain) {
+        await lockDomain(txDb, domain)
+        await assertDomainAvailable(txDb, domain)
+      }
       const row = await insertService(tx, {
         id: serviceId,
         project_id: input.projectId,
@@ -243,8 +274,8 @@ export async function resumeServiceCreation(
   if (!claim) return false
   const token = claim.token
   let compensating = claim.saga.state === "compensating"
-  async function fence() {
-    if (!(await fenceCreationSaga(db, "service", serviceId, token))) {
+  async function fence(leaseMs = 30_000) {
+    if (!(await fenceCreationSaga(db, "service", serviceId, token, { leaseMs }))) {
       throw new Error("service creation saga lease lost")
     }
   }
@@ -326,7 +357,7 @@ export async function resumeServiceCreation(
             "service",
             serviceId,
             token,
-            "service creation compensated"
+            claim.saga.last_error ?? "service creation compensated"
           ))
         )
           throw new Error("service compensation lease lost")
@@ -367,8 +398,83 @@ export async function resumeServiceCreation(
         })
       }
 
+      const containerIdsByComposeName = new Map<string, string>()
+      for (const spec of containers) {
+        const existing = discoveredForService.find(
+          (container) => container.name.replace(/^\//, "") === spec.name
+        )
+        if (existing) containerIdsByComposeName.set(spec.composeName ?? spec.name, existing.id)
+      }
+      const completedDependencies = new Set(
+        containers.flatMap((container) =>
+          Object.entries(container.dependsOnConditions ?? {})
+            .filter(([, condition]) => condition === "service_completed_successfully")
+            .map(([dependency]) => dependency)
+        )
+      )
+
+      async function waitForDockerDependencies(spec: ComposeContainer) {
+        for (const dependency of spec.dependsOn) {
+          const condition =
+            spec.dependsOnConditions?.[dependency] ?? "service_started"
+          const dependencySpec = containers.find(
+            (candidate) => candidate.composeName === dependency
+          )
+          if (!dependencySpec) {
+            throw new DependencyWaitError({
+              dependency,
+              condition,
+              message: `Docker dependency ${dependency} is not present in the deployment plan`,
+            })
+          }
+          if (
+            condition === "service_healthy" &&
+            (!dependencySpec.healthcheck ||
+              dependencySpec.healthcheck.test[0] === "NONE")
+          ) {
+            throw new DependencyWaitError({
+              dependency,
+              condition,
+              message: `Docker dependency ${dependency} declares service_healthy but has no usable healthcheck`,
+            })
+          }
+          const dependencyId = containerIdsByComposeName.get(dependency)
+          if (!dependencyId) {
+            throw new DependencyWaitError({
+              dependency,
+              condition,
+              message: `Docker dependency ${dependency} was not created before ${spec.composeName ?? spec.name}`,
+            })
+          }
+          await waitForDockerContainerCondition(deps.agent, {
+            containerId: dependencyId,
+            dependency,
+            condition,
+            restartPolicy: dependencySpec.restartPolicy,
+            onPoll: () => fence(),
+          })
+          await fence()
+          await db.transaction(async (tx) => {
+            if (
+              !(await recordClaimedCreationSagaStep(
+                tx,
+                "service",
+                serviceId,
+                token,
+                `dependency:${spec.composeName ?? spec.name}:${dependency}:${condition}`
+              ))
+            ) {
+              throw new Error(
+                "service creation saga lease lost while recording dependency readiness"
+              )
+            }
+          })
+        }
+      }
+
       for (const spec of containers) {
         await fence()
+        await waitForDockerDependencies(spec)
         const existing = discoveredForService.find(
           (container) => container.name.replace(/^\//, "") === spec.name
         )
@@ -407,9 +513,60 @@ export async function resumeServiceCreation(
           containerId = created.containerId
         }
         if (!containerId) throw new Error(`container ${spec.name} has no id`)
+        containerIdsByComposeName.set(spec.composeName ?? spec.name, containerId)
         await recordContainer(containerId, spec.name)
         await fence()
-        await deps.agent.containerStart({ containerId })
+        let alreadyCompleted = false
+        const isOneShot =
+          spec.restartPolicy === "no" ||
+          completedDependencies.has(spec.composeName ?? spec.name)
+        if (existing && isOneShot) {
+          if (!deps.agent.inspectContainerHealth) {
+            throw new DependencyWaitError({
+              dependency: spec.composeName ?? spec.name,
+              condition: "service_completed_successfully",
+              message:
+                `Cannot safely resume one-shot Docker dependency ` +
+                `${spec.composeName ?? spec.name}: the agent does not support ` +
+                "container inspection; refusing to restart an already finished container",
+            })
+          }
+          let state
+          try {
+            state = await deps.agent.inspectContainerHealth({ containerId })
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error)
+            const wrapped = new DependencyWaitError({
+              dependency: spec.composeName ?? spec.name,
+              condition: "service_completed_successfully",
+              message:
+                `Failed to inspect one-shot Docker dependency ` +
+                `${spec.composeName ?? spec.name}: ${detail}`,
+            })
+            ;(wrapped as Error & { cause?: unknown }).cause = error
+            throw wrapped
+          }
+          if (
+            state.containerMissing ||
+            state.state === undefined ||
+            state.running === undefined ||
+            state.exitCode === undefined
+          ) {
+            throw new DependencyWaitError({
+              dependency: spec.composeName ?? spec.name,
+              condition: "service_completed_successfully",
+              message:
+                `Cannot safely resume one-shot Docker dependency ` +
+                `${spec.composeName ?? spec.name}: container inspection ` +
+                "did not return a complete state; refusing to restart an ambiguous container",
+            })
+          }
+          alreadyCompleted =
+            state.state === "exited" &&
+            state.running === false &&
+            state.exitCode === 0
+        }
+        if (!alreadyCompleted) await deps.agent.containerStart({ containerId })
       }
       if (service.domain && containers.length) {
         await fence()
@@ -435,7 +592,6 @@ export async function resumeServiceCreation(
       log.info({ serviceId, serviceCount: containers.length }, "service deployed")
     } else {
       const network = await ensureProjectSwarmNetwork(db, service.project_id)
-      if (service.domain) await ensureCaddyOnProjectNetwork(getSharedAgent(), network)
       const plan = planServiceStack({ ...service, compose_raw: compose }, network, ownerId)
       const planned = plan.services.map((s) => s.name)
       // Every name is recorded before the first Swarm side effect, so a crash
@@ -458,7 +614,57 @@ export async function resumeServiceCreation(
       await swarm.swarmEnsureSingleNode({})
       for (const spec of plan.services) {
         await fence()
+        for (const dependency of spec.dependsOn) {
+          const condition =
+            spec.dependsOnConditions?.[dependency] ?? "service_started"
+          const dependencyService = plan.services.find(
+            (candidate) => candidate.composeName === dependency
+          )
+          if (!dependencyService) {
+            throw new DependencyWaitError({
+              dependency,
+              condition,
+              message: `Swarm dependency ${dependency} is not present in the deployment plan`,
+            })
+          }
+          if (
+            condition === "service_healthy" &&
+            (!dependencyService.healthcheck ||
+              dependencyService.healthcheck.test[0] === "NONE")
+          ) {
+            throw new DependencyWaitError({
+              dependency,
+              condition,
+              message: `Swarm dependency ${dependency} declares service_healthy but has no usable healthcheck`,
+            })
+          }
+          await waitForSwarmServiceCondition(swarm, {
+            serviceName: dependencyService.name,
+            condition,
+            replicas: dependencyService.replicas,
+            restartPolicy: dependencyService.restartPolicy,
+            onPoll: () => fence(),
+          })
+          await fence()
+          await db.transaction(async (tx) => {
+            if (
+              !(await recordClaimedCreationSagaStep(
+                tx,
+                "service",
+                serviceId,
+                token,
+                `dependency:${spec.composeName}:${dependency}:${condition}`
+              ))
+            ) {
+              throw new Error(
+                "service creation saga lease lost while recording dependency readiness"
+              )
+            }
+          })
+        }
         try {
+          // A cold image pull inside serviceCreate can take up to 300s.
+          await fence(360_000)
           await swarm.serviceCreate({ spec: plannedServiceToSpec(spec) })
         } catch (error) {
           if (!isAlreadyExists(toAgentError(error))) throw error
@@ -476,8 +682,19 @@ export async function resumeServiceCreation(
           })()
         : plan.entrypoint
       if (service.domain && routeEntrypoint) {
+        const target = plan.services.find((candidate) => candidate.name === routeEntrypoint.name)!
+        await waitForSwarmServiceCondition(swarm, {
+          serviceName: target.name,
+          condition: "service_started",
+          replicas: target.replicas,
+          restartPolicy: target.restartPolicy,
+          onPoll: () => fence(),
+        })
+        await fence()
+        await ensureCaddyOnProjectNetwork(getSharedAgent(), network)
         await fence()
         await caddy.upsertRoute({
+          accessLogs: false,
           host: service.domain,
           upstream: `${routeEntrypoint.name}:${routeEntrypoint.port}`,
           appId: serviceId,
@@ -502,7 +719,9 @@ export async function resumeServiceCreation(
       error,
       new Date(Date.now() + 5_000),
       new Date(),
-      compensating ? "compensating" : "failed"
+      compensating || error instanceof DependencyWaitError
+        ? "compensating"
+        : "failed"
     )
     throw error
   }
@@ -532,10 +751,19 @@ export async function startService(
     }
     const swarm = deps.swarm ?? swarmAgentFromGrpc(createAgentClient())
     const network = await ensureProjectSwarmNetwork(db, svc.project_id)
-    if (svc.domain) await ensureCaddyOnProjectNetwork(getSharedAgent(), network)
     const plan = planServiceStack({ ...svc, compose_raw: await resolveServiceCompose(svc) }, network, userId)
     const names = await deployPlannedComposeStack(swarm, plan)
     await updateServiceSwarmNames(db, serviceId, names)
+    if (svc.domain && plan.entrypoint) {
+      const target = plan.services.find((candidate) => candidate.name === plan.entrypoint!.name)!
+      await waitForSwarmServiceCondition(swarm, {
+        serviceName: target.name,
+        condition: "service_started",
+        replicas: target.replicas,
+        restartPolicy: target.restartPolicy,
+      })
+      await ensureCaddyOnProjectNetwork(getSharedAgent(), network)
+    }
     await updateServiceStatus(db, serviceId, "running")
     return
   }

@@ -4,6 +4,13 @@ import { useTranslation } from "react-i18next"
 import { Button } from "@workspace/ui/components/button"
 import { Label } from "@workspace/ui/components/label"
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@workspace/ui/components/select"
+import {
   Dialog,
   DialogContent,
   DialogHeader,
@@ -91,18 +98,21 @@ export function TlsModeSwitcher({
           {tlsMode === "dns01" && (
             <div className="space-y-1.5">
               <Label htmlFor="switch-provider">{t("domains.dnsProvider")}</Label>
-              <select
-                id="switch-provider"
-                className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm"
+              <Select
                 value={dns01Provider}
-                onChange={(e) => setDns01Provider(e.target.value as Dns01Provider)}
+                onValueChange={(value) => setDns01Provider(value as Dns01Provider)}
               >
-                {DNS01_PROVIDERS.map((p) => (
-                  <option key={p.value} value={p.value}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger id="switch-provider">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {DNS01_PROVIDERS.map((p) => (
+                    <SelectItem key={p.value} value={p.value}>
+                      {p.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
           )}
 

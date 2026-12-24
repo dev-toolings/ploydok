@@ -1,7 +1,12 @@
 .DEFAULT_GOAL := help
-.PHONY: help install update check dev stop dev-agent agent-restart agent-logs db-ensure-auth db-migrate reset db-seed infra-up infra-down infra-stop infra-logs build start test lint typecheck clean secrets-init dod
+.PHONY: help install update check dev stop dev-agent agent-restart agent-logs db-ensure-auth db-migrate reset db-seed infra-up infra-down infra-stop infra-logs build start test test-pg lint typecheck clean secrets-init dod
 
 # Ports locaux : API 3335, Web 5173, Caddy 8181/8543/2020, agent unix /tmp/ploydok/agent.sock
+
+# Docker buildx builder used for local image builds (see infra-up).
+BUILDX_BUILDER := ploydok-dev
+# Compose network (project `ploydok`, network key `ploydok`) the builder joins.
+BUILDX_NETWORK := ploydok_ploydok
 
 ifneq (,$(findstring xterm,$(TERM))$(MAKE_TERMOUT))
 C_SECTION := \033[1;33m
@@ -29,7 +34,7 @@ help: ## Affiche les cibles disponibles, regroupees par section
 install: ## Installe les dependances, configure l'infra et demarre le dev
 	@printf '$(C_TARGET)[install]$(C_RESET) installing workspace dependencies...\n'
 	bun install
-	@printf '$(C_TARGET)[install]$(C_RESET) bringing up local infra (postgres + redis + caddy + buildkitd + registry + agent)...\n'
+	@printf '$(C_TARGET)[install]$(C_RESET) bringing up local infra (postgres + redis + caddy + registry + agent + buildx builder)...\n'
 	$(MAKE) infra-up
 	@printf '$(C_TARGET)[install]$(C_RESET) waiting for postgres and checking credentials...\n'
 	$(MAKE) db-ensure-auth
@@ -64,13 +69,22 @@ dev: ## Demarre le web et l'API apres verification de l'infra
 	  exit 1; \
 	fi
 	@$(MAKE) --no-print-directory infra-up
+	@sh scripts/dev-workloads.sh restore
 	@printf '$(C_TARGET)[dev]$(C_RESET) waiting for postgres + redis to report healthy...\n'
 	@docker compose --env-file apps/api/.env.local -f infra/docker-compose.yml up -d --no-recreate --wait --wait-timeout 120 postgres redis
 	@$(MAKE) --no-print-directory db-ensure-auth
+	@# Wait only for a running compose agent: a stopped one means the native
+	@# agent (make dev-agent) owns the socket and must not be displaced.
+	@if [ -n "$$(docker compose --env-file apps/api/.env.local -f infra/docker-compose.yml ps --status running -q agent)" ]; then \
+	  printf '$(C_TARGET)[dev]$(C_RESET) waiting for the agent socket (a cold Rust build can take minutes)...\n'; \
+	  docker compose --env-file apps/api/.env.local -f infra/docker-compose.yml up -d --no-recreate --wait --wait-timeout 660 agent; \
+	else \
+	  printf '$(C_WARN)[dev]$(C_RESET) compose agent not running, not waiting for it\n'; \
+	fi
 	@printf '$(C_OK)[dev]$(C_RESET) starting web:5173 + api:3335\n'
 	bunx turbo dev
 
-stop: infra-stop ## Arrete les containers Compose sans les supprimer
+stop: infra-stop ## Arrete l'infra locale, le builder et les workloads Swarm
 
 dev-agent: ## Lance l'agent Rust en mode natif pour le debug
 	@printf '$(C_TARGET)[dev-agent]$(C_RESET) Starting ploydok-agent in native mode (insecure, /tmp/ploydok/agent.sock)...\n'
@@ -180,6 +194,12 @@ secrets-init: ## Genere les secrets de developpement dans .env.local
 	else \
 	  printf '$(C_WARN)[secrets-init]$(C_RESET) PLOYDOK_CADDY_STATIC_ROOT already present, skipped\n'; \
 	fi; \
+	if ! grep -q '^PLOYDOK_BUILDKIT_ADDR=' "$$ENV_FILE" 2>/dev/null; then \
+	  echo "PLOYDOK_BUILDKIT_ADDR=buildx://$(BUILDX_BUILDER)" >> "$$ENV_FILE"; \
+	  printf '$(C_OK)[secrets-init]$(C_RESET) PLOYDOK_BUILDKIT_ADDR set to buildx://$(BUILDX_BUILDER)\n'; \
+	else \
+	  printf '$(C_WARN)[secrets-init]$(C_RESET) PLOYDOK_BUILDKIT_ADDR already present, skipped\n'; \
+	fi; \
 	STATIC_ROOT=$$(grep '^PLOYDOK_STATIC_ROOT=' "$$ENV_FILE" | head -n1 | cut -d= -f2-); \
 	mkdir -p "$$STATIC_ROOT" "$$HOME/.ploydok-dev/builds"
 
@@ -187,19 +207,44 @@ infra-up: secrets-init ## Demarre les services infra du projet
 	@docker network create ploydok-public 2>/dev/null || true
 	@docker network create ploydok-ingress 2>/dev/null || true
 	docker compose --env-file apps/api/.env.local -f infra/docker-compose.yml up -d
+	@# Builds go through the Docker engine's buildx, like Dokploy and Coolify:
+	@# no host buildctl, no rootless daemon blocked by AppArmor userns rules.
+	@# The builder joins the compose network so the push URL registry:5000 resolves.
+	@# A builder created with another network (old network=host) is recreated.
+	@if docker buildx inspect $(BUILDX_BUILDER) 2>/dev/null | grep -q 'network="$(BUILDX_NETWORK)"'; then \
+	  docker buildx inspect --bootstrap $(BUILDX_BUILDER) >/dev/null; \
+	  printf '$(C_OK)[infra-up]$(C_RESET) buildx builder $(BUILDX_BUILDER) already on $(BUILDX_NETWORK)\n'; \
+	else \
+	  if docker buildx inspect $(BUILDX_BUILDER) >/dev/null 2>&1; then \
+	    printf '$(C_WARN)[infra-up]$(C_RESET) buildx builder $(BUILDX_BUILDER) uses another network, recreating\n'; \
+	    docker buildx rm $(BUILDX_BUILDER) >/dev/null; \
+	  fi; \
+	  docker buildx create --name $(BUILDX_BUILDER) --driver docker-container \
+	    --driver-opt network=$(BUILDX_NETWORK) --buildkitd-config infra/buildkit/buildkitd.toml \
+	    --bootstrap >/dev/null; \
+	fi
+	@# buildx create hardcodes unless-stopped. Pin restart=no so a dockerd
+	@# restart does not resurrect the builder while the stack is down.
+	@sh scripts/dev-workloads.sh buildx-pin
 	@printf '$(C_OK)[infra-up]$(C_RESET) Caddy admin   : http://127.0.0.1:2020/config/\n'
 	@printf '$(C_OK)[infra-up]$(C_RESET) Registry v2   : http://127.0.0.1:5000/v2/\n'
-	@printf '$(C_OK)[infra-up]$(C_RESET) BuildKit host : docker-container://ploydok-buildkitd\n'
+	@printf '$(C_OK)[infra-up]$(C_RESET) BuildKit      : buildx://$(BUILDX_BUILDER)\n'
 	@printf '$(C_OK)[infra-up]$(C_RESET) Postgres      : postgresql://ploydok:***@127.0.0.1:5434/ploydok\n'
 	@printf '$(C_OK)[infra-up]$(C_RESET) Redis         : redis://:***@127.0.0.1:6381/0\n'
 
 infra-down: ## Arrete et supprime les containers et reseaux du projet
+	@sh scripts/dev-workloads.sh quiesce
+	@sh scripts/dev-workloads.sh buildx-pin
+	-docker buildx stop $(BUILDX_BUILDER)
 	-docker compose --env-file apps/api/.env.local -f infra/docker-compose.yml down --timeout 10
 	-docker network rm ploydok-public 2>/dev/null
 	-docker network rm ploydok-ingress 2>/dev/null
 
-infra-stop: ## Arrete les containers infra sans les supprimer
+infra-stop: ## Arrete l'infra, le builder buildx et les workloads Swarm locaux
+	@sh scripts/dev-workloads.sh quiesce
+	@sh scripts/dev-workloads.sh buildx-pin
 	docker compose --env-file apps/api/.env.local -f infra/docker-compose.yml stop --timeout 15
+	-docker buildx stop $(BUILDX_BUILDER)
 
 infra-logs: ## Affiche les logs Caddy
 	docker compose --env-file apps/api/.env.local -f infra/docker-compose.yml logs -f caddy
@@ -208,7 +253,7 @@ infra-logs: ## Affiche les logs Caddy
 # le token de .env.local. Sort en 1 si une brique requise est morte.
 # ─── Build / Check ───
 check: ## Sonde la stack et affiche l'URL /setup avec son token
-	@bun run scripts/check-stack.ts
+	@bun run scripts/check-stack.ts "$(BUILDX_BUILDER)"
 
 build: ## Construit les paquets via turbo
 	bunx turbo build
@@ -218,6 +263,9 @@ start: ## Demarre l'API
 
 test: ## Lance les tests via turbo
 	bunx turbo test
+
+test-pg: ## Lance les suites API Postgres (base ploydok_test creee au besoin)
+	@bun run scripts/test-pg.ts
 
 lint: ## Lance le lint via turbo
 	bunx turbo lint
@@ -234,7 +282,7 @@ clean: ## Nettoie les artefacts de build
 dod: ## Lance les specifications Playwright DoD Sprint 3
 	@echo "+----------------------------------------------------------------+"
 	@echo "| Prerequis avant make dod                                       |"
-	@echo "| 1. make infra-up       > postgres/redis/caddy/buildkit/agent   |"
+	@echo "| 1. make infra-up       > postgres/redis/caddy/registry/agent   |"
 	@echo "| 2. make dev            > dans un autre shell (web + api)       |"
 	@echo "| 3. make db-seed        > une fois (dev login + backup code)    |"
 	@echo "| 4. GitHub App installee sur le compte de test                  |"

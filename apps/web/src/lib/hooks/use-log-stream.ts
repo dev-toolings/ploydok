@@ -14,7 +14,20 @@ const ABSOLUTE_MAX_LINES = 10_000
 // Types
 // ---------------------------------------------------------------------------
 
+export type RuntimeLogSource = "app" | "requests" | "all"
+
+export interface HttpRequestLog {
+  method: string
+  host: string
+  path: string
+  status: number
+  durationMs: number
+  size: number
+  requestId: string
+}
+
 export interface LogLine {
+  request?: HttpRequestLog
   id: number
   text: string
   t?: number
@@ -29,7 +42,7 @@ export type LogSeverity = Exclude<LogLevel, "all">
 // ---------------------------------------------------------------------------
 
 const EXPLICIT_LEVEL_RE =
-  /^(?:PHP\s+)?\[(debug|info|notice|warn|warning|error|critical|alert|emergency)\]/i
+  /^(?:PHP\s+)?(?:\[(debug|info|notice|warn|warning|error|critical|alert|emergency)\]|(debug|info|notice|warn|warning|error|critical|alert|emergency):\s)/i
 
 const ERROR_PATTERNS = [
   /\[ERROR\]/i,
@@ -53,7 +66,7 @@ const INFO_PATTERNS = [/\[INFO\]/i, /INFO:/i, /\binfo\b/i]
 
 function detectExplicitLevel(text: string): LogSeverity | null {
   const match = EXPLICIT_LEVEL_RE.exec(text.trim())
-  const marker = match?.[1]?.toLowerCase()
+  const marker = (match?.[1] ?? match?.[2])?.toLowerCase()
   switch (marker) {
     case "debug":
       return "debug"
@@ -237,6 +250,16 @@ export function parseStructuredLine(text: string): StructuredLogLine | null {
   return null
 }
 
+export function lineLevel(line: LogLine): LogSeverity {
+  return line.request
+    ? line.request.status >= 500
+      ? "error"
+      : line.request.status >= 400
+        ? "warn"
+        : "info"
+    : detectLevel(line.text)
+}
+
 /**
  * Applies a level filter to a list of lines.
  * "all" is a no-op.
@@ -246,7 +269,7 @@ export function filterByLevel(
   level: LogLevel
 ): Array<LogLine> {
   if (level === "all") return lines as Array<LogLine>
-  return lines.filter((l) => detectLevel(l.text) === level)
+  return lines.filter((l) => lineLevel(l) === level)
 }
 
 /**
@@ -296,7 +319,33 @@ function parseLineEnvelope(raw: string, fallbackT: number): ParsedLogLine {
           obj["stream"] === "stdout" || obj["stream"] === "stderr"
             ? obj["stream"]
             : undefined
-        return { id: 0, text: obj["line"] as string, t, stream, _raw: raw }
+        const request =
+          obj.kind === "request" &&
+          typeof obj.method === "string" &&
+          typeof obj.host === "string" &&
+          typeof obj.path === "string" &&
+          typeof obj.status === "number" &&
+          typeof obj.durationMs === "number" &&
+          typeof obj.size === "number" &&
+          typeof obj.requestId === "string"
+            ? {
+                method: obj.method,
+                host: obj.host,
+                path: obj.path,
+                status: obj.status,
+                durationMs: obj.durationMs,
+                size: obj.size,
+                requestId: obj.requestId,
+              }
+            : undefined
+        return {
+          id: 0,
+          text: obj["line"] as string,
+          t,
+          stream,
+          request,
+          _raw: raw,
+        }
       }
     } catch {
       // not JSON — fall through
@@ -397,6 +446,7 @@ export function createLogEntryNormalizer(): {
   return {
     append(raw: string, fallbackT: number): Array<ParsedLogLine> {
       const envelope = parseLineEnvelope(raw, fallbackT)
+      if (envelope.request) return [...flush(), envelope]
       const chunk = parseFastCgiChunk(envelope.text)
 
       if (!chunk) {
@@ -464,6 +514,8 @@ export type LogSource =
       resourceId: string
       buildId?: string
       archiveOnly?: boolean
+      containerId?: string
+      runtimeSource?: RuntimeLogSource
     }
   | { kind: "database"; resourceId: string }
   | { kind: "service"; resourceId: string; containerIndex?: number }
@@ -522,16 +574,28 @@ export function resolveLogSource(source: LogSource): ResolvedLogSource {
     }
   }
 
+  const params = new URLSearchParams()
+  if (source.containerId) params.set("container", source.containerId)
+  if (source.runtimeSource && source.runtimeSource !== "app")
+    params.set("source", source.runtimeSource)
+  const query = params.size ? `?${params}` : ""
   return {
-    wsPath: `/ws/apps/${source.resourceId}/logs`,
+    wsPath: `/ws/apps/${source.resourceId}/logs${query}`,
     snapshot: {
       type: "runtime",
-      path: `/apps/${source.resourceId}/runtime-logs`,
+      path: `/apps/${source.resourceId}/runtime-logs${query}`,
     },
   }
 }
 
+export interface LogProvenance {
+  containers: Array<{ id: string; name: string; index: number }>
+  index: number
+}
+
 export interface RuntimeLogSnapshot {
+  containers?: LogProvenance["containers"]
+  index?: number
   lines: Array<{
     t: number
     line: string
@@ -541,7 +605,8 @@ export interface RuntimeLogSnapshot {
 }
 
 export type RuntimeSnapshotFallback =
-  { kind: "empty-runtime" } | { kind: "lines"; lines: Array<string> }
+  | { kind: "empty-runtime" }
+  | { kind: "lines"; lines: Array<string>; provenance?: LogProvenance }
 
 /**
  * Turns a runtime-log HTTP payload (app, database, or service) into the same
@@ -569,9 +634,16 @@ export interface UseLogStreamOptions {
   maxLines?: number
 }
 
+export type LogStreamStatus = "connecting" | "live" | "snapshot" | "error"
+
 export interface UseLogStreamResult {
+  provenance: LogProvenance | null
   lines: Array<LogLine>
   connected: boolean
+  status: LogStreamStatus
+  snapshotLoadedAt: number | null
+  lastLineAt: number | null
+  retry: () => void
   error: string | null
 }
 
@@ -596,7 +668,11 @@ async function loadRuntimeSnapshot(
   path: string
 ): Promise<RuntimeSnapshotFallback> {
   const data = await apiFetch<RuntimeLogSnapshot>(path)
-  return runtimeSnapshotToFallback(data)
+  const result = runtimeSnapshotToFallback(data)
+  if (result.kind === "lines" && data.containers && data.index !== undefined) {
+    result.provenance = { containers: data.containers, index: data.index }
+  }
+  return result
 }
 
 function controlMessageKind(text: string): "missing" | "ignore" | null {
@@ -629,15 +705,33 @@ export function useLogStream({
   const archiveOnly = source.kind === "app" && Boolean(source.archiveOnly)
   const isBuild = isAppBuildSource(source)
 
+  const [provenance, setProvenance] = React.useState<LogProvenance | null>(null)
   const [lines, setLines] = React.useState<Array<LogLine>>([])
-  const [connected, setConnected] = React.useState(false)
+  const [status, setStatus] = React.useState<LogStreamStatus>("connecting")
+  const [snapshotLoadedAt, setSnapshotLoadedAt] = React.useState<number | null>(
+    null
+  )
+  const [lastLineAt, setLastLineAt] = React.useState<number | null>(null)
+  const [attempt, setAttempt] = React.useState(0)
+  const retry = React.useCallback(() => {
+    setStatus("connecting")
+    setError(null)
+    setAttempt((value) => value + 1)
+  }, [])
   const [error, setError] = React.useState<string | null>(null)
+  // Monotonic IDs keep unread counts valid across retention trims and retries.
   const counterRef = React.useRef(0)
   const normalizerRef = React.useRef(createLogEntryNormalizer())
 
   const appendParsedEntries = React.useCallback(
     (parsedEntries: Array<ParsedLogLine>) => {
       if (parsedEntries.length === 0) return
+      const timestamp = parsedEntries[parsedEntries.length - 1].t
+      setLastLineAt(
+        typeof timestamp === "number" && Number.isFinite(timestamp)
+          ? timestamp
+          : Date.now()
+      )
       setLines((prev) => {
         const entries = parsedEntries.map((parsed) => {
           const id = ++counterRef.current
@@ -671,119 +765,132 @@ export function useLogStream({
 
   React.useEffect(() => {
     setLines([])
+    setProvenance(null)
     setError(null)
-    setConnected(false)
-    counterRef.current = 0
+    setStatus("connecting")
+    setSnapshotLoadedAt(null)
+    setLastLineAt(null)
     normalizerRef.current = createLogEntryNormalizer()
 
-    const loadSnapshot = (): Promise<RuntimeSnapshotFallback> =>
-      resolved.snapshot.type === "archive"
-        ? loadArchivedBuildLogs(resolved.snapshot.path)
-        : loadRuntimeSnapshot(resolved.snapshot.path)
-
-    if (archiveOnly && isBuild) {
-      let cancelled = false
-      loadSnapshot()
-        .then((result) => {
-          if (cancelled) return
-          if (result.kind !== "lines") return
-          setError(null)
-          setLines([])
-          counterRef.current = 0
-          normalizerRef.current = createLogEntryNormalizer()
-          for (const raw of result.lines) appendLine(raw)
-          flushPendingLines()
-        })
-        .catch((err: unknown) => {
-          if (cancelled) return
-          const msg = err instanceof Error ? err.message : loadFailedMessage()
-          setError(msg)
-        })
-      return () => {
-        cancelled = true
-      }
-    }
-
-    const wsUrl = `${apiWebSocketBaseUrl()}${resolved.wsPath}`
-
-    let ws: WebSocket
+    let cancelled = false
+    let ws: WebSocket | undefined
     let fallbackTriggered = false
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null
+    let connectionTimer: ReturnType<typeof setTimeout> | null = null
 
-    const triggerFallback = (): void => {
-      setError(
-        isBuild
-          ? i18n.t("apps:logs.wsUnavailableArchive")
-          : i18n.t("apps:logs.wsUnavailableRuntime")
-      )
-
-      loadSnapshot()
-        .then((result) => {
-          if (result.kind === "empty-runtime") {
-            setError(i18n.t("apps:logs.noRuntimeContainer"))
-            return
-          }
-          setError(null)
-          setLines([])
-          counterRef.current = 0
-          normalizerRef.current = createLogEntryNormalizer()
-          for (const raw of result.lines) appendLine(raw)
-          flushPendingLines()
-        })
-        .catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : loadFailedMessage()
-          setError(msg)
-        })
-    }
-
-    try {
-      ws = new WebSocket(wsUrl)
-
-      ws.onopen = () => {
-        setConnected(true)
-        setError(null)
-      }
-
-      ws.onmessage = (ev: MessageEvent<string>) => {
-        const text = typeof ev.data === "string" ? ev.data : String(ev.data)
-        const control = controlMessageKind(text)
-        if (control === "missing") {
+    const loadSnapshot = async (): Promise<void> => {
+      try {
+        const result = await (resolved.snapshot.type === "archive"
+          ? loadArchivedBuildLogs(resolved.snapshot.path)
+          : loadRuntimeSnapshot(resolved.snapshot.path))
+        if (cancelled) return
+        if (result.kind === "empty-runtime") {
           setError(i18n.t("apps:logs.noRuntimeContainer"))
+          setStatus("error")
           return
         }
-        if (control === "ignore") return
-        appendLine(text)
-      }
-
-      // Defer fallback by 1s so the API has a chance to persist log_path
-      // for builds that just finished (race between WS close and DB write).
-      const scheduleFallback = (): void => {
-        if (fallbackTriggered) return
-        fallbackTriggered = true
-        if (fallbackTimer) clearTimeout(fallbackTimer)
-        fallbackTimer = setTimeout(() => {
-          fallbackTimer = null
-          triggerFallback()
-        }, 1_000)
-      }
-
-      ws.onerror = scheduleFallback
-
-      ws.onclose = (ev) => {
-        setConnected(false)
+        setProvenance(result.provenance ?? null)
+        setLines([])
+        normalizerRef.current = createLogEntryNormalizer()
+        for (const raw of result.lines) appendLine(raw)
         flushPendingLines()
-        if (!ev.wasClean) scheduleFallback()
+        setSnapshotLoadedAt(Date.now())
+        setStatus("snapshot")
+        setError(null)
+      } catch (err: unknown) {
+        if (cancelled) return
+        setError(err instanceof Error ? err.message : loadFailedMessage())
+        setStatus("error")
       }
-    } catch {
-      if (!fallbackTriggered) {
-        fallbackTriggered = true
-        triggerFallback()
+    }
+
+    const scheduleFallback = (): void => {
+      if (cancelled || fallbackTriggered) return
+      fallbackTriggered = true
+      if (connectionTimer) clearTimeout(connectionTimer)
+      if (ws) {
+        ws.onopen = null
+        ws.onmessage = null
+        ws.onerror = null
+        ws.onclose = null
+        ws.close()
+      }
+      flushPendingLines()
+      setStatus("connecting")
+      // Finished builds may persist their archive just after the socket closes.
+      fallbackTimer = setTimeout(() => {
+        fallbackTimer = null
+        void loadSnapshot()
+      }, 1_000)
+    }
+
+    if (archiveOnly && isBuild) {
+      void loadSnapshot()
+    } else {
+      try {
+        ws = new WebSocket(`${apiWebSocketBaseUrl()}${resolved.wsPath}`)
+        connectionTimer = setTimeout(scheduleFallback, 10_000)
+        ws.onopen = () => {
+          if (cancelled) return
+          if (connectionTimer) clearTimeout(connectionTimer)
+          setStatus("live")
+          setError(null)
+        }
+        ws.onmessage = (ev: MessageEvent<string>) => {
+          if (cancelled) return
+          const text = typeof ev.data === "string" ? ev.data : String(ev.data)
+          if (text.startsWith("{")) {
+            try {
+              const message = JSON.parse(text) as Partial<LogProvenance> & {
+                type?: string
+              }
+              if (
+                message.type === "runtime.source" &&
+                Array.isArray(message.containers) &&
+                typeof message.index === "number"
+              ) {
+                const containers = message.containers.filter(
+                  (container) =>
+                    typeof container.id === "string" &&
+                    typeof container.name === "string" &&
+                    Number.isInteger(container.index)
+                )
+                setProvenance({ containers, index: message.index })
+                return
+              }
+            } catch {
+              /* A non-JSON log line is handled by the normalizer. */
+            }
+          }
+          const control = controlMessageKind(text)
+          if (control === "missing") {
+            setError(i18n.t("apps:logs.noRuntimeContainer"))
+            setStatus("error")
+            return
+          }
+          if (control === "ignore") return
+          setStatus("live")
+          setError(null)
+          appendLine(text)
+        }
+        ws.onerror = scheduleFallback
+        ws.onclose = scheduleFallback
+      } catch {
+        scheduleFallback()
       }
     }
 
     return () => {
+      cancelled = true
       if (fallbackTimer) clearTimeout(fallbackTimer)
-      ws?.close()
+      if (connectionTimer) clearTimeout(connectionTimer)
+      if (ws) {
+        ws.onopen = null
+        ws.onmessage = null
+        ws.onerror = null
+        ws.onclose = null
+        ws.close()
+      }
     }
   }, [
     resolved.wsPath,
@@ -793,7 +900,17 @@ export function useLogStream({
     isBuild,
     appendLine,
     flushPendingLines,
+    attempt,
   ])
 
-  return { lines, connected, error }
+  return {
+    provenance,
+    lines,
+    connected: status === "live",
+    status,
+    snapshotLoadedAt,
+    lastLineAt,
+    retry,
+    error,
+  }
 }

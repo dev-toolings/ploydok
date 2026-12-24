@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { describe, it, expect, beforeEach, mock, spyOn } from "bun:test"
+import { afterAll, beforeAll, describe, it, expect, beforeEach, mock, spyOn } from "bun:test"
 import { Hono } from "hono"
 import { nanoid } from "nanoid"
 import { eq } from "drizzle-orm"
@@ -11,10 +11,13 @@ import {
   memberships,
   passkeys,
   apps,
+  services,
   builds,
   secrets,
   app_delete_jobs,
+  app_deploy_leases,
   github_installation_users,
+  org_github_installations,
   gitlab_tokens,
   provider_installations,
   provider_repos,
@@ -36,6 +39,8 @@ import * as githubModule from "./github"
 import * as gitlabConnectionModule from "../gitlab/connection"
 import { decryptSecret } from "../secrets/crypto"
 import { deployQueue } from "../worker/queues"
+import { buildPublicOrigin } from "../domains/app-domain"
+import { eventBus, type NotificationEvent } from "../worker/event-bus"
 
 // ---------------------------------------------------------------------------
 // Test DB helper — in-memory SQLite with all required tables
@@ -44,14 +49,47 @@ import { deployQueue } from "../worker/queues"
 const skip = !TEST_PG_URL
 if (skip) console.log("[apps.test] PLOYDOK_TEST_PG_URL not set — skipping")
 
-async function makeTestDb() {
-  const { db } = await makePgTestDb()
-  return db
-}
-
 type TestDb = Db
+
+let sharedTestDbPromise:
+  | Promise<{ db: TestDb; cleanup: () => Promise<void> }>
+  | undefined
+async function makeTestDb(): Promise<TestDb> {
+  sharedTestDbPromise ??= makePgTestDb()
+  return (await sharedTestDbPromise).db
+}
+afterAll(async () => {
+  const shared = await sharedTestDbPromise
+  await shared?.db.$client.end()
+})
 let nextGitHubInstallationId = 1_000_000
 let gitLabConnectionReady = false
+let rollbackCalls = 0
+let rollbackFailure: Error | null = null
+
+async function grantTestInstallation(
+  db: TestDb,
+  orgId: string,
+  userId: string,
+  installationId: string
+) {
+  await db.insert(provider_installations).values({
+    id: `github:${installationId}`,
+    provider: "github",
+    external_id: installationId,
+    account_login: "owner",
+    account_type: "Organization",
+    last_synced_at: new Date(),
+  }).onConflictDoUpdate({
+    target: provider_installations.id,
+    set: { account_type: "Organization" },
+  })
+  await db.insert(org_github_installations).values({
+    org_id: orgId,
+    installation_id: `github:${installationId}`,
+    granted_by: userId,
+  })
+}
 
 describe("deriveCurrentBuildMetadata", () => {
   it("uses the latest successful build commit as the current deployed commit", () => {
@@ -81,6 +119,12 @@ describe("deriveCurrentBuildMetadata", () => {
 })
 
 describe("default app domains", () => {
+  it("keeps truncated id tokens valid when a separator lands at the end", () => {
+    expect(buildDefaultAppDomain({
+      slug: "fixture", appId: "ABCDEFG_more", publicHost: "localhost",
+    })).toBe("fixture-abcdefga.demo.localhost")
+  })
+
   it("uses explicit domain base when configured", () => {
     expect(
       deriveDefaultAppDomainBase({
@@ -115,6 +159,56 @@ describe("default app domains", () => {
         publicHost: "212.47.249.36",
       })
     ).toBe("fixture-hello-fvwqccec.212-47-249-36.sslip.io")
+  })
+
+  it.each([
+    {
+      label: "explicit base",
+      options: {
+        explicitBase: "https://Apps.Example.test:443/",
+        publicHost: "212.47.249.36",
+      },
+      expectedBase: "apps.example.test",
+    },
+    {
+      label: "IPv4 sslip fallback",
+      options: { publicHost: "212.47.249.36" },
+      expectedBase: "212-47-249-36.sslip.io",
+    },
+    {
+      label: "development fallback",
+      options: { publicHost: "localhost" },
+      expectedBase: "demo.localhost",
+    },
+  ])(
+    "builds an app host from the shared API context: $label",
+    ({ options, expectedBase }) => {
+      const domain = buildDefaultAppDomain({
+        slug: "fixture-hello",
+        appId: "FvwQcCeCtPThAUKHOXq1Z",
+        ...options,
+      })
+      expect(domain).toMatch(
+        new RegExp(`^fixture-hello-fvwqccec\\.${expectedBase}$`)
+      )
+      expect(domain).not.toContain("traefik.me")
+    }
+  )
+
+  it("builds the generated host origin with the configured staging scheme and port", () => {
+    expect(
+      buildPublicOrigin({
+        scheme: "http",
+        host: "localhost",
+        port: 8181,
+      })
+    ).toBe("http://localhost:8181")
+    expect(
+      buildPublicOrigin({
+        scheme: "https",
+        host: "panel.example.test",
+      })
+    ).toBe("https://panel.example.test")
   })
 })
 
@@ -210,6 +304,7 @@ interface CreateAppOpts {
   projectId: string
   name?: string
   branch?: string
+  runtimeMode?: "docker" | "swarm"
 }
 
 async function createTestApp(db: TestDb, opts: CreateAppOpts) {
@@ -240,8 +335,9 @@ async function createTestApp(db: TestDb, opts: CreateAppOpts) {
     start_command: null,
     watch_paths: null,
     container_id: null,
+    runtime_mode: opts.runtimeMode ?? "swarm",
     restart_policy: "unless-stopped",
-    domain: `${slug}.demo.ploydok.local`,
+    domain: `${slug}-${nanoid(8).toLowerCase().replace(/[^a-z0-9]/g, "a")}.demo.localhost`,
     build_method: "auto",
     healthcheck_path: "/",
     healthcheck_port: null,
@@ -527,6 +623,7 @@ describe.skipIf(skip)("POST /apps", () => {
       created_at: new Date(),
       updated_at: new Date(),
     })
+    await grantTestInstallation(db, projectId, userId, githubInstallationId)
     spyOn(gitlabConnectionModule, "resolveGitLabConnection").mockImplementation(
       async () => {
         if (!gitLabConnectionReady) throw new Error("not connected")
@@ -559,7 +656,36 @@ describe.skipIf(skip)("POST /apps", () => {
     })
   })
 
-  it("creates an app with valid body → 201 + app in response", async () => {
+  it("rejects another tenant's app and service hostname at preview and creation", async () => {
+    const other = await createTestUser(db)
+    const otherProject = await createTestProject(db, other.id)
+    const client = buildTestApp(db, fakeUser(userId, "preview-user@test.invalid"))
+    for (const kind of ["app", "service"] as const) {
+      const token = nanoid(8).toLowerCase().replace(/[^a-z0-9]/g, "a")
+      const domain = `owned-${kind}-${token}.example.test`
+      const values = { id: nanoid(), project_id: otherProject.id, name: "Owned", slug: token, domain }
+      if (kind === "app") await db.insert(apps).values(values)
+      else await db.insert(services).values({ ...values, template_id: "fixture", compose_raw: "services: {}" })
+
+      const preview = await client.request(`/apps/domain-preview?domain=${domain.toUpperCase()}`)
+      expect(preview.status).toBe(200)
+      const result = await preview.json() as { available: boolean; collisions?: Array<Record<string, unknown>> }
+      expect(result.available).toBe(false)
+      expect(result).not.toHaveProperty("collisions")
+
+      const create = await client.request("/apps", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ projectId, name: "Candidate", gitProvider: "image", imageRef: "nginx:stable", domain: domain.toUpperCase() }),
+      })
+      expect(create.status).toBe(409)
+      expect(await create.json()).toMatchObject({ error: { code: "DOMAIN_CONFLICT" } })
+    }
+  }, 15_000)
+
+  it("creates an app from an organization grant without a personal link", async () => {
+    await db.delete(github_installation_users)
+      .where(eq(github_installation_users.user_id, userId))
     const app = buildTestApp(db, fakeUser(userId, `u@t.com`))
     const res = await app.request("/apps", {
       method: "POST",
@@ -588,17 +714,23 @@ describe.skipIf(skip)("POST /apps", () => {
     expect(body.app.name).toBe("My App")
     expect(body.app.slug).toBe("my-app")
     expect(body.app.status).toBe("pending")
+    const domainBase = deriveDefaultAppDomainBase({
+      explicitBase: Bun.env["PLOYDOK_DOMAIN_BASE"],
+      publicHost: Bun.env["PLOYDOK_PUBLIC_HOST"],
+    })
     expect(body.app.domain).toMatch(
-      /^my-app-[a-z0-9-]{8}\.demo\.ploydok\.local$/
+      new RegExp(
+        `^my-app-[a-z0-9-]{8}\\.${domainBase.replace(/\./g, "\\.")}$`
+      )
     )
     expect(body.app.restartPolicy).toBe("unless-stopped")
     expect(body.app.id).toBeString()
   })
 
-  it("refuses a GitHub app when the user has not connected GitHub", async () => {
+  it("refuses a linked Organization installation without an organization grant", async () => {
     await db
-      .delete(github_installation_users)
-      .where(eq(github_installation_users.user_id, userId))
+      .delete(org_github_installations)
+      .where(eq(org_github_installations.org_id, projectId))
     const app = buildTestApp(db, fakeUser(userId, `u@t.com`))
 
     const res = await app.request("/apps", {
@@ -616,7 +748,7 @@ describe.skipIf(skip)("POST /apps", () => {
 
     expect(res.status).toBe(412)
     expect(await res.json()).toMatchObject({
-      error: { code: "GIT_PROVIDER_NOT_CONNECTED" },
+      error: { code: "GITHUB_INSTALLATION_NOT_ACCESSIBLE" },
     })
 
     const imageRes = await app.request("/apps", {
@@ -629,13 +761,64 @@ describe.skipIf(skip)("POST /apps", () => {
         imageRef: "nginx:stable",
       }),
     })
-    expect(imageRes.status).toBe(412)
-    expect(await imageRes.json()).toMatchObject({
-      error: { code: "GIT_PROVIDER_NOT_CONNECTED" },
-    })
+    expect(imageRes.status).toBe(201)
   })
 
-  it("refuses a GitHub installation owned by another user", async () => {
+  it("creates and rebinds from the caller's personal User installation without an org grant", async () => {
+    await db.delete(org_github_installations)
+      .where(eq(org_github_installations.org_id, projectId))
+    await db.update(provider_installations).set({ account_type: "User" })
+      .where(eq(provider_installations.id, `github:${githubInstallationId}`))
+    const client = buildTestApp(db, fakeUser(userId, "personal@test.invalid"))
+    const response = await client.request("/apps", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Personal repository", projectId, gitProvider: "github",
+        installationId: githubInstallationId, repoFullName: "owner/personal", branch: "main",
+      }),
+    })
+    expect(response.status).toBe(201)
+    const body = await response.json() as { app: { id: string } }
+    const patch = await client.request(`/apps/${body.app.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ installationId: githubInstallationId }),
+    })
+    expect(patch.status).toBe(200)
+
+    // Another owner has the app role but no right to this personal installation.
+    const other = await createTestUser(db)
+    await db.insert(memberships).values({
+      id: nanoid(), org_id: projectId, user_id: other.id,
+      role: "owner", accepted_at: new Date(),
+    })
+    const otherClient = buildTestApp(db, fakeUser(other.id, "other@test.invalid"))
+    const deniedCreate = await otherClient.request("/apps", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Foreign personal repository", projectId, gitProvider: "github",
+        installationId: githubInstallationId, repoFullName: "owner/personal", branch: "main",
+      }),
+    })
+    expect(deniedCreate.status).toBe(412)
+    const deniedPatch = await otherClient.request(`/apps/${body.app.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ installationId: githubInstallationId }),
+    })
+    expect(deniedPatch.status).toBe(412)
+    const deniedRepoChange = await otherClient.request(`/apps/${body.app.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ repoFullName: "owner/another-private-repo" }),
+    })
+    expect(deniedRepoChange.status).toBe(412)
+  })
+
+  it("refuses an installation granted only to another organization", async () => {
+    const otherOrganization = await createTestProject(db, userId)
     const app = buildTestApp(db, fakeUser(userId, `u@t.com`))
 
     const res = await app.request("/apps", {
@@ -643,9 +826,9 @@ describe.skipIf(skip)("POST /apps", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         name: "Blocked GitHub Installation",
-        projectId,
+        projectId: otherOrganization.id,
         gitProvider: "github",
-        installationId: "654321",
+        installationId: githubInstallationId,
         repoFullName: "owner/repo",
         branch: "main",
       }),
@@ -809,7 +992,7 @@ describe.skipIf(skip)("POST /apps", () => {
       installationId: githubInstallationId,
       repoFullName: "owner/replay",
       branch: "main",
-      idempotencyKey: "create-test-key:app",
+      idempotencyKey: `create-test-key:${nanoid()}:app`,
     }
 
     const first = await app.request("/apps", {
@@ -1069,6 +1252,7 @@ describe.skipIf(skip)("POST /apps", () => {
   })
 
   it("uses provided domain instead of generated one", async () => {
+    const domain = `myapp-${nanoid().replace(/[^a-z0-9]/gi, "a").toLowerCase()}.example.com`
     const app = buildTestApp(db, fakeUser(userId, `u@t.com`))
     const res = await app.request("/apps", {
       method: "POST",
@@ -1080,12 +1264,64 @@ describe.skipIf(skip)("POST /apps", () => {
         installationId: githubInstallationId,
         repoFullName: "o/r",
         branch: "main",
-        domain: "myapp.example.com",
+        domain,
       }),
     })
     expect(res.status).toBe(201)
     const body = (await res.json()) as { app: { domain: string } }
-    expect(body.app.domain).toBe("myapp.example.com")
+    expect(body.app.domain).toBe(domain)
+  })
+
+  it("persists a custom domain with framework preset runtime defaults", async () => {
+    const domain = `Laravel-${nanoid().replace(/[^a-z0-9]/gi, "a")}.Example.com`
+    const app = buildTestApp(db, fakeUser(userId, `u@t.com`))
+    const res = await app.request("/apps", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Preset Domain App",
+        projectId,
+        gitProvider: "image",
+        imageRef: "nginx:stable",
+        frameworkPreset: "laravel",
+        domain,
+      }),
+    })
+
+    expect(res.status).toBe(201)
+    const body = (await res.json()) as { app: { id: string } }
+    const rows = await db
+      .select({
+        domain: apps.domain,
+        domainSource: apps.domain_source,
+        frameworkPreset: apps.framework_preset,
+        buildMethod: apps.build_method,
+        staticOutputDir: apps.static_output_dir,
+        runtimePort: apps.runtime_port,
+        healthcheckPath: apps.healthcheck_path,
+        healthcheckPort: apps.healthcheck_port,
+        healthcheckIntervalS: apps.healthcheck_interval_s,
+        healthcheckTimeoutS: apps.healthcheck_timeout_s,
+        healthcheckRetries: apps.healthcheck_retries,
+        healthcheckStartPeriodS: apps.healthcheck_start_period_s,
+      })
+      .from(apps)
+      .where(eq(apps.id, body.app.id))
+
+    expect(rows[0]).toEqual({
+      domain: domain.toLowerCase(),
+      domainSource: "custom",
+      frameworkPreset: "laravel",
+      buildMethod: "nixpacks",
+      staticOutputDir: "public",
+      runtimePort: 80,
+      healthcheckPath: "/",
+      healthcheckPort: 80,
+      healthcheckIntervalS: 5,
+      healthcheckTimeoutS: 3,
+      healthcheckRetries: 6,
+      healthcheckStartPeriodS: 30,
+    })
   })
 })
 
@@ -1251,6 +1487,11 @@ describe.skipIf(skip)("PATCH /apps/:id", () => {
       branch: "main",
     })
 
+    const installationId = String(++nextGitHubInstallationId)
+    await grantTestInstallation(db, projectId, userId, installationId)
+    await db.update(apps).set({ github_installation_id: installationId })
+      .where(eq(apps.id, appId))
+
     const honoApp = buildTestApp(db, fakeUser(userId, `u@t.com`))
     const res = await honoApp.request(`/apps/${appId}`, {
       method: "PATCH",
@@ -1410,6 +1651,68 @@ describe.skipIf(skip)("PATCH /apps/:id", () => {
   })
 })
 
+describe.skipIf(skip)("app command and port validation boundaries", () => {
+  let db: TestDb
+  let userId: string
+  let projectId: string
+  let appId: string
+
+  beforeAll(async () => {
+    db = await makeTestDb()
+    const user = await createTestUser(db)
+    userId = user.id
+    const project = await createTestProject(db, userId)
+    projectId = project.id
+    appId = (await createTestApp(db, { userId, projectId })).id
+  })
+
+  it("rejects unsafe and oversized commands at the POST route boundary", async () => {
+    const app = buildTestApp(db, fakeUser(userId, "u@t.com"))
+    for (const [field, value] of [
+      ["installCommand", "bun\r\nrun build"],
+      ["buildCommand", "bun\u0000run build"],
+      ["startCommand", "x".repeat(2_001)],
+    ] as const) {
+      const response = await app.request("/apps", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: `Invalid ${field}`,
+          projectId,
+          gitProvider: "image",
+          imageRef: "nginx:stable",
+          [field]: value,
+        }),
+      })
+      expect(response.status).toBe(400)
+      expect(await response.json()).toMatchObject({
+        error: { code: "VALIDATION_ERROR" },
+      })
+    }
+  })
+
+  it("rejects out-of-range ports and control characters at the PATCH route boundary", async () => {
+    const app = buildTestApp(db, fakeUser(userId, "u@t.com"))
+    for (const body of [
+      { runtimePort: 0 },
+      { runtimePort: 65_536 },
+      { healthcheck: { port: 0 } },
+      { healthcheck: { port: 65_536 } },
+      { healthcheck: { path: "/ready\u0001" } },
+    ]) {
+      const response = await app.request(`/apps/${appId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      })
+      expect(response.status).toBe(400)
+      expect(await response.json()).toMatchObject({
+        error: { code: "VALIDATION_ERROR" },
+      })
+    }
+  })
+})
+
 // ---------------------------------------------------------------------------
 // DELETE /apps/:id
 // ---------------------------------------------------------------------------
@@ -1481,7 +1784,7 @@ describe.skipIf(skip)("DELETE /apps/:id", () => {
 async function createTestBuild(
   db: TestDb,
   appId: string,
-  status: "pending" | "running" | "succeeded" | "failed" | "cancelled",
+  status: "pending" | "running" | "succeeded" | "succeeded_with_warning" | "failed" | "cancelled",
   opts: {
     imageTag?: string
     commitSha?: string
@@ -1664,6 +1967,7 @@ describe.skipIf(skip)("GET /apps/:id/runtime-logs", () => {
       })
       .where(eq(apps.id, appId))
 
+    let streamedContainerId = ""
     using _agentSpy = spyOn(singletons, "getSharedAgent").mockReturnValue({
       listContainers: async () => ({
         containers: [
@@ -1684,9 +1988,18 @@ describe.skipIf(skip)("GET /apps/:id/runtime-logs", () => {
             lastPingOk: false,
             lastSeenMs: Date.now(),
           },
+          {
+            id: "ctr-replica", name: "app.web.2", appId,
+            kind: "app", status: "running", lastSeenMs: 1,
+          },
+          {
+            id: "ctr-foreign", name: "other.web.1", appId: "other-app",
+            kind: "app", status: "running", lastSeenMs: 1,
+          },
         ],
       }),
-      containerLogs: async function* () {
+      containerLogs: async function* (options: { containerId: string }) {
+        streamedContainerId = options.containerId
         yield {
           stream: "stdout",
           line: "hello runtime",
@@ -1706,9 +2019,16 @@ describe.skipIf(skip)("GET /apps/:id/runtime-logs", () => {
     expect(res.status).toBe(200)
     const body = (await res.json()) as {
       containerFound: boolean
+      containers: Array<{ id: string; name: string; index: number }>
+      index: number
       lines: Array<{ t: number; line: string; stream?: string }>
     }
     expect(body.containerFound).toBe(true)
+    expect(body.containers).toEqual([
+      { id: "ctr-runtime", name: "ploydok-app-runtime-app-blue", index: 0 },
+      { id: "ctr-replica", name: "app.web.2", index: 1 },
+    ])
+    expect(body.index).toBe(0)
     expect(body.lines).toHaveLength(2)
     expect(body.lines[0]).toEqual({
       t: Date.parse("2026-04-18T20:00:00.000Z"),
@@ -1716,6 +2036,18 @@ describe.skipIf(skip)("GET /apps/:id/runtime-logs", () => {
       stream: "stdout",
     })
     expect(body.lines[1]?.stream).toBe("stderr")
+    expect(streamedContainerId).toBe("ctr-runtime")
+    const selected = await app.request(
+      `/apps/${appId}/runtime-logs?container=ctr-replica`
+    )
+    expect(selected.status).toBe(200)
+    expect((await selected.json() as { index: number }).index).toBe(1)
+    expect(streamedContainerId).toBe("ctr-replica")
+    const denied = await app.request(
+      `/apps/${appId}/runtime-logs?container=ctr-foreign`
+    )
+    expect((await denied.json() as { containerFound: boolean }).containerFound).toBe(false)
+    expect(streamedContainerId).toBe("ctr-replica")
   })
 })
 
@@ -1728,7 +2060,10 @@ describe.skipIf(skip)("POST /apps/:id/rollback", () => {
   // All public exports must be listed here to avoid breaking other test files
   // that import from this module in the same bun test run.
   mock.module("../worker/runner.js", () => ({
-    rollbackApp: async () => undefined,
+    rollbackApp: async () => {
+      rollbackCalls++
+      if (rollbackFailure) throw rollbackFailure
+    },
     restartApp: async () => undefined,
     stopApp: async () => undefined,
     runBlueGreen: async () => ({ containerId: "mock-ctr", color: "blue" }),
@@ -1742,15 +2077,37 @@ describe.skipIf(skip)("POST /apps/:id/rollback", () => {
 
   beforeEach(async () => {
     db = await makeTestDb()
+    rollbackCalls = 0
+    rollbackFailure = null
     const user = await createTestUser(db)
     userId = user.id
     const project = await createTestProject(db, userId)
     projectId = project.id
   })
 
-  it("rollback with explicit succeeded buildId → 200", async () => {
-    const { id: appId } = await createTestApp(db, { userId, projectId })
-    const { id: buildId } = await createTestBuild(db, appId, "succeeded")
+  /** The response confirms the start; completion arrives on the user channel. */
+  function rollbackEvent(uid: string, appId: string): Promise<NotificationEvent> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        unsubscribe()
+        reject(new Error("rollback did not report completion"))
+      }, 5_000)
+      const unsubscribe = eventBus.subscribe(`user:${uid}`, (event) => {
+        if (event.appId !== appId || !event.data || !("rollback" in event.data)) return
+        clearTimeout(timer)
+        unsubscribe()
+        resolve(event)
+      })
+    })
+  }
+
+  it.each(["succeeded", "succeeded_with_warning"] as const)("rollback with explicit %s buildId is accepted", async (status) => {
+    const { id: appId } = await createTestApp(db, {
+      userId,
+      projectId,
+      runtimeMode: "docker",
+    })
+    const { id: buildId } = await createTestBuild(db, appId, status)
 
     const honoApp = buildTestApp(db, fakeUser(userId, `u@t.com`))
     const res = await honoApp.request(`/apps/${appId}/rollback`, {
@@ -1759,9 +2116,76 @@ describe.skipIf(skip)("POST /apps/:id/rollback", () => {
       body: JSON.stringify({ buildId }),
     })
 
-    expect(res.status).toBe(200)
-    const body = (await res.json()) as { ok: boolean }
+    expect(res.status, await res.clone().text()).toBe(202)
+    const body = (await res.json()) as { ok: boolean; accepted: boolean }
     expect(body.ok).toBe(true)
+    expect(body.accepted).toBe(true)
+    const finished = await rollbackEvent(userId, appId)
+    expect(rollbackCalls).toBe(1)
+    expect(finished.data?.rollback).toBe("completed")
+    const [target] = await db.select().from(builds).where(eq(builds.id, buildId))
+    expect(target?.status).toBe(status)
+    const leases = await db.select().from(app_deploy_leases).where(eq(app_deploy_leases.app_id, appId))
+    expect(leases).toHaveLength(0)
+  })
+
+  it("accepts the rollback, then reports a runtime failure through the event bus", async () => {
+    const { id: appId } = await createTestApp(db, {
+      userId,
+      projectId,
+      runtimeMode: "docker",
+    })
+    const { id: buildId } = await createTestBuild(db, appId, "succeeded")
+    rollbackFailure = new Error("swarm update rejected")
+
+    const honoApp = buildTestApp(db, fakeUser(userId, `u@t.com`))
+    const res = await honoApp.request(`/apps/${appId}/rollback`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ buildId }),
+    })
+
+    expect(res.status, await res.clone().text()).toBe(202)
+    const finished = await rollbackEvent(userId, appId)
+    expect(finished.data).toEqual({ rollback: "failed", error: "swarm update rejected" })
+    const leases = await db.select().from(app_deploy_leases).where(eq(app_deploy_leases.app_id, appId))
+    expect(leases).toHaveLength(0)
+  })
+
+  it("returns a conflict and does not start rollback while another deployment owns the app", async () => {
+    const { id: appId } = await createTestApp(db, {
+      userId,
+      projectId,
+      runtimeMode: "docker",
+    })
+    const { id: buildId } = await createTestBuild(db, appId, "succeeded")
+    const now = new Date()
+    await db.insert(app_deploy_leases).values({
+      app_id: appId,
+      build_id: buildId,
+      lease_token: "active-deploy-token",
+      heartbeat_at: now,
+      lease_until: new Date(now.getTime() + 60_000),
+      created_at: now,
+    })
+
+    try {
+      const honoApp = buildTestApp(db, fakeUser(userId, `u@t.com`))
+      const res = await honoApp.request(`/apps/${appId}/rollback`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ buildId }),
+      })
+
+      expect(res.status, await res.clone().text()).toBe(409)
+      const body = (await res.json()) as { error: { code: string } }
+      expect(body.error.code).toBe("ROLLBACK_CONFLICT")
+      expect(rollbackCalls).toBe(0)
+    } finally {
+      await db
+        .delete(app_deploy_leases)
+        .where(eq(app_deploy_leases.app_id, appId))
+    }
   })
 
   it("rollback with explicit failed buildId → 400 INVALID_BUILD_STATUS", async () => {
@@ -1781,7 +2205,14 @@ describe.skipIf(skip)("POST /apps/:id/rollback", () => {
   })
 
   it("rollback without buildId (legacy) — calls runner and returns 200", async () => {
-    const { id: appId } = await createTestApp(db, { userId, projectId })
+    const { id: appId } = await createTestApp(db, {
+      userId,
+      projectId,
+      runtimeMode: "docker",
+    })
+
+    await createTestBuild(db, appId, "succeeded")
+    await createTestBuild(db, appId, "succeeded")
 
     const honoApp = buildTestApp(db, fakeUser(userId, `u@t.com`))
     // No body — legacy behaviour
@@ -1789,10 +2220,11 @@ describe.skipIf(skip)("POST /apps/:id/rollback", () => {
       method: "POST",
     })
 
-    // Runner mock succeeds — expect 200
-    expect(res.status).toBe(200)
+    expect(res.status, await res.clone().text()).toBe(202)
     const body = (await res.json()) as { ok: boolean }
     expect(body.ok).toBe(true)
+    await rollbackEvent(userId, appId)
+    expect(rollbackCalls).toBe(1)
   })
 
   it("rollback with non-existent buildId → 404", async () => {
@@ -1985,6 +2417,7 @@ describe.skipIf(skip)("POST /apps — auto-inject suggestedEnvVars", () => {
       created_at: new Date(),
       updated_at: new Date(),
     })
+    await grantTestInstallation(db, projectId, userId, githubInstallationId)
   })
 
   it("Symfony repo: injects PHP root/fallback and composer allow-superuser", async () => {

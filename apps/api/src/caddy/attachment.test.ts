@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { describe, expect, it } from "bun:test"
+import { databases } from "@ploydok/db"
+import { afterEach, describe, expect, it } from "bun:test"
 import {
+  ensureCaddyOnProjectNetwork,
+  CaddyAttachmentError,
   isCaddyIngressContainer,
   networksToAttachForRunningApps,
   pickCaddyIngressContainer,
+  resetCaddyIdCache,
 } from "./attachment"
 
 describe("isCaddyIngressContainer", () => {
@@ -46,6 +50,115 @@ describe("pickCaddyIngressContainer", () => {
       },
     ])
     expect(picked?.id).toBe("live")
+  })
+})
+
+describe("ensureCaddyOnProjectNetwork cache", () => {
+  afterEach(() => resetCaddyIdCache())
+
+  it.each([
+    { state: "address_collision", network: "overlay", address: "10.0.8.2", conflicting_endpoint: "vip:app" },
+    { state: "attachment_pending", network: "overlay" },
+  ])("preserves the agent's typed $state failure", async (attachment) => {
+    const agent = {
+      listContainers: async () => ({ containers: [{ id: "caddy", name: "ploydok_caddy.1.task", status: "running" }] }),
+      networkConnect: async () => {
+        throw { code: 9, details: JSON.stringify(attachment) }
+      },
+    }
+    try {
+      await ensureCaddyOnProjectNetwork(agent as any, "overlay")
+      throw new Error("expected attachment to fail")
+    } catch (err) {
+      expect(err).toBeInstanceOf(CaddyAttachmentError)
+      expect((err as CaddyAttachmentError).attachment).toEqual(attachment)
+    }
+  })
+
+  it("reuses a cached running container after validating its runtime state", async () => {
+    let listCalls = 0
+    let inspectCalls = 0
+    const attached: string[] = []
+    const agent = {
+      listContainers: async () => {
+        listCalls++
+        return {
+          containers: [{ id: "cached", name: "ploydok-caddy", status: "running" }],
+        }
+      },
+      inspectContainerHealth: async ({ containerId }: { containerId: string }) => {
+        inspectCalls++
+        expect(containerId).toBe("cached")
+        return { containerMissing: false, running: true }
+      },
+      networkConnect: async ({ containerId }: { containerId: string }) => {
+        attached.push(containerId)
+      },
+    }
+
+    await ensureCaddyOnProjectNetwork(agent as any, "network-a")
+    await ensureCaddyOnProjectNetwork(agent as any, "network-b")
+
+    expect(listCalls).toBe(1)
+    expect(inspectCalls).toBe(1)
+    expect(attached).toEqual(["cached", "cached"])
+  })
+
+  it.each([
+    ["stopped", { containerMissing: false, running: false }],
+    ["missing", { containerMissing: true, running: false }],
+  ] as const)("refreshes a %s cached container before attaching", async (_case, state) => {
+    let listCalls = 0
+    const attached: string[] = []
+    const agent = {
+      listContainers: async () => {
+        listCalls++
+        return {
+          containers:
+            listCalls === 1
+              ? [{ id: "old", name: "ploydok-caddy", status: "running" }]
+              : [
+                  { id: "old", name: "ploydok-caddy", status: "stopped" },
+                  { id: "fresh", name: "ploydok_caddy.1.task", status: "running" },
+                ],
+        }
+      },
+      inspectContainerHealth: async ({ containerId }: { containerId: string }) => {
+        expect(containerId).toBe("old")
+        return state
+      },
+      networkConnect: async ({ containerId }: { containerId: string }) => {
+        attached.push(containerId)
+      },
+    }
+
+    await ensureCaddyOnProjectNetwork(agent as any, "network-a")
+    await ensureCaddyOnProjectNetwork(agent as any, "network-b")
+
+    expect(listCalls).toBe(2)
+    expect(attached).toEqual(["old", "fresh"])
+  })
+
+  it("propagates a cached-container inspection error", async () => {
+    const transientError = new Error("agent unavailable")
+    let attached = 0
+    const agent = {
+      listContainers: async () => ({
+        containers: [{ id: "cached", name: "ploydok-caddy", status: "running" }],
+      }),
+      inspectContainerHealth: async () => {
+        throw transientError
+      },
+      networkConnect: async () => {
+        attached++
+      },
+    }
+
+    await ensureCaddyOnProjectNetwork(agent as any, "network-a")
+    await expect(
+      ensureCaddyOnProjectNetwork(agent as any, "network-b")
+    ).rejects.toBe(transientError)
+    expect(attached).toBe(1)
   })
 })
 
@@ -112,3 +225,142 @@ it("reconciles ingress for public marketplace services in service-only projects"
   expect(result).toEqual({ attached: 1, skipped: 0, failed: 0 });
   resetCaddyIdCache();
 });
+
+it.each([
+  ["unhealthy", "healthy", "healthy"],
+  ["unhealthy", "starting", "starting"],
+  ["Up 10s (unhealthy)", "Up 10s (healthy)", "Up 10s (healthy)"],
+])(
+  "selects the highest-ranked Caddy health status: %s before %s selects %s",
+  (firstStatus, secondStatus, expectedStatus) => {
+    const picked = pickCaddyIngressContainer([
+      {
+        id: "first",
+        name: "ploydok-caddy-1",
+        status: firstStatus,
+        kind: "infra",
+      },
+      {
+        id: "second",
+        name: "ploydok_caddy.1.task",
+        status: secondStatus,
+        kind: "infra",
+      },
+    ])
+
+    expect(picked?.status).toBe(expectedStatus)
+  }
+)
+
+describe("unused project overlay reconciliation", () => {
+  afterEach(() => resetCaddyIdCache())
+
+  function fixture(
+    hasWorkloads = false,
+    projectRows: unknown[] = [],
+    consumerRows: unknown[] = []
+  ) {
+    const events: string[] = []
+    const name = "ploydok-swarm-proj-deleted"
+    const agent = {
+      ingressStatus: async () => ({
+        overlayInventoryComplete: true,
+        projectOverlays: [{ name, hasWorkloads }],
+      }),
+      listContainers: async () => ({
+        containers: [{ id: "caddy", name: "ploydok-caddy" }],
+      }),
+      networkDisconnect: async () => {
+        events.push("detach")
+      },
+      networkRemove: async () => {
+        events.push("remove")
+      },
+    }
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          then: (resolve: any) => Promise.resolve(projectRows).then(resolve),
+          where: () => ({
+            limit: async () => (table === databases ? consumerRows : []),
+          }),
+        }),
+      }),
+    }
+    return { agent, db, events }
+  }
+
+  it("detaches Caddy and removes an orphan overlay without workloads", async () => {
+    const { reconcileUnusedProjectOverlays } = await import("./attachment")
+    const { agent, db, events } = fixture()
+    expect(
+      await reconcileUnusedProjectOverlays(agent as any, db as any)
+    ).toEqual({ removed: 1, failed: 0 })
+    expect(events).toEqual(["detach", "remove"])
+  })
+
+  it("keeps orphan overlays with workload endpoints without detaching Caddy", async () => {
+    const { reconcileUnusedProjectOverlays } = await import("./attachment")
+    const { agent, db, events } = fixture(true)
+    expect(
+      await reconcileUnusedProjectOverlays(agent as any, db as any)
+    ).toEqual({ removed: 0, failed: 0 })
+    expect(events).toEqual([])
+  })
+
+  it("keeps overlays with active database consumers even without runtime endpoints", async () => {
+    const { reconcileUnusedProjectOverlays } = await import("./attachment")
+    const { agent, db, events } = fixture(
+      false,
+      [{ id: "deleted", swarm_network_name: null }],
+      [{ id: "consumer" }]
+    )
+    expect(
+      await reconcileUnusedProjectOverlays(agent as any, db as any)
+    ).toEqual({ removed: 0, failed: 0 })
+    expect(events).toEqual([])
+  })
+
+  it("cleans an existing project with no active consumers, clears names and converges idempotently", async () => {
+    const { reconcileUnusedProjectOverlays } = await import("./attachment")
+    const { agent, db, events } = fixture(false, [
+      { id: "deleted", swarm_network_name: null },
+    ])
+    const updates: unknown[] = []
+    const writableDb = {
+      ...db,
+      update: () => ({
+        set: (patch: unknown) => ({
+          where: async () => {
+            updates.push(patch)
+          },
+        }),
+      }),
+    }
+    expect(
+      await reconcileUnusedProjectOverlays(agent as any, writableDb as any)
+    ).toEqual({ removed: 1, failed: 0 })
+    expect(updates).toEqual([{ swarm_network_name: null }])
+    agent.ingressStatus = async () => ({
+      overlayInventoryComplete: true,
+      projectOverlays: [],
+    })
+    expect(
+      await reconcileUnusedProjectOverlays(agent as any, writableDb as any)
+    ).toEqual({ removed: 0, failed: 0 })
+    expect(events).toEqual(["detach", "remove"])
+  })
+
+  it("fails closed for agents without overlay inventory support", async () => {
+    const { reconcileUnusedProjectOverlays } = await import("./attachment")
+    const { agent, db, events } = fixture()
+    agent.ingressStatus = async () => ({
+      overlayInventoryComplete: false,
+      projectOverlays: [],
+    })
+    await expect(
+      reconcileUnusedProjectOverlays(agent as any, db as any)
+    ).rejects.toThrow("inventory unavailable")
+    expect(events).toEqual([])
+  })
+})

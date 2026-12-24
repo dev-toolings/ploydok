@@ -5,10 +5,14 @@ on:
     branches:
       - main
   pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
   test:
+    # Develop deployments use local Deploy Shuttle until the official release.
+    if: github.ref != 'refs/heads/develop'
     name: Test
     runs-on: ubuntu-latest
 
@@ -19,7 +23,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.3.13
+          bun-version: 1.4.4
 
       - name: Cache dependencies
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -57,6 +61,7 @@ jobs:
         run: bunx turbo run typecheck lint test
 
   postgres-integration:
+    if: github.ref != 'refs/heads/develop'
     name: Critical PostgreSQL integration
     runs-on: ubuntu-latest
     services:
@@ -74,7 +79,7 @@ jobs:
           --health-timeout 5s
           --health-retries 20
       redis:
-        image: redis:7-alpine@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
+        image: redis:7-alpine@sha256:57e4255cc971b1c8d6f8a6ca283ac01bc3ecdd914273ef6bfaede87aaecd6541
         ports:
           - 6379:6379
         options: >-
@@ -98,7 +103,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.3.13
+          bun-version: 1.4.4
 
       - name: Install dependencies
         run: bun install --frozen-lockfile

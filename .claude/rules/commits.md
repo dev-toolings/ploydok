@@ -38,11 +38,11 @@ bun run typecheck && bun run lint && bun test && bun run check:spdx
 
 ## Règles dures
 
-- **Jamais** de commit sur `main` ni directement sur `develop` : une branche
-  dédiée depuis `develop` (`<type>/DEV-<n>-<slug>` ou `<type>/<slug>`),
-  fusionnée en `--no-ff` dans `develop`. Détail : `AGENTS.md` § Git Workflow.
+- **Jamais** de commit direct sur `main` : une branche dédiée depuis `main`
+  (`<type>/DEV-<n>-<slug>` ou `<type>/<slug>`), intégrée par PR ou fusionnée
+  en `--no-ff` dans `main`. Détail : `AGENTS.md` § Git Workflow.
 - **Jamais** `git push` sans autorisation explicite utilisateur.
-- **Jamais** de force-push. `main` ne reçoit `develop` que sur demande de release.
+- **Jamais** de force-push. `main` n'est poussée que sur demande de Kévin.
 - **Jamais** skip hooks (`--no-verify`, `--no-gpg-sign`) — investiguer la cause du fail.
 - **Jamais** amender un commit déjà poussé.
 - **Jamais** `git add -A` / `git add .` — lister les fichiers (risque de commiter `.env.local`, `test-results/`, dumps Postgres).
@@ -53,6 +53,6 @@ bun run typecheck && bun run lint && bun test && bun run check:spdx
 - Description : `## Summary` + `## Test plan` (checklist).
 - Référencer l'item actif de `PRD-PLAN.md` ou l'issue correspondante quand le
   changement appartient au chantier de production.
-- Cible : `develop`. La CI ne tourne pas encore sur `develop` : joindre au
-  `## Test plan` les validations locales réellement exécutées.
-- Sur `main` (release), la CI doit être verte : lint + typecheck + test + spdx + dco.
+- Cible : `main`. Joindre au `## Test plan` les validations locales réellement
+  exécutées.
+- La CI de la PR doit être verte : lint + typecheck + test + spdx + dco.

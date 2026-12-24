@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { createHash } from "node:crypto"
 
 export interface ManifestOptions {
   webBaseUrl: string // e.g. http://localhost:5173
   apiBaseUrl: string // e.g. http://localhost:3335
   webhookUrl?: string // Public webhook URL (ngrok/cloudflared). Omit in local dev.
+  ownerLogin?: string // GitHub organization that will own the App.
 }
+
+// GitHub App names are unique across GitHub and limited to 34 characters.
+const GITHUB_APP_NAME_MAX = 34
 
 function isLoopbackHost(url: string): boolean {
   try {
@@ -20,6 +25,17 @@ function isLoopbackHost(url: string): boolean {
   }
 }
 
+/**
+ * `Ploydok <org> <instance tag>`: the tag is derived from the hostname, so two
+ * instances registering an App for the same organization never collide, and
+ * the name always fits GitHub's limit.
+ */
+function organizationAppName(ownerLogin: string, hostname: string): string {
+  const tag = createHash("sha256").update(hostname).digest("hex").slice(0, 6)
+  const room = GITHUB_APP_NAME_MAX - "Ploydok ".length - ` ${tag}`.length
+  return `Ploydok ${ownerLogin.slice(0, room)} ${tag}`
+}
+
 export function buildManifest(opts: ManifestOptions) {
   // GitHub rejects manifests whose hook URL is not publicly reachable.
   // Three cases:
@@ -32,8 +48,13 @@ export function buildManifest(opts: ManifestOptions) {
       ? null
       : `${opts.apiBaseUrl}/github/webhook`)
 
+  const hostname = new URL(opts.webBaseUrl).hostname
+  const name = opts.ownerLogin
+    ? organizationAppName(opts.ownerLogin, hostname)
+    : `Ploydok (${hostname})`.slice(0, GITHUB_APP_NAME_MAX)
+
   const base = {
-    name: `Ploydok (${new URL(opts.webBaseUrl).hostname})`,
+    name,
     url: opts.webBaseUrl,
     redirect_url: `${opts.apiBaseUrl}/github/app/callback`,
     callback_urls: [`${opts.apiBaseUrl}/github/app/callback`],
@@ -49,6 +70,7 @@ export function buildManifest(opts: ManifestOptions) {
     default_permissions: {
       contents: "read",
       deployments: "write",
+      members: "read",
       metadata: "read",
       pull_requests: "read",
       // Required for posting commit-status checks (✓/✗) on push SHAs.

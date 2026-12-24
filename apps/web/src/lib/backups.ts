@@ -24,17 +24,33 @@ export interface Backup {
   finishedAt: string | null
 }
 
+export interface BackupInventoryItem {
+  id: string
+  kind: "database" | "volume"
+  resourceId: string
+  resourceName: string
+  databaseId: string | null
+  appId: string | null
+  volumeId: string | null
+  destinationKind: "s3" | "local" | null
+  location: string
+  present: boolean | null
+  probeError?: "unreachable" | null
+  sizeBytes: number | null
+  ageSeconds: number | null
+  artifactModifiedAt: string | null
+  startedAt: string
+  finishedAt: string | null
+}
+
 export interface BackupConfig {
   id: string
   databaseId?: string
   appId?: string
   volumeId?: string
   destinationKind: "s3" | "local"
-  s3Endpoint: string | null
-  s3Bucket: string | null
+  destinationId: string | null
   s3Prefix: string | null
-  s3Region: string | null
-  s3CredentialsSecretId: string | null
   scheduleCron: string
   retentionDays: number
   ageRecipientPublicKey: string | null
@@ -45,12 +61,8 @@ export interface BackupConfig {
 }
 
 export interface UpdateBackupConfigInput {
-  destinationKind?: "s3" | "local"
-  s3Endpoint?: string
-  s3Bucket?: string
+  destinationId?: string | null
   s3Prefix?: string
-  s3Region?: string
-  s3CredentialsSecretId?: string
   scheduleCron?: string
   retentionDays?: number
   ageRecipientPublicKey?: string | null
@@ -117,6 +129,22 @@ export function useTargetBackups(target: BackupTarget) {
 
 export function useBackups(databaseId: string) {
   return useTargetBackups({ kind: "database", databaseId })
+}
+
+export function useTargetBackupInventory(target: BackupTarget) {
+  const params =
+    target.kind === "database"
+      ? `kind=database&resourceId=${encodeURIComponent(target.databaseId)}`
+      : `kind=volume&resourceId=${encodeURIComponent(target.volumeId)}&appId=${encodeURIComponent(target.appId)}`
+  return useQuery({
+    queryKey: ["backups", "inventory", target],
+    queryFn: () =>
+      apiFetch<{ backups: Array<BackupInventoryItem> }>(
+        `/backups/inventory?${params}`
+      ).then((data) => data.backups),
+    staleTime: 5 * 60_000,
+    refetchInterval: 5 * 60_000,
+  })
 }
 
 export function useTargetBackupConfig(target: BackupTarget) {

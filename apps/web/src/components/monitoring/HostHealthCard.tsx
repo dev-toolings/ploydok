@@ -34,7 +34,13 @@ const PCT_CRIT = 90
 function pctClass(pct: number): string {
   if (pct >= PCT_CRIT) return "text-destructive"
   if (pct >= PCT_WARN) return "text-amber-600 dark:text-amber-400"
-  return "text-emerald-600 dark:text-emerald-400"
+  return "text-foreground"
+}
+
+function fillClass(pct: number): string {
+  if (pct >= PCT_CRIT) return "bg-destructive"
+  if (pct >= PCT_WARN) return "bg-amber-500"
+  return "bg-emerald-500"
 }
 
 export function HostHealthCard(): React.JSX.Element {
@@ -43,7 +49,7 @@ export function HostHealthCard(): React.JSX.Element {
 
   if (isLoading) {
     return (
-      <div className="rounded-2xl rounded-xl bg-panel p-4">
+      <div className="rounded-2xl bg-panel p-4">
         <div className="h-4 w-32 rounded skeleton-surface" />
         <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
           {Array.from({ length: 4 }).map((_, i) => (
@@ -57,7 +63,7 @@ export function HostHealthCard(): React.JSX.Element {
   if (error || !data) {
     return (
       <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 text-sm">
-        <p className="font-sans text-[10px] tracking-wide text-amber-600 uppercase dark:text-amber-400">
+        <p className="font-sans text-xs text-amber-600 dark:text-amber-400">
           host_stats_unavailable
         </p>
         <p className="mt-1 text-xs text-muted-foreground">
@@ -72,6 +78,20 @@ export function HostHealthCard(): React.JSX.Element {
 
 function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
   const { t } = useTranslation("monitoring")
+  const reclaimed = data.mem_reclaimed_bytes ?? 0
+  const balloonNote =
+    reclaimed > 0
+      ? t("host.usableOfConfigured", {
+          total: formatBytes(data.mem_total_bytes),
+          configured: formatBytes(data.mem_configured_bytes ?? 0),
+        })
+      : undefined
+  const balloonTitle =
+    reclaimed > 0
+      ? t("host.reclaimedBalloon", {
+          reclaimed: formatBytes(reclaimed),
+        })
+      : undefined
   const memPct =
     data.mem_total_bytes > 0
       ? (data.mem_used_bytes / data.mem_total_bytes) * 100
@@ -91,27 +111,27 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
   return (
     <section
       aria-label={t("host.section")}
-      className="rounded-2xl rounded-xl bg-panel"
+      className="rounded-2xl bg-panel"
     >
       <header className="flex items-center justify-between border-b border-border px-4 py-3">
         <div className="space-y-0.5">
-          <p className="font-sans text-[10px] tracking-wide text-muted-foreground uppercase">
+          <p className="font-sans text-xs text-muted-foreground">
             {t("host.vps")}
           </p>
           <p className="text-sm font-medium">
             {t("host.serverHealth")}{" "}
-            <span className="ml-1 font-sans text-[10px] text-muted-foreground">
+            <span className="ml-1 font-sans text-xs text-muted-foreground">
               {t("host.uptime", { value: formatUptime(data.uptime_seconds) })}
             </span>
           </p>
         </div>
         {hasAlerts ? (
-          <span className="inline-flex h-6 items-center gap-1.5 rounded-full bg-destructive/10 px-2 text-[11px] font-medium text-destructive">
+          <span className="inline-flex h-6 items-center gap-1.5 rounded-md bg-neg-100 dark:bg-[#4d0218]/60 px-2 text-xs font-medium text-neg-700 dark:text-[#ff637e]">
             <span className="size-1.5 rounded-full bg-destructive" />
             {t("host.alerts", { count: data.alerts.length })}
           </span>
         ) : (
-          <span className="inline-flex h-6 items-center gap-1.5 rounded-full bg-emerald-500/10 px-2 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+          <span className="inline-flex h-6 items-center gap-1.5 rounded-md bg-pos-100 dark:bg-[#192e03]/60 px-2 text-xs font-medium text-pos-700 dark:text-[#9ae600]">
             <span className="size-1.5 rounded-full bg-emerald-500" />
             {t("healthy")}
           </span>
@@ -124,13 +144,19 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
           label={t("host.cpu")}
           value={`${data.cpu_percent.toFixed(1)}%`}
           sub={t("cores", { count: data.cpu_count })}
+          fill={data.cpu_percent}
+          fillClassName={fillClass(data.cpu_percent)}
         />
         <Cell
           icon={RiServerLine}
           label={t("host.memory")}
           value={`${memPct.toFixed(0)}%`}
           sub={`${formatBytes(data.mem_used_bytes)} / ${formatBytes(data.mem_total_bytes)}`}
+          note={balloonNote}
+          title={balloonTitle}
           accent={pctClass(memPct)}
+          fill={memPct}
+          fillClassName={fillClass(memPct)}
         />
         <Cell
           icon={RiHardDriveLine}
@@ -138,6 +164,8 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
           value={`${diskPct.toFixed(0)}%`}
           sub={`${formatBytes(data.disk_used_bytes)} / ${formatBytes(data.disk_total_bytes)} · ${t("host.inodes", { pct: inodesPct.toFixed(0) })}`}
           accent={pctClass(diskPct)}
+          fill={diskPct}
+          fillClassName={fillClass(diskPct)}
         />
         <Cell
           icon={RiPulseLine}
@@ -151,6 +179,18 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
                 ? "text-amber-600 dark:text-amber-400"
                 : undefined
           }
+          fill={
+            thresholds.load_warn_per_cpu > 0
+              ? (loadPerCpu / thresholds.load_warn_per_cpu) * 100
+              : 0
+          }
+          fillClassName={
+            loadPerCpu > thresholds.load_warn_per_cpu
+              ? "bg-destructive"
+              : loadPerCpu > thresholds.load_warn_per_cpu * 0.66
+                ? "bg-amber-500"
+                : "bg-emerald-500"
+          }
         />
         {data.gpu_count > 0 ? (
           <Cell
@@ -158,6 +198,8 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
             label={t("host.gpu")}
             value={`${data.gpu_utilization_pct.toFixed(0)}%`}
             sub={`${formatBytes(data.gpu_mem_used_bytes)} / ${formatBytes(data.gpu_mem_total_bytes)}${data.gpu_name ? ` · ${data.gpu_name}` : ""}${data.gpu_count > 1 ? ` · ${data.gpu_count} GPUs` : ""}`}
+            fill={data.gpu_utilization_pct}
+            fillClassName={fillClass(data.gpu_utilization_pct)}
           />
         ) : null}
       </dl>
@@ -182,17 +224,27 @@ function Cell({
   label,
   value,
   sub,
+  note,
+  title,
   accent,
+  fill,
+  fillClassName,
 }: {
   icon: React.ComponentType<{ className?: string }>
   label: string
   value: string
   sub?: string
+  note?: string
+  title?: string
   accent?: string
+  fill?: number
+  fillClassName?: string
 }): React.JSX.Element {
+  const clamped =
+    fill === undefined ? undefined : Math.min(100, Math.max(0, fill))
   return (
-    <div className="flex flex-col gap-1 px-4 py-3">
-      <dt className="flex items-center gap-1.5 font-sans text-[10px] tracking-wide text-muted-foreground uppercase">
+    <div title={title} className="flex flex-col gap-1 px-4 py-3">
+      <dt className="flex items-center gap-1.5 font-sans text-xs text-muted-foreground">
         <Icon className="size-3" />
         {label}
       </dt>
@@ -201,6 +253,25 @@ function Cell({
       </dd>
       {sub ? (
         <p className="font-sans text-[10px] text-muted-foreground">{sub}</p>
+      ) : null}
+      {note ? (
+        <p
+          title={title}
+          className="font-sans text-[10px] text-muted-foreground"
+        >
+          {note}
+        </p>
+      ) : null}
+      {clamped !== undefined ? (
+        <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-muted">
+          <div
+            className={cn(
+              "h-full rounded-full transition-[width] duration-500 ease-out motion-reduce:transition-none",
+              fillClassName
+            )}
+            style={{ width: `${clamped}%` }}
+          />
+        </div>
       ) : null}
     </div>
   )

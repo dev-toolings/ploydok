@@ -19,6 +19,7 @@ import { z } from "zod"
 import { createDb } from "@ploydok/db"
 import { getReadState, markNotificationsRead } from "@ploydok/db/queries"
 import { eventBus } from "../worker/event-bus"
+import { readSyncStatus } from "../worker/provider-sync-status"
 import { env } from "../env"
 import type { AuthUser } from "../auth/middleware"
 
@@ -40,6 +41,15 @@ const REPLAY_LIMIT = 20
 // ---------------------------------------------------------------------------
 
 export const eventsRouter = new Hono<{ Variables: { user?: AuthUser } }>()
+
+// Exact sync receipts are not subject to notification cursors or ring eviction.
+eventsRouter.get("/provider-sync/:syncId", async (c) => {
+  const user = c.get("user")
+  if (!user) return c.json({ error: "unauthenticated" }, 401)
+  const result = await readSyncStatus(user.id, c.req.param("syncId"))
+  if (!result) return c.json({ error: "sync_not_found" }, 404)
+  return c.json(result)
+})
 
 // GET / — SSE stream for the authenticated user
 eventsRouter.get("/", async (c) => {
@@ -64,12 +74,13 @@ eventsRouter.get("/", async (c) => {
     // 1. Replay buffered history, skipping events already covered by the
     // persisted last_read_at cursor. Prevents the badge from re-inflating on
     // every SSE reconnect while still letting the client dedup by id if the
-    // same event arrives again via the live subscription.
+    // same event arrives again via the live subscription. Replayed events carry
+    // `replay: true` so data-refresh consumers can ignore stale history.
     const history = eventBus.replay(channel, REPLAY_LIMIT)
     for (const event of history) {
       if (event.t <= cursorMs) continue
       await stream.writeSSE({
-        data: JSON.stringify(event),
+        data: JSON.stringify({ ...event, replay: true }),
         event: event.type,
         id: event.id,
       })

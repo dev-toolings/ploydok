@@ -10,12 +10,12 @@
 # Differences vs docker-compose.yml:
 #   - `deploy:` directives drive replicas, rolling updates and restarts
 #     (Swarm ignores top-level `restart:`).
-#   - Caddy publishes 80/443 in mode: host so ACME's same-source-IP rule
+#   - Caddy declares 80/443 in mode: host so ACME's same-source-IP rule
 #     still works (the Swarm routing-mesh would otherwise NAT inbound
 #     traffic to a random task).
 #   - web runs with replicas: 2 + start-first updates. API stays at one task
 #     while its WebAuthn/setup challenge state is process-local.
-#   - postgres / redis / registry / agent / buildkitd / caddy stay at
+#   - postgres / redis / registry / agent / buildkitd stay at
 #     replicas: 1 (stateful or singleton).
 #   - Watchtower is gone. It is replaced by `ploydok-update.timer` on the host.
 
@@ -29,13 +29,12 @@ services:
     cap_drop: ["ALL"]
     security_opt:
       - no-new-privileges:true
-    tmpfs:
-      - /tmp:rw,noexec,nosuid,size=256m
     env_file: ${PLOYDOK_DATA_DIR}/.env
     volumes:
       - ${PLOYDOK_DATA_DIR}/logs:/var/log/ploydok
       - ${PLOYDOK_DATA_DIR}/builds:/var/lib/ploydok/builds
       - ${PLOYDOK_DATA_DIR}/static:/var/lib/ploydok/static
+      - ${PLOYDOK_DATA_DIR}/storage:/var/lib/ploydok/storage
       - ${PLOYDOK_DATA_DIR}/backups/control-plane.configured:/var/lib/ploydok/backups/control-plane.configured:ro
       - ${PLOYDOK_DATA_DIR}/backups/control-plane.last-success:/var/lib/ploydok/backups/control-plane.last-success:ro
       - ${PLOYDOK_DATA_DIR}/backups/control-plane.last-failure:/var/lib/ploydok/backups/control-plane.last-failure:ro
@@ -43,18 +42,27 @@ services:
       - ${PLOYDOK_DATA_DIR}/pki/client.pem:/var/lib/ploydok/pki/client.pem:ro
       - ${PLOYDOK_DATA_DIR}/pki/client.key:/var/lib/ploydok/pki/client.key:ro
       - ${PLOYDOK_DATA_DIR}/agent:/run/ploydok
+      # `docker stack deploy` ignores the service-level `tmpfs:` key: only a
+      # long-syntax tmpfs mount gives the read-only rootfs a writable /tmp.
+      - type: tmpfs
+        target: /tmp
+        tmpfs:
+          size: 268435456
     networks:
       - ploydok
       - ploydok-management
       - ploydok-build
       - ploydok-monitoring
     healthcheck:
+      # Liveness only: /health/ready also probes the agent and Caddy, and a
+      # dependency restart must not get the API killed. The installer and the
+      # monitoring still gate on readiness.
       test:
         [
           "CMD",
           "bun",
           "-e",
-          "const r=await fetch('http://127.0.0.1:3335/health/ready');process.exit(r.ok?0:1)",
+          "const r=await fetch('http://127.0.0.1:3335/health');process.exit(r.ok?0:1)",
         ]
       interval: 10s
       timeout: 3s
@@ -73,8 +81,11 @@ services:
       rollback_config:
         parallelism: 1
         order: start-first
+      # `any`, not `on-failure`, on every long-running service: Swarm stops an
+      # unhealthy task with SIGTERM, the process exits 0, and `on-failure`
+      # would then leave the service at 0 replicas for good.
       restart_policy:
-        condition: on-failure
+        condition: any
         delay: 5s
         max_attempts: 5
         window: 60s
@@ -89,8 +100,11 @@ services:
     cap_drop: ["ALL"]
     security_opt:
       - no-new-privileges:true
-    tmpfs:
-      - /tmp:rw,noexec,nosuid,size=64m
+    volumes:
+      - type: tmpfs
+        target: /tmp
+        tmpfs:
+          size: 67108864
     environment:
       PLOYDOK_API_URL: http://api:3335
     networks:
@@ -114,7 +128,7 @@ services:
         parallelism: 1
         order: start-first
       restart_policy:
-        condition: on-failure
+        condition: any
         delay: 5s
         max_attempts: 5
         window: 60s
@@ -150,11 +164,14 @@ services:
         order: stop-first
         failure_action: rollback
       restart_policy:
-        condition: on-failure
+        condition: any
       labels:
         ploydok.kind: infra
         ploydok.component: agent
 
+  # Deployment descriptor only. The agent manages a standalone ploydok-caddy
+  # container with these mounts and direct host ports. Live overlay joins never
+  # replace the ingress process. Keep zero replicas across stack redeploys.
   caddy:
     image: ${PLOYDOK_CADDY_IMAGE}
     labels:
@@ -179,13 +196,13 @@ services:
       - ploydok
       - ploydok-public
     deploy:
-      replicas: 1
+      replicas: 0
       update_config:
         parallelism: 1
         order: stop-first
         failure_action: rollback
       restart_policy:
-        condition: on-failure
+        condition: any
       labels:
         ploydok.kind: infra
         ploydok.component: caddy
@@ -214,7 +231,7 @@ services:
         order: stop-first
         failure_action: rollback
       restart_policy:
-        condition: on-failure
+        condition: any
       labels:
         ploydok.kind: infra
         ploydok.component: caddy-admin
@@ -230,7 +247,7 @@ services:
         order: start-first
         failure_action: rollback
       restart_policy:
-        condition: on-failure
+        condition: any
       labels:
         ploydok.kind: infra
         ploydok.component: adminer
@@ -251,13 +268,13 @@ services:
         parallelism: 1
         order: stop-first
       restart_policy:
-        condition: on-failure
+        condition: any
       labels:
         ploydok.kind: infra
         ploydok.component: postgres
 
   redis:
-    image: redis:7-alpine@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
+    image: redis:7-alpine@sha256:57e4255cc971b1c8d6f8a6ca283ac01bc3ecdd914273ef6bfaede87aaecd6541
     command:
       - "redis-server"
       - "--requirepass"
@@ -274,7 +291,7 @@ services:
         parallelism: 1
         order: stop-first
       restart_policy:
-        condition: on-failure
+        condition: any
       labels:
         ploydok.kind: infra
         ploydok.component: redis
@@ -296,33 +313,35 @@ services:
     deploy:
       replicas: 1
       restart_policy:
-        condition: on-failure
+        condition: any
       labels:
         ploydok.kind: infra
         ploydok.component: registry
 
   buildkitd:
-    # NOTE: Swarm silently ignores `security_opt`, so the rootless BuildKit
-    # image can't get its seccomp relaxations and crashes. The non-rootless
-    # image runs as root inside the container and works under Swarm without
-    # any extra security flags. Acceptable trade-off here since the entire
-    # BuildKit is isolated on a non-attachable API/Registry-only overlay below.
+    # Rootless BuildKit, like the Compose descriptor. Swarm ignores
+    # `security_opt` and `docker stack deploy` resets service privileges, so
+    # the agent reapplies the relaxed AppArmor/seccomp profile this worker
+    # needs (agent/ploydok-agent/src/buildkit_profile.rs). Root BuildKit cannot
+    # run here: Swarm has no privileged mode and cgroupfs stays read-only.
     # The overlay keeps egress enabled so BuildKit can pull public base images.
-    image: moby/buildkit:v0.29.0@sha256:0039c1d47e8748b5afea56f4e85f14febaf34452bd99d9552d2daa82262b5cc5
+    image: moby/buildkit:v0.29.0-rootless@sha256:93efd7f1c17f16cea080c34f68e19863b9fe541db550bf607221ce425c0ab9ef
+    user: "1000:1000"
     command:
       - --addr
       - tcp://0.0.0.0:1234
+      - --oci-worker-no-process-sandbox
       - --config
       - /etc/buildkit/buildkitd.toml
     volumes:
-      - buildkit-cache:/var/lib/buildkit
+      - buildkit-rootless-cache:/home/user/.local/share/buildkit
       - ${PLOYDOK_DATA_DIR}/config/buildkitd.toml:/etc/buildkit/buildkitd.toml:ro
     networks:
       - ploydok-build
     deploy:
       replicas: 1
       restart_policy:
-        condition: on-failure
+        condition: any
       labels:
         ploydok.kind: infra
         ploydok.component: buildkitd
@@ -354,7 +373,7 @@ services:
     deploy:
       replicas: 1
       restart_policy:
-        condition: on-failure
+        condition: any
       labels:
         ploydok.kind: infra
         ploydok.component: prometheus
@@ -385,7 +404,7 @@ services:
     deploy:
       replicas: 1
       restart_policy:
-        condition: on-failure
+        condition: any
       labels:
         ploydok.kind: infra
         ploydok.component: alertmanager
@@ -422,6 +441,6 @@ volumes:
   postgres-data:
   redis-data:
   registry-data:
-  buildkit-cache:
+  buildkit-rootless-cache:
   prometheus-data:
   alertmanager-data:

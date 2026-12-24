@@ -14,6 +14,8 @@ import { env } from "../env"
 import { GitHubAppCredentialsError } from "../github/errors"
 
 let mockGitHubAppConfig: Record<string, unknown> | null = null
+let extraGitHubApps: Array<Record<string, unknown> & { id: string }> = []
+type StoredGitHubApp = Record<string, unknown> & { id: string }
 let lockedGitHubAppConfigOverride: Record<string, unknown> | null | undefined
 let decryptAppPrivateKeyFailure: Error | null = null
 const importedConfigs: Array<Record<string, unknown>> = []
@@ -32,18 +34,51 @@ const installationAssignments: Array<{
   installationId: string
   userId: string
 }> = []
+const organizationGrants: Array<{
+  orgId: string
+  installationId: string
+  grantedBy: string
+}> = []
+const installationAudits: Array<Record<string, unknown>> = []
 const localDisconnects: Array<{ installationId: string; userId: string }> = []
 let userGitHubInstallationIds = ["42"]
+let organizationGitHubInstallationIds = ["42"]
 let cacheStatusRows: Array<Record<string, unknown>> = []
 let cachedRepoRows: Array<Record<string, unknown>> = []
 const cacheStatusFilters: unknown[][] = []
 const deletedTables: Array<unknown> = []
 let liveInstallations: Array<{ id: number; accountLogin?: string }> = []
+let persistedInstallations: Array<{
+  id: string
+  external_id: string
+  account_login: string
+  account_type: string
+  github_app_id: string
+  repository_selection: string
+  suspended_at: Date | null
+  html_url: string | null
+  avatar_url: string | null
+}> = []
+function persistInstallations(installations: typeof liveInstallations) {
+  persistedInstallations = installations.map((installation) => ({
+    id: `github:${installation.id}`,
+    external_id: String(installation.id),
+    account_login: installation.accountLogin ?? "",
+    account_type: "Organization",
+    github_app_id: "singleton",
+    repository_selection: "all",
+    suspended_at: null,
+    html_url: null,
+    avatar_url: null,
+  }))
+}
 let listInstallationsFailure: Error | null = null
 let listInstallationsCalls = 0
+let fillMissingOwnersCalls = 0
 const revokedInstallations: number[] = []
 let revokeFailure: Error | null = null
 let fakeInstanceAdmin = true
+let fakeOrganizationOwnerExists = true
 let recentDelivery: { id: string; decision: string } | null = null
 const deliveryInserts: Array<{
   row: Record<string, unknown>
@@ -57,6 +92,7 @@ const fakeProviderCredentials = {
 const fakeProviderInstallations = {
   provider: Symbol("provider_installations.provider"),
 }
+const fakeAuditLog = Symbol("audit_log")
 const fakeTable = new Proxy(
   {},
   {
@@ -92,20 +128,36 @@ const fakeRedis = {
     }
   ),
 }
+const fakeMembershipRows = () =>
+  fakeOrganizationOwnerExists
+    ? [
+        {
+          is_instance_admin: fakeInstanceAdmin,
+          id: "org-1",
+          role: "owner",
+        },
+      ]
+    : []
 const fakeDb = {
   select: mock(() => ({
     from: () => ({
       where: () => ({
-        limit: async () => [{ is_instance_admin: fakeInstanceAdmin }],
+        limit: async () => fakeMembershipRows(),
+      }),
+      innerJoin: () => ({
+        where: () => ({ limit: async () => fakeMembershipRows() }),
       }),
     }),
   })),
-  insert: mock(() => ({
-    values: (values: Record<string, unknown>) => ({
-      onConflictDoUpdate: async (conflict: Record<string, unknown>) => {
-        credentialUpserts.push({ values, conflict })
-      },
-    }),
+  insert: mock((table?: unknown) => ({
+    values: (values: Record<string, unknown>) => {
+      if (table === fakeAuditLog) installationAudits.push(values)
+      return {
+        onConflictDoUpdate: async (conflict: Record<string, unknown>) => {
+          credentialUpserts.push({ values, conflict })
+        },
+      }
+    },
   })),
   delete: mock((table: unknown) => ({
     where: async () => {
@@ -126,8 +178,19 @@ mock.module("@ploydok/db", () => ({
   gitlab_tokens: fakeTable,
   preview_deployments: fakeTable,
   preview_queue_jobs: fakeTable,
+  projects: {
+    id: Symbol("projects.id"),
+  },
+  memberships: {
+    id: Symbol("memberships.id"),
+    org_id: Symbol("memberships.org_id"),
+    user_id: Symbol("memberships.user_id"),
+    role: Symbol("memberships.role"),
+    accepted_at: Symbol("memberships.accepted_at"),
+  },
   provider_credentials: fakeProviderCredentials,
   provider_installations: fakeProviderInstallations,
+  audit_log: fakeAuditLog,
   users: {
     id: "id",
     is_instance_admin: "is_instance_admin",
@@ -135,6 +198,10 @@ mock.module("@ploydok/db", () => ({
   webhook_deliveries: fakeTable,
 }))
 mock.module("../github/installation-tokens", () => ({
+  fillMissingGitHubAppOwners: async (apps: unknown[]) => {
+    fillMissingOwnersCalls += 1
+    return apps
+  },
   getInstallationToken: async () => "test-installation-token",
   evictInstallationToken: () => undefined,
   evictAllInstallationTokens: () => {
@@ -189,11 +256,26 @@ mock.module("../webhooks/deliveries", () => ({
 // Only override the GitHub-app config getters — other queries (jobs, builds…)
 // must keep their real implementations because `mock.module` is process-wide
 // in Bun and would otherwise break sibling test files.
+// Stored App rows always carry their row id; the fixtures leave it implicit.
+const storedGitHubAppConfig = () =>
+  mockGitHubAppConfig ? { id: "singleton", ...mockGitHubAppConfig } : null
+const storedGitHubApps = (): StoredGitHubApp[] => {
+  const config = storedGitHubAppConfig()
+  return [...(config ? [config] : []), ...extraGitHubApps]
+}
 mock.module("@ploydok/db/queries", () => ({
   ...realQueries,
-  getGitHubAppConfig: async () => mockGitHubAppConfig,
+  getGitHubAppConfig: async (_db: unknown, id?: string) =>
+    id
+      ? (storedGitHubApps().find((app) => app.id === id) ?? null)
+      : storedGitHubAppConfig(),
+  getGitHubAppConfigByAppId: async (_db: unknown, appId: string) =>
+    storedGitHubApps().find((app) => app.app_id === appId) ?? null,
+  getGitHubAppConfigForInstallation: async () => storedGitHubAppConfig(),
+  listGitHubAppConfigs: async () => storedGitHubApps(),
   saveGitHubAppConfig: async (_db: unknown, cfg: Record<string, unknown>) => {
     importedConfigs.push(cfg)
+    return "singleton"
   },
   deleteGitHubAppConfig: async () => {
     deleteConfigCalls += 1
@@ -201,9 +283,11 @@ mock.module("@ploydok/db/queries", () => ({
   lockGitHubAppConfigForReset: async () => {
     lockConfigCalls += 1
     return lockedGitHubAppConfigOverride === undefined
-      ? mockGitHubAppConfig
-      : lockedGitHubAppConfigOverride
+      ? storedGitHubAppConfig()
+      : lockedGitHubAppConfigOverride &&
+          { id: "singleton", ...lockedGitHubAppConfigOverride }
   },
+  lockGitHubAppConfigForUse: async () => storedGitHubAppConfig(),
   deleteGitHubAppLocalState: async () => {
     deletedTables.push(fakeProviderCredentials, fakeProviderInstallations)
     deleteInstallationUsersCalls += 1
@@ -216,6 +300,26 @@ mock.module("@ploydok/db/queries", () => ({
   ) => {
     installationAssignments.push({ installationId, userId })
   },
+  grantGitHubInstallationToOrganization: async (
+    _db: unknown,
+    orgId: string,
+    installationId: string,
+    grantedBy: string
+  ) => {
+    organizationGrants.push({ orgId, installationId, grantedBy })
+  },
+  revokeGitHubInstallationFromOrganization: async () => true,
+  listGitHubInstallationIdsForOrganization: async () =>
+    organizationGitHubInstallationIds,
+  listGitHubInstallationIdsForOrganizationAndUser: async (
+    _db: unknown, _orgId: string, userId: string
+  ) =>
+    Array.from(
+      new Set([
+        ...organizationGitHubInstallationIds,
+        ...(userId === FAKE_USER.id ? userGitHubInstallationIds : []),
+      ])
+    ),
   deleteGitHubInstallationUser: async () => undefined,
   deleteGitHubInstallationUsers: async () => {
     deleteInstallationUsersCalls += 1
@@ -236,7 +340,8 @@ mock.module("@ploydok/db/queries", () => ({
     _userId: string,
     installationId: string
   ) => userGitHubInstallationIds.includes(installationId),
-  listInstallations: async () => [],
+  listInstallations: async (_db: unknown, _provider: string, ids?: string[]) =>
+    persistedInstallations.filter((row) => !ids || ids.includes(row.id)),
   listRepos: async () => ({
     rows: cachedRepoRows,
     total: cachedRepoRows.length,
@@ -287,12 +392,18 @@ function signState(state: string): string {
 function signInstallState(
   state: string,
   userId = FAKE_USER.id,
-  returnTo?: string
+  returnTo?: string,
+  organizationId?: string,
+  claimInstallationId?: string
 ): string {
   const payload = Buffer.from(
-    JSON.stringify(
-      returnTo === undefined ? { state, userId } : { state, userId, returnTo }
-    )
+    JSON.stringify({
+      state,
+      userId,
+      ...(returnTo === undefined ? {} : { returnTo }),
+      ...(organizationId ? { organizationId, issuedAt: Date.now() } : {}),
+      ...(claimInstallationId ? { claimInstallationId } : {}),
+    })
   ).toString("base64url")
   const mac = createHmac("sha256", env.SESSION_SECRET)
     .update(payload)
@@ -310,8 +421,20 @@ function signAppState(state: string, returnTo?: string): string {
   return `${payload}.${mac}`
 }
 
+function extractCookie(headers: Headers, name: string): string {
+  const raw = headers.get("set-cookie") ?? ""
+  const cookie = raw
+    .split(/,(?=[^;,=]+=)/)
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${name}=`))
+    ?.split(";", 1)[0]
+  if (!cookie) throw new Error(`missing ${name} cookie`)
+  return cookie
+}
+
 beforeEach(() => {
   mockGitHubAppConfig = null
+  extraGitHubApps = []
   lockedGitHubAppConfigOverride = undefined
   decryptAppPrivateKeyFailure = null
   importedConfigs.length = 0
@@ -324,18 +447,24 @@ beforeEach(() => {
   enqueuedSyncs.length = 0
   syncEnqueueFailure = null
   installationAssignments.length = 0
+  organizationGrants.length = 0
+  installationAudits.length = 0
   localDisconnects.length = 0
   userGitHubInstallationIds = ["42"]
+  organizationGitHubInstallationIds = ["42"]
   cacheStatusRows = []
   cachedRepoRows = []
   cacheStatusFilters.length = 0
   deletedTables.length = 0
   liveInstallations = []
+  persistedInstallations = []
   listInstallationsFailure = null
   listInstallationsCalls = 0
+  fillMissingOwnersCalls = 0
   revokedInstallations.length = 0
   revokeFailure = null
   fakeInstanceAdmin = true
+  fakeOrganizationOwnerExists = true
   recentDelivery = null
   deliveryInserts.length = 0
 })
@@ -431,6 +560,123 @@ describe("POST /github/webhook", () => {
     expect(res.status).toBe(401)
     expect(await res.json()).toEqual({ error: "invalid signature" })
     expect(deliveryInserts).toHaveLength(0)
+  })
+
+  it("accepts a delivery signed by a second GitHub App", async () => {
+    mockGitHubAppConfig = {
+      app_id: "1",
+      webhook_secret_enc: Buffer.from("enc:personal-secret"),
+      webhook_secret_nonce: Buffer.from("nonce"),
+    }
+    extraGitHubApps = [
+      {
+        id: "ghapp_org",
+        app_id: "2",
+        webhook_secret_enc: Buffer.from("enc:org-secret"),
+        webhook_secret_nonce: Buffer.from("nonce"),
+      },
+    ]
+    const body = JSON.stringify({ zen: "ok" })
+    const signature =
+      "sha256=" + createHmac("sha256", "org-secret").update(body).digest("hex")
+
+    const res = await buildApp().request("/github/webhook", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Hub-Signature-256": signature,
+        "X-GitHub-Event": "ping",
+        "X-GitHub-Delivery": "delivery-org-app",
+        "X-GitHub-Hook-Installation-Target-ID": "2",
+      },
+      body,
+    })
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ ok: true })
+  })
+})
+
+describe("GET /github/app/organization-lookup", () => {
+  it("confirms an organization and flags one that already has an App", async () => {
+    const realFetch = globalThis.fetch
+    mockGitHubAppConfig = { owner_login: "dev-toolings" }
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url === "https://api.github.com/orgs/acme") {
+        return new Response(
+          JSON.stringify({ login: "acme", name: "Acme", avatar_url: "a.png" }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        )
+      }
+      if (url.toLowerCase() === "https://api.github.com/orgs/dev-toolings") {
+        return new Response(JSON.stringify({ login: "dev-toolings" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      return new Response("{}", { status: 404 })
+    }) as unknown as typeof fetch
+    try {
+      const found = await buildApp(FAKE_USER).request(
+        "/github/app/organization-lookup?login=acme"
+      )
+      expect(await found.json()).toEqual({
+        login: "acme",
+        name: "Acme",
+        avatarUrl: "a.png",
+        hasApp: false,
+      })
+
+      const taken = await buildApp(FAKE_USER).request(
+        "/github/app/organization-lookup?login=DEV-toolings"
+      )
+      expect(((await taken.json()) as { hasApp: boolean }).hasApp).toBe(true)
+
+      const missing = await buildApp(FAKE_USER).request(
+        "/github/app/organization-lookup?login=nobody-here"
+      )
+      expect(missing.status).toBe(404)
+
+      const invalid = await buildApp(FAKE_USER).request(
+        "/github/app/organization-lookup?login=../x"
+      )
+      expect(invalid.status).toBe(400)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+})
+
+describe("POST /github/app/manifest", () => {
+  it("registers an organization App under that organization", async () => {
+    const res = await buildApp(FAKE_USER).request("/github/app/manifest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ organization: "dev-toolings" }),
+    })
+
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      post_url: string
+      manifest: { name: string; public: boolean }
+    }
+    expect(body.post_url).toStartWith(
+      "https://github.com/organizations/dev-toolings/settings/apps/new?state="
+    )
+    expect(body.manifest.name).toContain("dev-toolings")
+    expect(body.manifest.public).toBe(false)
+  })
+
+  it("rejects an invalid GitHub organization login", async () => {
+    const res = await buildApp(FAKE_USER).request("/github/app/manifest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ organization: "../evil" }),
+    })
+
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: "invalid_github_organization" })
   })
 })
 
@@ -542,7 +788,7 @@ describe("GET /github/repos/:owner/:repo/files-exist", () => {
 
     const app = buildApp(FAKE_USER)
     const res = await app.request(
-      "/github/repos/dev-toolings/fixture-symfony-api/files-exist?path=composer.json&path=symfony.lock&path=Dockerfile&ref=main"
+      "/github/repos/dev-toolings/fixture-symfony-api/files-exist?organizationId=org-1&path=composer.json&path=symfony.lock&path=Dockerfile&ref=main"
     )
 
     expect(res.status).toBe(200)
@@ -558,6 +804,54 @@ describe("GET /github/repos/:owner/:repo/files-exist", () => {
 })
 
 describe("GitHub routes are user-scoped", () => {
+  it("serves persisted metadata and full repo counts without calling GitHub", async () => {
+    mockGitHubAppConfig = { slug: "ploydok-local" }
+    persistInstallations([
+      { id: 42, accountLogin: "Cached" },
+      { id: 77, accountLogin: "Second" },
+    ])
+    persistedInstallations[0]!.suspended_at = new Date("2026-10-18T10:00:00Z")
+    cacheStatusRows = [
+      { id: "github:42", repoCount: 105, lastSyncedAt: new Date() },
+      { id: "github:77", repoCount: 13, lastSyncedAt: new Date() },
+    ]
+    listInstallationsFailure = new Error("GitHub is unavailable")
+    using repos = spyOn(githubModule.ghProvider, "listRepos").mockRejectedValue(
+      new Error("GitHub must stay off the page load path")
+    )
+    const originalFetch = globalThis.fetch
+    const fetchSpy = mock(() => {
+      throw new Error("Unexpected GitHub request")
+    })
+    globalThis.fetch = fetchSpy as unknown as typeof fetch
+    try {
+      const app = buildApp(FAKE_USER)
+      const res = await app.request("/github/installations")
+      expect(res.status).toBe(200)
+      expect(await res.json()).toMatchObject({
+        installations: [
+          {
+            id: 42,
+            githubAppId: "singleton",
+            accountLogin: "Cached",
+            repositorySelection: "all",
+            suspendedAt: "2026-10-18T10:00:00.000Z",
+            repositoryCount: 105,
+          },
+          { id: 77, repositoryCount: 13 },
+        ],
+      })
+      expect((await app.request("/github/app/config")).status).toBe(200)
+      expect((await app.request("/github/installations/cache-status")).status).toBe(200)
+      expect(listInstallationsCalls).toBe(0)
+      expect(fillMissingOwnersCalls).toBe(0)
+      expect(repos).not.toHaveBeenCalled()
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
   it("returns every linked installation for one user and excludes foreign ones", async () => {
     fakeInstanceAdmin = false
     mockGitHubAppConfig = { slug: "ploydok-local" }
@@ -567,6 +861,7 @@ describe("GitHub routes are user-scoped", () => {
       { id: 77, accountLogin: "Org B" },
       { id: 99, accountLogin: "Foreign" },
     ]
+    persistInstallations(liveInstallations)
     using _spy = spyOn(githubModule.ghProvider, "listRepos").mockResolvedValue({
       repos: [],
       hasMore: false,
@@ -581,13 +876,14 @@ describe("GitHub routes are user-scoped", () => {
     expect(body.installations.map(({ id }) => id)).toEqual([42, 77])
   })
 
-  it("returns every live App installation to an instance admin", async () => {
+  it("returns every persisted App installation to an instance admin", async () => {
     userGitHubInstallationIds = ["42"]
     mockGitHubAppConfig = { slug: "ploydok-local" }
     liveInstallations = [
       { id: 42, accountLogin: "Linked" },
       { id: 99, accountLogin: "Foreign mapping" },
     ]
+    persistInstallations(liveInstallations)
     using _spy = spyOn(githubModule.ghProvider, "listRepos").mockResolvedValue({
       repos: [],
       hasMore: false,
@@ -618,7 +914,7 @@ describe("GitHub routes are user-scoped", () => {
     )
 
     const res = await buildApp(FAKE_USER).request(
-      "/github/repos/MakFly/private/env-file?path=.env&ref=main"
+      "/github/repos/MakFly/private/env-file?organizationId=org-1&path=.env&ref=main"
     )
 
     expect(res.status).toBe(200)
@@ -638,7 +934,7 @@ describe("GitHub routes are user-scoped", () => {
     )
 
     const res = await buildApp(FAKE_USER).request(
-      "/github/repos/MakFly/monorepo/manifest-file?path=apps%2Fblog%2Fpackage.json&ref=main"
+      "/github/repos/MakFly/monorepo/manifest-file?organizationId=org-1&path=apps%2Fblog%2Fpackage.json&ref=main"
     )
 
     expect(res.status).toBe(200)
@@ -647,7 +943,7 @@ describe("GitHub routes are user-scoped", () => {
 
   it("rejects traversal in a nested manifest path", async () => {
     const res = await buildApp(FAKE_USER).request(
-      "/github/repos/MakFly/monorepo/manifest-file?path=apps%2F..%2Fpackage.json&ref=main"
+      "/github/repos/MakFly/monorepo/manifest-file?organizationId=org-1&path=apps%2F..%2Fpackage.json&ref=main"
     )
 
     expect(res.status).toBe(400)
@@ -661,6 +957,7 @@ describe("GitHub routes are user-scoped", () => {
       { id: 42, accountLogin: "Allowed" },
       { id: 99, accountLogin: "Foreign" },
     ]
+    persistInstallations(liveInstallations)
     cacheStatusRows = [
       {
         id: "github:42",
@@ -692,12 +989,13 @@ describe("GitHub routes are user-scoped", () => {
     expect(cacheStatusFilters[0]?.[2]).toEqual(["github:42"])
   })
 
-  it("reports cache state for every live installation to an admin", async () => {
+  it("reports cache state for every persisted installation to an admin", async () => {
     userGitHubInstallationIds = ["42"]
     liveInstallations = [
       { id: 42, accountLogin: "Linked" },
       { id: 99, accountLogin: "Foreign mapping" },
     ]
+    persistInstallations(liveInstallations)
     cacheStatusRows = [
       {
         id: "github:42",
@@ -1242,10 +1540,20 @@ describe("DELETE /github/app/config/local", () => {
 // ---------------------------------------------------------------------------
 
 describe("GET /github/repos", () => {
+  it("requires organization context before listing repositories", async () => {
+    mockGitHubAppConfig = { app_id: "123" }
+    const res = await buildApp(FAKE_USER).request(
+      "/github/repos?search=MakFly%2Fastro-docs"
+    )
+
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: "organization_required" })
+  })
+
   it("returns 503 github_app_not_configured when no App is set up", async () => {
     mockGitHubAppConfig = null
     const app = buildApp(FAKE_USER)
-    const res = await app.request("/github/repos")
+    const res = await app.request("/github/repos?organizationId=org-1")
     expect(res.status).toBe(503)
     const body = (await res.json()) as Record<string, unknown>
     expect(body["error"]).toBe("github_app_not_configured")
@@ -1264,7 +1572,7 @@ describe("GET /github/repos", () => {
     })
 
     const res = await buildApp(FAKE_USER).request(
-      "/github/repos?search=MakFly%2Fastro-docs"
+      "/github/repos?organizationId=org-1&search=MakFly%2Fastro-docs"
     )
 
     expect(res.status).toBe(200)
@@ -1275,6 +1583,9 @@ describe("GET /github/repos", () => {
           installationId: "42",
         },
       ],
+      installUrl: expect.stringContaining(
+        "/github/installations/start?organizationId=org-1"
+      ),
     })
   })
 
@@ -1293,7 +1604,9 @@ describe("GET /github/repos", () => {
       },
     ]
 
-    const res = await buildApp(FAKE_USER).request("/github/repos")
+    const res = await buildApp(FAKE_USER).request(
+      "/github/repos?organizationId=org-1"
+    )
 
     expect(res.status).toBe(200)
     expect(await res.json()).toMatchObject({
@@ -1304,6 +1617,88 @@ describe("GET /github/repos", () => {
         },
       ],
     })
+  })
+
+  it("keeps personal installs visible for management and excludes other org installs from repo reads", async () => {
+    mockGitHubAppConfig = { app_id: "123" }
+    userGitHubInstallationIds = ["77"]
+    organizationGitHubInstallationIds = ["42"]
+    liveInstallations = [
+      { id: 42, accountLogin: "Acme" },
+      { id: 77, accountLogin: "Personal" },
+      { id: 88, accountLogin: "OtherOrg" },
+    ]
+    persistInstallations(liveInstallations)
+    using _repos = spyOn(
+      githubModule.ghProvider,
+      "listRepos"
+    ).mockResolvedValue({
+      repos: [],
+      hasMore: false,
+    })
+    const attemptedIds: string[] = []
+    using _getRepo = spyOn(
+      githubModule.ghProvider,
+      "getRepo"
+    ).mockImplementation(async (installationId, fullName) => {
+      attemptedIds.push(installationId)
+      if (
+        (installationId === "42" && fullName === "Acme/service") ||
+        (installationId === "77" && fullName === "Personal/service")
+      ) {
+        return {
+          id: Number(installationId),
+          fullName,
+          description: null,
+          private: true,
+          defaultBranch: "main",
+          cloneUrl: `https://github.com/${fullName}.git`,
+        }
+      }
+      throw new Error("repository not visible")
+    })
+
+    const management = await buildApp(FAKE_USER).request(
+      "/github/installations?organizationId=org-1"
+    )
+    const repos = await buildApp(FAKE_USER).request(
+      "/github/repos?organizationId=org-1&search=Acme%2Fservice"
+    )
+    const personalRepos = await buildApp(FAKE_USER).request(
+      "/github/repos?organizationId=org-1&search=Personal%2Fservice"
+    )
+    const otherOrganizationRepos = await buildApp(FAKE_USER).request(
+      "/github/repos?organizationId=org-1&search=OtherOrg%2Fservice"
+    )
+
+    expect(management.status).toBe(200)
+    expect(await management.json()).toMatchObject({
+      installations: [
+        expect.objectContaining({ id: 42, granted: true }),
+        expect.objectContaining({ id: 77, granted: false }),
+      ],
+      installUrl: expect.stringContaining(
+        "/github/installations/start?organizationId=org-1"
+      ),
+    })
+    expect(repos.status).toBe(200)
+    expect(await repos.json()).toMatchObject({
+      repos: [expect.objectContaining({ installationId: "42" })],
+    })
+    expect(personalRepos.status).toBe(200)
+    expect(await personalRepos.json()).toMatchObject({
+      repos: [expect.objectContaining({ installationId: "77" })],
+    })
+    expect(otherOrganizationRepos.status).toBe(200)
+    expect(await otherOrganizationRepos.json()).toMatchObject({ repos: [] })
+    expect(attemptedIds).not.toContain("88")
+    attemptedIds.length = 0
+    const otherMemberRepos = await buildApp({
+      ...FAKE_USER, id: "other-org-member",
+    }).request("/github/repos?organizationId=org-1&search=Personal%2Fservice")
+    expect(otherMemberRepos.status).toBe(200)
+    expect(await otherMemberRepos.json()).toMatchObject({ repos: [] })
+    expect(attemptedIds).not.toContain("77")
   })
 })
 
@@ -1338,6 +1733,62 @@ describe("GET /github/installations/start", () => {
     expect(res.status).toBe(403)
     expect(await res.json()).toEqual({ error: "admin_required" })
     expect(res.headers.get("set-cookie")).toBeNull()
+  })
+
+  it("rejects an apps:read PAT before starting an installation", async () => {
+    mockGitHubAppConfig = { slug: "ploydok-local" }
+    const patUser: AuthUser = {
+      ...FAKE_USER,
+      token_scopes: ["apps:read"],
+      pat_id: "pat-1",
+    }
+
+    const res = await buildApp(patUser).request(
+      "/github/installations/start?organizationId=org-1"
+    )
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({
+      error: {
+        code: "FORBIDDEN",
+        message: "Token missing required scope: apps:write",
+      },
+    })
+  })
+
+  it("requires choosing an App when several are configured", async () => {
+    mockGitHubAppConfig = { slug: "ploydok-personal" }
+    extraGitHubApps = [{ id: "ghapp_org", slug: "ploydok-org" }]
+
+    const res = await buildApp(FAKE_USER).request(
+      "/github/installations/start?organizationId=org-1"
+    )
+    expect(res.status).toBe(302)
+    expect(res.headers.get("location")).toContain(
+      "install_error=github_app_required"
+    )
+
+    const chosen = await buildApp(FAKE_USER).request(
+      "/github/installations/start?organizationId=org-1&appId=ghapp_org"
+    )
+    expect(chosen.status).toBe(302)
+    expect(chosen.headers.get("location")).toContain(
+      "https://github.com/apps/ploydok-org/installations/new?state="
+    )
+  })
+
+  it("allows an authenticated organization owner to start an installation", async () => {
+    fakeInstanceAdmin = false
+    mockGitHubAppConfig = { slug: "ploydok-local" }
+
+    const res = await buildApp(FAKE_USER).request(
+      "/github/installations/start?organizationId=org-1"
+    )
+
+    expect(res.status).toBe(302)
+    expect(res.headers.get("location")).toContain(
+      "https://github.com/apps/ploydok-local/installations/new?state="
+    )
   })
 })
 
@@ -1431,6 +1882,7 @@ describe("DELETE /github/installations/:id", () => {
       { id: 77, accountLogin: "Org B" },
       { id: 99, accountLogin: "Foreign" },
     ]
+    persistInstallations(liveInstallations)
     using _spy = spyOn(githubModule.ghProvider, "listRepos").mockResolvedValue({
       repos: [],
       hasMore: false,
@@ -1470,7 +1922,425 @@ describe("DELETE /github/installations/:id", () => {
   })
 })
 
+describe("DELETE /github/installations/:id/grant", () => {
+  it("rejects an apps:read PAT before revoking an organization grant", async () => {
+    const patUser: AuthUser = {
+      ...FAKE_USER,
+      token_scopes: ["apps:read"],
+      pat_id: "pat-1",
+    }
+    const res = await buildApp(patUser).request(
+      "/github/installations/42/grant?organizationId=org-1",
+      { method: "DELETE" }
+    )
+
+    expect(res.status).toBe(403)
+    expect(installationAudits).toHaveLength(0)
+  })
+
+  it("revokes an organization grant and records the owner actor atomically", async () => {
+    const res = await buildApp(FAKE_USER).request(
+      "/github/installations/42/grant?organizationId=org-1",
+      { method: "DELETE" }
+    )
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      ok: true,
+      revoked: true,
+      installationId: "42",
+    })
+    expect(transactionCalls).toBe(1)
+    expect(installationAudits).toEqual([
+      expect.objectContaining({
+        action: "github.installation.revoked",
+        org_id: "org-1",
+        target_id: "42",
+        user_id: FAKE_USER.id,
+      }),
+    ])
+  })
+})
+
+describe("GET /github/installations/:id/claim", () => {
+  it.each([
+    ["GET", "/github/installations/start?organizationId=org-1"],
+    ["GET", "/github/installations/42/claim?organizationId=org-1"],
+    ["DELETE", "/github/installations/42/grant?organizationId=org-1"],
+  ])("rejects write-scoped PATs on owner action %s %s", async (method, path) => {
+    const response = await buildApp({
+      ...FAKE_USER, pat_id: "pat-write", token_scopes: ["apps:write"],
+    }).request(path!, { method })
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: "session_required" })
+  })
+
+  it("allows an owner session to start an installation claim", async () => {
+    mockGitHubAppConfig = { slug: "ploydok-test", client_id: "Iv1.test" }
+    const res = await buildApp(FAKE_USER).request(
+      "/github/installations/42/claim?organizationId=org-1"
+    )
+    expect(res.status).toBe(302)
+    const location = new URL(res.headers.get("location")!)
+    expect(location.origin).toBe("https://github.com")
+    expect(location.pathname).toBe("/apps/ploydok-test/installations/new")
+    expect(res.headers.get("set-cookie")).toContain("gh_install_state=")
+  })
+
+  it("rejects an apps:read PAT before starting an installation claim", async () => {
+    const patUser: AuthUser = {
+      ...FAKE_USER,
+      token_scopes: ["apps:read"],
+      pat_id: "pat-1",
+    }
+    const res = await buildApp(patUser).request(
+      "/github/installations/42/claim?organizationId=org-1"
+    )
+
+    expect(res.status).toBe(403)
+    expect(installationAudits).toHaveLength(0)
+  })
+})
+
 describe("GET /github/app/setup", () => {
+  it("rejects an organization member before starting an OAuth proof", async () => {
+    fakeOrganizationOwnerExists = false
+    mockGitHubAppConfig = { client_id: "Iv1.org-proof" }
+    const state = "org-member-state"
+    const res = await buildApp().request(
+      `/github/app/setup?installation_id=42&setup_action=install&state=${state}`,
+      {
+        headers: {
+          cookie: `gh_install_state=${encodeURIComponent(
+            signInstallState(state, FAKE_USER.id, "/onboarding", "org-1")
+          )}`,
+        },
+      }
+    )
+
+    expect(res.status).toBe(302)
+    const location = new URL(res.headers.get("location")!)
+    expect(location.searchParams.get("install_error")).toBe(
+      "organization_owner_required"
+    )
+    expect(location.searchParams.get("installed")).toBeNull()
+    expect(organizationGrants).toHaveLength(0)
+  })
+
+  it("requires a GitHub user proof before granting an installation to an organization", async () => {
+    const app = buildApp()
+    mockGitHubAppConfig = { client_id: "Iv1.org-proof" }
+    const state = "org-install-state"
+    const res = await app.request(
+      `/github/app/setup?installation_id=42&setup_action=install&state=${state}`,
+      {
+        headers: {
+          cookie: `gh_install_state=${encodeURIComponent(
+            signInstallState(state, FAKE_USER.id, "/onboarding", "org-1")
+          )}`,
+        },
+      }
+    )
+
+    expect(res.status).toBe(302)
+    const location = new URL(res.headers.get("location")!)
+    expect(location.origin).toBe("https://github.com")
+    expect(location.pathname).toBe("/login/oauth/authorize")
+    expect(location.searchParams.get("client_id")).toBe("Iv1.org-proof")
+    expect(location.searchParams.get("state")).toBeTruthy()
+    expect(organizationGrants).toHaveLength(0)
+  })
+
+  it.each(["admin", "member"])(
+    "checks GitHub organization authority for role %s",
+    async (githubRole) => {
+      const realFetch = globalThis.fetch
+      mockGitHubAppConfig = {
+        client_id: "Iv1.org-proof",
+        client_secret_enc: Buffer.from("enc:secret"),
+        client_secret_nonce: Buffer.from("nonce"),
+      }
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = String(input)
+        if (url === "https://github.com/login/oauth/access_token") {
+          return new Response(JSON.stringify({ access_token: "short-lived" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          })
+        }
+        if (url === "https://api.github.com/user") {
+          return new Response(JSON.stringify({ login: "octocat" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          })
+        }
+        if (url.startsWith("https://api.github.com/user/installations")) {
+          return new Response(
+            JSON.stringify({
+              installations: [
+                {
+                  id: 42,
+                  account: { login: "acme", type: "Organization" },
+                  repository_selection: "selected",
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } }
+          )
+        }
+        if (url === "https://api.github.com/orgs/acme/memberships/octocat") {
+          return new Response(
+            JSON.stringify({ state: "active", role: githubRole }),
+            {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }
+          )
+        }
+        throw new Error(`unexpected fetch: ${url}`)
+      }) as unknown as typeof fetch
+
+      try {
+        const state = "org-install-oauth"
+        const setup = await buildApp().request(
+          `/github/app/setup?installation_id=42&setup_action=install&state=${state}`,
+          {
+            headers: {
+              cookie: `gh_install_state=${encodeURIComponent(
+                signInstallState(
+                  state,
+                  FAKE_USER.id,
+                  "/onboarding",
+                  "org-1",
+                  "42"
+                )
+              )}`,
+            },
+          }
+        )
+        const oauthUrl = new URL(setup.headers.get("location")!)
+        const setCookie = setup.headers.get("set-cookie")
+        expect(setCookie).toBeString()
+        expect(setCookie).toContain("gh_install_state=")
+        expect(setCookie).toContain("gh_install_oauth_state=")
+        const oauthCookie = extractCookie(
+          setup.headers,
+          "gh_install_oauth_state"
+        )
+        const callback = await buildApp().request(
+          `/github/app/callback?code=oauth-code&state=${oauthUrl.searchParams.get(
+            "state"
+          )}`,
+          { headers: { cookie: oauthCookie } }
+        )
+
+        expect(callback.status).toBe(302)
+        const location = new URL(callback.headers.get("location")!)
+        expect(location.pathname).toBe("/onboarding")
+        if (githubRole === "admin") {
+          expect(location.searchParams.get("installed")).toBe("1")
+          expect(organizationGrants).toEqual([
+            { orgId: "org-1", installationId: "42", grantedBy: FAKE_USER.id },
+          ])
+          expect(installationAudits).toEqual([
+            expect.objectContaining({
+              action: "github.installation.claimed",
+              org_id: "org-1",
+              target_id: "42",
+              user_id: FAKE_USER.id,
+            }),
+            expect.objectContaining({
+              action: "github.installation.granted",
+              org_id: "org-1",
+              target_id: "42",
+              user_id: FAKE_USER.id,
+            }),
+          ])
+        } else {
+          expect(location.searchParams.get("install_error")).toBe(
+            "github_org_membership_unverified"
+          )
+          expect(location.searchParams.get("installed")).toBeNull()
+          expect(organizationGrants).toHaveLength(0)
+          expect(installationAudits).toHaveLength(0)
+        }
+      } finally {
+        globalThis.fetch = realFetch
+      }
+    }
+  )
+
+  it("redirects with an actionable error when GitHub hides organization membership", async () => {
+    const realFetch = globalThis.fetch
+    mockGitHubAppConfig = {
+      client_id: "Iv1.org-proof",
+      client_secret_enc: Buffer.from("enc:secret"),
+      client_secret_nonce: Buffer.from("nonce"),
+    }
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url === "https://github.com/login/oauth/access_token") {
+        return new Response(JSON.stringify({ access_token: "short-lived" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      if (url === "https://api.github.com/user") {
+        return new Response(JSON.stringify({ login: "octocat" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      if (url.startsWith("https://api.github.com/user/installations")) {
+        return new Response(
+          JSON.stringify({
+            installations: [
+              {
+                id: 42,
+                account: { login: "acme", type: "Organization" },
+                repository_selection: "selected",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        )
+      }
+      if (url === "https://api.github.com/orgs/acme/memberships/octocat") {
+        return new Response(
+          JSON.stringify({ message: "Members permission required" }),
+          {
+            status: 403,
+            headers: { "content-type": "application/json" },
+          }
+        )
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    }) as unknown as typeof fetch
+
+    try {
+      const state = "org-members-permission"
+      const setup = await buildApp().request(
+        `/github/app/setup?installation_id=42&setup_action=install&state=${state}`,
+        {
+          headers: {
+            cookie: `gh_install_state=${encodeURIComponent(
+              signInstallState(state, FAKE_USER.id, "/onboarding", "org-1")
+            )}`,
+          },
+        }
+      )
+      const oauthUrl = new URL(setup.headers.get("location")!)
+      const callback = await buildApp().request(
+        `/github/app/callback?code=oauth-code&state=${oauthUrl.searchParams.get(
+          "state"
+        )}`,
+        {
+          headers: {
+            cookie: extractCookie(setup.headers, "gh_install_oauth_state"),
+          },
+        }
+      )
+
+      expect(callback.status).toBe(302)
+      expect(
+        new URL(callback.headers.get("location")!).searchParams.get(
+          "install_error"
+        )
+      ).toBe("github_members_permission_required")
+      expect(organizationGrants).toHaveLength(0)
+      expect(installationAudits).toHaveLength(0)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+
+  it("refuses the grant when the Ploydok owner role is removed before OAuth commit", async () => {
+    const realFetch = globalThis.fetch
+    mockGitHubAppConfig = {
+      client_id: "Iv1.org-proof",
+      client_secret_enc: Buffer.from("enc:secret"),
+      client_secret_nonce: Buffer.from("nonce"),
+    }
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url === "https://github.com/login/oauth/access_token") {
+        return new Response(JSON.stringify({ access_token: "short-lived" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      if (url === "https://api.github.com/user") {
+        return new Response(JSON.stringify({ login: "octocat" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      if (url.startsWith("https://api.github.com/user/installations")) {
+        return new Response(
+          JSON.stringify({
+            installations: [
+              {
+                id: 42,
+                account: { login: "acme", type: "Organization" },
+                repository_selection: "selected",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        )
+      }
+      if (url === "https://api.github.com/orgs/acme/memberships/octocat") {
+        return new Response(
+          JSON.stringify({ state: "active", role: "admin" }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }
+        )
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    }) as unknown as typeof fetch
+
+    try {
+      const state = "org-owner-removed"
+      const setup = await buildApp().request(
+        `/github/app/setup?installation_id=42&setup_action=install&state=${state}`,
+        {
+          headers: {
+            cookie: `gh_install_state=${encodeURIComponent(
+              signInstallState(state, FAKE_USER.id, "/onboarding", "org-1")
+            )}`,
+          },
+        }
+      )
+      const oauthUrl = new URL(setup.headers.get("location")!)
+      const setCookie = setup.headers.get("set-cookie")
+      expect(setCookie).toBeString()
+      expect(setCookie).toContain("gh_install_state=")
+      expect(setCookie).toContain("gh_install_oauth_state=")
+      fakeOrganizationOwnerExists = false
+      const callback = await buildApp().request(
+        `/github/app/callback?code=oauth-code&state=${oauthUrl.searchParams.get(
+          "state"
+        )}`,
+        {
+          headers: {
+            cookie: extractCookie(setup.headers, "gh_install_oauth_state"),
+          },
+        }
+      )
+
+      expect(callback.status).toBe(302)
+      const location = new URL(callback.headers.get("location")!)
+      expect(location.searchParams.get("install_error")).toBe(
+        "claim_authority_missing"
+      )
+      expect(organizationGrants).toHaveLength(0)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+
   it("upserts the installation credential, enqueues sync, and redirects with installed=1 when state is valid", async () => {
     const app = buildApp()
     const state = "abc123"
@@ -1811,5 +2681,53 @@ describe("GET /github/app/callback", () => {
     expect(res.status).toBe(400)
     const data = (await res.json()) as { error: string }
     expect(data.error).toBe("state_mismatch")
+  })
+})
+
+describe("GitHub application directory discovery", () => {
+  it.each([
+    "/github/repos?search=acme%2Frepo",
+    "/github/repos/acme/repo/branches",
+    "/github/repos/acme/repo/deployment-targets?ref=main",
+    "/github/repos/acme/repo/env-file?path=.env&ref=main",
+    "/github/repos/acme/repo/manifest-file?path=package.json&ref=main",
+  ])("requires organization context for %s", async (path) => {
+    mockGitHubAppConfig = { app_id: "123" }
+    const res = await buildApp(FAKE_USER).request(path)
+
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: "organization_required" })
+  })
+
+  it("requires authentication and only uses installations visible to the current user", async () => {
+    expect(
+      (
+        await buildApp().request(
+          "/github/repos/acme/repo/deployment-targets?organizationId=org-1&ref=main"
+        )
+      ).status
+    ).toBe(401)
+    mockGitHubAppConfig = { app_id: "123" }
+    fakeInstanceAdmin = false
+    userGitHubInstallationIds = ["42"]
+    liveInstallations = [
+      { id: 42, accountLogin: "acme" },
+      { id: 99, accountLogin: "foreign" },
+    ]
+    using _files = spyOn(
+      githubModule.ghProvider,
+      "listFiles"
+    ).mockImplementation(async (id, repo, ref) => {
+      expect([id, repo, ref]).toEqual(["42", "acme/repo", "main"])
+      return ["products/service/go.mod"]
+    })
+    const res = await buildApp(FAKE_USER).request(
+      "/github/repos/acme/repo/deployment-targets?organizationId=org-1&ref=main"
+    )
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { targets: { rootDir: string }[] }
+    expect(body.targets.map((target) => target.rootDir)).toEqual([
+      "products/service",
+    ])
   })
 })

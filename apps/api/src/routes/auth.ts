@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Hono } from "hono"
+import type { Context } from "hono"
 import { nanoid } from "nanoid"
-import { eq, and, sql } from "drizzle-orm"
+import { eq, and, asc, desc, sql } from "drizzle-orm"
 import {
   users,
   passkeys,
@@ -160,6 +161,44 @@ function getClientInfo(req: Request): { userAgent: string; ip: string } {
     userAgent: req.headers.get("user-agent") ?? "unknown",
     ip: req.headers.get("x-forwarded-for") ?? "unknown",
   }
+}
+
+const LOOPBACK_PEER_RE = /^(?:::ffff:)?127(?:\.\d{1,3}){3}$|^::1$/
+const LOOPBACK_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/
+
+// dev-login ouvre une session sans aucun secret et Bun écoute sur toutes les
+// interfaces : seule l'adresse du socket prouve que l'appel vient de cette
+// machine, un en-tête Host ou X-Forwarded-For se forge depuis le réseau. Une
+// page d'un autre site ouverte ici atteint aussi la loopback, mais un
+// navigateur ne peut ni retirer Origin d'un POST cross-site ni forger
+// Sec-Fetch-Site sur une navigation.
+function devLoginRefusal(c: Context): string | null {
+  const peer = (c.env as { remoteAddress?: unknown } | undefined)?.remoteAddress
+  if (typeof peer !== "string" || !LOOPBACK_PEER_RE.test(peer)) {
+    return "dev-login is loopback-only"
+  }
+  const origin = c.req.header("origin")
+  if (origin && origin !== env.WEB_ORIGIN && !LOOPBACK_ORIGIN_RE.test(origin)) {
+    return "dev-login refuses a cross-site request"
+  }
+  if (c.req.method === "GET") {
+    const site = c.req.header("sec-fetch-site")
+    if (site !== "none" && site !== "same-origin" && site !== "same-site") {
+      return "dev-login by GET needs a direct browser navigation; use POST from a script"
+    }
+  }
+  return null
+}
+
+// Résout `next` contre WEB_ORIGIN puis compare l'origine obtenue : `//hôte`,
+// `/\hôte` et les URL absolues retombent sur le tableau de bord.
+function devLoginTarget(next: string | undefined): string {
+  const fallback = new URL("/dashboard", env.WEB_ORIGIN)
+  if (!next?.startsWith("/")) return fallback.toString()
+  const target = new URL(next, env.WEB_ORIGIN)
+  return target.origin === fallback.origin
+    ? target.toString()
+    : fallback.toString()
 }
 
 function cleanupPendingSetupAdmins(): void {
@@ -1739,50 +1778,41 @@ export function createAuthRouter(db: Db): Hono {
   )
 
   // -------------------------------------------------------------------------
-  // POST /auth/dev-login — bypass WebAuthn for Playwright / local e2e.
-  // Guarded HARD by NODE_ENV !== "prod". Bound to loopback via Origin check.
-  // Picks the first user if no email is given. Issues real access+refresh
-  // cookies so the rest of the app behaves identically.
+  // /auth/dev-login: session without credentials for local agents, scripts
+  // and e2e. Guarded HARD by NODE_ENV !== "prod" and by devLoginRefusal.
+  // Without an email it takes the instance admin, else the oldest account.
+  // Issues real access+refresh cookies so the rest of the app behaves
+  // identically.
+  //   POST                    → JSON, for scripts and in-page fetch.
+  //   GET ?next=/path&email=  → 302 to WEB_ORIGIN, one browser navigation.
   // -------------------------------------------------------------------------
-  auth.post("/auth/dev-login", async (c) => {
+  async function openDevSession(c: Context, email: string | undefined) {
     if (env.NODE_ENV === "prod") {
       return c.json({ error: { code: "NOT_FOUND", message: "Not found" } }, 404)
     }
-    const origin = c.req.header("origin") ?? ""
-    const host = c.req.header("host") ?? ""
-    const loopbackRe = /^(https?:\/\/)?(localhost|127\.0\.0\.1)(:\d+)?$/
-    if (
-      origin &&
-      !loopbackRe.test(origin) &&
-      !loopbackRe.test(`http://${host}`)
-    ) {
-      return c.json(
-        { error: { code: "FORBIDDEN", message: "dev-login is loopback-only" } },
-        403
-      )
+    const refusal = devLoginRefusal(c)
+    if (refusal) {
+      return c.json({ error: { code: "FORBIDDEN", message: refusal } }, 403)
     }
 
-    let body: { email?: string } = {}
-    try {
-      body = await c.req.json()
-    } catch {
-      // empty body is fine — we'll pick the first user
-    }
-
-    const rows = body.email
-      ? await db
+    const rows = email
+      ? await db.select().from(users).where(eq(users.email, email)).limit(1)
+      : await db
           .select()
           .from(users)
-          .where(eq(users.email, body.email))
+          .orderBy(
+            desc(users.is_instance_admin),
+            asc(users.created_at),
+            asc(users.id)
+          )
           .limit(1)
-      : await db.select().from(users).limit(1)
     const user = rows[0]
     if (!user) {
       return c.json(
         {
           error: {
             code: "NOT_FOUND",
-            message: "No user found — seed one first",
+            message: "No user found: create one at /setup or run make db-seed",
           },
         },
         404
@@ -1800,19 +1830,53 @@ export function createAuthRouter(db: Db): Hono {
       email: user.email,
       sessionId,
     })
+    return { user, accessToken, refreshToken, sessionId }
+  }
+
+  auth.post("/auth/dev-login", async (c) => {
+    let body: { email?: string } = {}
+    try {
+      body = await c.req.json()
+    } catch {
+      // empty body is fine: the default account is used
+    }
+
+    const opened = await openDevSession(c, body.email)
+    if (opened instanceof Response) return opened
 
     const response = c.newResponse(
       JSON.stringify({
         user: {
-          id: user.id,
-          email: user.email,
-          display_name: user.display_name,
+          id: opened.user.id,
+          email: opened.user.email,
+          display_name: opened.user.display_name,
         },
       }),
       200,
       { "Content-Type": "application/json" }
     )
-    setCookies(response.headers, accessToken, refreshToken, sessionId)
+    setCookies(
+      response.headers,
+      opened.accessToken,
+      opened.refreshToken,
+      opened.sessionId
+    )
+    return response
+  })
+
+  auth.get("/auth/dev-login", async (c) => {
+    const opened = await openDevSession(c, c.req.query("email"))
+    if (opened instanceof Response) return opened
+
+    const response = c.newResponse(null, 302, {
+      Location: devLoginTarget(c.req.query("next")),
+    })
+    setCookies(
+      response.headers,
+      opened.accessToken,
+      opened.refreshToken,
+      opened.sessionId
+    )
     return response
   })
 

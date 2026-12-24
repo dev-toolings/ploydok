@@ -5,6 +5,13 @@ import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
 import { Label } from "@workspace/ui/components/label"
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@workspace/ui/components/select"
+import {
   Dialog,
   DialogContent,
   DialogHeader,
@@ -143,18 +150,21 @@ export function AddDomainDialog({ onAdd, isAdding, lockReason }: AddDomainDialog
           {tlsMode === "dns01" && (
             <div className="space-y-1.5">
               <Label htmlFor="provider">{t("domains.dnsProvider")}</Label>
-              <select
-                id="provider"
-                className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm"
+              <Select
                 value={dns01Provider}
-                onChange={(e) => setDns01Provider(e.target.value as Dns01Provider)}
+                onValueChange={(value) => setDns01Provider(value as Dns01Provider)}
               >
-                {DNS01_PROVIDERS.map((p) => (
-                  <option key={p.value} value={p.value}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger id="provider">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {DNS01_PROVIDERS.map((p) => (
+                    <SelectItem key={p.value} value={p.value}>
+                      {p.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
 
               <label className="flex items-center gap-2 text-sm">
                 <input

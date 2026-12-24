@@ -10,9 +10,9 @@
 | Redis                     | `127.0.0.1:6381` (container `ploydok-redis`)    |
 | Caddy data                | `8181` (http) / `8543` (https)                  |
 | Caddy admin               | `http://127.0.0.1:2020/config/`                 |
-| BuildKit                  | `docker-container://ploydok-buildkitd`          |
+| BuildKit                  | builder buildx `ploydok-dev` (`buildx://ploydok-dev`, réseau `ploydok_ploydok`) |
 | Registry v2               | `http://127.0.0.1:5000/v2/`                     |
-| Agent Rust                | `unix:///tmp/ploydok-agent.sock`                |
+| Agent Rust                | `unix:///tmp/ploydok/agent.sock`                |
 
 ## Domaine des apps en dev
 
@@ -41,14 +41,15 @@ Si une vérif nécessite que le serveur tourne, d'abord **demander** si API:3335
 ```bash
 make install        # setup complet PUIS démarrage : deps + infra + auth + migrations + check + dev
 make check          # sonde toute la stack (TCP/HTTP/socket) + affiche l'URL /setup avec son token
-make dev            # turbo dev → web:5173 + api:3335
-make dev-agent      # agent Rust (insecure, socket /tmp/ploydok-agent.sock)
+make dev            # turbo dev → web:5173 + api:3335 (restaure aussi les workloads Swarm mis en veille)
+make stop           # arrête l'infra et le builder ploydok-dev, met à 0 les workloads Swarm ploydok-app-*/ploydok-db-*
+make dev-agent      # agent Rust (insecure, socket /tmp/ploydok/agent.sock)
 make db-ensure-auth # attend Postgres + réaligne le rôle si le volume a dérivé
 make db-migrate     # drizzle-kit migrate sur Postgres (DATABASE_URL de .env.local)
 make reset          # wipe containers runtime + schemas Postgres + Redis, puis réapplique les migrations
 make db-seed        # seed dev (dev@ploydok.local / backup code DEVD-EVDE-VDEV)
 make secrets-init  # génère PLOYDOK_PG_PASSWORD/REDIS + DATABASE_URL/REDIS_URL + PLOYDOK_SETUP_TOKEN + PLOYDOK_STATIC_ROOT dans .env.local
-make infra-up      # docker compose : postgres + redis + caddy + buildkitd + registry
+make infra-up      # docker compose : postgres + redis + caddy + registry + agent, puis builder buildx ploydok-dev
 make infra-down    # cleanup infra
 make infra-logs    # tail logs caddy
 make dod           # lance les 11 specs Playwright DoD Sprint 3 (requiert infra + agent + dev up)

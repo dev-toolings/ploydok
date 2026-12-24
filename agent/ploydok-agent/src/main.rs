@@ -31,8 +31,10 @@ use ploydok_proto::agent::agent_server::AgentServer;
 mod audit;
 mod audit_signer;
 mod boot_guard;
+mod buildkit_profile;
 mod host_stats;
 mod pki;
+#[allow(clippy::result_large_err)]
 mod service;
 mod socket_config;
 mod validator;
@@ -73,6 +75,8 @@ async fn main() -> anyhow::Result<()> {
     let docker = bollard::Docker::connect_with_socket_defaults()?;
     docker.ping().await?;
     info!("connected to Docker daemon");
+    buildkit_profile::spawn_reconcile_task(docker.clone());
+    service::caddy_runtime::spawn_reconcile_task(docker.clone());
 
     // ── Validator ────────────────────────────────────────────────────────────
     let validator = StrictValidator::from_env()?;
@@ -110,11 +114,15 @@ async fn main() -> anyhow::Result<()> {
     // accident of pushing `PLOYDOK_AGENT_INSECURE=1` to a prod compose file.
     assert_insecure_safe_from_process_env(insecure)?;
 
+    let host_sampler = host_stats::HostSampler::new();
+    Arc::clone(&host_sampler).spawn_poll_task();
+
     let make_svc = || {
         AgentServer::new(AgentService::new(
             docker.clone(),
             Arc::clone(&validator),
             Arc::clone(&audit_signer),
+            Arc::clone(&host_sampler),
         ))
     };
 

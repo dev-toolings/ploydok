@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Hono } from "hono"
+import { logContainers } from "../services/log-provenance"
 import type { MiddlewareHandler } from "hono"
 import { audit_log } from "@ploydok/db"
 import { maskServiceSecrets, revealServiceSecrets } from "../services/service-secrets"
@@ -14,6 +15,7 @@ import {
 } from "@ploydok/db/queries"
 import { CreateServiceFromTemplateBody } from "@ploydok/shared"
 import { env } from "../env"
+import { buildPublicOrigin } from "../domains/app-domain"
 import { getSharedAgent } from "../debug/singletons"
 import { childLogger } from "../logger"
 import type { AuthUser } from "../auth/middleware"
@@ -31,6 +33,29 @@ type AppEnv = { Variables: { user?: AuthUser } }
 
 function getUser(c: { get: (k: string) => unknown }): AuthUser {
   return c.get("user") as AuthUser
+}
+
+function servicePublicUrl(domain: string | null): string | null {
+  if (!domain) return null
+  return buildPublicOrigin({
+    scheme: env.PLOYDOK_PUBLIC_SCHEME,
+    host: domain,
+    port: env.PLOYDOK_PUBLIC_PORT,
+  })
+}
+
+function serializeService<
+  T extends {
+    domain: string | null
+    compose_raw: string
+    generated_env: unknown
+    secrets_encrypted?: boolean
+  },
+>(service: T): T & { publicUrl: string | null } {
+  return {
+    ...maskServiceSecrets(service),
+    publicUrl: servicePublicUrl(service.domain),
+  }
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -61,12 +86,12 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
         )
       }
       const rows = await listServicesForProject(db, projectId)
-      return c.json({ services: rows.map(maskServiceSecrets) })
+      return c.json({ services: rows.map(serializeService) })
     }
 
     // All services across projects the user owns (accepted owner membership)
     const rows = await listServicesForOwner(db, user.id)
-    return c.json({ services: rows.map(maskServiceSecrets) })
+    return c.json({ services: rows.map(serializeService) })
   })
 
   // GET /services/:id
@@ -79,7 +104,7 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
         404
       )
     }
-    return c.json({ service: maskServiceSecrets(svc) })
+    return c.json({ service: serializeService(svc) })
   })
 
   // POST /services/from-template
@@ -107,10 +132,16 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
           ? { templateToml: parsed.data.templateToml }
           : {}),
       })
-      return c.json({ service: maskServiceSecrets(row) }, 201)
+      return c.json({ service: serializeService(row) }, 201)
     } catch (err) {
       const code = (err as { code?: string }).code
       if (code === "VALIDATION_ERROR") return c.json({ error: { code, message: (err as Error).message } }, 400)
+      if (code === "DOMAIN_CONFLICT") {
+        return c.json(
+          { error: { code: "DOMAIN_CONFLICT", message: "Hostname is already in use" } },
+          409
+        )
+      }
       if (code === "NOT_FOUND") {
         return c.json(
           { error: { code: "NOT_FOUND", message: "Project not found" } },
@@ -296,7 +327,12 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
           item.stream = entry.stream
         lines.push(item)
       }
-      return c.json({ lines, containerFound: true })
+      return c.json({
+        lines,
+        containerFound: true,
+        containers: await logContainers(agent, ids),
+        index: idx,
+      })
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       return c.json({ error: { code: "LOGS_ERROR", message } }, 500)

@@ -489,7 +489,7 @@ create_system_user() {
 create_directories() {
   local dir stamp stamp_path
   install -d -m 0750 "$(real_path "$INSTALL_DIR")"
-  for dir in data builds backups volumes app-volumes certs pki keys logs agent config secrets static caddy-ip-cert; do
+  for dir in data builds backups storage volumes app-volumes certs pki keys logs agent config secrets static caddy-ip-cert; do
     install -d -m 0750 "$(real_path "$DATA_DIR/$dir")"
   done
   for stamp in control-plane.configured control-plane.last-success control-plane.last-failure; do
@@ -550,6 +550,7 @@ generate_secrets() {
     append_env_if_missing "$env_path" PLOYDOK_BUILDKIT_ADDR "tcp://buildkitd:1234"
     append_env_if_missing "$env_path" PLOYDOK_BUILD_DIR "/var/lib/ploydok/builds"
     append_env_if_missing "$env_path" PLOYDOK_STATIC_ROOT "/var/lib/ploydok/static"
+    append_env_if_missing "$env_path" PLOYDOK_LOCAL_STORAGE_DIR "/var/lib/ploydok/storage"
     if [[ "$RUNTIME" == "swarm" ]]; then
       append_env_if_missing "$env_path" CADDY_ADMIN_URL "http://caddy-admin:2019"
       replace_env_if_equals "$env_path" CADDY_ADMIN_URL "http://caddy:2019" "http://caddy-admin:2019"
@@ -613,6 +614,7 @@ PLOYDOK_ENABLE_AUTO_UPDATES=${PLOYDOK_ENABLE_AUTO_UPDATES:-0}
 PLOYDOK_BUILDKIT_ADDR=tcp://buildkitd:1234
 PLOYDOK_BUILD_DIR=/var/lib/ploydok/builds
 PLOYDOK_STATIC_ROOT=/var/lib/ploydok/static
+PLOYDOK_LOCAL_STORAGE_DIR=/var/lib/ploydok/storage
 CADDY_ADMIN_URL=$([[ "$RUNTIME" == "swarm" ]] && printf 'http://caddy-admin:2019' || printf 'http://caddy:2019')
 PLOYDOK_AGENT_ADDR=agent:50051
 PLOYDOK_AGENT_CA=/var/lib/ploydok/pki/ca.pem
@@ -757,8 +759,8 @@ prepare_runtime_transition() {
 }
 
 # Initialise un Swarm single-node si la machine n'en fait pas déjà partie.
-# Idempotent: si Swarm est déjà actif, on ne touche à rien (un opérateur a
-# pu joindre la machine à un cluster multi-node existant).
+# Existing Swarms must have the supported single-node topology. Keep one
+# previous task alongside the current task for diagnosis with fewer pinned images.
 ensure_swarm() {
   [[ "$RUNTIME" == "swarm" ]] || return 0
   local state
@@ -769,21 +771,20 @@ ensure_swarm() {
     [[ "$node_count" -eq 1 ]] ||
       die "Ploydok currently supports exactly one Swarm node; detected ${node_count:-an unverifiable topology}" 3
     log "Docker Swarm already active with the supported single-node topology"
-    return 0
-  fi
-  if [[ "$DRY_RUN" == "1" ]]; then
+  elif [[ "$DRY_RUN" == "1" ]]; then
     log "dry-run: docker swarm init"
-    return 0
-  fi
-  local advertise
-  advertise="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
-  if [[ -n "$advertise" ]]; then
-    log "Initialising Docker Swarm (single-node, advertise-addr=$advertise)"
-    run docker swarm init --advertise-addr "$advertise"
   else
-    log "Initialising Docker Swarm (single-node)"
-    run docker swarm init
+    local advertise
+    advertise="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+    if [[ -n "$advertise" ]]; then
+      log "Initialising Docker Swarm (single-node, advertise-addr=$advertise)"
+      run docker swarm init --advertise-addr "$advertise"
+    else
+      log "Initialising Docker Swarm (single-node)"
+      run docker swarm init
+    fi
   fi
+  run docker swarm update --task-history-limit 2
 }
 
 install_cli() {
@@ -795,6 +796,10 @@ install_cli() {
   src="$(install_dir)/ploydok-dr"
   if [[ -f "$src" ]]; then
     install -D -m 0755 "$src" "$(real_path /usr/local/lib/ploydok/ploydok-dr)"
+  fi
+  src="$(install_dir)/migrate-stack-descriptor"
+  if [[ -f "$src" ]]; then
+    install -D -m 0755 "$src" "$(real_path /usr/local/lib/ploydok/migrate-stack-descriptor)"
   fi
   src="$(install_dir)/verify-restored-platform"
   if [[ -f "$src" ]]; then

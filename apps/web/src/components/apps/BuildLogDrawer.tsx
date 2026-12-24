@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
+import { useTranslation } from "react-i18next"
 import {
   RiCheckLine,
   RiCloseLine,
@@ -21,6 +22,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "../i18n/sheet"
+import { copyToClipboard, notifyCopyFailed } from "../../lib/clipboard"
 import { BuildLogViewer } from "./BuildLogViewer"
 import type { Build, BuildStatus } from "@ploydok/shared"
 
@@ -39,23 +41,23 @@ const STATUS_BADGE: Record<
   },
   running: {
     label: "Running",
-    cls: "bg-blue-500/15 text-blue-300 ring-blue-500/30",
+    cls: "bg-brand-100 dark:bg-[#162456]/60 text-brand-700 dark:text-[#51a2ff] ring-blue-500/30",
     Icon: RiLoader4Line,
     pulse: true,
   },
   succeeded: {
     label: "Succeeded",
-    cls: "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30",
+    cls: "bg-pos-100 dark:bg-[#192e03]/60 text-pos-700 dark:text-[#9ae600] ring-emerald-500/30",
     Icon: RiCheckLine,
   },
   succeeded_with_warning: {
     label: "Warning",
-    cls: "bg-amber-500/15 text-amber-300 ring-amber-500/30",
+    cls: "bg-warn-100 dark:bg-[#432004]/60 text-warn-700 dark:text-[#fdc700] ring-amber-500/30",
     Icon: RiErrorWarningLine,
   },
   failed: {
     label: "Failed",
-    cls: "bg-red-500/15 text-red-300 ring-red-500/30",
+    cls: "bg-neg-100 dark:bg-[#4d0218]/60 text-neg-700 dark:text-[#ff637e] ring-red-500/30",
     Icon: RiErrorWarningLine,
   },
   cancelled: {
@@ -94,7 +96,7 @@ function StatusBadge({ status }: { status: BuildStatus }): React.JSX.Element {
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset",
+        "inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset",
         cls
       )}
     >
@@ -121,11 +123,11 @@ function CommitChip({
   const [copied, setCopied] = React.useState(false)
   const handleCopy = React.useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(sha)
+      await copyToClipboard(sha)
       setCopied(true)
       setTimeout(() => setCopied(false), 1200)
     } catch {
-      /* clipboard unavailable */
+      notifyCopyFailed()
     }
   }, [sha])
 
@@ -209,6 +211,7 @@ export function BuildLogDrawer({
   appName,
   onClose,
 }: BuildLogDrawerProps): React.JSX.Element {
+  const { t } = useTranslation("apps")
   const isOpen = Boolean(buildId)
   const isTerminalBuild = build
     ? build.status !== "pending" && build.status !== "running"
@@ -277,13 +280,13 @@ export function BuildLogDrawer({
   const failureDetails =
     build?.status === "failed" && build.errorMessage
       ? {
-          title: "Build failed",
+          title: t("deployments.buildFailed"),
           tone: "red" as const,
           message: build.errorMessage,
         }
       : build?.status === "succeeded_with_warning" && build.postDeployError
         ? {
-            title: "Post-deploy hook failed",
+            title: t("deployments.postDeployFailed"),
             tone: "amber" as const,
             message: build.postDeployError,
           }
@@ -346,14 +349,14 @@ export function BuildLogDrawer({
                   </span>
                 )}
                 {build.postDeployError && (
-                  <span className="inline-flex items-center gap-1 text-amber-400">
+                  <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
                     <RiErrorWarningLine className="size-3" aria-hidden="true" />
                     post-deploy hook failed
                   </span>
                 )}
                 {build.errorMessage && (
                   <span
-                    className="inline-flex min-w-0 items-center gap-1 text-red-400"
+                    className="inline-flex min-w-0 items-center gap-1 text-red-600 dark:text-red-400"
                     title={build.errorMessage}
                   >
                     <RiErrorWarningLine className="size-3" aria-hidden="true" />
@@ -409,8 +412,8 @@ export function BuildLogDrawer({
             className={cn(
               "shrink-0 border-b px-4 py-3",
               failureDetails.tone === "red"
-                ? "border-red-500/25 bg-red-500/10"
-                : "border-amber-500/25 bg-amber-500/10"
+                ? "border-red-500/30 bg-red-50 dark:bg-red-500/10"
+                : "border-amber-500/30 bg-amber-50 dark:bg-amber-500/10"
             )}
           >
             <div className="flex items-start gap-2">
@@ -418,8 +421,8 @@ export function BuildLogDrawer({
                 className={cn(
                   "mt-0.5 size-4 shrink-0",
                   failureDetails.tone === "red"
-                    ? "text-red-300"
-                    : "text-amber-300"
+                    ? "text-red-600 dark:text-red-300"
+                    : "text-amber-600 dark:text-amber-300"
                 )}
                 aria-hidden="true"
               />
@@ -428,8 +431,8 @@ export function BuildLogDrawer({
                   className={cn(
                     "text-xs font-semibold",
                     failureDetails.tone === "red"
-                      ? "text-red-200"
-                      : "text-amber-200"
+                      ? "text-red-700 dark:text-red-200"
+                      : "text-amber-700 dark:text-amber-200"
                   )}
                 >
                   {failureDetails.title}
@@ -438,8 +441,8 @@ export function BuildLogDrawer({
                   className={cn(
                     "mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-relaxed",
                     failureDetails.tone === "red"
-                      ? "text-red-100/90"
-                      : "text-amber-100/90"
+                      ? "text-red-900 dark:text-red-100/90"
+                      : "text-amber-900 dark:text-amber-100/90"
                   )}
                 >
                   {failureDetails.message}
@@ -457,7 +460,7 @@ export function BuildLogDrawer({
               buildId={buildId}
               archiveOnly={isTerminalBuild}
               appName={appName}
-              className="h-full min-h-[500px]"
+              className="max-h-full"
             />
           )}
         </div>

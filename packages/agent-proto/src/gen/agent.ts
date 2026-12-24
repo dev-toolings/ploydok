@@ -98,9 +98,12 @@ export interface VolumeMount {
 export interface PortMapping {
   containerPort: number;
   hostPort: number;
-  /** "tcp" or "udp" — defaults to "tcp" if empty */
+  /** "tcp" or "udp": defaults to "tcp" if empty */
   proto: string;
-  /** Literal host IP to bind; empty preserves legacy behavior. */
+  /**
+   * Literal host IP to bind. Empty preserves legacy behavior for callers
+   * that predate explicit host binding support.
+   */
   hostIp: string;
 }
 
@@ -117,6 +120,9 @@ export interface ResourceLimits {
 /** Docker container healthcheck. */
 export interface HealthcheckConfig {
   /**
+   * Agent extension: ["PLOYDOK-HTTP", decimalPort, path].
+   * Validated and replaced with native Docker CMD plus a read-only probe volume.
+   * Requires an agent that supports this mode; never pass it directly to Docker.
    * Possible values mirror Docker:
    * - [] inherit from image
    * - ["NONE"] disable
@@ -131,7 +137,7 @@ export interface HealthcheckConfig {
 }
 
 export interface ContainerCreateRequest {
-  /** Container name — MUST match the ploydok-* allowlist enforced by the agent. */
+  /** Container name: MUST match the ploydok-* allowlist enforced by the agent. */
   name: string;
   /** Docker image reference (e.g. "nginx:1.25-alpine"). */
   image: string;
@@ -297,7 +303,7 @@ export interface BuildProgress {
 }
 
 export interface NetworkCreateRequest {
-  /** Network name — must match ploydok-* prefix. */
+  /** Network name: must match ploydok-* prefix. */
   name: string;
   /** Docker network driver (e.g. "bridge"). Defaults to "bridge" when empty. */
   driver: string;
@@ -365,11 +371,11 @@ export interface ContainerSnapshot {
   memBytes: number;
   memLimitBytes: number;
   restartCount: number;
-  /** Label "ploydok.kind" — "app" | "infra" | "agent" | "" (unknown) */
+  /** Label "ploydok.kind": "app" | "infra" | "agent" | "" (unknown) */
   kind: string;
   /** Label "ploydok.app_id" if kind=="app", empty otherwise */
   appId: string;
-  /** Label "ploydok.color" if kind=="app" — "blue"|"green"|"" */
+  /** Label "ploydok.color" if kind=="app": "blue"|"green"|"" */
   color: string;
   /** Last active ping result (filled only after PingContainer called); 0 if never */
   lastPingMs: number;
@@ -391,7 +397,7 @@ export interface ListContainersResponse {
 
 export interface PingContainerRequest {
   containerId: string;
-  /** e.g. "/health" — mandatory, max 256 chars */
+  /** e.g. "/health": mandatory, max 256 chars */
   path: string;
   /** Target port on the container (must match one of its exposed ports) */
   port: number;
@@ -420,6 +426,16 @@ export interface InspectContainerHealthResponse {
   lastProbeOutput: string;
   /** true when inspect returns 404. */
   containerMissing: boolean;
+  /** Docker State.Status == "running". */
+  running?:
+    | boolean
+    | undefined;
+  /** Docker State.ExitCode; -1 when unavailable. */
+  exitCode?:
+    | number
+    | undefined;
+  /** Docker State.Status (created/running/exited/...). */
+  state?: string | undefined;
 }
 
 /**
@@ -437,9 +453,9 @@ export interface ExecFrame {
   ready?: ExecReady | undefined;
 }
 
-/** First frame sent by the client — initialises the exec session. */
+/** First frame sent by the client: initialises the exec session. */
 export interface ExecStart {
-  /** Container name or id — must match the ploydok-* allowlist. */
+  /** Container name or id: must match the ploydok-* allowlist. */
   containerId: string;
   /** Command to run inside the container (e.g. ["/bin/sh"]). */
   cmd: string[];
@@ -466,14 +482,14 @@ export interface ExecExit {
 
 /** Sent by the server once the exec session is ready (after create+start). */
 export interface ExecReady {
-  /** Docker exec id — useful for debugging / correlation. */
+  /** Docker exec id: useful for debugging / correlation. */
   execId: string;
 }
 
 export interface ListContainerFilesRequest {
-  /** Container name or id — must match the ploydok-* allowlist. */
+  /** Container name or id: must match the ploydok-* allowlist. */
   containerId: string;
-  /** Absolute path to list (must start with "/" — no ".."). */
+  /** Absolute path to list (must start with "/": no ".."). */
   path: string;
   /** Include dotfiles in the listing. */
   showHidden: boolean;
@@ -507,7 +523,7 @@ export interface ListContainerFilesResponse {
 }
 
 export interface ReadContainerFileRequest {
-  /** Container name or id — must match the ploydok-* allowlist. */
+  /** Container name or id: must match the ploydok-* allowlist. */
   containerId: string;
   /** Absolute path to read. */
   path: string;
@@ -543,7 +559,7 @@ export interface DumpChunk {
 }
 
 export interface RestoreChunk {
-  /** First frame sent by the client — must arrive before any data frames. */
+  /** First frame sent by the client: must arrive before any data frames. */
   header?: RestoreHeader | undefined;
   data?: Uint8Array | undefined;
 }
@@ -594,6 +610,8 @@ export interface HostStatsResponse {
   gpuMemTotalBytes: number;
   /** first GPU's product name, empty if none */
   gpuName: string;
+  /** online sysfs memory blocks, 0 if unknown */
+  memConfiguredBytes: number;
 }
 
 export interface ImageDfRequest {
@@ -654,6 +672,11 @@ export interface ImagePushResponse {
 
 export interface ImageRemoveRequest {
   image: string;
+  /**
+   * Remove all local tags/digests of this exact managed repository. When true,
+   * image must be registry/repository without a tag or digest. Never force.
+   */
+  allTags: boolean;
 }
 
 export interface ImageRemoveResponse {
@@ -743,6 +766,11 @@ export interface SwarmServiceMount {
 }
 
 export interface SwarmServiceHealthcheck {
+  /**
+   * Agent extension: ["PLOYDOK-HTTP", decimalPort, path].
+   * Validated and replaced with native Docker CMD plus a read-only probe volume.
+   * Requires an agent that supports this mode; never pass it directly to Docker.
+   */
   test: string[];
   intervalSeconds: number;
   timeoutSeconds: number;
@@ -769,6 +797,8 @@ export interface SwarmServiceSpec {
   updateOrder: string;
   failureAction: string;
   stopGracePeriodSeconds: number;
+  /** "none", "on-failure", or "any". */
+  restartCondition: string;
 }
 
 export interface SwarmServiceSpec_EnvEntry {
@@ -839,14 +869,37 @@ export interface SwarmTaskSnapshot {
   status: string;
   nodeId: string;
   error: string;
+  /** Docker State.Status == "running". */
+  running?:
+    | boolean
+    | undefined;
+  /** Docker State.ExitCode; -1 when unavailable. */
+  exitCode?:
+    | number
+    | undefined;
+  /** "healthy", "unhealthy", "starting", or "none". */
+  healthStatus?:
+    | string
+    | undefined;
+  /** Docker State.Status. */
+  state?:
+    | string
+    | undefined;
+  /** Task.Spec matches the inspected service TaskTemplate. */
+  matchesServiceSpec?: boolean | undefined;
 }
 
 export interface ListServiceTasksRequest {
   serviceName: string;
+  /** Include old tasks for rollout diagnostics. */
+  includeHistory?: boolean | undefined;
 }
 
 export interface ListServiceTasksResponse {
   tasks: SwarmTaskSnapshot[];
+  /** Empty for a fresh service, otherwise Docker UpdateStatus.State. */
+  updateState?: string | undefined;
+  updateMessage?: string | undefined;
 }
 
 /**
@@ -880,6 +933,31 @@ export interface GetAuditPubkeyResponse {
   /** Raw 32 bytes Ed25519 public key. */
   pubkey: Uint8Array;
   keyId: string;
+}
+
+/** Narrow read-only ingress allocation inspection. No lifecycle mutation. */
+export interface IngressStatusRequest {
+}
+
+export interface IngressNetworkIssue {
+  state: string;
+  network: string;
+  address: string;
+  conflictingEndpoint: string;
+}
+
+/** Inventory includes all project overlays, including those without Caddy. */
+export interface IngressProjectOverlay {
+  name: string;
+  /** Excludes Caddy and Docker's load-balancer endpoint. Includes service references. */
+  hasWorkloads: boolean;
+}
+
+export interface IngressStatusResponse {
+  containerId: string;
+  issues: IngressNetworkIssue[];
+  projectOverlays: IngressProjectOverlay[];
+  overlayInventoryComplete: boolean;
 }
 
 function createBaseVolumeMount(): VolumeMount {
@@ -4857,7 +4935,15 @@ export const InspectContainerHealthRequest: MessageFns<InspectContainerHealthReq
 };
 
 function createBaseInspectContainerHealthResponse(): InspectContainerHealthResponse {
-  return { status: 0, failingStreak: 0, lastProbeOutput: "", containerMissing: false };
+  return {
+    status: 0,
+    failingStreak: 0,
+    lastProbeOutput: "",
+    containerMissing: false,
+    running: undefined,
+    exitCode: undefined,
+    state: undefined,
+  };
 }
 
 export const InspectContainerHealthResponse: MessageFns<InspectContainerHealthResponse> = {
@@ -4873,6 +4959,15 @@ export const InspectContainerHealthResponse: MessageFns<InspectContainerHealthRe
     }
     if (message.containerMissing !== false) {
       writer.uint32(32).bool(message.containerMissing);
+    }
+    if (message.running !== undefined) {
+      writer.uint32(40).bool(message.running);
+    }
+    if (message.exitCode !== undefined) {
+      writer.uint32(48).int32(message.exitCode);
+    }
+    if (message.state !== undefined) {
+      writer.uint32(58).string(message.state);
     }
     return writer;
   },
@@ -4916,6 +5011,30 @@ export const InspectContainerHealthResponse: MessageFns<InspectContainerHealthRe
           message.containerMissing = reader.bool();
           continue;
         }
+        case 5: {
+          if (tag !== 40) {
+            break;
+          }
+
+          message.running = reader.bool();
+          continue;
+        }
+        case 6: {
+          if (tag !== 48) {
+            break;
+          }
+
+          message.exitCode = reader.int32();
+          continue;
+        }
+        case 7: {
+          if (tag !== 58) {
+            break;
+          }
+
+          message.state = reader.string();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -4943,6 +5062,13 @@ export const InspectContainerHealthResponse: MessageFns<InspectContainerHealthRe
         : isSet(object.container_missing)
         ? globalThis.Boolean(object.container_missing)
         : false,
+      running: isSet(object.running) ? globalThis.Boolean(object.running) : undefined,
+      exitCode: isSet(object.exitCode)
+        ? globalThis.Number(object.exitCode)
+        : isSet(object.exit_code)
+        ? globalThis.Number(object.exit_code)
+        : undefined,
+      state: isSet(object.state) ? globalThis.String(object.state) : undefined,
     };
   },
 
@@ -4960,6 +5086,15 @@ export const InspectContainerHealthResponse: MessageFns<InspectContainerHealthRe
     if (message.containerMissing !== false) {
       obj.containerMissing = message.containerMissing;
     }
+    if (message.running !== undefined) {
+      obj.running = message.running;
+    }
+    if (message.exitCode !== undefined) {
+      obj.exitCode = Math.round(message.exitCode);
+    }
+    if (message.state !== undefined) {
+      obj.state = message.state;
+    }
     return obj;
   },
 
@@ -4972,6 +5107,9 @@ export const InspectContainerHealthResponse: MessageFns<InspectContainerHealthRe
     message.failingStreak = object.failingStreak ?? 0;
     message.lastProbeOutput = object.lastProbeOutput ?? "";
     message.containerMissing = object.containerMissing ?? false;
+    message.running = object.running ?? undefined;
+    message.exitCode = object.exitCode ?? undefined;
+    message.state = object.state ?? undefined;
     return message;
   },
 };
@@ -6571,6 +6709,7 @@ function createBaseHostStatsResponse(): HostStatsResponse {
     gpuMemUsedBytes: 0,
     gpuMemTotalBytes: 0,
     gpuName: "",
+    memConfiguredBytes: 0,
   };
 }
 
@@ -6641,6 +6780,9 @@ export const HostStatsResponse: MessageFns<HostStatsResponse> = {
     }
     if (message.gpuName !== "") {
       writer.uint32(178).string(message.gpuName);
+    }
+    if (message.memConfiguredBytes !== 0) {
+      writer.uint32(184).uint64(message.memConfiguredBytes);
     }
     return writer;
   },
@@ -6828,6 +6970,14 @@ export const HostStatsResponse: MessageFns<HostStatsResponse> = {
           message.gpuName = reader.string();
           continue;
         }
+        case 23: {
+          if (tag !== 184) {
+            break;
+          }
+
+          message.memConfiguredBytes = longToNumber(reader.uint64());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -6945,6 +7095,11 @@ export const HostStatsResponse: MessageFns<HostStatsResponse> = {
         : isSet(object.gpu_name)
         ? globalThis.String(object.gpu_name)
         : "",
+      memConfiguredBytes: isSet(object.memConfiguredBytes)
+        ? globalThis.Number(object.memConfiguredBytes)
+        : isSet(object.mem_configured_bytes)
+        ? globalThis.Number(object.mem_configured_bytes)
+        : 0,
     };
   },
 
@@ -7016,6 +7171,9 @@ export const HostStatsResponse: MessageFns<HostStatsResponse> = {
     if (message.gpuName !== "") {
       obj.gpuName = message.gpuName;
     }
+    if (message.memConfiguredBytes !== 0) {
+      obj.memConfiguredBytes = Math.round(message.memConfiguredBytes);
+    }
     return obj;
   },
 
@@ -7046,6 +7204,7 @@ export const HostStatsResponse: MessageFns<HostStatsResponse> = {
     message.gpuMemUsedBytes = object.gpuMemUsedBytes ?? 0;
     message.gpuMemTotalBytes = object.gpuMemTotalBytes ?? 0;
     message.gpuName = object.gpuName ?? "";
+    message.memConfiguredBytes = object.memConfiguredBytes ?? 0;
     return message;
   },
 };
@@ -7752,13 +7911,16 @@ export const ImagePushResponse: MessageFns<ImagePushResponse> = {
 };
 
 function createBaseImageRemoveRequest(): ImageRemoveRequest {
-  return { image: "" };
+  return { image: "", allTags: false };
 }
 
 export const ImageRemoveRequest: MessageFns<ImageRemoveRequest> = {
   encode(message: ImageRemoveRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
     if (message.image !== "") {
       writer.uint32(10).string(message.image);
+    }
+    if (message.allTags !== false) {
+      writer.uint32(16).bool(message.allTags);
     }
     return writer;
   },
@@ -7778,6 +7940,14 @@ export const ImageRemoveRequest: MessageFns<ImageRemoveRequest> = {
           message.image = reader.string();
           continue;
         }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.allTags = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -7788,13 +7958,23 @@ export const ImageRemoveRequest: MessageFns<ImageRemoveRequest> = {
   },
 
   fromJSON(object: any): ImageRemoveRequest {
-    return { image: isSet(object.image) ? globalThis.String(object.image) : "" };
+    return {
+      image: isSet(object.image) ? globalThis.String(object.image) : "",
+      allTags: isSet(object.allTags)
+        ? globalThis.Boolean(object.allTags)
+        : isSet(object.all_tags)
+        ? globalThis.Boolean(object.all_tags)
+        : false,
+    };
   },
 
   toJSON(message: ImageRemoveRequest): unknown {
     const obj: any = {};
     if (message.image !== "") {
       obj.image = message.image;
+    }
+    if (message.allTags !== false) {
+      obj.allTags = message.allTags;
     }
     return obj;
   },
@@ -7805,6 +7985,7 @@ export const ImageRemoveRequest: MessageFns<ImageRemoveRequest> = {
   fromPartial(object: DeepPartial<ImageRemoveRequest>): ImageRemoveRequest {
     const message = createBaseImageRemoveRequest();
     message.image = object.image ?? "";
+    message.allTags = object.allTags ?? false;
     return message;
   },
 };
@@ -9087,6 +9268,7 @@ function createBaseSwarmServiceSpec(): SwarmServiceSpec {
     updateOrder: "",
     failureAction: "",
     stopGracePeriodSeconds: 0,
+    restartCondition: "",
   };
 }
 
@@ -9145,6 +9327,9 @@ export const SwarmServiceSpec: MessageFns<SwarmServiceSpec> = {
     }
     if (message.stopGracePeriodSeconds !== 0) {
       writer.uint32(144).uint32(message.stopGracePeriodSeconds);
+    }
+    if (message.restartCondition !== "") {
+      writer.uint32(154).string(message.restartCondition);
     }
     return writer;
   },
@@ -9306,6 +9491,14 @@ export const SwarmServiceSpec: MessageFns<SwarmServiceSpec> = {
           message.stopGracePeriodSeconds = reader.uint32();
           continue;
         }
+        case 19: {
+          if (tag !== 154) {
+            break;
+          }
+
+          message.restartCondition = reader.string();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -9387,6 +9580,11 @@ export const SwarmServiceSpec: MessageFns<SwarmServiceSpec> = {
         : isSet(object.stop_grace_period_seconds)
         ? globalThis.Number(object.stop_grace_period_seconds)
         : 0,
+      restartCondition: isSet(object.restartCondition)
+        ? globalThis.String(object.restartCondition)
+        : isSet(object.restart_condition)
+        ? globalThis.String(object.restart_condition)
+        : "",
     };
   },
 
@@ -9458,6 +9656,9 @@ export const SwarmServiceSpec: MessageFns<SwarmServiceSpec> = {
     if (message.stopGracePeriodSeconds !== 0) {
       obj.stopGracePeriodSeconds = Math.round(message.stopGracePeriodSeconds);
     }
+    if (message.restartCondition !== "") {
+      obj.restartCondition = message.restartCondition;
+    }
     return obj;
   },
 
@@ -9504,6 +9705,7 @@ export const SwarmServiceSpec: MessageFns<SwarmServiceSpec> = {
     message.updateOrder = object.updateOrder ?? "";
     message.failureAction = object.failureAction ?? "";
     message.stopGracePeriodSeconds = object.stopGracePeriodSeconds ?? 0;
+    message.restartCondition = object.restartCondition ?? "";
     return message;
   },
 };
@@ -10461,6 +10663,11 @@ function createBaseSwarmTaskSnapshot(): SwarmTaskSnapshot {
     status: "",
     nodeId: "",
     error: "",
+    running: undefined,
+    exitCode: undefined,
+    healthStatus: undefined,
+    state: undefined,
+    matchesServiceSpec: undefined,
   };
 }
 
@@ -10492,6 +10699,21 @@ export const SwarmTaskSnapshot: MessageFns<SwarmTaskSnapshot> = {
     }
     if (message.error !== "") {
       writer.uint32(74).string(message.error);
+    }
+    if (message.running !== undefined) {
+      writer.uint32(80).bool(message.running);
+    }
+    if (message.exitCode !== undefined) {
+      writer.uint32(88).int32(message.exitCode);
+    }
+    if (message.healthStatus !== undefined) {
+      writer.uint32(98).string(message.healthStatus);
+    }
+    if (message.state !== undefined) {
+      writer.uint32(106).string(message.state);
+    }
+    if (message.matchesServiceSpec !== undefined) {
+      writer.uint32(112).bool(message.matchesServiceSpec);
     }
     return writer;
   },
@@ -10575,6 +10797,46 @@ export const SwarmTaskSnapshot: MessageFns<SwarmTaskSnapshot> = {
           message.error = reader.string();
           continue;
         }
+        case 10: {
+          if (tag !== 80) {
+            break;
+          }
+
+          message.running = reader.bool();
+          continue;
+        }
+        case 11: {
+          if (tag !== 88) {
+            break;
+          }
+
+          message.exitCode = reader.int32();
+          continue;
+        }
+        case 12: {
+          if (tag !== 98) {
+            break;
+          }
+
+          message.healthStatus = reader.string();
+          continue;
+        }
+        case 13: {
+          if (tag !== 106) {
+            break;
+          }
+
+          message.state = reader.string();
+          continue;
+        }
+        case 14: {
+          if (tag !== 112) {
+            break;
+          }
+
+          message.matchesServiceSpec = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -10611,6 +10873,23 @@ export const SwarmTaskSnapshot: MessageFns<SwarmTaskSnapshot> = {
         ? globalThis.String(object.node_id)
         : "",
       error: isSet(object.error) ? globalThis.String(object.error) : "",
+      running: isSet(object.running) ? globalThis.Boolean(object.running) : undefined,
+      exitCode: isSet(object.exitCode)
+        ? globalThis.Number(object.exitCode)
+        : isSet(object.exit_code)
+        ? globalThis.Number(object.exit_code)
+        : undefined,
+      healthStatus: isSet(object.healthStatus)
+        ? globalThis.String(object.healthStatus)
+        : isSet(object.health_status)
+        ? globalThis.String(object.health_status)
+        : undefined,
+      state: isSet(object.state) ? globalThis.String(object.state) : undefined,
+      matchesServiceSpec: isSet(object.matchesServiceSpec)
+        ? globalThis.Boolean(object.matchesServiceSpec)
+        : isSet(object.matches_service_spec)
+        ? globalThis.Boolean(object.matches_service_spec)
+        : undefined,
     };
   },
 
@@ -10643,6 +10922,21 @@ export const SwarmTaskSnapshot: MessageFns<SwarmTaskSnapshot> = {
     if (message.error !== "") {
       obj.error = message.error;
     }
+    if (message.running !== undefined) {
+      obj.running = message.running;
+    }
+    if (message.exitCode !== undefined) {
+      obj.exitCode = Math.round(message.exitCode);
+    }
+    if (message.healthStatus !== undefined) {
+      obj.healthStatus = message.healthStatus;
+    }
+    if (message.state !== undefined) {
+      obj.state = message.state;
+    }
+    if (message.matchesServiceSpec !== undefined) {
+      obj.matchesServiceSpec = message.matchesServiceSpec;
+    }
     return obj;
   },
 
@@ -10660,18 +10954,26 @@ export const SwarmTaskSnapshot: MessageFns<SwarmTaskSnapshot> = {
     message.status = object.status ?? "";
     message.nodeId = object.nodeId ?? "";
     message.error = object.error ?? "";
+    message.running = object.running ?? undefined;
+    message.exitCode = object.exitCode ?? undefined;
+    message.healthStatus = object.healthStatus ?? undefined;
+    message.state = object.state ?? undefined;
+    message.matchesServiceSpec = object.matchesServiceSpec ?? undefined;
     return message;
   },
 };
 
 function createBaseListServiceTasksRequest(): ListServiceTasksRequest {
-  return { serviceName: "" };
+  return { serviceName: "", includeHistory: undefined };
 }
 
 export const ListServiceTasksRequest: MessageFns<ListServiceTasksRequest> = {
   encode(message: ListServiceTasksRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
     if (message.serviceName !== "") {
       writer.uint32(10).string(message.serviceName);
+    }
+    if (message.includeHistory !== undefined) {
+      writer.uint32(16).bool(message.includeHistory);
     }
     return writer;
   },
@@ -10691,6 +10993,14 @@ export const ListServiceTasksRequest: MessageFns<ListServiceTasksRequest> = {
           message.serviceName = reader.string();
           continue;
         }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.includeHistory = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -10707,6 +11017,11 @@ export const ListServiceTasksRequest: MessageFns<ListServiceTasksRequest> = {
         : isSet(object.service_name)
         ? globalThis.String(object.service_name)
         : "",
+      includeHistory: isSet(object.includeHistory)
+        ? globalThis.Boolean(object.includeHistory)
+        : isSet(object.include_history)
+        ? globalThis.Boolean(object.include_history)
+        : undefined,
     };
   },
 
@@ -10714,6 +11029,9 @@ export const ListServiceTasksRequest: MessageFns<ListServiceTasksRequest> = {
     const obj: any = {};
     if (message.serviceName !== "") {
       obj.serviceName = message.serviceName;
+    }
+    if (message.includeHistory !== undefined) {
+      obj.includeHistory = message.includeHistory;
     }
     return obj;
   },
@@ -10724,18 +11042,25 @@ export const ListServiceTasksRequest: MessageFns<ListServiceTasksRequest> = {
   fromPartial(object: DeepPartial<ListServiceTasksRequest>): ListServiceTasksRequest {
     const message = createBaseListServiceTasksRequest();
     message.serviceName = object.serviceName ?? "";
+    message.includeHistory = object.includeHistory ?? undefined;
     return message;
   },
 };
 
 function createBaseListServiceTasksResponse(): ListServiceTasksResponse {
-  return { tasks: [] };
+  return { tasks: [], updateState: undefined, updateMessage: undefined };
 }
 
 export const ListServiceTasksResponse: MessageFns<ListServiceTasksResponse> = {
   encode(message: ListServiceTasksResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
     for (const v of message.tasks) {
       SwarmTaskSnapshot.encode(v!, writer.uint32(10).fork()).join();
+    }
+    if (message.updateState !== undefined) {
+      writer.uint32(18).string(message.updateState);
+    }
+    if (message.updateMessage !== undefined) {
+      writer.uint32(26).string(message.updateMessage);
     }
     return writer;
   },
@@ -10755,6 +11080,22 @@ export const ListServiceTasksResponse: MessageFns<ListServiceTasksResponse> = {
           message.tasks.push(SwarmTaskSnapshot.decode(reader, reader.uint32()));
           continue;
         }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.updateState = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.updateMessage = reader.string();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -10767,6 +11108,16 @@ export const ListServiceTasksResponse: MessageFns<ListServiceTasksResponse> = {
   fromJSON(object: any): ListServiceTasksResponse {
     return {
       tasks: globalThis.Array.isArray(object?.tasks) ? object.tasks.map((e: any) => SwarmTaskSnapshot.fromJSON(e)) : [],
+      updateState: isSet(object.updateState)
+        ? globalThis.String(object.updateState)
+        : isSet(object.update_state)
+        ? globalThis.String(object.update_state)
+        : undefined,
+      updateMessage: isSet(object.updateMessage)
+        ? globalThis.String(object.updateMessage)
+        : isSet(object.update_message)
+        ? globalThis.String(object.update_message)
+        : undefined,
     };
   },
 
@@ -10774,6 +11125,12 @@ export const ListServiceTasksResponse: MessageFns<ListServiceTasksResponse> = {
     const obj: any = {};
     if (message.tasks?.length) {
       obj.tasks = message.tasks.map((e) => SwarmTaskSnapshot.toJSON(e));
+    }
+    if (message.updateState !== undefined) {
+      obj.updateState = message.updateState;
+    }
+    if (message.updateMessage !== undefined) {
+      obj.updateMessage = message.updateMessage;
     }
     return obj;
   },
@@ -10784,6 +11141,8 @@ export const ListServiceTasksResponse: MessageFns<ListServiceTasksResponse> = {
   fromPartial(object: DeepPartial<ListServiceTasksResponse>): ListServiceTasksResponse {
     const message = createBaseListServiceTasksResponse();
     message.tasks = object.tasks?.map((e) => SwarmTaskSnapshot.fromPartial(e)) || [];
+    message.updateState = object.updateState ?? undefined;
+    message.updateMessage = object.updateMessage ?? undefined;
     return message;
   },
 };
@@ -11096,8 +11455,375 @@ export const GetAuditPubkeyResponse: MessageFns<GetAuditPubkeyResponse> = {
   },
 };
 
+function createBaseIngressStatusRequest(): IngressStatusRequest {
+  return {};
+}
+
+export const IngressStatusRequest: MessageFns<IngressStatusRequest> = {
+  encode(_: IngressStatusRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): IngressStatusRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseIngressStatusRequest();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(_: any): IngressStatusRequest {
+    return {};
+  },
+
+  toJSON(_: IngressStatusRequest): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create(base?: DeepPartial<IngressStatusRequest>): IngressStatusRequest {
+    return IngressStatusRequest.fromPartial(base ?? {});
+  },
+  fromPartial(_: DeepPartial<IngressStatusRequest>): IngressStatusRequest {
+    const message = createBaseIngressStatusRequest();
+    return message;
+  },
+};
+
+function createBaseIngressNetworkIssue(): IngressNetworkIssue {
+  return { state: "", network: "", address: "", conflictingEndpoint: "" };
+}
+
+export const IngressNetworkIssue: MessageFns<IngressNetworkIssue> = {
+  encode(message: IngressNetworkIssue, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.state !== "") {
+      writer.uint32(10).string(message.state);
+    }
+    if (message.network !== "") {
+      writer.uint32(18).string(message.network);
+    }
+    if (message.address !== "") {
+      writer.uint32(26).string(message.address);
+    }
+    if (message.conflictingEndpoint !== "") {
+      writer.uint32(34).string(message.conflictingEndpoint);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): IngressNetworkIssue {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseIngressNetworkIssue();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.state = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.network = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.address = reader.string();
+          continue;
+        }
+        case 4: {
+          if (tag !== 34) {
+            break;
+          }
+
+          message.conflictingEndpoint = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): IngressNetworkIssue {
+    return {
+      state: isSet(object.state) ? globalThis.String(object.state) : "",
+      network: isSet(object.network) ? globalThis.String(object.network) : "",
+      address: isSet(object.address) ? globalThis.String(object.address) : "",
+      conflictingEndpoint: isSet(object.conflictingEndpoint)
+        ? globalThis.String(object.conflictingEndpoint)
+        : isSet(object.conflicting_endpoint)
+        ? globalThis.String(object.conflicting_endpoint)
+        : "",
+    };
+  },
+
+  toJSON(message: IngressNetworkIssue): unknown {
+    const obj: any = {};
+    if (message.state !== "") {
+      obj.state = message.state;
+    }
+    if (message.network !== "") {
+      obj.network = message.network;
+    }
+    if (message.address !== "") {
+      obj.address = message.address;
+    }
+    if (message.conflictingEndpoint !== "") {
+      obj.conflictingEndpoint = message.conflictingEndpoint;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<IngressNetworkIssue>): IngressNetworkIssue {
+    return IngressNetworkIssue.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<IngressNetworkIssue>): IngressNetworkIssue {
+    const message = createBaseIngressNetworkIssue();
+    message.state = object.state ?? "";
+    message.network = object.network ?? "";
+    message.address = object.address ?? "";
+    message.conflictingEndpoint = object.conflictingEndpoint ?? "";
+    return message;
+  },
+};
+
+function createBaseIngressProjectOverlay(): IngressProjectOverlay {
+  return { name: "", hasWorkloads: false };
+}
+
+export const IngressProjectOverlay: MessageFns<IngressProjectOverlay> = {
+  encode(message: IngressProjectOverlay, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.name !== "") {
+      writer.uint32(10).string(message.name);
+    }
+    if (message.hasWorkloads !== false) {
+      writer.uint32(16).bool(message.hasWorkloads);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): IngressProjectOverlay {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseIngressProjectOverlay();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.name = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.hasWorkloads = reader.bool();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): IngressProjectOverlay {
+    return {
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      hasWorkloads: isSet(object.hasWorkloads)
+        ? globalThis.Boolean(object.hasWorkloads)
+        : isSet(object.has_workloads)
+        ? globalThis.Boolean(object.has_workloads)
+        : false,
+    };
+  },
+
+  toJSON(message: IngressProjectOverlay): unknown {
+    const obj: any = {};
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.hasWorkloads !== false) {
+      obj.hasWorkloads = message.hasWorkloads;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<IngressProjectOverlay>): IngressProjectOverlay {
+    return IngressProjectOverlay.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<IngressProjectOverlay>): IngressProjectOverlay {
+    const message = createBaseIngressProjectOverlay();
+    message.name = object.name ?? "";
+    message.hasWorkloads = object.hasWorkloads ?? false;
+    return message;
+  },
+};
+
+function createBaseIngressStatusResponse(): IngressStatusResponse {
+  return { containerId: "", issues: [], projectOverlays: [], overlayInventoryComplete: false };
+}
+
+export const IngressStatusResponse: MessageFns<IngressStatusResponse> = {
+  encode(message: IngressStatusResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.containerId !== "") {
+      writer.uint32(10).string(message.containerId);
+    }
+    for (const v of message.issues) {
+      IngressNetworkIssue.encode(v!, writer.uint32(18).fork()).join();
+    }
+    for (const v of message.projectOverlays) {
+      IngressProjectOverlay.encode(v!, writer.uint32(26).fork()).join();
+    }
+    if (message.overlayInventoryComplete !== false) {
+      writer.uint32(32).bool(message.overlayInventoryComplete);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): IngressStatusResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseIngressStatusResponse();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.containerId = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.issues.push(IngressNetworkIssue.decode(reader, reader.uint32()));
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.projectOverlays.push(IngressProjectOverlay.decode(reader, reader.uint32()));
+          continue;
+        }
+        case 4: {
+          if (tag !== 32) {
+            break;
+          }
+
+          message.overlayInventoryComplete = reader.bool();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): IngressStatusResponse {
+    return {
+      containerId: isSet(object.containerId)
+        ? globalThis.String(object.containerId)
+        : isSet(object.container_id)
+        ? globalThis.String(object.container_id)
+        : "",
+      issues: globalThis.Array.isArray(object?.issues)
+        ? object.issues.map((e: any) => IngressNetworkIssue.fromJSON(e))
+        : [],
+      projectOverlays: globalThis.Array.isArray(object?.projectOverlays)
+        ? object.projectOverlays.map((e: any) => IngressProjectOverlay.fromJSON(e))
+        : globalThis.Array.isArray(object?.project_overlays)
+        ? object.project_overlays.map((e: any) => IngressProjectOverlay.fromJSON(e))
+        : [],
+      overlayInventoryComplete: isSet(object.overlayInventoryComplete)
+        ? globalThis.Boolean(object.overlayInventoryComplete)
+        : isSet(object.overlay_inventory_complete)
+        ? globalThis.Boolean(object.overlay_inventory_complete)
+        : false,
+    };
+  },
+
+  toJSON(message: IngressStatusResponse): unknown {
+    const obj: any = {};
+    if (message.containerId !== "") {
+      obj.containerId = message.containerId;
+    }
+    if (message.issues?.length) {
+      obj.issues = message.issues.map((e) => IngressNetworkIssue.toJSON(e));
+    }
+    if (message.projectOverlays?.length) {
+      obj.projectOverlays = message.projectOverlays.map((e) => IngressProjectOverlay.toJSON(e));
+    }
+    if (message.overlayInventoryComplete !== false) {
+      obj.overlayInventoryComplete = message.overlayInventoryComplete;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<IngressStatusResponse>): IngressStatusResponse {
+    return IngressStatusResponse.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<IngressStatusResponse>): IngressStatusResponse {
+    const message = createBaseIngressStatusResponse();
+    message.containerId = object.containerId ?? "";
+    message.issues = object.issues?.map((e) => IngressNetworkIssue.fromPartial(e)) || [];
+    message.projectOverlays = object.projectOverlays?.map((e) => IngressProjectOverlay.fromPartial(e)) || [];
+    message.overlayInventoryComplete = object.overlayInventoryComplete ?? false;
+    return message;
+  },
+};
+
 export type AgentService = typeof AgentService;
 export const AgentService = {
+  ingressStatus: {
+    path: "/ploydok.agent.v1.Agent/IngressStatus" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: IngressStatusRequest): Buffer => Buffer.from(IngressStatusRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): IngressStatusRequest => IngressStatusRequest.decode(value),
+    responseSerialize: (value: IngressStatusResponse): Buffer =>
+      Buffer.from(IngressStatusResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): IngressStatusResponse => IngressStatusResponse.decode(value),
+  },
   /** Container lifecycle */
   containerCreate: {
     path: "/ploydok.agent.v1.Agent/ContainerCreate" as const,
@@ -11310,7 +12036,7 @@ export const AgentService = {
     responseSerialize: (value: RestoreResult): Buffer => Buffer.from(RestoreResult.encode(value).finish()),
     responseDeserialize: (value: Buffer): RestoreResult => RestoreResult.decode(value),
   },
-  /** Host monitoring (VPS health — Sprint 6.6) */
+  /** Host monitoring (VPS health: Sprint 6.6) */
   hostStats: {
     path: "/ploydok.agent.v1.Agent/HostStats" as const,
     requestStream: false as const,
@@ -11512,6 +12238,7 @@ export const AgentService = {
 } as const;
 
 export interface AgentServer extends UntypedServiceImplementation {
+  ingressStatus: handleUnaryCall<IngressStatusRequest, IngressStatusResponse>;
   /** Container lifecycle */
   containerCreate: handleUnaryCall<ContainerCreateRequest, ContainerCreateResponse>;
   containerStart: handleUnaryCall<ContainerStartRequest, ContainerStartResponse>;
@@ -11540,7 +12267,7 @@ export interface AgentServer extends UntypedServiceImplementation {
   /** Database backup / restore (streaming) */
   dumpDatabase: handleServerStreamingCall<DumpRequest, DumpChunk>;
   restoreDatabase: handleClientStreamingCall<RestoreChunk, RestoreResult>;
-  /** Host monitoring (VPS health — Sprint 6.6) */
+  /** Host monitoring (VPS health: Sprint 6.6) */
   hostStats: handleUnaryCall<HostStatsRequest, HostStatsResponse>;
   /** Disk usage & image reclaim */
   imageDf: handleUnaryCall<ImageDfRequest, ImageDfResponse>;
@@ -11567,6 +12294,21 @@ export interface AgentServer extends UntypedServiceImplementation {
 }
 
 export interface AgentClient extends Client {
+  ingressStatus(
+    request: IngressStatusRequest,
+    callback: (error: ServiceError | null, response: IngressStatusResponse) => void,
+  ): ClientUnaryCall;
+  ingressStatus(
+    request: IngressStatusRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: IngressStatusResponse) => void,
+  ): ClientUnaryCall;
+  ingressStatus(
+    request: IngressStatusRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: IngressStatusResponse) => void,
+  ): ClientUnaryCall;
   /** Container lifecycle */
   containerCreate(
     request: ContainerCreateRequest,
@@ -11819,7 +12561,7 @@ export interface AgentClient extends Client {
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: RestoreResult) => void,
   ): ClientWritableStream<RestoreChunk>;
-  /** Host monitoring (VPS health — Sprint 6.6) */
+  /** Host monitoring (VPS health: Sprint 6.6) */
   hostStats(
     request: HostStatsRequest,
     callback: (error: ServiceError | null, response: HostStatsResponse) => void,

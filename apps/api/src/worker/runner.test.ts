@@ -221,12 +221,17 @@ function makeHealthMockAgent(replies: Array<HealthReply>): {
       calls.push(_req)
       const reply = replies[Math.min(i, replies.length - 1)]
       i++
+      const status =
+        reply?.status ?? ContainerHealthStatus.CONTAINER_HEALTH_STATUS_NONE
+      const containerMissing = reply?.containerMissing ?? false
       cb(null, {
-        status:
-          reply?.status ?? ContainerHealthStatus.CONTAINER_HEALTH_STATUS_NONE,
+        status,
         failingStreak: reply?.failingStreak ?? 0,
         lastProbeOutput: reply?.lastProbeOutput ?? "",
-        containerMissing: reply?.containerMissing ?? false,
+        containerMissing,
+        running: reply?.running ?? (!containerMissing && status !== ContainerHealthStatus.CONTAINER_HEALTH_STATUS_NONE),
+        exitCode: reply?.exitCode ?? -1,
+        state: reply?.state ?? (containerMissing ? "" : "running"),
       })
       return {} as ReturnType<
         import("@grpc/grpc-js").Client["makeUnaryRequest"]
@@ -452,6 +457,27 @@ describe("CaddyClient upstream methods (M3.3)", () => {
 // ---------------------------------------------------------------------------
 
 describe("pollHealthcheck (Docker State.Health.Status)", () => {
+  test("includes the shell-less probe failure cause even while Docker reports starting", async () => {
+    const cause =
+      "healthcheck failed: image has no executable /bin/sh; native HTTP probe received no 2xx-4xx response on port 80 path /"
+    const { agent } = makeHealthMockAgent([
+      {
+        status: ContainerHealthStatus.CONTAINER_HEALTH_STATUS_STARTING,
+        lastProbeOutput: cause,
+      },
+    ])
+    await expect(
+      pollHealthcheck({
+        agent: agent as any,
+        containerId: "ploydok-app-test",
+        intervalMs: 1,
+        retries: 1,
+        startPeriodMs: 0,
+        appId: "test-app",
+        color: "blue",
+      })
+    ).rejects.toThrow(cause)
+  })
   test("resolves true on the first HEALTHY response", async () => {
     const { agent, callCount } = makeHealthMockAgent([
       { status: ContainerHealthStatus.CONTAINER_HEALTH_STATUS_HEALTHY },
@@ -546,7 +572,11 @@ describe("pollHealthcheck (Docker State.Health.Status)", () => {
 
   test("resolves false on NONE — container has no HEALTHCHECK declared", async () => {
     const { agent, callCount } = makeHealthMockAgent([
-      { status: ContainerHealthStatus.CONTAINER_HEALTH_STATUS_NONE },
+      {
+        status: ContainerHealthStatus.CONTAINER_HEALTH_STATUS_NONE,
+        running: false,
+        state: "exited",
+      },
     ])
 
     const result = await pollHealthcheck({
@@ -562,6 +592,29 @@ describe("pollHealthcheck (Docker State.Health.Status)", () => {
 
     expect(result).toBe(false)
     // NONE is fatal: no point retrying when there is no HEALTHCHECK.
+    expect(callCount()).toBe(1)
+  })
+
+  test("treats a running container without a HEALTHCHECK as ready", async () => {
+    const { agent, callCount } = makeHealthMockAgent([
+      {
+        status: ContainerHealthStatus.CONTAINER_HEALTH_STATUS_NONE,
+        running: true,
+      },
+    ])
+
+    const result = await pollHealthcheck({
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      agent: agent as any,
+      containerId: "ploydok-app-test",
+      intervalMs: 30,
+      retries: 6,
+      startPeriodMs: 0,
+      appId: "test-app",
+      color: "blue",
+    })
+
+    expect(result).toBe(true)
     expect(callCount()).toBe(1)
   })
 

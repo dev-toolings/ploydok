@@ -8,6 +8,7 @@ import { toast } from "sonner"
 import { apiFetch, invalidateGetCache } from "./api"
 import i18n from "./i18n"
 import { normalizeAppDetail } from "./apps"
+import { deleteOutcome } from "./delete-outcome"
 import { notifyMutationError } from "./second-factor-toast"
 import { useEventsSubscribeFn } from "./events-provider"
 import type {
@@ -17,6 +18,8 @@ import type {
   RawAppDetail,
 } from "./apps"
 import type { ApiError } from "./api"
+import type { NotificationEvent } from "./notifications"
+import type { DeleteOutcome } from "./delete-outcome"
 import type { QueryClient, QueryKey } from "@tanstack/react-query"
 
 // ---------------------------------------------------------------------------
@@ -79,13 +82,10 @@ function useTrackAppDelete(appId: string): (jobId: string) => void {
     (jobId: string) => {
       const toastId = `delete-app:${appId}`
 
-      if (typeof window === "undefined") {
-        toast.loading(i18n.t("apps:toasts.deleting"), { id: toastId })
-        return
-      }
+      if (typeof window === "undefined") return
 
       let cleanup = () => {}
-      const completion = new Promise<string>((resolve, reject) => {
+      const completion = new Promise<DeleteOutcome>((resolve, reject) => {
         let unsubDeleted: (() => void) | null = null
         let unsubFailed: (() => void) | null = null
         let pollTimer: number | undefined
@@ -107,18 +107,18 @@ function useTrackAppDelete(appId: string): (jobId: string) => void {
 
         unsubDeleted =
           subscribe?.("app.deleted", (data) => {
-            const evt = data as { appId?: string; message?: string }
+            const evt = data as NotificationEvent
             if (evt.appId !== appId) return
             cleanup()
-            resolve(evt.message ?? i18n.t("apps:toasts.deleted"))
+            resolve(deleteOutcome(evt))
           }) ?? null
 
         unsubFailed =
           subscribe?.("app.delete.failed", (data) => {
-            const evt = data as { appId?: string; message?: string }
+            const evt = data as NotificationEvent
             if (evt.appId !== appId) return
             cleanup()
-            reject(new Error(evt.message ?? i18n.t("apps:toasts.deleteFailed")))
+            reject(new Error(deleteOutcome(evt).text))
           }) ?? null
 
         const reconcile = async (): Promise<void> => {
@@ -132,7 +132,7 @@ function useTrackAppDelete(appId: string): (jobId: string) => void {
               invalidateGetCache()
               removeAppFromListCaches(qc, appId)
               qc.removeQueries({ queryKey: ["apps", appId] })
-              resolve(i18n.t("apps:toasts.deleted"))
+              resolve({ level: "success", text: i18n.t("apps:toasts.deleted") })
               return
             }
             if (job.status === "failed" || job.status === "cancelled") {
@@ -155,15 +155,16 @@ function useTrackAppDelete(appId: string): (jobId: string) => void {
         void reconcile()
       })
 
-      toast.promise(completion, {
-        id: toastId,
-        loading: i18n.t("apps:toasts.deleting"),
-        success: (message) => message,
-        error: (err) =>
-          err instanceof Error
-            ? err.message
-            : i18n.t("apps:toasts.deleteFailed"),
-      })
+      // The header indicator shows the pending state; only the outcome
+      // gets a toast.
+      completion.then(
+        (outcome) => toast[outcome.level](outcome.text, { id: toastId }),
+        (err: unknown) =>
+          toast.error(
+            err instanceof Error ? err.message : i18n.t("apps:toasts.deleteFailed"),
+            { id: toastId }
+          )
+      )
     },
     [appId, subscribe, qc]
   )
@@ -174,10 +175,7 @@ function useTrackAppStop(appId: string): () => void {
   return React.useCallback(() => {
     const toastId = `stop-app:${appId}`
 
-    if (!subscribe || typeof window === "undefined") {
-      toast.loading(i18n.t("apps:toasts.stopping"), { id: toastId })
-      return
-    }
+    if (!subscribe || typeof window === "undefined") return
 
     let cleanup = () => {}
     const completion = new Promise<string>((resolve, reject) => {
@@ -211,13 +209,14 @@ function useTrackAppStop(appId: string): () => void {
       })
     })
 
-    toast.promise(completion, {
-      id: toastId,
-      loading: i18n.t("apps:toasts.stopping"),
-      success: (message) => message,
-      error: (err) =>
-        err instanceof Error ? err.message : i18n.t("apps:toasts.stopFailed"),
-    })
+    completion.then(
+      (message) => toast.success(message, { id: toastId }),
+      (err: unknown) =>
+        toast.error(
+          err instanceof Error ? err.message : i18n.t("apps:toasts.stopFailed"),
+          { id: toastId }
+        )
+    )
   }, [appId, subscribe])
 }
 
@@ -515,9 +514,6 @@ export function useDeleteApp(appId: string) {
     onMutate: () => {
       const listSnapshot = snapshotAppListCaches(qc)
       markAppDeletingInListCaches(qc, appId)
-      toast.loading(i18n.t("apps:toasts.deleting"), {
-        id: `delete-app:${appId}`,
-      })
       return { listSnapshot }
     },
     onSuccess: (result) => {
@@ -586,7 +582,7 @@ export function useUpdateAppSettings(appId: string) {
         const healthcheck: Record<string, unknown> = {}
         if (healthcheckPath !== undefined) healthcheck.path = healthcheckPath
         if (healthcheckPort !== undefined)
-          healthcheck.port = healthcheckPort ?? undefined
+          healthcheck.port = healthcheckPort
         payload.healthcheck = healthcheck
       }
       const { app, restartTriggered } = await apiFetch<{

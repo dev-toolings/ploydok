@@ -13,6 +13,7 @@ import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
 import { useTranslation } from "react-i18next"
 import { createPageHead } from "../../../../../lib/page-metadata"
+import { copyToClipboard, notifyCopyFailed } from "../../../../../lib/clipboard"
 import {
   Dialog,
   DialogContent,
@@ -69,7 +70,7 @@ function ServiceDetailPage(): React.JSX.Element {
       >
         <p
           role="alert"
-          className="rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+          className="rounded-md border border-destructive/30 bg-neg-100 dark:bg-[#4d0218]/60 px-4 py-3 text-sm text-neg-700 dark:text-[#ff637e]"
         >
           {t("loadFailed")}
         </p>
@@ -160,6 +161,7 @@ function ServiceHeaderPanel({
     name: string
     status: string | null
     domain: string | null
+    publicUrl: string | null
     template_id: string
     template_version: string | null
   }
@@ -180,7 +182,7 @@ function ServiceHeaderPanel({
         {service.domain ? (
           <Row label={t("domain")}>
             <a
-              href={`https://${service.domain}`}
+              href={service.publicUrl ?? undefined}
               target="_blank"
               rel="noreferrer noopener"
               className="font-mono text-xs text-primary underline underline-offset-2"
@@ -202,7 +204,7 @@ function Row({
   children: React.ReactNode
 }): React.JSX.Element {
   return (
-    <div className="flex items-center justify-between gap-4 rounded-xl border border-panel-border bg-panel-inset px-4 py-3 shadow-sm">
+    <div className="flex items-center justify-between gap-4 rounded-[10px] bg-panel-inset px-4 py-3 shadow-[0_1px_1px_0_#0000000d] dark:shadow-[0_1px_1px_0_#00000024]">
       <span className="text-xs font-medium text-muted-foreground">{label}</span>
       <span>{children}</span>
     </div>
@@ -223,7 +225,7 @@ function LogsPanel({
       <LogViewer
         source={{ kind: "service", resourceId: id }}
         resourceName={name}
-        className="h-[min(60vh,480px)] min-h-[240px]"
+        className="max-h-[min(60vh,480px)]"
       />
     </ShellPanel>
   )
@@ -261,11 +263,11 @@ function GeneratedEnvPanel({
 
   const handleCopy = async (key: string, value: string): Promise<void> => {
     try {
-      await navigator.clipboard.writeText(value)
+      await copyToClipboard(value)
       setCopied(key)
       window.setTimeout(() => setCopied(null), 1500)
     } catch {
-      // ignore clipboard failure
+      notifyCopyFailed()
     }
   }
 
@@ -280,7 +282,7 @@ function GeneratedEnvPanel({
             return (
               <div
                 key={key}
-                className="flex items-center gap-2 rounded-xl border border-panel-border bg-panel-inset px-3 py-2 shadow-sm"
+                className="flex items-center gap-2 rounded-[10px] bg-panel-inset px-3 py-2 shadow-[0_1px_1px_0_#0000000d] dark:shadow-[0_1px_1px_0_#00000024]"
               >
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-mono text-[11px] font-medium text-foreground">

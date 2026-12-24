@@ -27,13 +27,15 @@ import { Hono } from "hono"
 import { createBunWebSocket } from "hono/bun"
 import { eq, and, isNotNull } from "drizzle-orm"
 import { createDb, apps, projects, memberships, databases } from "@ploydok/db"
-import { getServiceForUser } from "@ploydok/db/queries"
+import { getBuildForApp, getServiceForUser } from "@ploydok/db/queries"
 import { verifyAccessToken, ACCESS_COOKIE } from "../auth/jwt"
 import { logBus } from "../worker/log-bus"
+import { getRequestLogs, runtimeLogSource } from "../services/request-logs"
 import { env } from "../env"
 import type { LogEntry } from "../worker/log-bus"
 import { getSharedAgent } from "../debug/singletons"
-import { resolveRuntimeContainer } from "../services/runtime-containers"
+import { appLogSource, logContainers } from "../services/log-provenance"
+import type { LogContainer } from "../services/log-provenance"
 
 // ---------------------------------------------------------------------------
 // BunWebSocket adapter — the `websocket` object must be forwarded to Bun.serve.
@@ -196,18 +198,25 @@ function createLogStreamHandler(
 type ContainerLogResolve =
   | { status: "unauthorized" }
   | { status: "missing" }
-  | { status: "ok"; containerId: string }
+  | {
+      status: "ok"
+      containerId: string
+      containers: Array<LogContainer>
+      index: number
+    }
 
 type WsContext = Parameters<typeof upgradeWebSocket>[0]
 
 function createContainerLogStreamHandler(
-  resolve: (c: WsContext, userId: string) => Promise<ContainerLogResolve>
+  resolve: (c: WsContext, userId: string) => Promise<ContainerLogResolve>,
+  appRuntime = false
 ) {
   return upgradeWebSocket((c) => {
     let pingTimer: ReturnType<typeof setInterval> | null = null
     let missedPings = 0
     let closed = false
     let stopStreaming: (() => void) | null = null
+    let stopRequests: (() => void) | null = null
 
     return {
       async onOpen(_evt, ws) {
@@ -217,17 +226,52 @@ function createContainerLogStreamHandler(
           return
         }
 
-        const resolved = await resolve(c, userId)
+        const source = appRuntime
+          ? runtimeLogSource(c.req.query("source"))
+          : "app"
+        if (!source) {
+          ws.close(1008, "invalid source")
+          return
+        }
+        if (appRuntime && source !== "app") {
+          if (!(await userOwnsApp(c.req.param("id") ?? "", userId))) {
+            ws.close(4001, "unauthorized")
+            return
+          }
+          if (closed) return
+          const requests = getRequestLogs(db)
+          const appId = c.req.param("id")!
+          const history = await requests.replay(appId)
+          if (closed) return
+          for (const entry of history) ws.send(JSON.stringify(entry))
+          stopRequests = requests.subscribe(appId, (entry) => {
+            if (!closed) ws.send(JSON.stringify(entry))
+          })
+        }
+        const resolved =
+          source === "requests"
+            ? { status: "missing" as const }
+            : await resolve(c, userId)
+        if (closed) return
         if (resolved.status === "unauthorized") {
           ws.close(4001, "unauthorized")
           return
         }
 
-        if (resolved.status === "missing") {
+        if (resolved.status === "missing" && source === "app") {
           ws.send(JSON.stringify({ type: "runtime.missing", t: Date.now() }))
           ws.close(1000, "no runtime container")
           return
         }
+
+        if (resolved.status === "ok")
+          ws.send(
+            JSON.stringify({
+              type: "runtime.source",
+              containers: resolved.containers,
+              index: resolved.index,
+            })
+          )
 
         pingTimer = setInterval(() => {
           missedPings++
@@ -238,6 +282,7 @@ function createContainerLogStreamHandler(
           ws.send(JSON.stringify({ type: "ping", t: Date.now() }))
         }, HEARTBEAT_INTERVAL_MS)
 
+        if (resolved.status !== "ok") return
         const iterator = getSharedAgent()
           .containerLogs({
             containerId: resolved.containerId,
@@ -296,6 +341,7 @@ function createContainerLogStreamHandler(
       onClose() {
         closed = true
         stopStreaming?.()
+        stopRequests?.()
         if (pingTimer) {
           clearInterval(pingTimer)
           pingTimer = null
@@ -323,12 +369,15 @@ async function resolveAppRuntimeContainer(
   const ownsApp = await userOwnsApp(appId, userId)
   if (!app || !ownsApp) return { status: "unauthorized" }
 
-  const container = await resolveRuntimeContainer(getSharedAgent(), {
+  const provenance = await appLogSource(
+    getSharedAgent(),
     appId,
-    preferredContainerRef: app.container_id,
-  })
-  if (!container) return { status: "missing" }
-  return { status: "ok", containerId: container.id }
+    app.container_id,
+    c.req.query("container")
+  )
+  const container = provenance?.containers[provenance.index]
+  if (!container || !provenance) return { status: "missing" }
+  return { status: "ok", containerId: container.id, ...provenance }
 }
 
 async function resolveDatabaseContainer(
@@ -359,7 +408,12 @@ async function resolveDatabaseContainer(
   const row = rows[0]
   if (!row) return { status: "unauthorized" }
   if (!row.container_id) return { status: "missing" }
-  return { status: "ok", containerId: row.container_id }
+  return {
+    status: "ok",
+    containerId: row.container_id,
+    containers: await logContainers(getSharedAgent(), [row.container_id]),
+    index: 0,
+  }
 }
 
 async function resolveServiceContainer(
@@ -376,7 +430,12 @@ async function resolveServiceContainer(
   const idx = Number.isFinite(idxRaw) ? Math.max(0, Math.floor(idxRaw)) : 0
   const containerId = svc.container_ids?.[idx]
   if (!containerId) return { status: "missing" }
-  return { status: "ok", containerId }
+  return {
+    status: "ok",
+    containerId,
+    containers: await logContainers(getSharedAgent(), svc.container_ids ?? []),
+    index: idx,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -400,6 +459,9 @@ wsRouter.get(
     const owned = await userOwnsApp(appId, userId)
     if (!owned) return null
 
+    const build = await getBuildForApp(db, buildId, appId)
+    if (!build) return null
+
     return { channel: `build:${buildId}`, userId }
   })
 )
@@ -407,7 +469,7 @@ wsRouter.get(
 // GET /ws/apps/:id/logs — runtime log stream
 wsRouter.get(
   "/apps/:id/logs",
-  createContainerLogStreamHandler(resolveAppRuntimeContainer)
+  createContainerLogStreamHandler(resolveAppRuntimeContainer, true)
 )
 
 // GET /ws/databases/:id/logs — database container log stream

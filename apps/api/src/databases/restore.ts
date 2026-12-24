@@ -11,14 +11,13 @@
  * Security: the age private key is provided by the user at restore-time,
  * never stored server-side.
  */
-import { createReadStream } from "node:fs"
 import { nanoid } from "nanoid"
 import { eq } from "drizzle-orm"
-import { databases, backups, backup_configs, secrets } from "@ploydok/db"
+import { databases, backups, backup_configs } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
-import { decryptSecret } from "../secrets/crypto"
 import { getSharedAgent } from "../debug/singletons"
-import { createS3Client, downloadStream } from "../storage/s3"
+import { isRemoteLocation } from "../storage/object-store"
+import { openBackupArtifact, resolveBackupDestination } from "../backups/storage"
 import { childLogger } from "../logger"
 import type { RestoreChunk } from "@ploydok/agent-proto"
 
@@ -30,6 +29,7 @@ const log = childLogger("databases.restore")
 
 export interface RestoreOptions {
   backupId: string
+  databaseId: string
   /** age private key (X25519 identity) — pasted by user, never stored. Empty = dump not encrypted. */
   ageIdentity?: string
 }
@@ -39,7 +39,7 @@ export interface RestoreOptions {
 // ---------------------------------------------------------------------------
 
 export async function runRestore(db: Db, opts: RestoreOptions): Promise<{ ok: boolean; error?: string }> {
-  const { backupId, ageIdentity } = opts
+  const { backupId, databaseId, ageIdentity } = opts
   const restoreLog = log.child({ backupId })
 
   // 1. Load backup + database
@@ -50,6 +50,9 @@ export async function runRestore(db: Db, opts: RestoreOptions): Promise<{ ok: bo
     .limit(1)
   const backup = backupRows[0]
   if (!backup) throw new Error(`Backup not found: ${backupId}`)
+  if (backup.database_id !== databaseId) {
+    throw new Error(`Backup ${backupId} does not belong to database ${databaseId}`)
+  }
   if (backup.status !== "succeeded") {
     throw new Error(`Cannot restore backup with status ${backup.status}`)
   }
@@ -57,51 +60,29 @@ export async function runRestore(db: Db, opts: RestoreOptions): Promise<{ ok: bo
   const dbRows = await db
     .select()
     .from(databases)
-    .where(eq(databases.id, backup.database_id))
+    .where(eq(databases.id, databaseId))
     .limit(1)
   const dbRow = dbRows[0]
-  if (!dbRow) throw new Error(`Database not found: ${backup.database_id}`)
-  if (!dbRow.container_id) throw new Error(`Database ${backup.database_id} has no container_id`)
+  if (!dbRow) throw new Error(`Database not found: ${databaseId}`)
+  if (!dbRow.container_id) throw new Error(`Database ${databaseId} has no container_id`)
 
   restoreLog.info({ databaseId: dbRow.id, location: backup.location, kind: dbRow.kind }, "restore started")
 
   // 2. Download backup stream
   let downloadReadable: import("node:stream").Readable
 
-  if (backup.location.startsWith("s3://")) {
+  let config: Awaited<ReturnType<typeof resolveBackupDestination>> | null = null
+  if (isRemoteLocation(backup.location)) {
     const configRows = await db
       .select()
       .from(backup_configs)
       .where(eq(backup_configs.id, backup.config_id!))
       .limit(1)
-    const config = configRows[0]
-    if (!config) throw new Error(`Backup config not found for backup ${backupId}`)
-
-    const credsSecretRows = await db
-      .select()
-      .from(secrets)
-      .where(eq(secrets.id, config.s3_credentials_secret_id!))
-      .limit(1)
-    const secretRow = credsSecretRows[0]
-    if (!secretRow || !secretRow.value_ciphertext || !secretRow.nonce) {
-      throw new Error("S3 credentials secret missing")
-    }
-    const plaintext = await decryptSecret(secretRow.value_ciphertext as Buffer, secretRow.nonce as Buffer)
-    const creds = JSON.parse(plaintext) as { accessKeyId: string; secretAccessKey: string }
-
-    const client = createS3Client({
-      ...(config.s3_endpoint ? { endpoint: config.s3_endpoint } : {}),
-      region: config.s3_region ?? "auto",
-      accessKeyId: creds.accessKeyId,
-      secretAccessKey: creds.secretAccessKey,
-    })
-    const url = new URL(backup.location)
-    const bucket = url.hostname
-    const key = url.pathname.replace(/^\//, "")
-    downloadReadable = await downloadStream(client, bucket, key)
-  } else {
-    downloadReadable = createReadStream(backup.location)
+    const rawConfig = configRows[0]
+    if (!rawConfig) throw new Error(`Backup config not found for backup ${backupId}`)
+    config = await resolveBackupDestination(db, rawConfig)
   }
+  downloadReadable = await openBackupArtifact(db, backup.location, config)
 
   // 3. Build async iterable of RestoreChunks
   // ts-proto generates flat optional fields (no payload oneof wrapper)

@@ -6,6 +6,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query"
+import { useRef } from "react"
 import { toast } from "sonner"
 import { apiFetch, criticalRetryDelay, shouldRetryCriticalQuery } from "./api"
 import { usePendingAction } from "./hooks/use-pending-action"
@@ -16,12 +17,33 @@ import type { GitBranch, GitRepo } from "@ploydok/shared"
 // Types
 // ---------------------------------------------------------------------------
 
+/** One registered GitHub App. Each App can only be installed on its owner. */
+export interface GitHubAppSummary {
+  id: string
+  name: string
+  slug: string
+  app_id: string
+  owner_login: string | null
+  owner_type: string | null
+  install_url: string
+}
+
 export interface GitHubAppConfig {
   configured: boolean
   name?: string
   slug?: string
   app_id?: string
   install_url?: string
+  apps?: Array<GitHubAppSummary>
+}
+
+export interface GitHubInstallTarget {
+  appId: string
+  name: string
+  slug: string
+  ownerLogin: string | null
+  ownerType: string | null
+  url: string
 }
 
 export type GitHubAppCredentialsStatus =
@@ -52,8 +74,11 @@ export interface ImportGitHubAppPayload {
 
 export interface AppInstallation {
   id: number
+  /** Ploydok id of the GitHub App that owns this installation. */
+  githubAppId?: string
   accountLogin: string
   accountType: string
+  granted?: boolean
   repositorySelection: "all" | "selected"
   suspendedAt: string | null
   htmlUrl: string
@@ -64,6 +89,8 @@ export interface AppInstallation {
 export interface InstallationsResponse {
   installations: Array<AppInstallation>
   installUrl: string
+  installTargets?: Array<GitHubInstallTarget>
+  claimableInstallations?: Array<AppInstallation>
 }
 
 // ---------------------------------------------------------------------------
@@ -78,6 +105,7 @@ interface ReposPage {
 interface ReposParams {
   search?: string
   perPage?: number
+  organizationId?: string
 }
 
 // ---------------------------------------------------------------------------
@@ -85,19 +113,25 @@ interface ReposParams {
 // ---------------------------------------------------------------------------
 
 export function useGitHubRepos(params: ReposParams = {}) {
-  const { search, perPage = 30 } = params
+  const { search, perPage = 30, organizationId } = params
 
   return useInfiniteQuery<ReposPage, ApiError>({
-    queryKey: ["github", "repos", search ?? ""],
+    queryKey: ["github", "repos", organizationId ?? "", search ?? ""],
     queryFn: ({ pageParam }) => {
       const page = (pageParam as number | undefined) ?? 1
-      const searchParam = search ? `&search=${encodeURIComponent(search)}` : ""
+      const query = new URLSearchParams({
+        page: String(page),
+        per_page: String(perPage),
+      })
+      if (search) query.set("search", search)
+      if (organizationId) query.set("organizationId", organizationId)
       return apiFetch<ReposPage>(
-        `/github/repos?page=${page}&per_page=${perPage}${searchParam}`
+        `/github/repos?${query.toString()}`
       )
     },
     getNextPageParam: (last, pages) =>
       last.hasMore ? pages.length + 1 : undefined,
+    enabled: Boolean(organizationId),
     initialPageParam: 1,
     placeholderData: keepPreviousData,
     staleTime: 60_000,
@@ -119,19 +153,25 @@ export interface GitHubBranchesResult {
   needsInstall: boolean
 }
 
-export function useGitHubBranches(fullName?: string) {
+export function useGitHubBranches(
+  fullName?: string,
+  organizationId?: string
+) {
   return useQuery<GitHubBranchesResult, ApiError>({
-    queryKey: ["github", "branches", fullName ?? ""],
+    queryKey: ["github", "branches", organizationId ?? "", fullName ?? ""],
     queryFn: async () => {
       if (!fullName) return { branches: [], needsInstall: false }
       const [owner, repo] = fullName.split("/")
+      const query = organizationId
+        ? `?organizationId=${encodeURIComponent(organizationId)}`
+        : ""
       const res = await apiFetch<{
         branches: Array<GitBranch>
         needsInstall?: boolean
-      }>(`/github/repos/${owner}/${repo}/branches`)
+      }>(`/github/repos/${owner}/${repo}/branches${query}`)
       return { branches: res.branches, needsInstall: res.needsInstall ?? false }
     },
-    enabled: Boolean(fullName),
+    enabled: Boolean(fullName && organizationId),
     staleTime: 60_000,
   })
 }
@@ -143,19 +183,32 @@ export function useGitHubBranches(fullName?: string) {
 export function useGitHubFileExists(
   fullName: string | undefined,
   filePath: string,
-  ref: string | undefined
+  ref: string | undefined,
+  organizationId?: string
 ) {
   return useQuery<boolean, ApiError>({
-    queryKey: ["github", "file-exists", fullName ?? "", filePath, ref ?? ""],
+    queryKey: [
+      "github",
+      "file-exists",
+      organizationId ?? "",
+      fullName ?? "",
+      filePath,
+      ref ?? "",
+    ],
     queryFn: async () => {
       if (!fullName || !ref) return false
       const [owner, repo] = fullName.split("/")
+      const query = new URLSearchParams({
+        path: filePath,
+        ref,
+      })
+      if (organizationId) query.set("organizationId", organizationId)
       const res = await apiFetch<{ exists: boolean }>(
-        `/github/repos/${owner}/${repo}/file-exists?path=${encodeURIComponent(filePath)}&ref=${encodeURIComponent(ref)}`
+        `/github/repos/${owner}/${repo}/file-exists?${query.toString()}`
       )
       return res.exists
     },
-    enabled: Boolean(fullName && ref),
+    enabled: Boolean(fullName && ref && organizationId),
     staleTime: 5 * 60_000,
   })
 }
@@ -203,6 +256,8 @@ export function useGitHubAppCredentialsStatus(
 export interface CreateGitHubAppVariables {
   /** Where the GitHub round-trip should land once the App is created. */
   returnTo?: string
+  /** GitHub organization that will own the App; omit for a personal App. */
+  organization?: string
 }
 
 export function useCreateGitHubApp() {
@@ -214,7 +269,10 @@ export function useCreateGitHubApp() {
     mutationFn: (vars) =>
       apiFetch<CreateGitHubAppResponse>("/github/app/manifest", {
         method: "POST",
-        body: { return_to: vars?.returnTo ?? null },
+        body: {
+          return_to: vars?.returnTo ?? null,
+          ...(vars?.organization ? { organization: vars.organization } : {}),
+        },
         headers: { "content-type": "application/json" },
       }),
     onError: (error) => {
@@ -254,15 +312,23 @@ const MANIFEST_REDIRECT_HOLD_MS = 500
  */
 export function useCreateGitHubAppFlow(returnTo: string) {
   const createApp = useCreateGitHubApp()
+  const organizationRef = useRef<string | undefined>(undefined)
   const { run, pending } = usePendingAction(
-    () => createApp.mutateAsync({ returnTo }),
+    () =>
+      createApp.mutateAsync({
+        returnTo,
+        ...(organizationRef.current
+          ? { organization: organizationRef.current }
+          : {}),
+      }),
     {
       minVisibleMs: MANIFEST_REDIRECT_HOLD_MS,
       keepPendingOnSuccess: true,
     }
   )
 
-  const start = async (): Promise<void> => {
+  const start = async (organization?: string): Promise<void> => {
+    organizationRef.current = organization
     try {
       submitGitHubAppManifest(await run())
     } catch {
@@ -286,12 +352,7 @@ export function useImportGitHubApp() {
         body: payload,
         headers: { "content-type": "application/json" },
       }),
-    onSuccess: async (config) => {
-      qc.setQueryData(["github", "app", "config"], config)
-      qc.setQueryData<GitHubAppCredentialsStatus>(
-        ["github", "app", "credentials", "status"],
-        { status: "readable" }
-      )
+    onSuccess: async () => {
       await Promise.all([
         qc.invalidateQueries({ queryKey: ["github", "app"] }),
         qc.invalidateQueries({ queryKey: ["github", "installations"] }),
@@ -317,21 +378,23 @@ export interface ResetGitHubAppResponse {
 
 export function useResetGitHubApp() {
   const qc = useQueryClient()
-  return useMutation<ResetGitHubAppResponse, ApiError, void>({
-    mutationFn: () =>
+  return useMutation<ResetGitHubAppResponse, ApiError, string | void>({
+    mutationFn: (appId) =>
       apiFetch<ResetGitHubAppResponse>(
-        "/github/app/config?confirm=uninstall-github-installations",
+        `/github/app/config?confirm=uninstall-github-installations${
+          appId ? `&appId=${encodeURIComponent(appId)}` : ""
+        }`,
         { method: "DELETE" }
       ),
-    onSuccess: () => {
-      qc.setQueryData(["github", "app", "config"], {
-        configured: false,
-      } satisfies GitHubAppConfig)
-      qc.invalidateQueries({ queryKey: ["github", "app"] })
-      qc.invalidateQueries({ queryKey: ["github", "installations"] })
-      qc.invalidateQueries({ queryKey: ["github", "cache-status"] })
-      qc.invalidateQueries({ queryKey: ["github", "repos"] })
-    },
+    // Awaited: the caller's pending state lasts until the refreshed list no
+    // longer shows the removed App.
+    onSuccess: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: ["github", "app"] }),
+        qc.invalidateQueries({ queryKey: ["github", "installations"] }),
+        qc.invalidateQueries({ queryKey: ["github", "cache-status"] }),
+        qc.invalidateQueries({ queryKey: ["github", "repos"] }),
+      ]),
   })
 }
 
@@ -347,20 +410,15 @@ export interface ForgetLocalGitHubAppResponse {
 
 export function useForgetLocalGitHubApp() {
   const qc = useQueryClient()
-  return useMutation<ForgetLocalGitHubAppResponse, ApiError, void>({
-    mutationFn: () =>
+  return useMutation<ForgetLocalGitHubAppResponse, ApiError, string | void>({
+    mutationFn: (appId) =>
       apiFetch<ForgetLocalGitHubAppResponse>(
-        "/github/app/config/local?confirm=forget-local-github-app",
+        `/github/app/config/local?confirm=forget-local-github-app${
+          appId ? `&appId=${encodeURIComponent(appId)}` : ""
+        }`,
         { method: "DELETE" }
       ),
     onSuccess: async () => {
-      qc.setQueryData(["github", "app", "config"], {
-        configured: false,
-      } satisfies GitHubAppConfig)
-      qc.setQueryData<GitHubAppCredentialsStatus>(
-        ["github", "app", "credentials", "status"],
-        { status: "not_configured" }
-      )
       await qc.invalidateQueries({ queryKey: ["github"] })
     },
   })
@@ -370,16 +428,64 @@ export function useForgetLocalGitHubApp() {
 // useInstallations — GET /github/installations
 // ---------------------------------------------------------------------------
 
-export function useInstallations() {
+export function useInstallations(options: { enabled?: boolean } = {}) {
   return useQuery<InstallationsResponse, ApiError>({
     queryKey: ["github", "installations"],
     queryFn: () => apiFetch<InstallationsResponse>("/github/installations"),
-    // Short stale so returning from GitHub install flow refreshes immediately.
+    enabled: options.enabled ?? true,
+    // Reuse the panel query when its installations card mounts.
+    // Returning from GitHub or focusing the page still refreshes stale data.
+    staleTime: 5_000,
+    refetchOnWindowFocus: true,
+    refetchOnMount: true,
+    retry: (failureCount, error) => {
+      if (error.status === 401 || error.status === 503) return false
+      return failureCount < 2
+    },
+  })
+}
+
+export interface GitHubOrganizationLookup {
+  login: string
+  name: string | null
+  avatarUrl: string
+  hasApp: boolean
+}
+
+/** Confirms a typed login is an existing GitHub organization. */
+export function useGitHubOrganizationLookup(login: string) {
+  return useQuery<GitHubOrganizationLookup, ApiError>({
+    queryKey: ["github", "organization-lookup", login.toLowerCase()],
+    queryFn: () =>
+      apiFetch<GitHubOrganizationLookup>(
+        `/github/app/organization-lookup?login=${encodeURIComponent(login)}`
+      ),
+    enabled: login.length > 0,
+    staleTime: 60_000,
+    retry: false,
+  })
+}
+
+/** Installations granted to one Ploydok organization, plus optional claims. */
+export function useOrganizationGitHubInstallations(
+  organizationId?: string
+) {
+  return useQuery<InstallationsResponse, ApiError>({
+    queryKey: ["github", "installations", organizationId ?? ""],
+    queryFn: () => {
+      const query = new URLSearchParams()
+      if (organizationId) query.set("organizationId", organizationId)
+      return apiFetch<InstallationsResponse>(
+        `/github/installations?${query.toString()}`
+      )
+    },
+    enabled: Boolean(organizationId),
     staleTime: 5_000,
     refetchOnWindowFocus: true,
     refetchOnMount: "always",
     retry: (failureCount, error) => {
-      if (error.status === 401 || error.status === 503) return false
+      if (error.status === 401 || error.status === 403 || error.status === 503)
+        return false
       return failureCount < 2
     },
   })
@@ -402,10 +508,50 @@ export function useRemoveGitHubInstallation() {
           method: "DELETE",
         }
       ),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["github", "installations"] })
-      qc.invalidateQueries({ queryKey: ["github", "repos"] })
-      qc.invalidateQueries({ queryKey: ["git-providers", "status"] })
+    // Awaited: the caller's pending state lasts until the refreshed list no
+    // longer shows the revoked installation.
+    onSuccess: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: ["github", "installations"] }),
+        qc.invalidateQueries({ queryKey: ["github", "cache-status"] }),
+        qc.invalidateQueries({ queryKey: ["github", "repos"] }),
+        qc.invalidateQueries({ queryKey: ["git-providers", "status"] }),
+      ]),
+  })
+}
+
+export interface OrganizationGitHubInstallationGrantVariables {
+  organizationId: string
+  installationId: number | string
+}
+
+export function useRevokeOrganizationGitHubInstallation() {
+  const qc = useQueryClient()
+  return useMutation<
+    { ok: true; revoked: boolean; installationId: string },
+    ApiError,
+    OrganizationGitHubInstallationGrantVariables
+  >({
+    mutationFn: ({ organizationId, installationId }) =>
+      apiFetch<{
+        ok: true
+        revoked: boolean
+        installationId: string
+      }>(
+        `/github/installations/${encodeURIComponent(String(installationId))}/grant?organizationId=${encodeURIComponent(organizationId)}`,
+        { method: "DELETE" }
+      ),
+    onSuccess: async (_result, variables) => {
+      await Promise.all([
+        qc.invalidateQueries({
+          queryKey: ["github", "installations", variables.organizationId],
+        }),
+        qc.invalidateQueries({ queryKey: ["github", "repos"] }),
+        qc.invalidateQueries({ queryKey: ["github", "branches"] }),
+        qc.invalidateQueries({ queryKey: ["github", "file-exists"] }),
+        qc.invalidateQueries({ queryKey: ["repository-targets"] }),
+        qc.invalidateQueries({ queryKey: ["stack-classifier"] }),
+      ])
     },
   })
 }
@@ -431,11 +577,14 @@ export interface CacheStatusResponse {
   staleThresholdMs: number
 }
 
-export function useGitHubCacheStatus(opts: { autoRefresh?: boolean } = {}) {
+export function useGitHubCacheStatus(
+  opts: { autoRefresh?: boolean; enabled?: boolean } = {}
+) {
   return useQuery<CacheStatusResponse, ApiError>({
     queryKey: ["github", "cache-status"],
     queryFn: () =>
       apiFetch<CacheStatusResponse>("/github/installations/cache-status"),
+    enabled: opts.enabled ?? true,
     staleTime: 5_000,
     refetchInterval: opts.autoRefresh ? 3_000 : false,
   })

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, it, expect, mock } from "bun:test"
 import { Hono } from "hono"
+import { AgentError, GrpcStatus } from "../agent/errors"
 import { PgDialect } from "drizzle-orm/pg-core"
 import type { SQL } from "drizzle-orm"
 import { createDatabasesRouter } from "./databases"
@@ -16,13 +17,14 @@ mock.module("../auth/second-factor", () => ({
   ),
 }))
 
+const mockSpawnDatabase = mock(async () => ({
+  id: "db-test-id",
+  containerId: "container-123",
+  connectionString: "postgres://ploydok:secret@ploydok-db-db-test-id:5432/app",
+}))
+
 mock.module("../databases/spawner", () => ({
-  spawnDatabase: mock(async () => ({
-    id: "db-test-id",
-    containerId: "container-123",
-    connectionString:
-      "postgres://ploydok:secret@ploydok-db-db-test-id:5432/app",
-  })),
+  spawnDatabase: mockSpawnDatabase,
   getConnectionString: mock(
     async () => "postgres://ploydok:secret@ploydok-db-db-test-id:5432/app"
   ),
@@ -41,6 +43,9 @@ mock.module("../debug/singletons", () => ({
   getSharedAgent: () => ({
     containerStop: mock(async () => ({})),
     containerRemove: mock(async () => ({})),
+    listContainers: async () => ({
+      containers: [{ id: "ctr-db", name: "observed-postgres" }],
+    }),
     containerLogs: mock(async function* () {}),
     containerStats: mock(async function* () {}),
   }),
@@ -194,6 +199,29 @@ describe("POST /databases validation", () => {
     expect(res.status).toBe(201)
     const data = (await res.json()) as { id: string }
     expect(data.id).toBe("db-test-id")
+  })
+
+  it("returns the image pull failure instead of a generic spawn error", async () => {
+    const details = "image_pull postgres:16-alpine: registry unavailable"
+    mockSpawnDatabase.mockRejectedValueOnce(
+      new AgentError(Object.assign(new Error(details), {
+        code: GrpcStatus.INTERNAL,
+        details,
+        metadata: {} as never,
+      }))
+    )
+    const res = await wrapRouter(buildDb({ dbRow: { id: "proj-1" } })).fetch(
+      req("POST", "/", {
+        projectId: "proj-1",
+        kind: "postgres",
+        name: "mydb",
+        plan: "small",
+      })
+    )
+    expect(res.status).toBe(500)
+    expect(await res.json()).toEqual({
+      error: { code: "IMAGE_PULL_ERROR", message: details },
+    })
   })
 
   it("replays POST /databases by idempotency key", async () => {
@@ -350,8 +378,12 @@ describe("GET /databases", () => {
 
   function buildListDb(rows: unknown[]) {
     const backupProtectionWhere = mock(() => backupProtectionQuery)
+    const latestBackupWhere = mock(() => latestBackupQuery)
     const latestBackupLimit = mock(() => latestBackupQuery)
     const latestBackupOrderBy = mock(() => latestBackupQuery)
+    const lastSuccessfulBackupWhere = mock(() => lastSuccessfulBackupQuery)
+    const lastSuccessfulBackupLimit = mock(() => lastSuccessfulBackupQuery)
+    const lastSuccessfulBackupOrderBy = mock(() => lastSuccessfulBackupQuery)
     const backupProtectionQuery = {
       from: () => backupProtectionQuery,
       where: backupProtectionWhere,
@@ -359,9 +391,16 @@ describe("GET /databases", () => {
     }
     const latestBackupQuery = {
       from: () => latestBackupQuery,
-      where: () => latestBackupQuery,
+      where: latestBackupWhere,
       orderBy: latestBackupOrderBy,
       limit: latestBackupLimit,
+      as: () => ({}),
+    }
+    const lastSuccessfulBackupQuery = {
+      from: () => lastSuccessfulBackupQuery,
+      where: lastSuccessfulBackupWhere,
+      orderBy: lastSuccessfulBackupOrderBy,
+      limit: lastSuccessfulBackupLimit,
       as: () => ({}),
     }
     const linkedAppsJoin = mock(() => linkedAppsQuery)
@@ -389,7 +428,8 @@ describe("GET /databases", () => {
           selectCalls += 1
           if (selectCalls === 1) return backupProtectionQuery
           if (selectCalls === 2) return latestBackupQuery
-          if (selectCalls === 3) return linkedAppsQuery
+          if (selectCalls === 3) return lastSuccessfulBackupQuery
+          if (selectCalls === 4) return linkedAppsQuery
           return listQuery
         }),
         insert: mock(() => ({ values: mock(async () => {}) })),
@@ -401,6 +441,10 @@ describe("GET /databases", () => {
       {
         latestBackupLimit,
         latestBackupOrderBy,
+        latestBackupWhere,
+        lastSuccessfulBackupLimit,
+        lastSuccessfulBackupOrderBy,
+        lastSuccessfulBackupWhere,
         backupProtectionWhere,
         linkedAppsJoin,
         listLeftJoinLateral,
@@ -413,8 +457,10 @@ describe("GET /databases", () => {
       {
         db: mockDatabaseRow,
         backup_enabled: null,
+        backup_schedule_cron: null,
         latest_backup_status: null,
         latest_backup_at: null,
+        last_successful_backup_at: null,
         linked_apps: null,
       },
     ])
@@ -425,6 +471,7 @@ describe("GET /databases", () => {
     expect(await res.json()).toEqual([
       expect.objectContaining({
         backup_enabled: false,
+        backup_deadline_at: null,
         latest_backup_status: null,
         latest_backup_at: null,
         linked_apps: [],
@@ -438,8 +485,11 @@ describe("GET /databases", () => {
       {
         db: mockDatabaseRow,
         backup_enabled: true,
+        backup_schedule_cron: "0 3 * * *",
+        backup_configured_at: new Date("2026-02-01T03:00:00.000Z"),
         latest_backup_status: "succeeded",
         latest_backup_at: latestBackupAt,
+        last_successful_backup_at: new Date("2026-03-02T03:05:06.000Z"),
         linked_apps: null,
       },
     ])
@@ -450,8 +500,10 @@ describe("GET /databases", () => {
     expect(await res.json()).toEqual([
       expect.objectContaining({
         backup_enabled: true,
+        backup_deadline_at: "2026-03-03T15:00:00.000Z",
         latest_backup_status: "succeeded",
         latest_backup_at: latestBackupAt.toISOString(),
+        last_successful_backup_at: "2026-03-02T03:05:06.000Z",
         linked_apps: [],
       }),
     ])
@@ -468,7 +520,16 @@ describe("GET /databases", () => {
       expect.anything()
     )
     expect(db.latestBackupLimit).toHaveBeenCalledWith(1)
-    expect(db.listLeftJoinLateral).toHaveBeenCalledTimes(3)
+    expect(db.latestBackupWhere).toHaveBeenCalledWith(expect.anything())
+    expect(db.lastSuccessfulBackupOrderBy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything()
+    )
+    expect(db.lastSuccessfulBackupLimit).toHaveBeenCalledWith(1)
+    expect(db.lastSuccessfulBackupWhere).toHaveBeenCalledWith(
+      expect.anything()
+    )
+    expect(db.listLeftJoinLateral).toHaveBeenCalledTimes(4)
     const protectionScope = (
       db.backupProtectionWhere.mock.calls as unknown as Array<[SQL]>
     )[0]?.[0]
@@ -476,6 +537,22 @@ describe("GET /databases", () => {
     expect(new PgDialect().sqlToQuery(protectionScope).sql).toContain(
       '"backup_configs"."database_id" = "databases"."id"'
     )
+    const latestBackupScope = (
+      db.latestBackupWhere.mock.calls as unknown as Array<[SQL]>
+    )[0]?.[0]
+    if (!latestBackupScope) throw new Error("Missing latest-backup scope")
+    expect(new PgDialect().sqlToQuery(latestBackupScope).sql).toContain(
+      '"backups"."config_id"'
+    )
+    const successfulBackupScope = (
+      db.lastSuccessfulBackupWhere.mock.calls as unknown as Array<[SQL]>
+    )[0]?.[0]
+    if (!successfulBackupScope) throw new Error("Missing successful-backup scope")
+    const successfulBackupQuery = new PgDialect().sqlToQuery(
+      successfulBackupScope
+    )
+    expect(successfulBackupQuery.sql).toContain('"backups"."config_id"')
+    expect(successfulBackupQuery.sql).toContain('"backups"."status"')
   })
 
   it("returns linked apps with their names, slugs, and count", async () => {
@@ -483,8 +560,10 @@ describe("GET /databases", () => {
       {
         db: mockDatabaseRow,
         backup_enabled: false,
+        backup_schedule_cron: null,
         latest_backup_status: null,
         latest_backup_at: null,
+        last_successful_backup_at: null,
         linked_apps: [
           {
             app_id: "app-api",
@@ -714,6 +793,19 @@ describe("POST /databases/:id lifecycle", () => {
 })
 
 describe("GET /databases/:id/logs", () => {
+  it("returns the observed database container name with the snapshot", async () => {
+    const app = wrapRouter(
+      buildDb({ dbRow: { id: "db-1", container_id: "ctr-db" } })
+    )
+    const res = await app.fetch(req("GET", "/db-1/logs"))
+    expect(res.status).toBe(200)
+    const data = await res.json() as { containers: unknown[]; index: number }
+    expect(data.containers).toEqual([
+      { id: "ctr-db", name: "observed-postgres", index: 0 },
+    ])
+    expect(data.index).toBe(0)
+  })
+
   it("returns 404 when the database is missing", async () => {
     const app = wrapRouter(buildDb({ dbRow: null }))
     const res = await app.fetch(req("GET", "/db-missing/logs"))

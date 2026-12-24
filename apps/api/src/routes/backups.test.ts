@@ -1,7 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { describe, expect, it, mock } from "bun:test"
+import { afterEach, describe, expect, it, mock, test } from "bun:test"
 import { Hono } from "hono"
-import type { Db } from "@ploydok/db"
+import {
+  app_volumes,
+  apps,
+  backups,
+  createDb,
+  databases,
+  memberships,
+  projects,
+  users,
+  volume_backups,
+  audit_log,
+  type Db,
+} from "@ploydok/db"
+import { eq } from "drizzle-orm"
+import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { nanoid } from "nanoid"
+
+const testPgUrl = Bun.env.PLOYDOK_TEST_PG_URL ?? Bun.env.DATABASE_URL
 
 mock.module("@ploydok/db/queries", () => ({
   getAppForUser: mock(async () => ({
@@ -18,8 +37,8 @@ mock.module("@ploydok/db/queries", () => ({
 }))
 
 mock.module("../auth/second-factor", () => ({
-  requireTotpVerified:
-    () => async (_c: unknown, next: () => Promise<void>) => next(),
+  requireTotpVerified: () => async (_c: unknown, next: () => Promise<void>) =>
+    next(),
 }))
 
 mock.module("../logger", () => ({
@@ -29,6 +48,16 @@ mock.module("../logger", () => ({
     error: () => {},
   }),
 }))
+
+// Route tests must never construct a real BullMQ queue or connect to Redis.
+mock.module("bullmq", () => ({
+  Queue: class {
+    constructor(..._args: unknown[]) {}
+  },
+}))
+
+const runRestoreMock = mock(async () => ({ ok: true as const }))
+mock.module("../databases/restore", () => ({ runRestore: runRestoreMock }))
 
 const { createBackupsRouter } = await import("./backups")
 
@@ -44,14 +73,24 @@ function makeChain(results: unknown[]) {
   const chain: Record<string, unknown> = {
     from: () => chain,
     innerJoin: () => chain,
+    leftJoin: () => chain,
     where: () => chain,
     orderBy: () => chain,
+    for: () => chain,
     limit: () => Promise.resolve(result),
     then: (onFulfilled: (value: unknown) => unknown) =>
       Promise.resolve(result).then(onFulfilled),
   }
   return chain
 }
+
+const tempDirs: string[] = []
+
+afterEach(async () => {
+  await Promise.all(
+    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))
+  )
+})
 
 function buildDb(selectResults: unknown[]) {
   const inserts: unknown[] = []
@@ -60,6 +99,10 @@ function buildDb(selectResults: unknown[]) {
 
   const db: Record<string, unknown> = {
     select: mock(() => makeChain(selectResults)),
+    execute: mock(async () => []),
+    transaction: mock(async (callback: (tx: unknown) => Promise<unknown>) =>
+      callback(db)
+    ),
     insert: mock((table: unknown) => ({
       values: mock(async (values: unknown) => {
         inserts.push({ table, values })
@@ -196,7 +239,12 @@ describe("volume backup routes", () => {
       last_error: null,
       created_at: new Date("2026-04-28T10:00:00.000Z"),
     }
-    const { db, inserts } = buildDb([[volumeRow], [], [createdRow]])
+    const { db, inserts } = buildDb([
+      [volumeRow],
+      [{ projectId: "proj-1" }],
+      [],
+      [createdRow],
+    ])
 
     const res = await wrapRouter(db).fetch(
       req("PUT", "/apps/app-1/volumes/vol-1/backup-config", {
@@ -240,7 +288,952 @@ describe("volume backup routes", () => {
   })
 })
 
+describe("shared destinations in backup config routes", () => {
+  it("rejects a database destination owned by another workspace", async () => {
+    const { db, inserts } = buildDb([
+      [{ db: { id: "db-1", project_id: "proj-1" } }],
+      [],
+    ])
+
+    const res = await wrapRouter(db).fetch(
+      req("PUT", "/databases/db-1/backup-config", {
+        destinationId: "foreign-destination",
+      })
+    )
+
+    expect(res.status).toBe(404)
+    expect(inserts).toHaveLength(0)
+  })
+
+  it("rejects a link-local inline endpoint before writing a backup config", async () => {
+    const { db, inserts, updates } = buildDb([
+      [{ db: { id: "db-1", project_id: "proj-1" } }],
+    ])
+
+    const res = await wrapRouter(db).fetch(
+      req("PUT", "/databases/db-1/backup-config", {
+        destinationKind: "s3",
+        s3Endpoint: "http://169.254.169.254",
+      })
+    )
+
+    expect(res.status).toBe(400)
+    expect(await res.json()).toMatchObject({
+      error: { code: "VALIDATION_ERROR" },
+    })
+    expect(inserts).toHaveLength(0)
+    expect(updates).toHaveLength(0)
+  })
+
+  it("rejects a volume destination owned by another workspace", async () => {
+    const volumeRow = {
+      id: "vol-1",
+      app_id: "app-1",
+      name: "data",
+      mount_path: "/data",
+      size_limit_bytes: null,
+      created_at: new Date("2026-04-28T09:00:00.000Z"),
+    }
+    const { db, inserts } = buildDb([
+      [volumeRow],
+      [{ projectId: "proj-1" }],
+      [],
+    ])
+
+    const res = await wrapRouter(db).fetch(
+      req("PUT", "/apps/app-1/volumes/vol-1/backup-config", {
+        destinationId: "foreign-destination",
+      })
+    )
+
+    expect(res.status).toBe(404)
+    expect(inserts).toHaveLength(0)
+  })
+
+  it("stores the selected database destination id while retaining its config prefix", async () => {
+    const destination = {
+      id: "destination-1",
+      org_id: "proj-1",
+      kind: "s3",
+    }
+    const created = {
+      id: "cfg-created",
+      database_id: "db-1",
+      destination_id: "destination-1",
+      destination_kind: "s3",
+      s3_prefix: "database/tenant-a",
+      schedule_cron: "0 3 * * *",
+      retention_days: 7,
+      age_recipient_public_key: null,
+      enabled: true,
+      last_run_at: null,
+      last_error: null,
+      created_at: new Date("2026-04-28T10:00:00.000Z"),
+    }
+    const { db, inserts } = buildDb([
+      [{ db: { id: "db-1", project_id: "proj-1" } }],
+      [destination],
+      [],
+      [created],
+    ])
+
+    const res = await wrapRouter(db).fetch(
+      req("PUT", "/databases/db-1/backup-config", {
+        destinationId: "destination-1",
+        s3Prefix: "database/tenant-a",
+      })
+    )
+
+    expect(res.status).toBe(201)
+    expect(inserts[0]).toMatchObject({
+      values: expect.objectContaining({
+        destination_id: "destination-1",
+        destination_kind: "s3",
+        s3_prefix: "database/tenant-a",
+        s3_endpoint: null,
+        s3_bucket: null,
+        s3_region: null,
+        s3_credentials_secret_id: null,
+      }),
+    })
+  })
+
+  it("stores the selected volume destination id while retaining its config prefix", async () => {
+    const volumeRow = {
+      id: "vol-1",
+      app_id: "app-1",
+      name: "data",
+      mount_path: "/data",
+      size_limit_bytes: null,
+      created_at: new Date("2026-04-28T09:00:00.000Z"),
+    }
+    const destination = {
+      id: "destination-1",
+      org_id: "proj-1",
+      kind: "s3",
+    }
+    const created = {
+      id: "volume-cfg-created",
+      app_id: "app-1",
+      volume_id: "vol-1",
+      destination_id: "destination-1",
+      destination_kind: "s3",
+      s3_prefix: "volume/tenant-a",
+      schedule_cron: "0 3 * * *",
+      retention_days: 7,
+      age_recipient_public_key: null,
+      enabled: true,
+      last_run_at: null,
+      last_error: null,
+      created_at: new Date("2026-04-28T10:00:00.000Z"),
+    }
+    const { db, inserts } = buildDb([
+      [volumeRow],
+      [{ projectId: "proj-1" }],
+      [destination],
+      [],
+      [created],
+    ])
+
+    const res = await wrapRouter(db).fetch(
+      req("PUT", "/apps/app-1/volumes/vol-1/backup-config", {
+        destinationId: "destination-1",
+        s3Prefix: "volume/tenant-a",
+      })
+    )
+
+    expect(res.status).toBe(201)
+    expect(inserts[0]).toMatchObject({
+      values: expect.objectContaining({
+        destination_id: "destination-1",
+        destination_kind: "s3",
+        s3_prefix: "volume/tenant-a",
+        s3_endpoint: null,
+        s3_bucket: null,
+        s3_region: null,
+        s3_credentials_secret_id: null,
+      }),
+    })
+  })
+
+  it("refuses switching a database destination while backup rows still reference the config", async () => {
+    const existing = {
+      id: "db-config-1",
+      database_id: "db-1",
+      destination_id: "destination-old",
+      destination_kind: "s3" as const,
+      s3_endpoint: null,
+      s3_bucket: null,
+      s3_prefix: "database",
+      s3_region: null,
+      s3_credentials_secret_id: null,
+    }
+    const { db, updates } = buildDb([
+      [{ db: { id: "db-1", project_id: "proj-1" } }],
+      [{ id: "destination-new", org_id: "proj-1", kind: "s3" }],
+      [existing],
+      [existing],
+      [{ id: "backup-1" }],
+    ])
+
+    const res = await wrapRouter(db).fetch(
+      req("PUT", "/databases/db-1/backup-config", {
+        destinationId: "destination-new",
+      })
+    )
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toMatchObject({
+      error: { code: "BACKUP_CONFIG_IN_USE" },
+    })
+    expect(updates).toHaveLength(0)
+  })
+
+  it("rechecks a destination id under lock before updating a concurrently switched config", async () => {
+    const initiallySelected = {
+      id: "db-config-1",
+      database_id: "db-1",
+      destination_id: "destination-old",
+      destination_kind: "s3" as const,
+      s3_endpoint: null,
+      s3_bucket: null,
+      s3_prefix: "database",
+      s3_region: null,
+      s3_credentials_secret_id: null,
+    }
+    const concurrentlySwitched = {
+      ...initiallySelected,
+      destination_id: "destination-new",
+    }
+    const { db, updates } = buildDb([
+      [{ db: { id: "db-1", project_id: "proj-1" } }],
+      [{ id: "destination-old", org_id: "proj-1", kind: "s3" }],
+      [initiallySelected],
+      [concurrentlySwitched],
+      [{ id: "backup-1" }],
+    ])
+
+    const res = await wrapRouter(db).fetch(
+      req("PUT", "/databases/db-1/backup-config", {
+        destinationId: "destination-old",
+      })
+    )
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toMatchObject({
+      error: { code: "BACKUP_CONFIG_IN_USE" },
+    })
+    expect(updates).toHaveLength(0)
+  })
+
+  it("applies the same guard when linking an inline volume config", async () => {
+    const volumeRow = {
+      id: "vol-1",
+      app_id: "app-1",
+      name: "data",
+      mount_path: "/data",
+      size_limit_bytes: null,
+      created_at: new Date("2026-04-28T09:00:00.000Z"),
+    }
+    const existing = {
+      id: "volume-config-1",
+      app_id: "app-1",
+      volume_id: "vol-1",
+      destination_id: null,
+      destination_kind: "s3" as const,
+      s3_endpoint: "https://old.example.test",
+      s3_bucket: "old-bucket",
+      s3_prefix: "volume",
+      s3_region: "auto",
+      s3_credentials_secret_id: "old-secret",
+    }
+    const { db, updates } = buildDb([
+      [volumeRow],
+      [{ projectId: "proj-1" }],
+      [{ id: "destination-new", org_id: "proj-1", kind: "s3" }],
+      [existing],
+      [existing],
+      [{ id: "volume-backup-1" }],
+    ])
+
+    const res = await wrapRouter(db).fetch(
+      req("PUT", "/apps/app-1/volumes/vol-1/backup-config", {
+        destinationId: "destination-new",
+      })
+    )
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toMatchObject({
+      error: { code: "BACKUP_CONFIG_IN_USE" },
+    })
+    expect(updates).toHaveLength(0)
+  })
+})
+
+describe("backup inventory route", () => {
+  it("lists present database and volume artifacts with age and destination size", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ploydok-backup-inventory-"))
+    tempDirs.push(dir)
+    const databaseLocation = path.join(dir, "database.dump")
+    const volumeLocation = path.join(dir, "volume.tar")
+    const missingLocation = path.join(dir, "missing.dump")
+    const artifactDate = new Date(Date.now() - 90_000)
+    await writeFile(databaseLocation, "database backup")
+    await writeFile(volumeLocation, "volume backup")
+    await utimes(databaseLocation, artifactDate, artifactDate)
+    await utimes(volumeLocation, artifactDate, artifactDate)
+
+    const databaseStartedAt = new Date("2026-04-28T10:00:00.000Z")
+    const volumeStartedAt = new Date("2026-04-28T09:00:00.000Z")
+    const { db } = buildDb([
+      [
+        {
+          backup: {
+            id: "inventory-db-1",
+            database_id: "db-1",
+            config_id: "db-config-1",
+            destination_kind: "local",
+            location: databaseLocation,
+            size_bytes: 1,
+            age_encrypted: false,
+            status: "succeeded",
+            error: null,
+            started_at: databaseStartedAt,
+            finished_at: databaseStartedAt,
+          },
+          database: { id: "db-1", name: "primary" },
+          config: null,
+          project: { id: "project-1" },
+        },
+        {
+          backup: {
+            id: "inventory-missing",
+            database_id: "db-1",
+            config_id: "db-config-2",
+            destination_kind: "local",
+            location: missingLocation,
+            size_bytes: 999,
+            age_encrypted: false,
+            status: "succeeded",
+            error: null,
+            started_at: databaseStartedAt,
+            finished_at: databaseStartedAt,
+          },
+          database: { id: "db-1", name: "primary" },
+          config: null,
+          project: { id: "project-1" },
+        },
+      ],
+      [
+        {
+          backup: {
+            id: "inventory-volume-1",
+            app_id: "app-1",
+            volume_id: "vol-1",
+            config_id: "volume-config-1",
+            destination_kind: "local",
+            location: volumeLocation,
+            size_bytes: 1,
+            age_encrypted: false,
+            status: "succeeded",
+            error: null,
+            started_at: volumeStartedAt,
+            finished_at: volumeStartedAt,
+          },
+          app: { id: "app-1", name: "demo-app" },
+          volume: { id: "vol-1", name: "data" },
+          config: null,
+          project: { id: "project-1" },
+        },
+      ],
+    ])
+
+    const res = await wrapRouter(db).fetch(req("GET", "/backups/inventory"))
+
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      backups: Array<{
+        id: string
+        kind: string
+        present: boolean | null
+        probeError?: string
+        sizeBytes: number | null
+        ageSeconds: number | null
+        databaseId: string | null
+        volumeId: string | null
+      }>
+    }
+    expect(body.backups).toHaveLength(3)
+    expect(body.backups.map((backup) => backup.id).sort()).toEqual([
+      "inventory-db-1",
+      "inventory-missing",
+      "inventory-volume-1",
+    ])
+    expect(body.backups).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "inventory-db-1",
+          kind: "database",
+          present: true,
+          sizeBytes: Buffer.byteLength("database backup"),
+          databaseId: "db-1",
+          volumeId: null,
+        }),
+        expect.objectContaining({
+          id: "inventory-volume-1",
+          kind: "volume",
+          present: true,
+          sizeBytes: Buffer.byteLength("volume backup"),
+          databaseId: null,
+          volumeId: "vol-1",
+        }),
+      ])
+    )
+    expect(
+      body.backups
+        .filter((backup) => backup.present)
+        .every((backup) => (backup.ageSeconds ?? 0) >= 60)
+    ).toBe(true)
+    expect(body.backups).toContainEqual(
+      expect.objectContaining({
+        id: "inventory-missing",
+        present: false,
+        sizeBytes: null,
+        ageSeconds: null,
+      })
+    )
+  })
+
+  it("filters inventory queries by the token scopes that were granted", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ploydok-backup-inventory-"))
+    tempDirs.push(dir)
+    const location = path.join(dir, "volume.tar")
+    await writeFile(location, "volume backup")
+
+    const { db } = buildDb([
+      [
+        {
+          backup: {
+            id: "inventory-volume-scoped",
+            app_id: "app-1",
+            volume_id: "vol-1",
+            config_id: "volume-config-1",
+            destination_kind: "local",
+            location,
+            status: "succeeded",
+            started_at: new Date("2026-04-28T09:00:00.000Z"),
+            finished_at: new Date("2026-04-28T09:00:00.000Z"),
+          },
+          app: { id: "app-1", name: "demo-app" },
+          volume: { id: "vol-1", name: "data" },
+          config: null,
+          project: { id: "project-1" },
+        },
+      ],
+    ])
+
+    const res = await wrapRouter(db, {
+      ...fakeUser,
+      token_scopes: ["apps:read"],
+    }).fetch(req("GET", "/backups/inventory"))
+
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      backups: Array<{ id: string; kind: string }>
+    }
+    expect(body.backups).toEqual([
+      expect.objectContaining({
+        id: "inventory-volume-scoped",
+        kind: "volume",
+      }),
+    ])
+  })
+
+  it("keeps healthy inventory rows when another destination probe fails", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ploydok-backup-inventory-"))
+    tempDirs.push(dir)
+    const location = path.join(dir, "available.dump")
+    await writeFile(location, "available backup")
+
+    const { db } = buildDb([
+      [
+        {
+          backup: {
+            id: "inventory-available",
+            database_id: "db-1",
+            config_id: "local-config",
+            destination_kind: "local",
+            location,
+            status: "succeeded",
+            started_at: new Date("2026-10-15T10:00:00.000Z"),
+            finished_at: new Date("2026-10-15T10:01:00.000Z"),
+          },
+          database: { id: "db-1", name: "primary" },
+          config: null,
+          project: { id: "project-1" },
+        },
+        {
+          backup: {
+            id: "inventory-unavailable",
+            database_id: "db-1",
+            config_id: "s3-config",
+            destination_kind: "s3",
+            location: "s3://missing-bucket/backup.dump",
+            status: "succeeded",
+            started_at: new Date("2026-10-15T09:00:00.000Z"),
+            finished_at: new Date("2026-10-15T09:01:00.000Z"),
+          },
+          database: { id: "db-1", name: "primary" },
+          config: null,
+          project: { id: "project-1" },
+        },
+      ],
+      [],
+    ])
+
+    const res = await wrapRouter(db).fetch(req("GET", "/backups/inventory"))
+
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { backups: Array<{ id: string }> }
+    expect(body.backups.map((backup) => backup.id).sort()).toEqual([
+      "inventory-available",
+      "inventory-unavailable",
+    ])
+    expect(body.backups).toContainEqual(
+      expect.objectContaining({
+        id: "inventory-available",
+        present: true,
+      })
+    )
+    expect(body.backups).toContainEqual(
+      expect.objectContaining({
+        id: "inventory-unavailable",
+        present: null,
+        probeError: "unreachable",
+        sizeBytes: null,
+        ageSeconds: null,
+      })
+    )
+  })
+
+  it("reuses a successful destination probe within the 60-second cache window", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ploydok-backup-inventory-"))
+    tempDirs.push(dir)
+    const location = path.join(dir, "cached.dump")
+    await writeFile(location, "cached backup")
+
+    const row = {
+      backup: {
+        id: "inventory-cache-hit",
+        database_id: "db-1",
+        config_id: "local-config",
+        destination_kind: "local",
+        location,
+        status: "succeeded",
+        started_at: new Date("2026-10-15T10:00:00.000Z"),
+        finished_at: new Date("2026-10-15T10:01:00.000Z"),
+      },
+      database: { id: "db-1", name: "primary" },
+      config: null,
+      project: { id: "project-1" },
+    }
+    const db = {
+      select: mock(() => makeChain([[row], []])),
+    } as unknown as Db
+
+    const first = await wrapRouter(db).fetch(req("GET", "/backups/inventory"))
+    expect(first.status).toBe(200)
+    expect(
+      ((await first.json()) as { backups: Array<{ present: boolean }> })
+        .backups[0]?.present
+    ).toBe(true)
+
+    await rm(location)
+    const second = await wrapRouter(db).fetch(req("GET", "/backups/inventory"))
+    expect(second.status).toBe(200)
+    expect(
+      ((await second.json()) as { backups: Array<{ present: boolean }> })
+        .backups[0]?.present
+    ).toBe(true)
+  })
+
+  test.skipIf(!testPgUrl)(
+    "isolates inventory to projects where the current user is an accepted member",
+    async () => {
+      const db = createDb(testPgUrl!)
+      const dir = await mkdtemp(
+        path.join(tmpdir(), "ploydok-backup-inventory-")
+      )
+      tempDirs.push(dir)
+      const suffix = nanoid(8)
+      const now = new Date()
+      const userA = `inventory-user-a-${suffix}`
+      const userB = `inventory-user-b-${suffix}`
+      const projectA = `inventory-project-a-${suffix}`
+      const projectB = `inventory-project-b-${suffix}`
+      const databaseA = `inventory-database-a-${suffix}`
+      const databaseB = `inventory-database-b-${suffix}`
+      const appA = `inventory-app-a-${suffix}`
+      const appB = `inventory-app-b-${suffix}`
+      const volumeA = `inventory-volume-a-${suffix}`
+      const volumeB = `inventory-volume-b-${suffix}`
+
+      const createArtifact = async (name: string, contents: string) => {
+        const location = path.join(dir, name)
+        await writeFile(location, contents)
+        return location
+      }
+
+      try {
+        await db.insert(users).values([
+          {
+            id: userA,
+            email: `${userA}@example.test`,
+            display_name: "Inventory user A",
+            created_at: now,
+            updated_at: now,
+            recovery_token_hash: null,
+            recovery_expires_at: null,
+          },
+          {
+            id: userB,
+            email: `${userB}@example.test`,
+            display_name: "Inventory user B",
+            created_at: now,
+            updated_at: now,
+            recovery_token_hash: null,
+            recovery_expires_at: null,
+          },
+        ])
+        await db.insert(projects).values([
+          {
+            id: projectA,
+            owner_id: userA,
+            name: "Inventory project A",
+            slug: `inventory-a-${suffix}`,
+            created_at: now,
+          },
+          {
+            id: projectB,
+            owner_id: userB,
+            name: "Inventory project B",
+            slug: `inventory-b-${suffix}`,
+            created_at: now,
+          },
+        ])
+        await db.insert(memberships).values({
+          id: `inventory-membership-${suffix}`,
+          org_id: projectA,
+          user_id: userA,
+          role: "owner",
+          invited_at: now,
+          accepted_at: now,
+        })
+        await db.insert(databases).values([
+          {
+            id: databaseA,
+            project_id: projectA,
+            kind: "postgres",
+            version: "16",
+            name: "Visible database",
+            plan: "small",
+            management_mode: "managed",
+            volume_name: `db-volume-a-${suffix}`,
+            container_id: `db-container-a-${suffix}`,
+            status: "running",
+            health_status: "healthy",
+            created_at: now,
+          },
+          {
+            id: databaseB,
+            project_id: projectB,
+            kind: "postgres",
+            version: "16",
+            name: "Hidden database",
+            plan: "small",
+            management_mode: "managed",
+            volume_name: `db-volume-b-${suffix}`,
+            container_id: `db-container-b-${suffix}`,
+            status: "running",
+            health_status: "healthy",
+            created_at: now,
+          },
+        ])
+        await db.insert(apps).values([
+          {
+            id: appA,
+            project_id: projectA,
+            name: "Visible app",
+            slug: `inventory-app-a-${suffix}`,
+            created_at: now,
+            updated_at: now,
+          },
+          {
+            id: appB,
+            project_id: projectB,
+            name: "Hidden app",
+            slug: `inventory-app-b-${suffix}`,
+            created_at: now,
+            updated_at: now,
+          },
+        ])
+        await db.insert(app_volumes).values([
+          {
+            id: volumeA,
+            app_id: appA,
+            name: "data",
+            mount_path: "/data",
+            created_at: now,
+          },
+          {
+            id: volumeB,
+            app_id: appB,
+            name: "data",
+            mount_path: "/data",
+            created_at: now,
+          },
+        ])
+
+        const [
+          databaseLocationA,
+          databaseLocationB,
+          volumeLocationA,
+          volumeLocationB,
+        ] = await Promise.all([
+          createArtifact("database-a.dump", "visible database"),
+          createArtifact("database-b.dump", "hidden database"),
+          createArtifact("volume-a.tar", "visible volume"),
+          createArtifact("volume-b.tar", "hidden volume"),
+        ])
+        await db.insert(backups).values([
+          {
+            id: `inventory-backup-database-a-${suffix}`,
+            database_id: databaseA,
+            config_id: null,
+            destination_kind: "local",
+            location: databaseLocationA,
+            status: "succeeded",
+            started_at: now,
+            finished_at: now,
+          },
+          {
+            id: `inventory-backup-database-b-${suffix}`,
+            database_id: databaseB,
+            config_id: null,
+            destination_kind: "local",
+            location: databaseLocationB,
+            status: "succeeded",
+            started_at: now,
+            finished_at: now,
+          },
+        ])
+        await db.insert(volume_backups).values([
+          {
+            id: `inventory-backup-volume-a-${suffix}`,
+            app_id: appA,
+            volume_id: volumeA,
+            config_id: null,
+            destination_kind: "local",
+            location: volumeLocationA,
+            status: "succeeded",
+            started_at: now,
+            finished_at: now,
+          },
+          {
+            id: `inventory-backup-volume-b-${suffix}`,
+            app_id: appB,
+            volume_id: volumeB,
+            config_id: null,
+            destination_kind: "local",
+            location: volumeLocationB,
+            status: "succeeded",
+            started_at: now,
+            finished_at: now,
+          },
+        ])
+
+        const res = await wrapRouter(db, {
+          ...fakeUser,
+          id: userA,
+        }).fetch(req("GET", "/backups/inventory"))
+
+        expect(res.status).toBe(200)
+        const body = (await res.json()) as {
+          backups: Array<{ id: string; resourceName: string }>
+        }
+        expect(body.backups.map((backup) => backup.id).sort()).toEqual([
+          `inventory-backup-database-a-${suffix}`,
+          `inventory-backup-volume-a-${suffix}`,
+        ])
+        expect(body.backups.map((backup) => backup.resourceName)).not.toContain(
+          "Hidden database"
+        )
+        expect(body.backups.map((backup) => backup.resourceName)).not.toContain(
+          "Hidden app:data"
+        )
+
+        const scopedRouter = wrapRouter(db, { ...fakeUser, id: userA })
+        const databaseOnly = await scopedRouter.fetch(
+          req("GET", `/backups/inventory?kind=database&resourceId=${databaseA}`)
+        )
+        expect(
+          (
+            (await databaseOnly.json()) as { backups: Array<{ id: string }> }
+          ).backups.map((backup: { id: string }) => backup.id)
+        ).toEqual([`inventory-backup-database-a-${suffix}`])
+        const volumeOnly = await scopedRouter.fetch(
+          req(
+            "GET",
+            `/backups/inventory?kind=volume&resourceId=${volumeA}&appId=${appA}`
+          )
+        )
+        expect(
+          (
+            (await volumeOnly.json()) as { backups: Array<{ id: string }> }
+          ).backups.map((backup: { id: string }) => backup.id)
+        ).toEqual([`inventory-backup-volume-a-${suffix}`])
+        const mismatchedApp = await scopedRouter.fetch(
+          req(
+            "GET",
+            `/backups/inventory?kind=volume&resourceId=${volumeA}&appId=${appB}`
+          )
+        )
+        expect(
+          ((await mismatchedApp.json()) as { backups: unknown[] }).backups
+        ).toEqual([])
+      } finally {
+        await db.delete(projects).where(eq(projects.id, projectA))
+        await db.delete(projects).where(eq(projects.id, projectB))
+        await db.delete(users).where(eq(users.id, userA))
+        await db.delete(users).where(eq(users.id, userB))
+        await db.$client.end()
+      }
+    }
+  )
+})
+
 describe("database backup routes", () => {
+  it("refuses a restore backup from another database without invoking restore", async () => {
+    runRestoreMock.mockClear()
+    const { db, inserts, updates, deletes } = buildDb([
+      [{ db: { id: "db-a", name: "primary", project_id: "project-a" } }],
+      [{ id: "backup-b", database_id: "db-b" }],
+    ])
+
+    const res = await wrapRouter(db).fetch(
+      req("POST", "/databases/db-a/restore", {
+        backupId: "backup-b",
+        ageIdentity: "AGE-PRIVATE-KEY-MUST-NOT-BE-AUDITED",
+        confirm: "restore primary",
+      })
+    )
+
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({
+      error: { code: "BACKUP_NOT_FOUND", message: "Backup not found" },
+    })
+    expect(runRestoreMock).not.toHaveBeenCalled()
+    expect(updates).toHaveLength(0)
+    expect(deletes).toHaveLength(0)
+
+    const auditRows = inserts.filter(
+      (entry) => (entry as { table: unknown }).table === audit_log
+    ) as Array<{ values: Record<string, unknown> }>
+    expect(auditRows).toHaveLength(1)
+    expect(auditRows[0]?.values).toMatchObject({
+      user_id: fakeUser.id,
+      action: "database.restore.rejected",
+      target_type: "database",
+      target_id: "db-a",
+      org_id: "project-a",
+    })
+    const metadata = String(auditRows[0]?.values.metadata)
+    expect(metadata).toContain('"backup_id":"backup-b"')
+    expect(metadata).toContain('"reason":"backup_database_mismatch"')
+    expect(metadata).not.toContain("AGE-PRIVATE-KEY-MUST-NOT-BE-AUDITED")
+  })
+
+  it("passes the URL database as the restore target for an owned backup", async () => {
+    runRestoreMock.mockClear()
+    const { db, inserts, updates, deletes } = buildDb([
+      [{ db: { id: "db-a", name: "primary" } }],
+      [{ id: "backup-a", database_id: "db-a" }],
+    ])
+
+    const res = await wrapRouter(db).fetch(
+      req("POST", "/databases/db-a/restore", {
+        backupId: "backup-a",
+        ageIdentity: "AGE-PRIVATE-KEY",
+        confirm: "restore primary",
+      })
+    )
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ ok: true })
+    expect(runRestoreMock).toHaveBeenCalledWith(db, {
+      backupId: "backup-a",
+      databaseId: "db-a",
+      ageIdentity: "AGE-PRIVATE-KEY",
+    })
+    expect(inserts).toHaveLength(0)
+    expect(updates).toHaveLength(0)
+    expect(deletes).toHaveLength(0)
+  })
+
+  it("refuses database backup deletion without the database write scope", async () => {
+    const { db, deletes } = buildDb([
+      [
+        {
+          backup: {
+            id: "database-backup-1",
+            config_id: null,
+            location: "/path/that-must-not-be-deleted.dump",
+          },
+          db: { id: "db-a" },
+        },
+      ],
+    ])
+
+    const res = await wrapRouter(db, {
+      ...fakeUser,
+      token_scopes: ["apps:write"],
+    }).fetch(req("DELETE", "/backups/database-backup-1"))
+
+    expect(res.status).toBe(403)
+    expect((await res.json()) as { error: { code: string } }).toMatchObject({
+      error: { code: "FORBIDDEN" },
+    })
+    expect(deletes).toHaveLength(0)
+  })
+
+  it("refuses volume backup deletion without the app write scope", async () => {
+    const { db, deletes } = buildDb([
+      [],
+      [
+        {
+          backup: {
+            id: "volume-backup-1",
+            config_id: null,
+            location: "/path/that-must-not-be-deleted.tar",
+          },
+          app: { id: "app-a" },
+          volume: { id: "volume-a" },
+        },
+      ],
+    ])
+
+    const res = await wrapRouter(db, {
+      ...fakeUser,
+      token_scopes: ["databases:write"],
+    }).fetch(req("DELETE", "/backups/volume-backup-1"))
+
+    expect(res.status).toBe(403)
+    expect((await res.json()) as { error: { code: string } }).toMatchObject({
+      error: { code: "FORBIDDEN" },
+    })
+    expect(deletes).toHaveLength(0)
+  })
+
   it("requires database scopes for database backup config reads", async () => {
     const { db } = buildDb([])
 
@@ -284,4 +1277,144 @@ describe("database backup routes", () => {
     const body = (await res.json()) as { config: { id: string } }
     expect(body.config.id).toBe("cfg-1")
   })
+
+  test.skipIf(!testPgUrl)(
+    "does not delete a volume backup whose volume belongs to another app",
+    async () => {
+      const db = createDb(testPgUrl!)
+      const dir = await mkdtemp(path.join(tmpdir(), "ploydok-volume-delete-"))
+      tempDirs.push(dir)
+      const suffix = nanoid(8)
+      const now = new Date()
+      const userA = `volume-delete-user-a-${suffix}`
+      const userB = `volume-delete-user-b-${suffix}`
+      const projectA = `volume-delete-project-a-${suffix}`
+      const projectB = `volume-delete-project-b-${suffix}`
+      const appA = `volume-delete-app-a-${suffix}`
+      const appB = `volume-delete-app-b-${suffix}`
+      const volumeB = `volume-delete-volume-b-${suffix}`
+      const backupId = `volume-delete-backup-${suffix}`
+      const location = path.join(dir, "backup.tar")
+      await writeFile(location, "must survive refused deletion")
+
+      try {
+        await db.insert(users).values([
+          {
+            id: userA,
+            email: `${userA}@example.test`,
+            display_name: "Volume delete user A",
+            created_at: now,
+            updated_at: now,
+            recovery_token_hash: null,
+            recovery_expires_at: null,
+          },
+          {
+            id: userB,
+            email: `${userB}@example.test`,
+            display_name: "Volume delete user B",
+            created_at: now,
+            updated_at: now,
+            recovery_token_hash: null,
+            recovery_expires_at: null,
+          },
+        ])
+        await db.insert(projects).values([
+          {
+            id: projectA,
+            owner_id: userA,
+            name: "Volume delete project A",
+            slug: `volume-delete-a-${suffix}`,
+            created_at: now,
+          },
+          {
+            id: projectB,
+            owner_id: userB,
+            name: "Volume delete project B",
+            slug: `volume-delete-b-${suffix}`,
+            created_at: now,
+          },
+        ])
+        await db.insert(memberships).values([
+          {
+            id: `volume-delete-membership-a-${suffix}`,
+            org_id: projectA,
+            user_id: userA,
+            role: "owner",
+            invited_at: now,
+            accepted_at: now,
+          },
+          {
+            id: `volume-delete-membership-b-${suffix}`,
+            org_id: projectB,
+            user_id: userB,
+            role: "owner",
+            invited_at: now,
+            accepted_at: now,
+          },
+        ])
+        await db.insert(apps).values([
+          {
+            id: appA,
+            project_id: projectA,
+            name: "Volume delete app A",
+            slug: `volume-delete-app-a-${suffix}`,
+            created_at: now,
+            updated_at: now,
+          },
+          {
+            id: appB,
+            project_id: projectB,
+            name: "Volume delete app B",
+            slug: `volume-delete-app-b-${suffix}`,
+            created_at: now,
+            updated_at: now,
+          },
+        ])
+        await db.insert(app_volumes).values({
+          id: volumeB,
+          app_id: appB,
+          name: "data",
+          mount_path: "/data",
+          created_at: now,
+        })
+        // The volume backup row is intentionally inconsistent: its app_id is
+        // app A, while its volume_id belongs to app B. Both foreign keys are
+        // valid, but the row must not be treated as app A's backup.
+        await db.insert(volume_backups).values({
+          id: backupId,
+          app_id: appA,
+          volume_id: volumeB,
+          config_id: null,
+          destination_kind: "local",
+          location,
+          status: "succeeded",
+          started_at: now,
+          finished_at: now,
+        })
+
+        const res = await wrapRouter(db, { ...fakeUser, id: userA }).fetch(
+          req("DELETE", `/backups/${backupId}`)
+        )
+
+        expect(res.status).toBe(404)
+        expect(await res.json()).toEqual({
+          error: { code: "NOT_FOUND", message: "Backup not found" },
+        })
+        expect(await readFile(location, "utf8")).toBe(
+          "must survive refused deletion"
+        )
+        const remaining = await db
+          .select({ id: volume_backups.id })
+          .from(volume_backups)
+          .where(eq(volume_backups.id, backupId))
+        expect(remaining).toHaveLength(1)
+      } finally {
+        await db.delete(projects).where(eq(projects.id, projectA))
+        await db.delete(projects).where(eq(projects.id, projectB))
+        await db.delete(users).where(eq(users.id, userA))
+        await db.delete(users).where(eq(users.id, userB))
+        await db.$client.end()
+      }
+    }
+  )
 })

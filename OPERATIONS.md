@@ -3,6 +3,96 @@
 This runbook applies to the first production milestone: one Docker Swarm node
 on Debian 12 or Ubuntu 24.04 LTS. It does not claim high availability.
 
+## Framework detection and saved build settings
+
+The application wizard shows the framework proposal, confidence and positive
+file probes for the selected repository target. A repository containing several
+applications requires a root-directory choice. Conflicting framework signals
+require an explicit preset choice before deployment.
+
+Preset defaults live in `packages/shared/src/deployment-presets.ts`. The API,
+dashboard and workers consume this registry. A null or empty command inherits
+the selected preset's command. When that preset also has no command, the
+builder determines it from the repository. Inspect the proposed commands before
+overriding them, especially for Python module names, Svelte adapters and release
+binaries. Commands accept at most 2000 characters and reject NUL, CR and LF.
+
+Selecting a preset and editing its commands, output directory, runtime port or
+healthcheck does not modify the repository. The app stores the preset in
+`framework_preset` and stores the effective edits in its existing configuration
+columns. Repository detection remains informational once a preset is selected.
+Normal and preview deployments use the saved choice instead of replacing it
+with a newly detected framework. Existing applications without a preset retain
+their explicit build settings. Without a preset, a previous successful build
+(including success with a warning) permits legacy automatic detection to
+continue through ambiguous framework or root-directory evidence, with a build
+log warning. New applications still require an explicit choice.
+
+Changing a preset refreshes fields that are null, blank or equal to the previous
+preset's defaults. Different saved values remain user overrides; explicit
+values supplied in the same PATCH take precedence. Historical rows do not
+record override provenance, so a value equal to an old default is treated as
+inherited when switching presets. Clear a command to return to inheritance.
+Clearing the preset restores ordinary automatic defaults for inherited fields
+while preserving custom overrides.
+The stored detection evidence is labeled as detected at creation; it is not
+silently refreshed during redeployment.
+
+Ports must be in 1..65535. Healthcheck paths start with `/` and contain no
+control characters. Positive intervals and timeouts are bounded at 86400
+seconds, retries at 100, and the non-negative start period at 86400 seconds.
+Healthcheck URLs are quoted as literal shell arguments in Docker, Swarm and
+preview probes. Invalid saved presets and unresolved new-app ambiguity are
+permanent configuration errors; preview jobs do not retry them.
+
+GitHub and GitLab deployment-target responses include framework, confidence,
+evidence and preset information for each target. Oversized optional manifests
+are skipped within the inspection size cap, so an oversized `composer.lock`
+does not hide a Laravel target identified by `composer.json` and `artisan`.
+Provider authorization and network failures remain errors, not empty detection
+results.
+
+## GitHub App permissions and organization claims
+
+New GitHub App manifests request these read and write permissions in
+`apps/api/src/github/manifest.ts`, including `members: read`. This
+permission is required for the organization claim proof. An existing App may
+have been installed before that permission was added, so update the App in
+GitHub first:
+
+1. Open the configured GitHub App's settings and set the Organization
+   permission `Members` to `Read-only`. Save the permission change.
+2. Have the owner of each affected organization installation approve the new
+   permission request on GitHub. Approval is per installation and must be
+   repeated for every organization that the App serves.
+3. Return to the Ploydok workspace and retry `Claim` or `Grant to workspace`.
+   A missing permission or GitHub 403 returns
+   `github_members_permission_required`. A non-admin GitHub role or another
+   failed authority check returns `github_org_membership_unverified`.
+
+Personal `User` installations do not call the organization membership endpoint
+and do not need the `Members: read` approval. The claim callback still checks
+that the GitHub user matches the personal installation account.
+
+The claim flow starts with a signed state bound to the Ploydok workspace owner
+and organization (`apps/api/src/routes/github.ts`). The setup callback
+revalidates that owner, exchanges a short-lived OAuth code, lists the user's
+GitHub installations, and verifies the user's active `admin` membership in the
+target organization (`apps/api/src/routes/github.ts`). The OAuth access token is
+transient proof for this callback. It is
+not stored or used to list or clone repositories.
+
+Repository listing uses the GitHub App JWT and a one-hour installation token,
+cached in-process for 50 minutes (`apps/api/src/github/installation-tokens.ts`).
+Production clone resolution uses the app's explicit installation binding and
+the same installation token (`apps/api/src/worker/handlers/deploy.ts`).
+
+Keep the existing callback URLs when updating permissions. Newly generated
+manifests use `<API origin>/github/app/callback` for the OAuth callback and
+`<API origin>/github/app/setup` for GitHub's post-install setup redirect
+(`apps/api/src/github/manifest.ts`; `apps/api/src/routes/github.ts`).
+Changing `Members: read` does not require changing either URL.
+
 ## Monitoring architecture
 
 ```text
@@ -47,7 +137,7 @@ maintenance window.
 | Agent authenticated RPC | 99.5% successful probes                                             | rolling 30 days                     |
 | Deployment completion   | 95% finish without platform failure                                 | rolling 30 days, minimum 20 deploys |
 | Queue latency           | 95% of builds claimed within 5 minutes                              | rolling 7 days                      |
-| Backup freshness        | every protected resource has a successful backup under 24 hours old | continuous                          |
+| Backup freshness        | every protected application resource meets its configured freshness age | continuous                       |
 
 Evaluate the objectives from Prometheus with these initial SLIs:
 
@@ -147,6 +237,187 @@ response sentinel and a managed-database data sentinel. Record archive age and e
 promotion fails above the 24-hour RPO or four-hour RTO. Run this drill for every
 release candidate. A code path or dry run alone is not release evidence.
 
+### Application backup inventory and freshness
+
+Database backup tabs and application-volume backup lists show whether each
+archive is present at its configured destination, its verified size, and its
+snapshot age. The inventory endpoint is `GET /backups/inventory`, with optional
+`kind=database|volume`, `resourceId`, and volume `appId` filters. It requires
+accepted project membership and the corresponding `databases:read` or
+`apps:read` token scope. A response contains at most 200 recent successful
+backup candidates. Local `stat` and S3 `HEAD` probes confirm presence; a missing
+object is distinct from an unavailable destination. Probe errors leave the UI
+in the unavailable state. Copying an old archive does not reset its displayed
+age, which uses the older of the snapshot start and destination modification.
+The API caches each destination probe for 60 seconds per backup and invalidates
+that cache when the backup or destination configuration changes.
+The web inventory query is cached and refreshed every five minutes. An explicit
+Refresh action fetches the backup rows and destination inventory immediately.
+The endpoint supports limit-only pagination: callers may request a bounded
+result set up to 200 entries, but there is no offset or cursor. Resource-scoped
+queries keep the UI response bounded while the cache avoids repeating probes.
+
+Each enabled database or volume backup config is checked against a
+schedule-derived deadline, including resources that are stopped. For a valid
+UTC cron schedule, use the latest successful backup as the reference, or the
+config creation timestamp when there is no successful backup. Find the first
+scheduled occurrence strictly after that reference, then the second occurrence
+after the first. The deadline is the first occurrence plus a tolerance of
+`max(60 seconds, 0.5 * (second - first))`: the 60-second floor covers the
+30-second scheduler scan and its 30-second grace. Invalid legacy expressions
+use the reference plus 24 hours. The API exposes `backup_deadline_at` to the
+database list, and Prometheus exports
+`ploydok_backup_deadline_timestamp_seconds` for each config. The UI
+does not infer a fixed freshness window. The protection badge uses the newest
+enabled config and successful backups from that same config. A recent failed or
+running job does not reset the reference to the last successful backup. A
+config with no success becomes stale when its configured deadline has elapsed.
+The `BackupFailureOrStale` alert evaluates only positive deadline values and
+keeps the existing `ploydok_backup_failures_24h > 0` failure path. It retains
+its ten-minute hold. API channels that subscribe to `backup.stale` receive the
+same condition through the resource's project owner, with a four-hour repeat
+window per stale episode. An episode changes when a new successful backup is
+recorded.
+
+The checked-in Prometheus deadline scenarios can be replayed from the test
+directory:
+
+```bash
+cd installer/tests
+promtool test rules backup-freshness.rules.test.yml
+```
+
+### Storage destination API and migration compatibility
+
+Workspace storage destinations are reusable records for database and volume
+backups. The `GET /databases/:id/backup-config`,
+`GET /apps/:appId/volumes/:volumeId/backup-config`, and successful `PUT`
+responses have a breaking shape change: `config` no longer returns
+`s3Endpoint`, `s3Bucket`, `s3Region`, or `s3CredentialsSecretId`. Clients use
+`destinationId` to select the workspace destination, read its kind from
+`destinationKind`, and keep `s3Prefix` on the backup config. The old inline
+names remain request-compatible only for legacy configs that have no selected
+destination. Once a config has a destination, sending any inline destination
+field is refused with HTTP 400 `DESTINATION_REQUIRED`; send `destinationId`
+to select another destination or `destinationId: null` to detach it.
+
+Migration 0091 creates deterministic legacy IDs in the form
+`legacy-<md5>` and initially labels each row `Migrated backup destination`.
+The runtime backfill merges rows with the same workspace, kind, endpoint,
+bucket, region and decrypted credentials, then repoints backup configs,
+re-homes credentials under workspace ownership, and gives each surviving row a
+readable name: `Migrated local backup destination` or
+`Migrated S3: <bucket> (<endpoint>)`. When `MASTER_KEY` is unavailable, the
+secret ID is used as a temporary discriminator; a later run with the key can
+merge equal encrypted credentials. Rows renamed by a user are not reconsidered
+by the backfill. Do not rename or delete a migrated destination before checking
+its usage count.
+
+The destination API refuses endpoint, bucket or region changes while a backup
+config uses the destination, returning HTTP 409 `DESTINATION_IN_USE`.
+Deletion is refused under the same condition. A destination selection switch
+is also refused with HTTP 409 `BACKUP_CONFIG_IN_USE` when the existing backup
+config already has backup rows. Plan the destination before the first backup,
+or remove the retained backup rows through the supported API before switching.
+After a successful switch, the previous destination can be edited or removed
+once its usage count reaches zero.
+
+Destination endpoints must use HTTP or HTTPS without embedded credentials.
+Link-local addresses and cloud metadata endpoints, including
+`169.254.169.254`, are denied. Loopback addresses and private network ranges
+are allowed for local or private deployments, including `127.0.0.0/8`, `::1`,
+RFC 1918 and IPv6 ULA ranges. Keep those endpoints on a trusted network and
+never use a public S3 credential with an untrusted local service.
+
+For a local restore or destination drill, use only the task-owned Garage
+service from `infra/docker-compose.test.yml` when it is absent:
+
+```bash
+docker compose -f infra/docker-compose.test.yml up -d s3-test
+```
+
+Do not run `make infra-up` for this drill, start `gitea-test`, or replace,
+reset, stop or delete any shared `infra-*` service. This review did not start
+Garage or any shared service.
+
+### Application backup restore drill
+
+The application backup drill downloads one plain `pg_dumpall` object from an
+S3-compatible destination, starts a new PostgreSQL container, restores the
+dump, and checks an operator-supplied row-count manifest. It measures RPO from
+the source snapshot timestamp and measures RTO from before the download until
+all row counts pass. The remote object is never changed.
+
+Garage is the local S3-compatible destination for development. Start only the
+task-owned Garage project when it is absent; do not replace or reset shared
+`infra-*` services. Prepare a source fixture, record its UTC snapshot timestamp, upload its
+plain SQL dump, and remove the source before the drill starts. For an existing
+application backup, use its recorded snapshot timestamp and independently
+recorded expected table counts.
+
+```bash
+set -a
+source /path/to/restore-drill.env
+set +a
+export SOURCE_SNAPSHOT_AT="${SOURCE_SNAPSHOT_AT:?set to the fixture UTC timestamp}"
+export VERIFY_DATABASE=dev333_fixture
+export EXPECT_ROWS=public.tenants:17,public.events:257
+scripts/restore-postgres-drill.sh
+```
+
+The environment file must provide `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`,
+`S3_KEY`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and
+`TARGET_POSTGRES_PASSWORD`. Destination and verification settings also have
+command-line options; credentials and the target password remain environment
+variables. The command accepts repeated `--expect-rows schema.table:count`
+options. `SOURCE_SNAPSHOT_AT` must come from the source fixture creation or
+dump timestamp, never from the S3 upload timestamp. An object ending in `.age`
+also requires `--age-identity` and a local `age` binary.
+
+The script uses the short-lived `amazon/aws-cli` image for the download and
+the `postgres:16-alpine` image for the fresh target. It tolerates only the
+expected `postgres` role or database already-exists messages from a plain
+`pg_dumpall`; any other SQL error fails the drill. By default it removes the
+target container and temporary files on exit. `--keep-target` is available for
+post-drill inspection and still requires the task-owned container name prefix.
+The script passes secret environment names to Docker without placing their
+values in the `docker run` argument list. Docker still stores those values in
+the target container environment, which Docker daemon operators can inspect;
+this drill does not provide secret-manager storage.
+
+Measured local drill on 2026-10-15 UTC, with Garage v1.0.1 on loopback
+and cached `postgres:16-alpine` and `amazon/aws-cli:2.17.65` images. The
+task-owned source was removed before the drill and the downloaded object was
+checked against the uploaded bytes:
+
+```text
+ROW_COUNT table=public.tenants expected=17 actual=17
+ROW_COUNT table=public.events expected=257 actual=257
+S3_OBJECT=s3://dev333-fix-drill/fixture/application.dump
+SOURCE_SNAPSHOT_AT=2026-10-15T16:29:22.754Z
+RPO_SECONDS=12
+RTO_SECONDS=4
+RESTORE_STATUS=verified
+```
+
+The source was a task-owned PostgreSQL 16 fixture with two related tables.
+Its 6,400-byte plain `pg_dumpall` object was uploaded and downloaded with an
+exact byte comparison. The source container was removed before the drill.
+The restore target had fresh storage and received only the S3 object. The
+measured RTO includes download, target startup, SQL restore and row-count
+verification. Source, target and Garage were isolated task resources; existing
+`infra-*` containers were not modified.
+
+This proves the S3 recovery path on a fresh container, not recovery from loss
+of this physical host: local Garage shares the same failure domain. Repeat
+the command on a second host with independently stored credentials and a
+remote S3 destination before claiming the production off-host recovery target.
+This run used an unencrypted fixture; the optional age-decryption path was
+not exercised. Image pulls, DNS changes and full platform recovery are outside
+this four-second measurement. Task-owned fixtures were removed after the run;
+repeat runs must create or select an independently stored backup and record
+new timestamps, row counts, RPO and RTO rather than reuse these measurements.
+
 ## Paging alerts and runbooks
 
 All commands below are diagnostic unless a remediation step explicitly says
@@ -159,8 +430,10 @@ Trigger: `/health/ready` fails for 5 minutes.
 
 1. Run `curl -fsS https://<control-plane>/health/ready` from the monitoring
    network and record the failing component.
-2. Inspect `docker service ps ploydok_api ploydok_caddy ploydok_postgres` and
-   the corresponding service logs.
+2. Inspect `docker service ps ploydok_api ploydok_postgres`, their service
+   logs, and `docker inspect ploydok-caddy` / `docker logs ploydok-caddy`.
+   `ploydok_caddy` is a zero-replica descriptor; the agent owns standalone Caddy.
+   For ingress collisions, record `ingress.network_issues` from readiness.
 3. If Postgres is unavailable, stop deployment mutations and follow the
    restore procedure; do not recreate its volume.
 4. Resolve the named component, then require ten consecutive healthy probes
@@ -189,6 +462,30 @@ the agent container overlay.
 3. Use the product's scoped registry/build-cache cleanup operations; verify the
    reference set before pruning.
 4. Never run an unscoped `docker system prune` on a production host.
+
+The installer and `ploydok-cli upgrade` set Swarm task history to two tasks per
+slot (the current task and one previous task), preserving recent diagnostics
+while reducing old containers that pin images. Swarm retains more when a
+service's restart policy sets `max_attempts`; the API and web currently set
+five, requiring six retained tasks. BuildKit uses a 3 GB GC target, a 512 MB
+cache reserve and a 2 GB free space target. Unused unshared cache older than
+seven days is reclaimed above 512 MB.
+These are periodic GC targets, not a hard quota for active builds. The keys
+follow the [BuildKit v0.29 configuration](https://github.com/moby/buildkit/blob/v0.29.0/docs/buildkitd.toml.md).
+
+The CLI upgrader updates images but does not re-render `buildkitd.toml`.
+For an existing Swarm host, apply the following from a reviewed checkout of
+this release, with no application builds running (default data directory):
+
+```bash
+sudo docker swarm update --task-history-limit 2
+sudo install -m 0644 installer/templates/buildkitd.toml /var/lib/ploydok/config/buildkitd.toml
+sudo docker service update --force ploydok_buildkitd
+```
+
+Review any local registry customizations before replacing the config. Rerunning
+the installer also renders the new file; an existing BuildKit service still
+needs the forced update above to read changed bind-mounted configuration.
 
 ### DeploymentFailureRateHigh
 
@@ -221,11 +518,12 @@ that an ordinary running deployment is stuck without a heartbeat signal.
 
 ### BackupFailureOrStale
 
-Trigger: `ploydok_backup_failures_24h > 0`, no successful protected-resource
-backup exists within the 24-hour RPO, the control-plane success stamp is older
-than 24 hours, or its failure stamp is newer than its success stamp. The
-control-plane rule is gated by `ploydok_control_plane_backup_configured`, so a
-fresh installation does not page before its backup timer is configured.
+Trigger: `ploydok_backup_failures_24h > 0`, or an enabled application backup
+config has a positive `ploydok_backup_deadline_timestamp_seconds` value and
+`time()` is beyond that deadline. The control-plane success stamp is older than
+24 hours, or its failure stamp is newer than its success stamp. The control-plane
+rule is gated by `ploydok_control_plane_backup_configured`, so a fresh
+installation does not page before its backup timer is configured.
 
 1. Verify destination connectivity, free space, credentials and encryption
    recipient without printing secrets.
@@ -233,7 +531,11 @@ fresh installation does not page before its backup timer is configured.
    object existence.
 3. A successful upload is not closure: schedule a restore verification and
    record its duration against the four-hour RTO.
-4. For the control plane, compare the timestamps exported by
+4. For an application or volume config, compare
+   `ploydok_backup_last_success_timestamp_seconds` with its labelled
+   `ploydok_backup_deadline_timestamp_seconds`; a positive deadline that has
+   passed remains actionable until a subsequent success refreshes the series.
+5. For the control plane, compare the timestamps exported by
    `ploydok_control_plane_backup_last_success_timestamp_seconds` and
    `ploydok_control_plane_backup_last_failure_timestamp_seconds`; a newer
    failure remains actionable until a subsequent success refreshes the stamp.
@@ -259,6 +561,62 @@ series is absent for 5 minutes.
 2. Inspect API logs for Postgres query or authenticated agent RPC failure.
 3. Cross-check `/health/ready`; resolve the dependency and require the metric to
    return to zero.
+
+## Application domain readiness
+
+The application creation wizard checks the selected generated or custom hostname
+against application, alias and service ownership before continuing. Creation
+checks ownership again under a database lock. A successful preview is not a
+reservation, and missing DNS does not prevent creating the application.
+
+Use the records displayed by the wizard to point the hostname at the instance.
+DNS readiness is based on a real lookup. TLS is reported as issued only after
+a verified certificate handshake; HTTP instances report TLS as not required.
+The final URL follows the instance public scheme and port.
+
+Workers apply routing only after the new runtime passes its health gate.
+Failure to apply the primary Caddy route aborts the switch and compensates the
+new runtime. DNS, certificate and alias problems leave the healthy application
+running with a separate `action_required` routing state. A blocked Docker
+switch retains the previous container until routing can be rechecked.
+Periodic ingress reconciliation retries the healthy pending runtime under the
+application deployment lease. After applying its route, it removes inactive
+Docker slots only when both their names and app labels match this app. Failed
+removals are retried on later passes. Manual rollbacks use the same deployment lease to avoid racing reconciliation.
+A later deployment chooses its replacement
+slot from Caddy's live upstream, preserving the retained runtime until the switch.
+If Caddy cannot be inspected, the deployment stops before replacing a slot.
+
+New custom primary hosts require matching DNS or the application's verified TXT
+ownership proof before route registration and certificate provisioning. A host
+already served by the same app remains authorized for redeploy and rollback,
+including behind a CDN. Serving evidence belongs to that app and does not
+transfer with a hostname claim to another app. Successful builds record a
+hostname as serving evidence only after the primary route was applied.
+CDN addresses are reported as unknown rather than mismatched. Generated hosts
+under the instance base and `.localhost` hosts skip this DNS gate and report DNS
+as unknown. Check the domain from the application banner after fixing DNS or
+certificate provisioning.
+
+The preview never opens a TLS connection with the proposed hostname as SNI.
+Only an authorized, healthy runtime with a registered route can trigger a TLS
+probe, preventing previews from initiating on-demand ACME issuance.
+
+Successful builds retain their primary hostname for rollback. A restored
+container or service must become healthy before routing switches to it. Legacy
+builds without a hostname snapshot retain the application's current hostname.
+Existing installed application domains are not rewritten by the migration.
+Migration 0086 backfills their source using the configured instance base and
+marks legacy running apps for a routing recheck instead of inventing DNS/TLS
+evidence. Only the latest successful build receives a missing hostname snapshot.
+The migration preflight refuses case-insensitive duplicate app domains with
+the affected app IDs. Choose one owner, change or clear the other domains, and
+rerun `bun --env-file=apps/api/.env.local run db:migrate`; no loser is selected
+automatically. Both API startup and the migration CLI run this read-only check.
+Migration 0087 records whether the published runtime actually has a healthcheck.
+Compose preserves the entrypoint's declared check instead of injecting shell
+commands. A runtime without one is ready when running; configured checks must
+report healthy, including during a routing recheck.
 
 ## Monitoring upgrades
 

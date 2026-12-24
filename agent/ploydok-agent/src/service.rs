@@ -41,7 +41,8 @@ use bollard::container::{
 };
 use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecOptions, StartExecResults};
 use bollard::image::{
-    BuildImageOptions, CreateImageOptions, PruneImagesOptions, PushImageOptions, RemoveImageOptions,
+    BuildImageOptions, CreateImageOptions, ListImagesOptions, PruneImagesOptions, PushImageOptions,
+    RemoveImageOptions,
 };
 use bollard::models::EndpointSettings;
 use bollard::models::{
@@ -91,7 +92,9 @@ use ploydok_proto::agent::{
 
 use crate::audit::{audit, audit_with_client, client_identity_from_request};
 use crate::audit_signer::AuditSigner;
-use crate::validator::{validate_workload_network_name, Validator};
+use crate::validator::{
+    validate_image_repository_remove, validate_workload_network_name, Validator,
+};
 
 // Include monitor.rs as a submodule. This is the single canonical declaration
 // of the monitor module; lib.rs re-exports it via `pub use service::monitor`.
@@ -99,6 +102,10 @@ use crate::validator::{validate_workload_network_name, Validator};
 #[path = "monitor.rs"]
 pub mod monitor;
 use monitor::Monitor;
+
+pub mod caddy_runtime;
+pub mod http_probe;
+pub mod ingress_network;
 
 async fn resolve_and_validate_workload_network(
     docker: &bollard::Docker,
@@ -229,7 +236,7 @@ fn swarm_healthcheck(
         test: if hc.test.is_empty() {
             None
         } else {
-            Some(hc.test.clone())
+            Some(http_probe::docker_test(&hc.test))
         },
         interval: healthcheck_nanos(hc.interval_seconds),
         timeout: healthcheck_nanos(hc.timeout_seconds),
@@ -337,6 +344,14 @@ fn build_swarm_service_spec(req: &SwarmServiceSpec) -> ServiceSpec {
                 ..Default::default()
             }),
             resources: limits,
+            restart_policy: Some(bollard::models::TaskSpecRestartPolicy {
+                condition: Some(match req.restart_condition.as_str() {
+                    "none" => bollard::models::TaskSpecRestartPolicyConditionEnum::NONE,
+                    "on-failure" => bollard::models::TaskSpecRestartPolicyConditionEnum::ON_FAILURE,
+                    _ => bollard::models::TaskSpecRestartPolicyConditionEnum::ANY,
+                }),
+                ..Default::default()
+            }),
             networks: if networks.is_empty() {
                 None
             } else {
@@ -378,6 +393,22 @@ fn registry_credentials(
             })
         }
     })
+}
+
+fn repository_image_references(
+    repository: &str,
+    references: impl Iterator<Item = String>,
+) -> Vec<String> {
+    let mut references: Vec<_> = references
+        .filter(|reference| {
+            reference
+                .strip_prefix(repository)
+                .is_some_and(|suffix| suffix.starts_with(':') || suffix.starts_with('@'))
+        })
+        .collect();
+    references.sort();
+    references.dedup();
+    references
 }
 
 fn split_image_tag(image: &str) -> (&str, &str) {
@@ -471,6 +502,16 @@ fn reject_unsupported_swarm_topology(info: &SwarmInfoResponse) -> Result<(), Sta
     Ok(())
 }
 
+fn validate_swarm_task_inspection_topology(info: &SwarmInfoResponse) -> Result<(), Status> {
+    if info.local_node_state == "active" && info.control_available && info.nodes == 1 {
+        return Ok(());
+    }
+    Err(Status::failed_precondition(format!(
+        "Cannot inspect Swarm dependency tasks cluster-wide: requires an active single-node manager (state={}, control_available={}, nodes={})",
+        info.local_node_state, info.control_available, info.nodes
+    )))
+}
+
 fn swarm_info_response(info: bollard::models::SystemInfo) -> SwarmInfoResponse {
     let swarm = info.swarm;
     SwarmInfoResponse {
@@ -497,6 +538,94 @@ fn swarm_info_response(info: bollard::models::SystemInfo) -> SwarmInfoResponse {
             .as_ref()
             .and_then(|s| s.error.clone())
             .unwrap_or_default(),
+    }
+}
+
+// Compare raw Docker JSON: Bollard 0.17 decodes HealthCheck, while Docker
+// returns Healthcheck. Typed decoding would silently discard that field.
+fn task_matches_service_spec(
+    task: &serde_json::Value,
+    template: Option<&serde_json::Value>,
+) -> bool {
+    let Some(template) = template.filter(|value| value.is_object()) else {
+        return false;
+    };
+    let Some(spec) = task.get("Spec").filter(|value| value.is_object()) else {
+        return false;
+    };
+    let normalize = |value: &serde_json::Value| {
+        let mut value = value.clone();
+        // Docker materializes the service's default Runtime but can omit it
+        // from Task.Spec. Preserve every non-default runtime and all other fields.
+        if value
+            .get("Runtime")
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(|runtime| runtime.is_empty() || runtime == "container")
+        {
+            if let Some(object) = value.as_object_mut() {
+                object.remove("Runtime");
+            }
+        }
+        value
+    };
+    normalize(template) == normalize(spec)
+}
+
+async fn docker_swarm_json(request: reqwest::RequestBuilder) -> Result<serde_json::Value, Status> {
+    let body = request
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| Status::internal(format!("inspect swarm rollout: {e}")))?
+        .text()
+        .await
+        .map_err(|e| Status::internal(format!("read swarm rollout: {e}")))?;
+    serde_json::from_str(&body).map_err(|e| Status::internal(format!("decode swarm rollout: {e}")))
+}
+
+#[cfg(test)]
+mod rollout_spec_tests {
+    use super::*;
+
+    #[test]
+    fn same_image_with_changed_healthcheck_env_or_force_update_is_not_current() {
+        let template = serde_json::json!({
+            "ContainerSpec": {
+                "Image": "traefik/whoami:v1.10",
+                "Env": ["PORT=80"],
+                "Healthcheck": { "Test": ["CMD", "probe", "81"] }
+            },
+            "ForceUpdate": 2
+        });
+        let current = serde_json::json!({ "Spec": template });
+        assert!(task_matches_service_spec(&current, Some(&template)));
+        let mut with_default_runtime = template.clone();
+        with_default_runtime["Runtime"] = serde_json::json!("container");
+        assert!(task_matches_service_spec(
+            &current,
+            Some(&with_default_runtime)
+        ));
+        with_default_runtime["Runtime"] = serde_json::json!("plugin");
+        assert!(!task_matches_service_spec(
+            &current,
+            Some(&with_default_runtime)
+        ));
+        for field in ["Healthcheck", "Env", "ForceUpdate"] {
+            let mut previous = current.clone();
+            match field {
+                "Healthcheck" => {
+                    previous["Spec"]["ContainerSpec"][field]["Test"] =
+                        serde_json::json!(["CMD", "probe", "80"])
+                }
+                "Env" => previous["Spec"]["ContainerSpec"][field] = serde_json::json!(["PORT=81"]),
+                _ => previous["Spec"][field] = serde_json::json!(1),
+            }
+            assert!(
+                !task_matches_service_spec(&previous, Some(&template)),
+                "{field}"
+            );
+        }
+        assert!(!task_matches_service_spec(&current, None));
     }
 }
 
@@ -539,6 +668,7 @@ pub struct AgentService {
     validator: Arc<dyn Validator>,
     /// Monitoring — background cache of container snapshots + ad-hoc ping.
     monitor: Arc<Monitor>,
+    host_sampler: Arc<crate::host_stats::HostSampler>,
     /// Audit log signer (Ed25519, persistent key).
     audit_signer: Arc<AuditSigner>,
 }
@@ -550,6 +680,7 @@ impl AgentService {
         docker: bollard::Docker,
         validator: Arc<dyn Validator>,
         audit_signer: Arc<AuditSigner>,
+        host_sampler: Arc<crate::host_stats::HostSampler>,
     ) -> Self {
         let monitor = Monitor::new(docker.clone());
         // Spawn the poll loop immediately — cache will be warm within 2s.
@@ -559,7 +690,47 @@ impl AgentService {
             validator,
             monitor,
             audit_signer,
+            host_sampler,
         }
+    }
+
+    // Reuse the validated deployment pull RPC; cached images need no registry access.
+    async fn ensure_image_present(
+        &self,
+        image: &str,
+        registry_auth: Option<ploydok_proto::agent::RegistryAuth>,
+    ) -> Result<(), Status> {
+        match self.docker.inspect_image(image).await {
+            Ok(_) => return Ok(()),
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => {}
+            Err(error) => return Err(bollard_err("inspect_image", error)),
+        }
+        let pull = async {
+            let mut stream = self
+                .image_pull(Request::new(ImagePullRequest {
+                    image: image.to_string(),
+                    registry_auth,
+                }))
+                .await?
+                .into_inner();
+            while let Some(progress) = stream.next().await {
+                progress?;
+            }
+            Ok::<(), Status>(())
+        };
+        tokio::time::timeout(Duration::from_secs(300), pull)
+            .await
+            .map_err(|_| {
+                Status::deadline_exceeded(format!("image_pull {image}: timed out after 300s"))
+            })?
+            .map_err(|error| {
+                Status::new(
+                    error.code(),
+                    format!("image_pull {image}: {}", error.message()),
+                )
+            })
     }
 
     async fn ensure_managed_container(&self, container_id: &str) -> Result<(), Status> {
@@ -610,6 +781,24 @@ impl Agent for AgentService {
             })
             .map_err(|s| *s)?;
 
+        if let Some(hc) = &req.healthcheck {
+            http_probe::validate(&hc.test)?;
+            http_probe::validate_mounts(
+                &hc.test,
+                req.volumes.iter().map(|v| v.container_path.as_str()),
+            )?;
+        }
+        self.ensure_image_present(&req.image, None).await?;
+        let probe_volume = if req
+            .healthcheck
+            .as_ref()
+            .is_some_and(|hc| http_probe::is_managed(&hc.test))
+        {
+            Some(http_probe::ensure(&self.docker, &req.image).await?)
+        } else {
+            None
+        };
+
         // Build environment variables list.
         let env: Vec<String> = req.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
 
@@ -650,6 +839,9 @@ impl Agent for AgentService {
 
         // Resource limits
         let host_config = HostConfig {
+            mounts: probe_volume
+                .as_deref()
+                .map(|volume| vec![http_probe::mount(volume, true)]),
             binds: if binds.is_empty() { None } else { Some(binds) },
             port_bindings: if port_bindings.is_empty() {
                 None
@@ -693,7 +885,7 @@ impl Agent for AgentService {
             test: if hc.test.is_empty() {
                 None
             } else {
-                Some(hc.test.clone())
+                Some(http_probe::docker_test(&hc.test))
             },
             interval: healthcheck_nanos(hc.interval_seconds),
             timeout: healthcheck_nanos(hc.timeout_seconds),
@@ -1084,7 +1276,12 @@ impl Agent for AgentService {
                     }
                     Err(e) => {
                         tracing::error!(image = %image, error = %e, "image_pull stream error");
-                        let _ = tx.send(Err(Status::internal(e.to_string()))).await;
+                        // Bollard's Display omits the registry's DockerStreamError detail.
+                        let detail = match e {
+                            bollard::errors::Error::DockerStreamError { error } => error,
+                            other => other.to_string(),
+                        };
+                        let _ = tx.send(Err(Status::internal(detail))).await;
                         break;
                     }
                 }
@@ -1364,6 +1561,51 @@ impl Agent for AgentService {
     ) -> Result<Response<ImageRemoveResponse>, Status> {
         let req = request.into_inner();
         self.validator.validate_image_remove(&req).map_err(|e| *e)?;
+        if req.all_tags {
+            // Enforce scope even with the development permissive validator.
+            validate_image_repository_remove(&req.image).map_err(|e| *e)?;
+            let images = self
+                .docker
+                .list_images(Some(ListImagesOptions::<String> {
+                    all: true,
+                    ..Default::default()
+                }))
+                .await
+                .map_err(|e| bollard_err("list_images", e))?;
+            let references = repository_image_references(
+                &req.image,
+                images
+                    .into_iter()
+                    .flat_map(|image| image.repo_tags.into_iter().chain(image.repo_digests)),
+            );
+            let mut errors = Vec::new();
+            for reference in references {
+                match self
+                    .docker
+                    .remove_image(
+                        &reference,
+                        Some(RemoveImageOptions {
+                            force: false,
+                            noprune: true,
+                        }),
+                        None,
+                    )
+                    .await
+                {
+                    Ok(_) => (),
+                    Err(bollard::errors::Error::DockerResponseServerError {
+                        status_code: 404,
+                        ..
+                    }) => (),
+                    Err(error) => errors.push(format!("{reference}: {error}")),
+                }
+            }
+            if !errors.is_empty() {
+                return Err(Status::internal(errors.join("; ")));
+            }
+            audit("image_remove_repository", &req.image, Ok(()));
+            return Ok(Response::new(ImageRemoveResponse { deleted: true }));
+        }
         self.docker
             .remove_image(
                 &req.image,
@@ -1626,6 +1868,13 @@ impl Agent for AgentService {
         Ok(Response::new(NetworkRemoveResponse {}))
     }
 
+    async fn ingress_status(
+        &self,
+        _request: Request<ploydok_proto::agent::IngressStatusRequest>,
+    ) -> Result<Response<ploydok_proto::agent::IngressStatusResponse>, Status> {
+        Ok(Response::new(ingress_network::status(&self.docker).await?))
+    }
+
     // ── NetworkConnect ───────────────────────────────────────────────────────
 
     async fn network_connect(
@@ -1643,6 +1892,13 @@ impl Agent for AgentService {
         {
             audit("network_connect", &target, Err(error.message()));
             return Err(error);
+        }
+
+        if ingress_network::reconcile(&self.docker, &req.container_id, &req.network_id, true)
+            .await?
+        {
+            audit("network_connect", &target, Ok(()));
+            return Ok(Response::new(NetworkConnectResponse {}));
         }
 
         let endpoint_config = EndpointSettings {
@@ -1685,6 +1941,13 @@ impl Agent for AgentService {
         {
             audit("network_disconnect", &target, Err(error.message()));
             return Err(error);
+        }
+
+        if ingress_network::reconcile(&self.docker, &req.container_id, &req.network_id, false)
+            .await?
+        {
+            audit("network_disconnect", &target, Ok(()));
+            return Ok(Response::new(NetworkDisconnectResponse {}));
         }
 
         let opts = DisconnectNetworkOptions {
@@ -2262,7 +2525,7 @@ impl Agent for AgentService {
         &self,
         _request: Request<HostStatsRequest>,
     ) -> Result<Response<HostStatsResponse>, Status> {
-        let resp = crate::host_stats::read_host_stats().await;
+        let resp = self.host_sampler.snapshot().await;
         Ok(Response::new(resp))
     }
 
@@ -2337,7 +2600,25 @@ impl Agent for AgentService {
         self.validator
             .validate_service_create(spec)
             .map_err(|e| *e)?;
-        let service = build_swarm_service_spec(spec);
+        if let Some(hc) = &spec.healthcheck {
+            http_probe::validate(&hc.test)?;
+            http_probe::validate_mounts(
+                &hc.test,
+                spec.mounts.iter().map(|v| v.container_path.as_str()),
+            )?;
+        }
+        self.ensure_image_present(&spec.image, req.registry_auth.clone())
+            .await?;
+        let mut service = build_swarm_service_spec(spec);
+        if spec
+            .healthcheck
+            .as_ref()
+            .is_some_and(|hc| http_probe::is_managed(&hc.test))
+        {
+            let volume = http_probe::ensure(&self.docker, &spec.image).await?;
+            http_probe::attach_service(&mut service, &volume);
+            http_probe::remember_service_healthcheck(&mut service);
+        }
         let credentials = registry_credentials(req.registry_auth.as_ref());
         let created = self
             .docker
@@ -2370,9 +2651,29 @@ impl Agent for AgentService {
             .map_err(|e| bollard_err("inspect_service", e))?;
         let version = current.version.and_then(|v| v.index).unwrap_or(0);
         let spec = if let Some(next_spec) = req.spec.as_ref() {
-            build_swarm_service_spec(next_spec)
+            if let Some(hc) = &next_spec.healthcheck {
+                http_probe::validate(&hc.test)?;
+                http_probe::validate_mounts(
+                    &hc.test,
+                    next_spec.mounts.iter().map(|v| v.container_path.as_str()),
+                )?;
+            }
+            self.ensure_image_present(&next_spec.image, req.registry_auth.clone())
+                .await?;
+            let mut spec = build_swarm_service_spec(next_spec);
+            if next_spec
+                .healthcheck
+                .as_ref()
+                .is_some_and(|hc| http_probe::is_managed(&hc.test))
+            {
+                let volume = http_probe::ensure(&self.docker, &next_spec.image).await?;
+                http_probe::attach_service(&mut spec, &volume);
+                http_probe::remember_service_healthcheck(&mut spec);
+            }
+            spec
         } else {
             let mut spec = current.spec.unwrap_or_default();
+            http_probe::restore_service_healthcheck(&mut spec)?;
             if let Some(mode) = spec.mode.as_mut() {
                 if let Some(replicated) = mode.replicated.as_mut() {
                     replicated.replicas = Some(req.replicas.max(1) as i64);
@@ -2433,6 +2734,7 @@ impl Agent for AgentService {
             .map_err(|e| bollard_err("inspect_service", e))?;
         let version = current.version.and_then(|v| v.index).unwrap_or(0);
         let mut spec = current.spec.unwrap_or_default();
+        http_probe::restore_service_healthcheck(&mut spec)?;
         if let Some(mode) = spec.mode.as_mut() {
             if let Some(replicated) = mode.replicated.as_mut() {
                 replicated.replicas = Some(req.replicas.max(1) as i64);
@@ -2518,51 +2820,163 @@ impl Agent for AgentService {
         self.validator
             .validate_list_service_tasks(&req)
             .map_err(|e| *e)?;
-        let mut filters = HashMap::new();
-        filters.insert(
-            "label".to_string(),
-            vec![format!(
-                "com.docker.swarm.service.name={}",
-                req.service_name
-            )],
-        );
-        let containers = self
+        let swarm = self
             .docker
-            .list_containers(Some(ListContainersOptions {
-                all: true,
-                filters,
-                ..Default::default()
-            }))
+            .info()
             .await
-            .map_err(|e| bollard_err("list_containers", e))?;
-        let tasks = containers
-            .into_iter()
-            .map(|c| {
-                let labels = c.labels.unwrap_or_default();
-                SwarmTaskSnapshot {
-                    id: labels
-                        .get("com.docker.swarm.task.id")
-                        .cloned()
-                        .unwrap_or_default(),
-                    service_name: req.service_name.clone(),
-                    container_id: c.id.unwrap_or_default(),
-                    slot: labels
-                        .get("com.docker.swarm.task.name")
-                        .and_then(|name| name.split('.').nth(1))
-                        .and_then(|slot| slot.parse::<u32>().ok())
-                        .unwrap_or(0),
-                    image: c.image.unwrap_or_default(),
-                    desired_state: String::new(),
-                    status: c.status.unwrap_or_default(),
-                    node_id: labels
-                        .get("com.docker.swarm.node.id")
-                        .cloned()
-                        .unwrap_or_default(),
-                    error: String::new(),
-                }
+            .map(swarm_info_response)
+            .map_err(|e| bollard_err("info", e))?;
+        validate_swarm_task_inspection_topology(&swarm)?;
+        // Read manager tasks, including rejected tasks with no container. Container
+        // timestamps cannot identify the desired spec during start-first updates.
+        let client = reqwest::Client::builder()
+            .unix_socket("/var/run/docker.sock")
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .map_err(|e| Status::internal(format!("docker task client: {e}")))?;
+        // Do not insert defaults: compare the stored TaskTemplate with Task.Spec.
+        let service = docker_swarm_json(client.get(format!(
+            "http://localhost/v1.45/services/{}?insertDefaults=false",
+            req.service_name
+        )))
+        .await?;
+        let service_id = service["ID"]
+            .as_str()
+            .ok_or_else(|| Status::internal("swarm service ID missing"))?;
+        let template = service.pointer("/Spec/TaskTemplate");
+        let filters = serde_json::json!({ "service": [service_id] }).to_string();
+        let response = docker_swarm_json(
+            client
+                .get("http://localhost/v1.45/tasks")
+                .query(&[("filters", filters)]),
+        )
+        .await?;
+        let raw_tasks = response
+            .as_array()
+            .ok_or_else(|| Status::internal("swarm tasks are not an array"))?;
+        let mut manager_tasks = raw_tasks
+            .iter()
+            .map(|raw| {
+                let task: bollard::models::Task = serde_json::from_value(raw.clone())
+                    .map_err(|e| Status::internal(format!("decode swarm task: {e}")))?;
+                Ok((task, task_matches_service_spec(raw, template)))
             })
-            .collect();
-        Ok(Response::new(ListServiceTasksResponse { tasks }))
+            .collect::<Result<Vec<_>, Status>>()?;
+        // Keep the most recent failure first for rollout diagnostics.
+        manager_tasks.sort_by(|a, b| b.0.created_at.cmp(&a.0.created_at));
+        if !req.include_history.unwrap_or(false) {
+            // Preserve the latest-per-slot view used by Compose dependency waits.
+            let mut slots = std::collections::HashSet::new();
+            manager_tasks.retain(|(task, _)| slots.insert(task.slot.unwrap_or(0)));
+        }
+        let service_name = &req.service_name;
+        let tasks = futures::future::join_all(manager_tasks.into_iter().map(
+            |(task, matches_service_spec)| async move {
+                let status = task.status.as_ref();
+                let container_id = status
+                    .and_then(|status| status.container_status.as_ref())
+                    .and_then(|container| container.container_id.clone())
+                    .unwrap_or_default();
+                let state = if container_id.is_empty() {
+                    None
+                } else {
+                    self.docker
+                        .inspect_container(&container_id, None)
+                        .await
+                        .ok()
+                        .and_then(|info| info.state)
+                };
+                let running = state.as_ref().and_then(|state| state.status.as_ref())
+                    == Some(&bollard::models::ContainerStateStatusEnum::RUNNING);
+                let health_status = state
+                    .as_ref()
+                    .and_then(|state| state.health.as_ref())
+                    .and_then(|health| health.status.as_ref())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| "none".to_string());
+                let health_output = state
+                    .as_ref()
+                    .and_then(|state| state.health.as_ref())
+                    .and_then(|health| health.log.as_ref())
+                    .and_then(|logs| logs.last())
+                    .and_then(|log| log.output.as_deref())
+                    .unwrap_or_default();
+                let task_error = status
+                    .and_then(|status| status.err.as_deref())
+                    .unwrap_or_default();
+                let error = [
+                    task_error,
+                    if health_status == "healthy" {
+                        ""
+                    } else {
+                        health_output
+                    },
+                ]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("; ");
+                let state_name = state
+                    .as_ref()
+                    .and_then(|state| state.status.as_ref())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| {
+                        status
+                            .and_then(|status| status.state.as_ref())
+                            .map(ToString::to_string)
+                            .unwrap_or_default()
+                    });
+                SwarmTaskSnapshot {
+                    id: task.id.clone().unwrap_or_default(),
+                    service_name: service_name.clone(),
+                    container_id,
+                    slot: task.slot.unwrap_or(0) as u32,
+                    image: task
+                        .spec
+                        .as_ref()
+                        .and_then(|spec| spec.container_spec.as_ref())
+                        .and_then(|container| container.image.clone())
+                        .unwrap_or_default(),
+                    desired_state: task
+                        .desired_state
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_default(),
+                    status: state_name.clone(),
+                    node_id: task.node_id.clone().unwrap_or_default(),
+                    error: error.chars().take(4096).collect(),
+                    running: Some(running),
+                    exit_code: Some(
+                        state
+                            .as_ref()
+                            .and_then(|state| state.exit_code)
+                            .map(|code| code as i32)
+                            .unwrap_or(-1),
+                    ),
+                    health_status: Some(health_status),
+                    state: Some(state_name),
+                    matches_service_spec: Some(matches_service_spec),
+                }
+            },
+        ))
+        .await;
+        Ok(Response::new(ListServiceTasksResponse {
+            tasks,
+            update_state: Some(
+                service
+                    .pointer("/UpdateStatus/State")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
+            update_message: Some(
+                service
+                    .pointer("/UpdateStatus/Message")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
+        }))
     }
 
     // ── RestoreDatabase (client-side streaming) ──────────────────────────────
@@ -3035,9 +3449,36 @@ mod sec02_tests {
     use bollard::models::{ContainerSummary, DistributionInspect, PushImageInfo};
 
     use super::{
-        is_ploydok_registry_container, split_image_tag, validate_distribution_digest,
-        validate_push_frame,
+        is_ploydok_registry_container, repository_image_references, split_image_tag,
+        validate_distribution_digest, validate_push_frame,
     };
+
+    #[test]
+    fn repository_cleanup_selects_only_exact_references_and_deduplicates() {
+        let references = [
+            "registry:5000/app-demo:old",
+            "registry:5000/app-demo:new",
+            "registry:5000/app-demo:new",
+            "registry:5000/app-demo@sha256:abc",
+            "registry:5000/app-demo-other:latest",
+            "registry:5000/preview-app-demo:latest",
+            "registry:5000/ploydok-api:latest",
+            "docker.io/library/postgres:16",
+            "127.0.0.1:5000/app-demo:latest",
+            "<none>:<none>",
+        ];
+        assert_eq!(
+            repository_image_references(
+                "registry:5000/app-demo",
+                references.into_iter().map(String::from)
+            ),
+            vec![
+                "registry:5000/app-demo:new",
+                "registry:5000/app-demo:old",
+                "registry:5000/app-demo@sha256:abc",
+            ]
+        );
+    }
 
     #[test]
     fn exact_tag_digest_comes_from_distribution_after_real_aux_frame() {
@@ -3104,7 +3545,10 @@ mod sec02_tests {
 
 #[cfg(test)]
 mod swarm_topology_tests {
-    use super::{reject_unsupported_swarm_topology, SwarmInfoResponse};
+    use super::{
+        reject_unsupported_swarm_topology, validate_swarm_task_inspection_topology,
+        SwarmInfoResponse,
+    };
 
     fn swarm_info(state: &str, control: bool, nodes: i64) -> SwarmInfoResponse {
         SwarmInfoResponse {
@@ -3141,5 +3585,281 @@ mod swarm_topology_tests {
         let error = reject_unsupported_swarm_topology(&swarm_info("active", true, 0))
             .expect_err("unverifiable topology must fail closed");
         assert!(error.message().contains("unverifiable topology"));
+    }
+
+    #[test]
+    fn task_inspection_accepts_only_an_active_single_node_manager() {
+        assert!(validate_swarm_task_inspection_topology(&swarm_info("active", true, 1)).is_ok());
+    }
+
+    #[test]
+    fn task_inspection_rejects_multinode_cluster() {
+        let error = validate_swarm_task_inspection_topology(&swarm_info("active", true, 2))
+            .expect_err("cluster-wide health is unavailable on multiple nodes");
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(error.message().contains("dependency tasks"));
+    }
+
+    #[test]
+    fn task_inspection_rejects_unknown_or_inactive_topology() {
+        for info in [
+            swarm_info("inactive", false, 0),
+            swarm_info("unknown", false, 0),
+        ] {
+            let error = validate_swarm_task_inspection_topology(&info)
+                .expect_err("dependency inspection must fail closed");
+            assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+            assert!(error.message().contains("active single-node manager"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod swarm_restart_policy_tests {
+    use bollard::models::TaskSpecRestartPolicyConditionEnum;
+    use ploydok_proto::agent::SwarmServiceSpec;
+
+    use super::build_swarm_service_spec;
+
+    fn restart_condition(value: &str) -> TaskSpecRestartPolicyConditionEnum {
+        build_swarm_service_spec(&SwarmServiceSpec {
+            name: "ploydok-app-test".to_string(),
+            image: "alpine:3.20".to_string(),
+            restart_condition: value.to_string(),
+            ..Default::default()
+        })
+        .task_template
+        .and_then(|task| task.restart_policy)
+        .and_then(|policy| policy.condition)
+        .expect("Swarm task must carry the requested restart condition")
+    }
+
+    #[test]
+    fn maps_none_for_one_shot_compose_dependencies() {
+        assert_eq!(
+            restart_condition("none"),
+            TaskSpecRestartPolicyConditionEnum::NONE
+        );
+    }
+
+    #[test]
+    fn maps_on_failure_for_retryable_compose_dependencies() {
+        assert_eq!(
+            restart_condition("on-failure"),
+            TaskSpecRestartPolicyConditionEnum::ON_FAILURE
+        );
+    }
+}
+
+#[cfg(test)]
+mod cold_image_tests {
+    use super::*;
+    use crate::validator::PermissiveValidator;
+    use tokio::net::TcpListener;
+
+    // Script Docker HTTP responses without using a real daemon or pulling images.
+    async fn mock_docker(
+        replies: Vec<(&'static str, u16, &'static str)>,
+    ) -> (AgentService, tokio::task::JoinHandle<()>, tempfile::TempDir) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+        let address = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            for (path, status, body) in replies {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut request = Vec::new();
+                loop {
+                    let mut buf = [0; 4096];
+                    let n = socket.read(&mut buf).await.expect("read request");
+                    assert!(n > 0);
+                    request.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&request);
+                    if let Some((headers, payload)) = text.split_once("\r\n\r\n") {
+                        let length = headers
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if payload.len() >= length {
+                            break;
+                        }
+                    }
+                }
+                let request = String::from_utf8_lossy(&request);
+                assert!(
+                    request.lines().next().expect("request line").contains(path),
+                    "{request}"
+                );
+                socket.write_all(format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+                ).as_bytes()).await.expect("reply");
+            }
+        });
+        let docker = bollard::Docker::connect_with_http(
+            &format!("http://{address}"),
+            10,
+            bollard::API_DEFAULT_VERSION,
+        )
+        .expect("mock Docker client");
+        let dir = tempfile::tempdir().expect("signer directory");
+        let service = AgentService {
+            monitor: Monitor::new(docker.clone()),
+            docker,
+            validator: Arc::new(PermissiveValidator),
+            audit_signer: AuditSigner::bootstrap(dir.path()).expect("signer"),
+            host_sampler: crate::host_stats::HostSampler::new(),
+        };
+        (service, server, dir)
+    }
+
+    #[tokio::test]
+    async fn repository_removal_continues_after_conflicts_without_force_or_parent_pruning() {
+        let (service, server, _dir) = mock_docker(vec![
+            ("/images/json?all=true", 200, r#"[{"Id":"sha256:abc","ParentId":"","RepoTags":["registry:5000/app-demo:a","registry:5000/app-demo:b","registry:5000/app-other:shared"],"RepoDigests":[],"Created":1,"Size":1,"SharedSize":0,"Labels":{},"Containers":0}]"#),
+            ("/images/registry:5000/app-demo:a?force=false&noprune=true", 409, r#"{"message":"image in use"}"#),
+            ("/images/registry:5000/app-demo:b?force=false&noprune=true", 200, "[]"),
+        ]).await;
+        let error = service
+            .image_remove(Request::new(ImageRemoveRequest {
+                image: "registry:5000/app-demo".into(),
+                all_tags: true,
+            }))
+            .await
+            .expect_err("partial failure must be reported");
+        assert!(error.message().contains("image in use"));
+        server.await.expect("all matching references attempted");
+    }
+
+    #[tokio::test]
+    async fn cold_container_pulls_before_create_for_every_database_engine() {
+        for image in [
+            "postgres:16-alpine",
+            "mysql:8.4",
+            "mariadb:11.4",
+            "redis:7-alpine",
+            "mongo:7",
+            "ghcr.io/tursodatabase/libsql-server:v0.24.32",
+        ] {
+            let (service, server, _dir) = mock_docker(vec![
+                ("/images/", 404, r#"{"message":"No such image"}"#),
+                ("/images/create?", 200, "{\"status\":\"Pull complete\"}\n"),
+                (
+                    "/containers/create?",
+                    201,
+                    r#"{"Id":"created","Warnings":[]}"#,
+                ),
+            ])
+            .await;
+            let response = service
+                .container_create(Request::new(ContainerCreateRequest {
+                    name: "ploydok-db-test".into(),
+                    image: image.into(),
+                    ..Default::default()
+                }))
+                .await
+                .expect("cold create");
+            assert_eq!(response.into_inner().container_id, "created");
+            server.await.expect("mock finished");
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_container_does_not_pull() {
+        let (service, server, _dir) = mock_docker(vec![
+            ("/images/", 200, "{}"),
+            (
+                "/containers/create?",
+                201,
+                r#"{"Id":"cached","Warnings":[]}"#,
+            ),
+        ])
+        .await;
+        service
+            .container_create(Request::new(ContainerCreateRequest {
+                image: "redis:7-alpine".into(),
+                ..Default::default()
+            }))
+            .await
+            .expect("cached create");
+        server.await.expect("mock finished");
+    }
+
+    #[tokio::test]
+    async fn pull_failure_preserves_image_and_registry_error_and_stops_creation() {
+        let (service, server, _dir) = mock_docker(vec![
+            ("/images/", 404, r#"{"message":"No such image"}"#),
+            ("/images/create?", 200, "{\"error\":\"registry denied\"}\n"),
+        ])
+        .await;
+        let error = service
+            .container_create(Request::new(ContainerCreateRequest {
+                image: "redis:7-alpine".into(),
+                ..Default::default()
+            }))
+            .await
+            .expect_err("pull must fail");
+        assert!(error.message().contains("image_pull redis:7-alpine:"));
+        assert!(error.message().contains("registry denied"), "{error}");
+        server.await.expect("mock finished");
+    }
+
+    #[tokio::test]
+    async fn inspect_failure_does_not_attempt_a_pull() {
+        let (service, server, _dir) = mock_docker(vec![(
+            "/images/",
+            500,
+            r#"{"message":"daemon unavailable"}"#,
+        )])
+        .await;
+        let error = service
+            .ensure_image_present("redis:7-alpine", None)
+            .await
+            .expect_err("inspect fails");
+        assert!(error.message().contains("inspect_image"));
+        server.await.expect("mock finished");
+    }
+
+    #[tokio::test]
+    async fn automatic_pull_still_enforces_the_registry_allowlist() {
+        let (mut service, server, _dir) =
+            mock_docker(vec![("/images/", 404, r#"{"message":"No such image"}"#)]).await;
+        service.validator = Arc::new(crate::validator::StrictValidator::new(
+            crate::validator::ValidatorConfig::default(),
+        ));
+        let error = service
+            .ensure_image_present("untrusted.invalid/database:latest", None)
+            .await
+            .expect_err("registry must be rejected before pull");
+        assert_eq!(error.code(), tonic::Code::PermissionDenied);
+        server.await.expect("mock finished");
+    }
+
+    #[tokio::test]
+    async fn cold_swarm_service_uses_the_same_pull_path() {
+        let (service, server, _dir) = mock_docker(vec![
+            ("/images/", 404, r#"{"message":"No such image"}"#),
+            ("/images/create?", 200, "{\"status\":\"Pull complete\"}\n"),
+            (
+                "/services/create",
+                201,
+                r#"{"ID":"service-id","Warnings":[]}"#,
+            ),
+        ])
+        .await;
+        let response = service
+            .service_create(Request::new(ServiceCreateRequest {
+                spec: Some(SwarmServiceSpec {
+                    name: "ploydok-db-test".into(),
+                    image: "postgres:16-alpine".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }))
+            .await
+            .expect("cold Swarm create");
+        assert_eq!(response.into_inner().service_id, "service-id");
+        server.await.expect("mock finished");
     }
 }

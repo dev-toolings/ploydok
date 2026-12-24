@@ -7,6 +7,7 @@
  * digest parsing, and error handling without actually running BuildKit.
  */
 import { describe, it, expect, beforeEach, afterEach, spyOn } from "bun:test";
+import { existsSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -100,6 +101,54 @@ describe("buildImage", () => {
       "sha256:abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
     );
     expect(result.durationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("builds through Docker buildx when the address names a builder", async () => {
+    const digest =
+      "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+    spawnSpy = spyOn(Bun, "spawn").mockImplementation(((cmd: string[]) => {
+      const metadata = cmd[cmd.indexOf("--metadata-file") + 1]!;
+      writeFileSync(metadata, JSON.stringify({ "containerimage.digest": digest }));
+      return fakeBunProcess({
+        stderrLines: [
+          "#9 exporting manifest sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        ],
+      });
+    }) as unknown as typeof Bun.spawn);
+
+    // env is typed read-only; tests swap the address and restore it.
+    const env = (await import("../env")).env as { PLOYDOK_BUILDKIT_ADDR: string };
+    const previous = env.PLOYDOK_BUILDKIT_ADDR;
+    env.PLOYDOK_BUILDKIT_ADDR = "buildx://ploydok-dev";
+    try {
+      const { buildImage } = await import("./buildkit");
+      const result = await buildImage({
+        contextDir: tmpDir,
+        dockerfile: path.join(tmpDir, "Dockerfile"),
+        imageRef: "127.0.0.1:5000/app-abc:sha",
+        cacheDir: path.join(tmpDir, "cache"),
+        buildArgs: { NODE_ENV: "production" },
+      });
+
+      const spawnMock = spawnSpy as unknown as {
+        mock: { calls: Array<[string[], object]> };
+      };
+      const cmd = spawnMock.mock.calls[0]![0];
+      expect(cmd.slice(0, 5)).toEqual([
+        "docker",
+        "buildx",
+        "build",
+        "--builder",
+        "ploydok-dev",
+      ]);
+      expect(cmd).toContain("--push");
+      expect(cmd[cmd.indexOf("--tag") + 1]).toBe("127.0.0.1:5000/app-abc:sha");
+      expect(cmd[cmd.indexOf("--build-arg") + 1]).toBe("NODE_ENV=production");
+      expect(cmd.at(-1)).toBe(tmpDir);
+      expect(result.imageDigest).toBe(digest);
+    } finally {
+      env.PLOYDOK_BUILDKIT_ADDR = previous;
+    }
   });
 
   it("streams all log lines via onLog callback", async () => {
@@ -236,5 +285,84 @@ describe("buildImage", () => {
     expect(cmd).toContain("--secret");
     const secretIdx = cmd.indexOf("--secret");
     expect(cmd[secretIdx + 1]).toContain("id=INTERNAL_TOKEN,src=");
+  });
+  it("passes env values for Dockerfile ARGs and explains a failed RUN", async () => {
+    writeFileSync(
+      path.join(tmpDir, "Dockerfile"),
+      [
+        "ARG NODE_IMAGE=node:22",
+        "FROM ${NODE_IMAGE} AS build",
+        "ARG SITE_URL",
+        "ARG TARGETARCH",
+        "ARG API_ORIGIN \\",
+        "    PUBLIC_KEY",
+        'RUN test -n "$SITE_URL" && bun run build',
+      ].join("\n"),
+    );
+    spawnSpy = spyOn(Bun, "spawn").mockReturnValue(
+      fakeBunProcess({
+        stderrLines: [
+          '#20 ERROR: process "/bin/sh -c test -n \\"$SITE_URL\\" && bun run build" did not complete successfully: exit code: 1',
+          "WARNING: local cache import at /tmp/cache not found",
+          "Dockerfile:18",
+          '>>> RUN test -n "$SITE_URL" && bun run build',
+          'ERROR: failed to build: failed to solve: process "/bin/sh -c test -n \\"$SITE_URL\\" && bun run build" did not complete successfully: exit code: 1',
+        ],
+        exitCode: 1,
+      }) as ReturnType<typeof Bun.spawn>,
+    );
+    const logs: string[] = [];
+
+    const { buildImage } = await import("./buildkit");
+
+    await expect(
+      buildImage({
+        contextDir: tmpDir,
+        dockerfile: path.join(tmpDir, "Dockerfile"),
+        imageRef: "127.0.0.1:5000/app-args:sha",
+        cacheDir: path.join(tmpDir, "cache"),
+        buildSecrets: { API_ORIGIN: "https://api.example.com", OTHER: "x" },
+        runtimeOnlyEnvKeys: ["PUBLIC_KEY"],
+        onLog: (line) => logs.push(line),
+      }),
+    ).rejects.toThrow(
+      'buildctl failed (exit 1): Dockerfile:18: process "/bin/sh -c test -n \\"$SITE_URL\\" && bun run build" did not complete successfully: exit code: 1 (no value for build args SITE_URL; PUBLIC_KEY defined for the runtime phase only, set the phase to build or both)',
+    );
+
+    const spawnMock = spawnSpy as unknown as { mock: { calls: Array<[string[]]> } };
+    const cmd = spawnMock.mock.calls[0]![0];
+    expect(cmd).toContain("build-arg:API_ORIGIN=https://api.example.com");
+    expect(cmd.some((arg) => arg.startsWith("build-arg:OTHER"))).toBe(false);
+    expect(logs).toContain(
+      "[build] WARNING: no value for build args SITE_URL; PUBLIC_KEY defined for the runtime phase only, set the phase to build or both; define them in the app environment variables",
+    );
+  });
+
+  it("gives buildctl a writable docker config outside HOME", async () => {
+    const previous = process.env["DOCKER_CONFIG"];
+    delete process.env["DOCKER_CONFIG"];
+    spawnSpy = spyOn(Bun, "spawn").mockReturnValue(
+      fakeBunProcess({}) as ReturnType<typeof Bun.spawn>,
+    );
+
+    const { buildImage } = await import("./buildkit");
+
+    try {
+      await buildImage({
+        contextDir: tmpDir,
+        dockerfile: path.join(tmpDir, "Dockerfile"),
+        imageRef: "127.0.0.1:5000/app-docker-config:sha",
+        cacheDir: path.join(tmpDir, "cache"),
+      });
+    } finally {
+      if (previous !== undefined) process.env["DOCKER_CONFIG"] = previous;
+    }
+
+    const spawnMock = spawnSpy as unknown as {
+      mock: { calls: Array<[string[], { env?: Record<string, string> }]> };
+    };
+    const dockerConfig = spawnMock.mock.calls[0]![1].env?.["DOCKER_CONFIG"];
+    expect(dockerConfig).toStartWith(path.join(os.tmpdir(), "ploydok-docker-config-"));
+    expect(existsSync(dockerConfig!)).toBe(false);
   });
 });

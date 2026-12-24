@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
+import { Link } from "@tanstack/react-router"
 import {
   RiAddLine,
   RiArrowRightSLine,
@@ -32,7 +33,14 @@ import {
 } from "@workspace/ui/components/select"
 import { useTranslation } from "react-i18next"
 import { cn } from "@workspace/ui/lib/utils"
-import { PLANS } from "@ploydok/shared"
+import {
+  CommandSchema,
+  HealthcheckPathSchema,
+  HealthcheckPortSchema,
+  PLANS,
+  RuntimePortSchema,
+  defaultRepositoryTarget,
+} from "@ploydok/shared"
 import i18n from "../../lib/i18n"
 import {
   Dialog,
@@ -43,7 +51,7 @@ import {
   DialogTitle,
 } from "../i18n/dialog"
 import { useCreateApp } from "../../lib/apps"
-import { apiFetch } from "../../lib/api"
+import { ApiError, apiFetch } from "../../lib/api"
 import {
   useCreateDatabase,
   useDatabases,
@@ -57,6 +65,8 @@ import {
 } from "../../lib/database-env"
 import { useGitHubBranches } from "../../lib/github"
 import { useGitLabBranches } from "../../lib/gitlab"
+import { useMembers } from "../../lib/memberships"
+import { useCurrentOrganizationSlug } from "../../lib/organizations"
 import {
   getGitLabSourceAvailability,
   useGitProviderStatus,
@@ -64,13 +74,23 @@ import {
 import {
   detectedEnvFiles,
   importEnvFileVars,
+  useRepositoryTargets,
   useStackClassification,
 } from "../../lib/stack-classifier-hook"
+import {
+  asExplainableClassification,
+  getBuildPresets,
+  presetForClassification,
+  presetOptionsForClassification,
+} from "../../lib/build-presets"
 import { useRegistryCredentials } from "../../lib/registry-credentials"
+import { usePendingAction } from "../../lib/hooks/use-pending-action"
+import { blankToNull } from "../../lib/apps/transforms"
 import { RepoSelector } from "./RepoSelector"
 import { GitLabRepoSelector } from "./GitLabRepoSelector"
 import { PlanSelector } from "./PlanSelector"
-import type { ApiError } from "../../lib/api"
+import type { BuildPreset } from "../../lib/build-presets"
+import type { TFunction } from "i18next"
 import type { Database, DbKind, DbPlan } from "../../lib/databases"
 import type { PlanSelectorValue } from "./PlanSelector"
 import type {
@@ -80,6 +100,7 @@ import type {
   GitRepo,
   ImagePullPolicy,
   ProbeResults,
+  RepositoryTarget,
   StackClassification,
 } from "@ploydok/shared"
 
@@ -96,7 +117,40 @@ interface CreateAppModalProps {
 }
 
 type SourceKind = GitProviderKind
-type StepId = "source" | "build" | "env" | "database" | "resources"
+type StepId =
+  | "source"
+  | "build"
+  | "env"
+  | "database"
+  | "domain"
+  | "resources"
+
+type DomainMode = "generated" | "custom"
+
+type DomainDnsStatus = "valid" | "missing" | "mismatch" | "error" | "unknown"
+type DomainTlsStatus = "pending" | "issued" | "failed" | "not_required"
+
+interface DomainDnsRecord {
+  type: string
+  name: string
+  value: string
+}
+
+interface DomainAvailabilityResponse {
+  available: boolean
+  normalizedHostname: string
+  publicUrl: string
+  expectedRecords: Array<DomainDnsRecord>
+  collisions: Array<{ resource: string }>
+  dns: {
+    status: DomainDnsStatus
+    error?: string | null
+  }
+  tls: {
+    status: DomainTlsStatus
+    error?: string | null
+  }
+}
 
 interface InitialEnvVar {
   id: string
@@ -116,6 +170,15 @@ interface DatabaseSelection {
   envPrefix: string
 }
 
+type BuildConfigField =
+  | "installCommand"
+  | "buildCommand"
+  | "startCommand"
+  | "staticOutputDir"
+  | "healthcheckPath"
+  | "healthcheckPort"
+  | "runtimePort"
+
 export interface FormState {
   name: string
   source: SourceKind
@@ -127,6 +190,10 @@ export interface FormState {
   trackLatest: boolean
   buildMethod: BuildMethod
   buildMethodTouched: boolean
+  presetId: string
+  presetTouched: boolean
+  presetExplicit: boolean
+  buildFieldTouched: Partial<Record<BuildConfigField, boolean>>
   rootDir: string
   dockerfilePath: string
   installCommand: string
@@ -137,11 +204,14 @@ export interface FormState {
   watchPaths: string
   healthcheckPath: string
   healthcheckPort: string
+  runtimePort: string
   laravelSeedOnFirstDeploy: boolean
   initialEnvVars: Array<InitialEnvVar>
   database: DatabaseSelection
   plan: PlanSelectorValue
   domainSuffix: string
+  domainMode: DomainMode
+  customDomain: string
   createRequestId: string
 }
 
@@ -156,6 +226,10 @@ const INITIAL_FORM: FormState = {
   trackLatest: false,
   buildMethod: "auto",
   buildMethodTouched: false,
+  presetId: "",
+  presetTouched: false,
+  presetExplicit: false,
+  buildFieldTouched: {},
   rootDir: "",
   dockerfilePath: "",
   installCommand: "",
@@ -166,6 +240,7 @@ const INITIAL_FORM: FormState = {
   watchPaths: "",
   healthcheckPath: "/",
   healthcheckPort: "",
+  runtimePort: "",
   laravelSeedOnFirstDeploy: false,
   initialEnvVars: [],
   database: {
@@ -178,6 +253,8 @@ const INITIAL_FORM: FormState = {
   },
   plan: { plan: "small" },
   domainSuffix: "",
+  domainMode: "generated",
+  customDomain: "",
   createRequestId: "",
 }
 
@@ -195,6 +272,10 @@ export function repoDerivedDefaults(): Partial<FormState> {
   return {
     buildMethod: "auto",
     buildMethodTouched: false,
+    presetId: "",
+    presetTouched: false,
+    presetExplicit: false,
+    buildFieldTouched: {},
     rootDir: "",
     dockerfilePath: "",
     installCommand: "",
@@ -205,9 +286,65 @@ export function repoDerivedDefaults(): Partial<FormState> {
     watchPaths: "",
     healthcheckPath: "/",
     healthcheckPort: "",
+    runtimePort: "",
     laravelSeedOnFirstDeploy: false,
     initialEnvVars: [],
     database: { ...INITIAL_FORM.database },
+  }
+}
+
+// The build method radios use the legacy "docker" value; presets carry the
+// normalized "dockerfile", which no radio matches.
+function wizardBuildMethod(method: BuildMethod): BuildMethod {
+  return method === "dockerfile" ? "docker" : method
+}
+
+function applyBuildPreset(
+  form: FormState,
+  preset: BuildPreset,
+  touched: boolean,
+  explicit = touched,
+  resetBuildMethod = false
+): FormState {
+  const buildMethodTouched = resetBuildMethod
+    ? false
+    : touched || form.buildMethodTouched
+  return {
+    ...form,
+    buildMethod:
+      resetBuildMethod || !form.buildMethodTouched
+        ? wizardBuildMethod(preset.defaults.buildMethod)
+        : form.buildMethod,
+    buildMethodTouched,
+    presetId: preset.id,
+    presetTouched: touched,
+    presetExplicit: explicit,
+    installCommand: form.buildFieldTouched.installCommand
+      ? form.installCommand
+      : (preset.defaults.installCommand ?? ""),
+    buildCommand: form.buildFieldTouched.buildCommand
+      ? form.buildCommand
+      : (preset.defaults.buildCommand ?? ""),
+    startCommand: form.buildFieldTouched.startCommand
+      ? form.startCommand
+      : (preset.defaults.startCommand ?? ""),
+    staticOutputDir: form.buildFieldTouched.staticOutputDir
+      ? form.staticOutputDir
+      : (preset.defaults.outputDirectory ?? "dist"),
+    runtimePort: form.buildFieldTouched.runtimePort
+      ? form.runtimePort
+      : preset.defaults.port === null
+        ? ""
+        : String(preset.defaults.port),
+    healthcheckPath: form.buildFieldTouched.healthcheckPath
+      ? form.healthcheckPath
+      : preset.defaults.healthcheck.path,
+    healthcheckPort: form.buildFieldTouched.healthcheckPort
+      ? form.healthcheckPort
+      : preset.defaults.healthcheck.port === null &&
+          preset.defaults.port === null
+        ? ""
+        : String(preset.defaults.healthcheck.port ?? preset.defaults.port),
   }
 }
 
@@ -286,6 +423,55 @@ function buildGeneratedPublicUrl(
   return `${config.publicScheme}://${domain}${port}`
 }
 
+const CUSTOM_DOMAIN_REGEX = new RegExp(
+  "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
+  "i"
+)
+
+function normalizeCustomDomain(value: string): string {
+  const raw = value.trim()
+  if (!raw || raw.includes("*") || raw.includes("@")) return ""
+
+  try {
+    const parsed = new URL(raw.includes("://") ? raw : `http://${raw}`)
+    if (
+      parsed.username ||
+      parsed.password ||
+      parsed.port ||
+      (parsed.pathname !== "/" && parsed.pathname !== "") ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return ""
+    }
+    return parsed.hostname.replace(/\.$/, "").toLowerCase()
+  } catch {
+    return ""
+  }
+}
+
+function domainLooksValid(value: string): boolean {
+  const hostname = normalizeCustomDomain(value)
+  const ipv4 = hostname.split(".")
+  const isIpv4 =
+    ipv4.length === 4 &&
+    ipv4.every((label) => /^\d{1,3}$/.test(label) && Number(label) <= 255)
+  if (!hostname || hostname.length > 253 || isIpv4) {
+    return false
+  }
+  return CUSTOM_DOMAIN_REGEX.test(hostname)
+}
+
+function localizedCreateError(error: unknown, fallback: string): string {
+  if (!(error instanceof ApiError)) {
+    return error instanceof Error ? error.message : fallback
+  }
+
+  const key = `errors:codes.${error.code}`
+  if (i18n.exists(key)) return i18n.t(key)
+  return i18n.t("errors:unexpected")
+}
+
 // ---------------------------------------------------------------------------
 // CreateAppModal
 // ---------------------------------------------------------------------------
@@ -298,6 +484,14 @@ export function CreateAppModal({
   onCreated,
 }: CreateAppModalProps): React.JSX.Element | null {
   const { t } = useTranslation("apps")
+  const organizationSlug = useCurrentOrganizationSlug()
+  const membersQuery = useMembers(organizationSlug ?? "")
+  const currentMember = membersQuery.data?.members.find(
+    (member) => member.is_me
+  )
+  const isOrganizationOwner = currentMember
+    ? currentMember.role === "owner"
+    : undefined
   const [stepIdx, setStepIdx] = React.useState(0)
   const [form, setForm] = React.useState<FormState>(() =>
     initialForm(initialSource)
@@ -307,6 +501,13 @@ export function CreateAppModal({
   const [pendingBranch, setPendingBranch] = React.useState("")
   const [submitError, setSubmitError] = React.useState<string | null>(null)
   const [submitInFlight, setSubmitInFlight] = React.useState(false)
+  const [domainCheck, setDomainCheck] = React.useState<{
+    hostname: string
+    result: DomainAvailabilityResponse
+  } | null>(null)
+  const [domainCheckError, setDomainCheckError] = React.useState<string | null>(
+    null
+  )
   const submitInFlightRef = React.useRef(false)
   const createApp = useCreateApp()
   const createDatabase = useCreateDatabase()
@@ -337,6 +538,11 @@ export function CreateAppModal({
             hint: t("create.hints.env"),
           },
           {
+            id: "domain",
+            label: t("create.steps.domain"),
+            hint: t("create.hints.domain"),
+          },
+          {
             id: "resources",
             label: t("create.steps.resources"),
             hint: t("create.hints.resources"),
@@ -364,6 +570,11 @@ export function CreateAppModal({
             hint: t("create.hints.env"),
           },
           {
+            id: "domain",
+            label: t("create.steps.domain"),
+            hint: t("create.hints.domain"),
+          },
+          {
             id: "resources",
             label: t("create.steps.resources"),
             hint: t("create.hints.resources"),
@@ -378,7 +589,8 @@ export function CreateAppModal({
     isLoading: ghBranchesLoading,
     error: ghBranchesError,
   } = useGitHubBranches(
-    form.source === "github" ? form.selectedRepo?.fullName : undefined
+    form.source === "github" ? form.selectedRepo?.fullName : undefined,
+    organizationId
   )
   const {
     data: glBranches,
@@ -392,17 +604,63 @@ export function CreateAppModal({
     form.source === "github" || form.source === "gitlab"
       ? form.source
       : undefined
+  const repositoryTargets = useRepositoryTargets(
+    classifierSource,
+    classifierSource ? form.selectedRepo?.fullName : undefined,
+    form.branch || undefined,
+    organizationId
+  )
+  const targets = repositoryTargets.data?.targets
+  const selectedTarget = targets?.find(
+    (target) => target.rootDir === (form.rootDir.trim() || ".")
+  )
+  const targetChoiceRequired = Boolean(
+    targets &&
+    targets.length > 1 &&
+    !defaultRepositoryTarget(targets) &&
+    !form.rootDir.trim()
+  )
   const classifier = useStackClassification(
     classifierSource,
     classifierSource ? form.selectedRepo?.fullName : undefined,
     form.branch || undefined,
-    form.rootDir || undefined
+    form.rootDir || undefined,
+    organizationId
   )
-  const classification = classifier.data ?? null
+  const requiredBuildArgs = React.useMemo(
+    () =>
+      form.source !== "image" && form.buildMethod === "docker"
+        ? (selectedTarget?.requiredBuildArgs ?? [])
+        : [],
+    [form.source, form.buildMethod, selectedTarget?.requiredBuildArgs]
+  )
+  const targetClassification = selectedTarget?.classification ?? null
+  const classification = targetClassification ?? classifier.data ?? null
+  const explainableClassification = asExplainableClassification(classification)
+  const sharedPresets = React.useMemo(() => getBuildPresets(), [])
+  const presetOptions = React.useMemo(
+    () =>
+      presetOptionsForClassification(explainableClassification, sharedPresets),
+    [explainableClassification, sharedPresets]
+  )
+  const recommendedPreset = presetForClassification(
+    explainableClassification,
+    sharedPresets
+  )
+  const candidateCount = Array.isArray(explainableClassification?.candidates)
+    ? explainableClassification.candidates.length
+    : 0
+  const classificationAmbiguous = Boolean(
+    explainableClassification?.ambiguous || candidateCount > 1
+  )
+  const detectionError =
+    repositoryTargets.error ?? (targetClassification ? null : classifier.error)
   const recommendedBuild = classification?.recommendedBuild
   const hasDockerfile =
     recommendedBuild === undefined ? null : recommendedBuild === "dockerfile"
-  const detectionLoading = classifier.isFetching
+  const detectionLoading =
+    repositoryTargets.isFetching ||
+    (!targetClassification && classifier.isFetching)
   const { data: databases, isLoading: databasesLoading } = useDatabases(
     organizationId,
     { enabled: open && (currentStep === "database" || currentStep === "env") }
@@ -441,15 +699,35 @@ export function CreateAppModal({
     generatedDomain,
     defaultDomainConfig.data
   )
-  const isSubmitting =
+  const domainCheckAction = usePendingAction(
+    async (hostname: string): Promise<DomainAvailabilityResponse> => {
+      return apiFetch<DomainAvailabilityResponse>(
+        `/apps/domain-preview?${new URLSearchParams({ domain: hostname }).toString()}`
+      )
+    }
+  )
+  const selectedDomain =
+    form.domainMode === "custom"
+      ? normalizeCustomDomain(form.customDomain)
+      : generatedDomain
+  const selectedPublicUrl =
+    form.domainMode === "custom"
+      ? buildGeneratedPublicUrl(selectedDomain, defaultDomainConfig.data)
+      : generatedPublicUrl
+  const checkedDomainResult =
+    domainCheck && domainCheck.result.normalizedHostname === selectedDomain
+      ? domainCheck.result
+      : null
+  const domainCheckPending = domainCheckAction.pending
+  const mutationSubmitting =
     submitInFlight ||
     createApp.isPending ||
     createDatabase.isPending ||
     linkDatabase.isPending
   const requestClose = React.useCallback(() => {
-    if (submitInFlightRef.current) return
+    if (submitInFlightRef.current || domainCheckPending) return
     onClose()
-  }, [onClose])
+  }, [onClose, domainCheckPending])
 
   React.useEffect(() => {
     if (!open) {
@@ -460,6 +738,8 @@ export function CreateAppModal({
       setPendingBranch("")
       setSubmitError(null)
       setSubmitInFlight(false)
+      setDomainCheck(null)
+      setDomainCheckError(null)
       submitInFlightRef.current = false
     }
   }, [open, initialSource])
@@ -472,6 +752,14 @@ export function CreateAppModal({
       createRequestId: prev.createRequestId || randomCreateRequestId(),
     }))
   }, [open])
+
+  React.useEffect(() => {
+    if (!domainCheck) return
+    if (domainCheck.hostname !== selectedDomain) {
+      setDomainCheck(null)
+      setDomainCheckError(null)
+    }
+  }, [domainCheck, selectedDomain])
 
   React.useEffect(() => {
     if (!branchDialogOpen || branches.length === 0) return
@@ -488,6 +776,20 @@ export function CreateAppModal({
   }, [branchDialogOpen, branches, form.selectedRepo?.defaultBranch])
 
   React.useEffect(() => {
+    if (!targets) return
+    const target = defaultRepositoryTarget(targets)
+    if (!target) return
+    setForm((prev) =>
+      prev.rootDir.trim() ? prev : { ...prev, rootDir: target.rootDir }
+    )
+  }, [targets])
+
+  React.useEffect(() => {
+    if (classification?.requiresStartCommand) setShowAdvanced(true)
+  }, [classification?.requiresStartCommand])
+
+
+  React.useEffect(() => {
     if (recommendedBuild === undefined) return
     setForm((prev) => {
       if (prev.buildMethodTouched) return prev
@@ -496,11 +798,54 @@ export function CreateAppModal({
           ? "docker"
           : recommendedBuild === "static"
             ? "static"
-            : "nixpacks"
+            : recommendedBuild === "compose"
+              ? "compose"
+              : "nixpacks"
       if (prev.buildMethod === next) return prev
       return { ...prev, buildMethod: next }
     })
   }, [recommendedBuild])
+
+  React.useEffect(() => {
+    if (!recommendedPreset) return
+    setForm((prev) => {
+      if (prev.presetTouched || prev.presetId === recommendedPreset.id) {
+        return prev
+      }
+      const next = applyBuildPreset(prev, recommendedPreset, false, false)
+      return {
+        ...next,
+        installCommand: prev.buildFieldTouched.installCommand
+          ? prev.installCommand
+          : next.installCommand,
+        buildCommand: prev.buildFieldTouched.buildCommand
+          ? prev.buildCommand
+          : next.buildCommand,
+        startCommand: prev.buildFieldTouched.startCommand
+          ? prev.startCommand
+          : (classification?.suggestedStartCommand ?? next.startCommand),
+      }
+    })
+  }, [recommendedPreset, classification?.suggestedStartCommand])
+
+  React.useEffect(() => {
+    if (requiredBuildArgs.length === 0) return
+    setForm((prev) => {
+      const existing = new Set(prev.initialEnvVars.map((item) => item.key))
+      const additions = requiredBuildArgs
+        .filter((key) => !existing.has(key))
+        .map(
+          (key): InitialEnvVar => ({
+            id: `required-build-arg-${key}`,
+            key,
+            value: "",
+            phase: "build",
+          })
+        )
+      if (additions.length === 0) return prev
+      return { ...prev, initialEnvVars: [...prev.initialEnvVars, ...additions] }
+    })
+  }, [requiredBuildArgs])
 
   React.useEffect(() => {
     if (classification?.stack !== "symfony") return
@@ -537,13 +882,48 @@ export function CreateAppModal({
     return () => window.removeEventListener("keydown", onKey)
   }, [open, requestClose, branchDialogOpen])
 
-  if (!open) return null
-
   const setField = <TKey extends keyof FormState>(
     key: TKey,
     value: FormState[TKey]
   ): void => {
-    setForm((prev) => ({ ...prev, [key]: value }))
+    const configFields: ReadonlyArray<BuildConfigField> = [
+      "installCommand",
+      "buildCommand",
+      "startCommand",
+      "staticOutputDir",
+      "healthcheckPath",
+      "healthcheckPort",
+      "runtimePort",
+    ]
+    setForm((prev) => {
+      if (configFields.includes(key as BuildConfigField)) {
+        const configField = key as BuildConfigField
+        return {
+          ...prev,
+          [key]: value,
+          presetTouched: true,
+          buildFieldTouched: {
+            ...prev.buildFieldTouched,
+            [configField]: true,
+          },
+        }
+      }
+      return { ...prev, [key]: value }
+    })
+  }
+
+  const handlePresetChange = (presetId: string): void => {
+    const preset = presetOptions.find((candidate) => candidate.id === presetId)
+    if (!preset) return
+    setForm((prev) => applyBuildPreset(prev, preset, true, true))
+    setShowAdvanced(true)
+  }
+
+  const resetPreset = (): void => {
+    if (!recommendedPreset) return
+    setForm((prev) =>
+      applyBuildPreset(prev, recommendedPreset, false, false, true)
+    )
   }
 
   const handleSourceChange = (source: SourceKind): void => {
@@ -597,15 +977,32 @@ export function CreateAppModal({
       return form.selectedRepo !== null && form.branch.length > 0
     }
     if (currentStep === "env")
-      return validateInitialEnvVars(form.initialEnvVars)
+      return (
+        validateInitialEnvVars(form.initialEnvVars) &&
+        missingBuildArgs(form.initialEnvVars, requiredBuildArgs).length === 0
+      )
     if (currentStep === "build") {
-      if (detectionLoading) return false
+      if (!isBuildConfigValid(form)) return false
+      if (
+        classification?.requiresStartCommand &&
+        !form.presetExplicit &&
+        form.buildMethod === "nixpacks" &&
+        !form.startCommand.trim()
+      )
+        return false
+      if (
+        detectionLoading ||
+        targetChoiceRequired ||
+        (detectionError && (!form.rootDir.trim() || !form.buildMethodTouched))
+      )
+        return false
       if (
         classification?.requiresExplicitBuildChoice &&
         !form.buildMethodTouched
       ) {
         return false
       }
+      if (classificationAmbiguous && !form.presetExplicit) return false
     }
     if (currentStep === "database") {
       if (!/^[A-Z0-9_]+$/.test(form.database.envPrefix)) return false
@@ -615,6 +1012,14 @@ export function CreateAppModal({
       if (form.database.mode === "new") {
         return /^[a-z0-9-]+$/.test(form.database.newDatabaseName.trim())
       }
+    }
+    if (currentStep === "domain") {
+      return (
+        (form.domainMode === "generated"
+          ? Boolean(generatedDomain)
+          : domainLooksValid(form.customDomain)) &&
+        checkedDomainResult?.available === true
+      )
     }
     return true
   }
@@ -631,14 +1036,14 @@ export function CreateAppModal({
     )
   }
 
-  const handleSubmit = async (): Promise<void> => {
+  async function submitApp(): Promise<void> {
     if (submitInFlightRef.current) return
     submitInFlightRef.current = true
     setSubmitInFlight(true)
     setSubmitError(null)
     try {
       const requestId = form.createRequestId || randomCreateRequestId()
-      const body = buildCreateAppBody(form, organizationId, generatedDomain)
+      const body = buildCreateAppBody(form, organizationId, selectedDomain)
       body.idempotencyKey = `${requestId}:app`
       const databaseId = await resolveDatabaseForCreate({
         form,
@@ -668,15 +1073,56 @@ export function CreateAppModal({
       onClose()
     } catch (err) {
       setSubmitError(
-        err instanceof Error ? err.message : t("create.failed")
+        err instanceof Error && err.message === INVALID_BUILD_CONFIG_ERROR
+          ? t("create.invalidBuildConfig")
+          : localizedCreateError(err, t("create.failed"))
       )
+      throw err
     } finally {
       submitInFlightRef.current = false
       setSubmitInFlight(false)
     }
   }
 
+  const submitAction = usePendingAction(submitApp, {
+    keepPendingOnSuccess: true,
+  })
+  const isSubmitting = mutationSubmitting || submitAction.pending
+
+  const checkSelectedDomain = async (): Promise<DomainAvailabilityResponse | null> => {
+    const hostname = selectedDomain
+    if (!hostname || (form.domainMode === "custom" && !domainLooksValid(hostname))) {
+      setDomainCheckError(t("create.domainInvalid"))
+      setDomainCheck(null)
+      return null
+    }
+
+    setDomainCheckError(null)
+    try {
+      const result = await domainCheckAction.run(hostname)
+      setDomainCheck({ hostname, result })
+      return result
+    } catch (error) {
+      setDomainCheck(null)
+      setDomainCheckError(
+        localizedCreateError(error, t("create.domainCheckFailed"))
+      )
+      return null
+    }
+  }
+
+  const handleNext = async (): Promise<void> => {
+    if (isSubmitting || domainCheckPending) return
+    if (currentStep === "domain") {
+      const result = await checkSelectedDomain()
+      if (!result?.available) return
+    }
+    setStepIdx((s) => Math.min(totalSteps - 1, s + 1))
+  }
+
   const isLast = stepIdx === totalSteps - 1
+
+  if (!open) return null
 
   return (
     <>
@@ -706,7 +1152,7 @@ export function CreateAppModal({
             <div>
               <h2
                 id="create-app-title"
-                className="text-base leading-none font-semibold"
+                className="text-base leading-none font-medium"
               >
                 {t("create.newApp")}
               </h2>
@@ -721,7 +1167,7 @@ export function CreateAppModal({
           </div>
           <button
             onClick={requestClose}
-            disabled={isSubmitting}
+            disabled={isSubmitting || domainCheckPending}
             className="flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             aria-label={t("create.closeWindow")}
           >
@@ -742,7 +1188,7 @@ export function CreateAppModal({
                       onClick={() => {
                         if (idx <= stepIdx) setStepIdx(idx)
                       }}
-                      disabled={idx > stepIdx || isSubmitting}
+                      disabled={idx > stepIdx || isSubmitting || domainCheckPending}
                       className={cn(
                         "flex w-full items-center gap-3 rounded-md px-2 py-2 text-left transition-colors",
                         state === "current" &&
@@ -785,7 +1231,10 @@ export function CreateAppModal({
 
             <div className="my-4 h-px bg-border" />
 
-            <SummaryCard form={form} />
+            <SummaryCard
+              form={form}
+              embeddedSqlite={Boolean(selectedTarget?.sqliteFiles?.length)}
+            />
           </aside>
 
           <div className="flex min-h-0 flex-col">
@@ -805,6 +1254,9 @@ export function CreateAppModal({
                   branchesNeedInstall={branchesNeedInstall}
                   generatedPublicUrl={generatedPublicUrl}
                   onOpenBranchDialog={openBranchDialog}
+                  organizationId={organizationId}
+                  organizationSlug={organizationSlug ?? undefined}
+                  isOrganizationOwner={isOrganizationOwner}
                   gitLabAvailability={gitLabAvailability}
                 />
               )}
@@ -817,6 +1269,14 @@ export function CreateAppModal({
                   hasDockerfile={hasDockerfile}
                   detectionLoading={detectionLoading}
                   classification={classification}
+                  presetOptions={presetOptions}
+                  recommendedPreset={recommendedPreset}
+                  classificationAmbiguous={classificationAmbiguous}
+                  onPresetChange={handlePresetChange}
+                  onResetPreset={resetPreset}
+                  targets={targets ?? []}
+                  detectionError={Boolean(detectionError)}
+                  targetChoiceRequired={targetChoiceRequired}
                   onRootDirChange={handleRootDirChange}
                 />
               )}
@@ -824,6 +1284,7 @@ export function CreateAppModal({
                 <ResourcesStep
                   form={form}
                   classification={classification}
+                  embeddedSqlite={Boolean(selectedTarget?.sqliteFiles?.length)}
                   value={form.plan}
                   onChange={(v) => setField("plan", v)}
                 />
@@ -832,14 +1293,33 @@ export function CreateAppModal({
                 <EnvStep
                   vars={form.initialEnvVars}
                   onChange={(vars) => setField("initialEnvVars", vars)}
+                  requiredBuildArgs={requiredBuildArgs}
                   classification={classification}
                   probes={classifier.probes}
                   source={form.source}
                   repoFullName={form.selectedRepo?.fullName}
+                  organizationId={organizationId}
                   branch={form.branch}
                   rootDir={form.rootDir}
                   database={form.database}
                   databases={databases ?? []}
+                />
+              )}
+              {currentStep === "domain" && (
+                <DomainStep
+                  form={form}
+                  setField={setField}
+                  generatedDomain={generatedDomain}
+                  generatedPublicUrl={generatedPublicUrl}
+                  selectedPublicUrl={
+                    checkedDomainResult?.publicUrl || selectedPublicUrl
+                  }
+                  availability={checkedDomainResult}
+                  checking={domainCheckPending}
+                  error={domainCheckError}
+                  canCheck={Boolean(selectedDomain) &&
+                    (form.domainMode === "generated" || domainLooksValid(form.customDomain))}
+                  onCheck={() => void checkSelectedDomain()}
                 />
               )}
               {currentStep === "database" && (
@@ -848,6 +1328,7 @@ export function CreateAppModal({
                   onChange={(database) => setField("database", database)}
                   databases={databases ?? []}
                   isLoading={databasesLoading}
+                  sqliteFiles={selectedTarget?.sqliteFiles ?? []}
                 />
               )}
 
@@ -870,7 +1351,7 @@ export function CreateAppModal({
                     ? requestClose
                     : () => setStepIdx((s) => Math.max(0, s - 1))
                 }
-                disabled={isSubmitting}
+                disabled={isSubmitting || domainCheckPending}
               >
                 {stepIdx === 0 ? t("create.cancel") : t("common:previous")}
               </Button>
@@ -881,10 +1362,9 @@ export function CreateAppModal({
                 {!isLast ? (
                   <Button
                     size="sm"
-                    onClick={() =>
-                      setStepIdx((s) => Math.min(totalSteps - 1, s + 1))
-                    }
-                    disabled={!canGoNext()}
+                    onClick={() => void handleNext()}
+                    loading={domainCheckPending}
+                    disabled={!canGoNext() || isSubmitting}
                     className="gap-1"
                   >
                     {t("create.continue")}
@@ -893,7 +1373,7 @@ export function CreateAppModal({
                 ) : (
                   <Button
                     size="sm"
-                    onClick={() => void handleSubmit()}
+                    onClick={() => void submitAction.run().catch(() => {})}
                     loading={isSubmitting}
                     disabled={!canGoNext()}
                   >
@@ -919,6 +1399,8 @@ export function CreateAppModal({
         isLoading={branchesLoading}
         error={branchesError}
         needsInstall={branchesNeedInstall}
+        organizationSlug={organizationSlug ?? undefined}
+        isOrganizationOwner={isOrganizationOwner}
         onValueChange={setPendingBranch}
         onConfirm={confirmBranch}
         onOpenChange={setBranchDialogOpen}
@@ -936,6 +1418,8 @@ interface BranchSelectionDialogProps {
   isLoading: boolean
   error: ApiError | null
   needsInstall: boolean
+  organizationSlug?: string
+  isOrganizationOwner?: boolean
   onValueChange: (branch: string) => void
   onConfirm: () => void
   onOpenChange: (open: boolean) => void
@@ -950,6 +1434,8 @@ export function BranchSelectionDialog({
   isLoading,
   error,
   needsInstall,
+  organizationSlug,
+  isOrganizationOwner,
   onValueChange,
   onConfirm,
   onOpenChange,
@@ -968,6 +1454,9 @@ export function BranchSelectionDialog({
       )
     : branches
   const canConfirm = branches.some((branch) => branch.name === value)
+  const branchErrorMessage = error
+    ? localizedCreateError(error, t("create.loadBranchesFailed"))
+    : ""
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -1015,30 +1504,22 @@ export function BranchSelectionDialog({
             </div>
           ) : error ? (
             <p
-              className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+              className="rounded-md border border-destructive/30 bg-neg-100 dark:bg-[#4d0218]/60 px-3 py-2 text-sm text-neg-700 dark:text-[#ff637e]"
               role="alert"
             >
               {repo
                 ? t("create.loadBranchesFailedFor", {
                     repo: repo.fullName,
-                    message: error.message,
+                    message: branchErrorMessage,
                   })
-                : `${t("create.loadBranchesFailed")} : ${error.message}`}
+                : `${t("create.loadBranchesFailed")} : ${branchErrorMessage}`}
             </p>
           ) : needsInstall ? (
-            <p
-              className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-foreground"
-              role="alert"
-            >
-              {t("create.githubAppRequired")}{" "}
-              <a
-                href="/settings/git-providers/github"
-                className="font-medium underline underline-offset-2"
-              >
-                {t("create.installGitHubApp")}
-              </a>
-              .
-            </p>
+            <GitHubInstallNotice
+              messageKey="required"
+              organizationSlug={organizationSlug}
+              isOrganizationOwner={isOrganizationOwner}
+            />
           ) : branches.length === 0 ? (
             <p
               className="rounded-md border border-border bg-muted/40 px-3 py-6 text-center text-sm text-muted-foreground"
@@ -1073,7 +1554,7 @@ export function BranchSelectionDialog({
                         {branch.name}
                       </span>
                       {branch.commitSha && (
-                        <code className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                        <code className="shrink-0 font-mono text-xs text-muted-foreground">
                           {branch.commitSha.slice(0, 8)}
                         </code>
                       )}
@@ -1109,7 +1590,13 @@ export function BranchSelectionDialog({
 // Sidebar — live summary
 // ---------------------------------------------------------------------------
 
-function SummaryCard({ form }: { form: FormState }): React.JSX.Element {
+function SummaryCard({
+  form,
+  embeddedSqlite,
+}: {
+  form: FormState
+  embeddedSqlite: boolean
+}): React.JSX.Element {
   const { t } = useTranslation("apps")
   const sourceLabel: Record<SourceKind, string> = {
     github: t("create.github"),
@@ -1119,7 +1606,9 @@ function SummaryCard({ form }: { form: FormState }): React.JSX.Element {
   const envCount = form.initialEnvVars.filter((item) => item.key.trim()).length
   const databaseValue =
     form.database.mode === "none"
-      ? "—"
+      ? embeddedSqlite
+        ? "SQLite"
+        : "—"
       : form.database.mode === "existing"
         ? t("create.existingValue")
         : form.database.newDatabaseName || t("create.newValue")
@@ -1134,7 +1623,7 @@ function SummaryCard({ form }: { form: FormState }): React.JSX.Element {
 
   return (
     <div className="space-y-2.5">
-      <p className="text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+      <p className="text-xs font-semibold text-muted-foreground">
         {t("create.summaryTitle")}
       </p>
       <SummaryRow
@@ -1251,6 +1740,9 @@ interface SourceStepProps {
   branchesNeedInstall: boolean
   generatedPublicUrl: string
   onOpenBranchDialog: () => void
+  organizationId?: string
+  organizationSlug?: string
+  isOrganizationOwner?: boolean
   gitLabAvailability: { enabled: boolean; reason: string | null }
 }
 
@@ -1265,6 +1757,9 @@ function SourceStep({
   branchesNeedInstall,
   generatedPublicUrl,
   onOpenBranchDialog,
+  organizationId,
+  organizationSlug,
+  isOrganizationOwner,
   gitLabAvailability,
 }: SourceStepProps): React.JSX.Element {
   const { t } = useTranslation("apps")
@@ -1335,8 +1830,16 @@ function SourceStep({
           branchesError={branchesError}
           branchesNeedInstall={branchesNeedInstall}
           onOpenBranchDialog={onOpenBranchDialog}
+          organizationSlug={organizationSlug}
+          isOrganizationOwner={isOrganizationOwner}
         >
-          <RepoSelector selected={form.selectedRepo} onSelect={onRepoSelect} />
+          <RepoSelector
+            selected={form.selectedRepo}
+            onSelect={onRepoSelect}
+            organizationId={organizationId}
+            organizationSlug={organizationSlug}
+            isOrganizationOwner={isOrganizationOwner}
+          />
         </GitSection>
       )}
 
@@ -1471,11 +1974,11 @@ function ProviderTabs({
                 <span className="text-sm leading-none font-medium">
                   {tab.label}
                 </span>
-                <span className="mt-1 truncate text-[11px] text-muted-foreground">
+                <span className="mt-1 truncate text-xs text-muted-foreground">
                   {tab.hint}
                 </span>
               </span>
-              <span className="ml-auto shrink-0 rounded-full border border-border bg-background px-1.5 py-0.5 font-sans text-[9px] tracking-wide text-muted-foreground uppercase">
+              <span className="ml-auto shrink-0 rounded-sm border border-border bg-background px-1.5 py-0.5 font-sans text-xs text-muted-foreground">
                 {tab.maturity}
               </span>
               {active ? (
@@ -1503,6 +2006,48 @@ function ProviderTabs({
   )
 }
 
+function GitHubInstallNotice({
+  messageKey,
+  organizationSlug,
+  isOrganizationOwner,
+}: {
+  messageKey: "required" | "notInstalled"
+  organizationSlug?: string
+  isOrganizationOwner?: boolean
+}): React.JSX.Element {
+  const { t } = useTranslation("apps")
+  const message =
+    isOrganizationOwner === false
+      ? t("create.githubAppOwnerRequired")
+      : messageKey === "required"
+        ? t("create.githubAppRequired")
+        : t("create.githubAppNotInstalled")
+
+  return (
+    <p
+      className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-foreground"
+      role="alert"
+    >
+      {message}
+      {isOrganizationOwner === true && organizationSlug ? (
+        <>
+          {" "}
+          <Link
+            to="/orgs/$orgSlug/settings/github"
+            params={{ orgSlug: organizationSlug }}
+            className="font-medium underline underline-offset-2"
+          >
+            {t("create.installGitHubApp")}
+          </Link>
+          .
+        </>
+      ) : (
+        "."
+      )}
+    </p>
+  )
+}
+
 function GitSection({
   providerLabel,
   selectedRepo,
@@ -1513,6 +2058,8 @@ function GitSection({
   branchesError,
   branchesNeedInstall,
   onOpenBranchDialog,
+  organizationSlug,
+  isOrganizationOwner,
   children,
 }: {
   providerLabel: string
@@ -1524,6 +2071,8 @@ function GitSection({
   branchesError: ApiError | null
   branchesNeedInstall: boolean
   onOpenBranchDialog?: () => void
+  organizationSlug?: string
+  isOrganizationOwner?: boolean
   children: React.ReactNode
 }): React.JSX.Element {
   const { t } = useTranslation("apps")
@@ -1567,7 +2116,7 @@ function GitSection({
             <div className="h-9 w-full skeleton-surface rounded-md" />
           ) : branchesError ? (
             <p
-              className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+              className="rounded-md border border-destructive/30 bg-neg-100 dark:bg-[#4d0218]/60 px-3 py-2 text-sm text-neg-700 dark:text-[#ff637e]"
               role="alert"
             >
               {t("create.loadBranchesFailedFor", {
@@ -1576,19 +2125,11 @@ function GitSection({
               })}
             </p>
           ) : branchesNeedInstall ? (
-            <p
-              className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-foreground"
-              role="alert"
-            >
-              {t("create.githubAppNotInstalled")}{" "}
-              <a
-                href="/settings/git-providers/github"
-                className="font-medium underline underline-offset-2"
-              >
-                {t("create.installGitHubApp")}
-              </a>
-              .
-            </p>
+            <GitHubInstallNotice
+              messageKey="notInstalled"
+              organizationSlug={organizationSlug}
+              isOrganizationOwner={isOrganizationOwner}
+            />
           ) : branches.length === 0 ? (
             <p
               className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground"
@@ -1615,7 +2156,7 @@ function GitSection({
           {selectedCommitSha && (
             <p className="text-xs text-muted-foreground">
               {t("create.currentCommit")}{" "}
-              <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
+              <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
                 {selectedCommitSha.slice(0, 12)}
               </code>
             </p>
@@ -1744,8 +2285,437 @@ function ImageSection({
 }
 
 // ---------------------------------------------------------------------------
+// Domain selection
+// ---------------------------------------------------------------------------
+
+function DomainStep({
+  form,
+  setField,
+  generatedDomain,
+  generatedPublicUrl,
+  selectedPublicUrl,
+  availability,
+  checking,
+  error,
+  canCheck,
+  onCheck,
+}: {
+  form: FormState
+  setField: <TKey extends keyof FormState>(
+    key: TKey,
+    value: FormState[TKey]
+  ) => void
+  generatedDomain: string
+  generatedPublicUrl: string
+  selectedPublicUrl: string
+  availability: DomainAvailabilityResponse | null
+  checking: boolean
+  error: string | null
+  canCheck: boolean
+  onCheck: () => void
+}): React.JSX.Element {
+  const { t } = useTranslation("apps")
+  const customDomain = normalizeCustomDomain(form.customDomain)
+
+  return (
+    <div className="space-y-5">
+      <section className="space-y-1">
+        <h3 className="text-base font-medium">{t("create.domainTitle")}</h3>
+        <p className="text-sm leading-6 text-muted-foreground">
+          {t("create.domainHint")}
+        </p>
+      </section>
+
+      <fieldset className="grid gap-3">
+        <legend className="sr-only">{t("create.domainChoice")}</legend>
+        <DomainChoiceCard
+          active={form.domainMode === "generated"}
+          title={t("create.generatedDomain")}
+          description={t("create.generatedDomainHint")}
+          value={generatedPublicUrl || t("create.domainLoading")}
+          disabled={checking}
+          onSelect={() => setField("domainMode", "generated")}
+        />
+        <DomainChoiceCard
+          active={form.domainMode === "custom"}
+          title={t("create.customDomain")}
+          description={t("create.customDomainHint")}
+          value={customDomain || t("create.customDomainPlaceholder")}
+          disabled={checking}
+          onSelect={() => setField("domainMode", "custom")}
+        />
+      </fieldset>
+
+      {form.domainMode === "custom" ? (
+        <div className="space-y-2">
+          <label htmlFor="create-custom-domain" className="text-sm font-medium">
+            {t("create.customDomainLabel")}
+          </label>
+          <Input
+            id="create-custom-domain"
+            type="text"
+            inputMode="url"
+            autoComplete="url"
+            placeholder={t("create.customDomainPlaceholder")}
+            value={form.customDomain}
+            disabled={checking}
+            onChange={(event) => setField("customDomain", event.target.value)}
+            className="min-h-11 font-mono text-base sm:text-sm"
+            aria-describedby="create-custom-domain-hint"
+          />
+          <p id="create-custom-domain-hint" className="text-xs text-muted-foreground">
+            {t("create.customDomainInputHint")}
+          </p>
+        </div>
+      ) : null}
+
+      <section className="space-y-3 rounded-xl border border-border bg-muted/20 p-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-muted-foreground">
+              {t("create.finalUrl")}
+            </p>
+            <p className="mt-1 break-all font-mono text-sm text-foreground">
+              {selectedPublicUrl || t("create.domainLoading")}
+            </p>
+          </div>
+          {checking ? (
+            <span className="text-xs text-muted-foreground">
+              {t("create.checkingDomain")}
+            </span>
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            loading={checking}
+            disabled={!canCheck}
+            onClick={onCheck}
+            className="min-h-11"
+          >
+            {availability ? t("create.refreshDomainCheck") : t("create.checkDomain")}
+          </Button>
+        </div>
+
+        {error ? (
+          <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+            {error}
+          </p>
+        ) : null}
+
+        {availability && !availability.available ? (
+          <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+            {t("create.domainCollision")}
+          </p>
+        ) : null}
+
+        {availability?.available ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <StatusDot tone="success" />
+              <span>{t("create.domainAvailable")}</span>
+            </div>
+            <DomainStatePanel
+              title={t("create.dnsState")}
+              state={availability.dns.status}
+              label={dnsStatusLabel(availability.dns.status, t)}
+              description={
+                availability.dns.status === "valid"
+                  ? t("create.dnsReadyHint")
+                  : t("create.dnsPendingHint")
+              }
+            />
+            <DomainStatePanel
+              title={t("create.tlsState")}
+              state={availability.tls.status}
+              label={tlsStatusLabel(availability.tls.status, t)}
+              description={t("create.tlsHint")}
+            />
+            <DnsRecords records={availability.expectedRecords} />
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            {t("create.domainCheckHint")}
+          </p>
+        )}
+      </section>
+
+      <p className="text-xs leading-5 text-muted-foreground">
+        {generatedDomain && form.domainMode === "generated"
+          ? t("create.generatedDomainBaseHint")
+          : t("create.customDomainDnsHint")}
+      </p>
+    </div>
+  )
+}
+
+function DomainChoiceCard({
+  active,
+  title,
+  description,
+  value,
+  onSelect,
+  disabled,
+}: {
+  active: boolean
+  title: string
+  description: string
+  value: string
+  onSelect: () => void
+  disabled: boolean
+}): React.JSX.Element {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={active}
+      disabled={disabled}
+      onClick={onSelect}
+      className={cn(
+        "flex min-h-16 w-full min-w-0 flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+        active
+          ? "border-primary bg-primary/5 shadow-sm ring-1 ring-primary/20"
+          : "border-border bg-card hover:border-primary/30 hover:bg-muted/40"
+      )}
+    >
+      <span className="text-sm font-medium">{title}</span>
+      <span className="text-xs text-muted-foreground">{description}</span>
+      <span className="max-w-full break-all font-mono text-xs text-foreground">
+        {value}
+      </span>
+    </button>
+  )
+}
+
+function StatusDot({ tone }: { tone: "success" | "warning" | "danger" }): React.JSX.Element {
+  const classes = {
+    success: "bg-emerald-500",
+    warning: "bg-amber-500",
+    danger: "bg-destructive",
+  }
+  return <span aria-hidden className={cn("size-2 rounded-full", classes[tone])} />
+}
+
+function DomainStatePanel({
+  title,
+  state,
+  label,
+  description,
+}: {
+  title: string
+  state: DomainDnsStatus | DomainTlsStatus
+  label: string
+  description: string
+}): React.JSX.Element {
+  const tone =
+    state === "valid" || state === "issued" || state === "not_required"
+      ? "success"
+      : state === "failed" || state === "mismatch" || state === "error"
+        ? "danger"
+        : "warning"
+  return (
+    <div className="flex min-w-0 flex-wrap items-start justify-between gap-3 rounded-lg border border-border bg-background p-3">
+      <div className="flex min-w-0 items-start gap-2">
+        <StatusDot tone={tone} />
+        <div className="min-w-0">
+          <p className="text-sm font-medium">{title}</p>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">{description}</p>
+        </div>
+      </div>
+      <span className="shrink-0 text-xs font-medium text-muted-foreground">{label}</span>
+    </div>
+  )
+}
+
+function dnsStatusLabel(
+  status: DomainDnsStatus,
+  t: TFunction<"apps">
+): string {
+  const labels: Record<DomainDnsStatus, string> = {
+    valid: t("create.dnsReady"),
+    missing: t("create.dnsMissing"),
+    mismatch: t("create.dnsMismatch"),
+    error: t("create.dnsError"),
+    unknown: t("create.dnsUnknown"),
+  }
+  return labels[status]
+}
+
+function tlsStatusLabel(
+  status: DomainTlsStatus,
+  t: TFunction<"apps">
+): string {
+  const labels: Record<DomainTlsStatus, string> = {
+    pending: t("create.tlsPending"),
+    issued: t("create.tlsIssued"),
+    failed: t("create.tlsActionRequired"),
+    not_required: t("create.tlsNotRequired"),
+  }
+  return labels[status]
+}
+
+function DnsRecords({ records }: { records: Array<DomainDnsRecord> }): React.JSX.Element {
+  const { t } = useTranslation("apps")
+  return (
+    <div className="space-y-2">
+      <p className="text-xs font-medium text-muted-foreground">{t("create.expectedDnsRecords")}</p>
+      {records.length === 0 ? (
+        <p className="text-xs text-muted-foreground">{t("create.noDnsRecords")}</p>
+      ) : (
+        <div className="overflow-x-auto rounded-lg border border-border">
+          <table className="w-full min-w-[28rem] text-left text-xs">
+            <thead className="bg-muted/40 text-muted-foreground">
+              <tr>
+                <th className="px-3 py-2 font-medium">{t("create.dnsType")}</th>
+                <th className="px-3 py-2 font-medium">{t("create.dnsName")}</th>
+                <th className="px-3 py-2 font-medium">{t("create.dnsValue")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {records.map((record, index) => (
+                <tr key={`${record.type}-${record.name}-${index}`} className="border-t border-border">
+                  <td className="px-3 py-2 font-mono">{record.type}</td>
+                  <td className="break-all px-3 py-2 font-mono">{record.name}</td>
+                  <td className="break-all px-3 py-2 font-mono">{record.value}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
 // Step 2 — Build
 // ---------------------------------------------------------------------------
+
+const PRESET_LABEL_KEYS: Record<string, string> = {
+  dockerfile: "create.presetNames.dockerfile",
+  node: "create.presetNames.node",
+  next: "create.presetNames.next",
+  nuxt: "create.presetNames.nuxt",
+  sveltekit: "create.presetNames.sveltekit",
+  vite: "create.presetNames.vite",
+  laravel: "create.presetNames.laravel",
+  symfony: "create.presetNames.symfony",
+  django: "create.presetNames.django",
+  rails: "create.presetNames.rails",
+  phoenix: "create.presetNames.phoenix",
+  static: "create.presetNames.static",
+  unknown: "create.presetNames.unknown",
+}
+
+function presetLabel(t: (key: string) => string, preset: BuildPreset): string {
+  const key = PRESET_LABEL_KEYS[preset.id]
+  return key ? t(key) : preset.label
+}
+
+function PresetConfiguration({
+  form,
+  presetOptions,
+  recommendedPreset,
+  classificationAmbiguous,
+  onPresetChange,
+  onResetPreset,
+}: {
+  form: FormState
+  presetOptions: Array<BuildPreset>
+  recommendedPreset: BuildPreset | null
+  classificationAmbiguous: boolean
+  onPresetChange: (presetId: string) => void
+  onResetPreset: () => void
+}): React.JSX.Element {
+  const { t } = useTranslation("apps")
+  const selectedId = form.presetId || recommendedPreset?.id || ""
+  const currentPreset = presetOptions.find((preset) => preset.id === selectedId)
+  const hasOverride = Boolean(
+    form.presetTouched &&
+    recommendedPreset &&
+    selectedId !== recommendedPreset.id
+  )
+  const preview = [
+    [t("create.installCommand"), form.installCommand],
+    [t("create.buildCommand"), form.buildCommand],
+    [t("create.startCommand"), form.startCommand],
+    [t("create.outputDir"), form.staticOutputDir],
+    [t("create.runtimePort"), form.runtimePort],
+    [
+      t("create.healthcheck"),
+      `${form.healthcheckPath || "/"}${form.healthcheckPort ? `:${form.healthcheckPort}` : ""}`,
+    ],
+  ] as const
+
+  return (
+    <section className="space-y-3 rounded-xl border border-border bg-panel-inset p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <p className="text-sm font-medium">{t("create.preset")}</p>
+          <p className="text-xs text-muted-foreground">
+            {t("create.presetHint")}
+          </p>
+        </div>
+        {recommendedPreset && hasOverride ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={onResetPreset}
+          >
+            {t("create.useDetectedPreset")}
+          </Button>
+        ) : null}
+      </div>
+
+      <Select value={selectedId} onValueChange={onPresetChange}>
+        <SelectTrigger id="build-preset" className="min-h-11 w-full min-w-0">
+          <SelectValue placeholder={t("create.selectPreset")} />
+        </SelectTrigger>
+        <SelectContent>
+          {presetOptions.map((preset) => (
+            <SelectItem key={preset.id} value={preset.id}>
+              {presetLabel(t, preset)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+
+      {classificationAmbiguous && !form.presetExplicit ? (
+        <p role="alert" className="text-sm text-destructive">
+          {t("create.presetAmbiguous")}
+        </p>
+      ) : null}
+
+      <div className="grid gap-2 sm:grid-cols-2">
+        {preview.map(([label, value]) => (
+          <div
+            key={label}
+            className="min-w-0 rounded-lg border border-border/70 bg-background/60 p-2"
+          >
+            <p className="text-[11px] font-medium text-muted-foreground">
+              {label}
+            </p>
+            <code
+              className={cn(
+                "mt-1 block min-w-0 font-mono text-xs break-all whitespace-pre-wrap",
+                value ? "text-foreground" : "text-muted-foreground"
+              )}
+            >
+              {value || t("create.builderManaged")}
+            </code>
+          </div>
+        ))}
+      </div>
+
+      {currentPreset && !form.presetTouched ? (
+        <p className="text-xs text-muted-foreground">
+          {t("create.editPresetHint")}
+        </p>
+      ) : null}
+    </section>
+  )
+}
 
 interface BuildStepProps {
   form: FormState
@@ -1758,7 +2728,15 @@ interface BuildStepProps {
   hasDockerfile: boolean | null
   detectionLoading: boolean
   classification: StackClassification | null
+  presetOptions: Array<BuildPreset>
+  recommendedPreset: BuildPreset | null
+  classificationAmbiguous: boolean
+  onPresetChange: (presetId: string) => void
+  onResetPreset: () => void
   onRootDirChange: (rootDir: string) => void
+  targets: Array<RepositoryTarget>
+  detectionError: boolean
+  targetChoiceRequired: boolean
 }
 
 function BuildStep({
@@ -1769,12 +2747,27 @@ function BuildStep({
   hasDockerfile,
   detectionLoading,
   classification,
+  presetOptions,
+  recommendedPreset,
+  classificationAmbiguous,
+  onPresetChange,
+  onResetPreset,
   onRootDirChange,
+  targets,
+  detectionError,
+  targetChoiceRequired,
 }: BuildStepProps): React.JSX.Element {
   const { t } = useTranslation("apps")
   const selectMethod = (method: BuildMethod): void => {
     setField("buildMethod", method)
     setField("buildMethodTouched", true)
+    if (
+      method === "static" &&
+      !form.buildFieldTouched.staticOutputDir &&
+      form.staticOutputDir !== "dist"
+    ) {
+      setField("staticOutputDir", "dist")
+    }
   }
 
   const isStaticBuild = form.buildMethod === "static"
@@ -1809,9 +2802,19 @@ function BuildStep({
 
   return (
     <div className="space-y-5">
-      {classification && classification.stack !== "unknown" && (
+      {classification &&
+        (classification.stack !== "unknown" || classification.framework) && (
         <DetectedPanel classification={classification} />
       )}
+
+      <PresetConfiguration
+        form={form}
+        presetOptions={presetOptions}
+        recommendedPreset={recommendedPreset}
+        classificationAmbiguous={classificationAmbiguous}
+        onPresetChange={onPresetChange}
+        onResetPreset={onResetPreset}
+      />
 
       {classification?.stack === "laravel" && (
         <LaravelRuntimePanel
@@ -1826,7 +2829,7 @@ function BuildStep({
         <div className="flex items-center justify-between">
           <p className="text-sm font-medium">{t("create.buildMethod")}</p>
           {detectionLoading && (
-            <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+            <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
               <span className="size-1.5 animate-pulse rounded-full bg-primary" />
               {t("create.detecting")}
             </span>
@@ -1850,7 +2853,7 @@ function BuildStep({
             label={t("create.nixpacks")}
             hint={nixpacksHint}
             active={form.buildMethod === "nixpacks"}
-            detected={hasDockerfile === false}
+            detected={classification?.recommendedBuild === "nixpacks"}
             onSelect={() => selectMethod("nixpacks")}
           />
           <BuildMethodCard
@@ -1869,6 +2872,61 @@ function BuildStep({
           />
         </div>
       </section>
+
+      {targets.length > 0 && (
+        <section className="space-y-2">
+          <label htmlFor="repository-target" className="text-sm font-medium">
+            {t("create.repositoryTarget")}
+          </label>
+          <Select
+            value={form.rootDir || undefined}
+            onValueChange={onRootDirChange}
+          >
+            <SelectTrigger
+              id="repository-target"
+              className="min-h-11 w-full min-w-0"
+            >
+              <SelectValue placeholder={t("create.selectRepositoryTarget")} />
+            </SelectTrigger>
+            <SelectContent>
+              {targets.map((target) => (
+                <SelectItem key={target.rootDir} value={target.rootDir}>
+                  {target.rootDir} (
+                  {target.classification.framework ??
+                    target.classification.stack}
+                  )
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="text-sm text-muted-foreground">
+            {t("create.repositoryTargetHint")}
+          </p>
+        </section>
+      )}
+      {targetChoiceRequired && (
+        <p role="alert" className="text-sm text-destructive">
+          {t("create.repositoryTargetRequired")}
+        </p>
+      )}
+      {classification?.requiresStartCommand &&
+        !form.presetExplicit &&
+        form.buildMethod === "nixpacks" &&
+        !form.startCommand.trim() && (
+          <p role="alert" className="text-sm text-destructive">
+            {t("create.productionStartRequired")}
+          </p>
+        )}
+      {detectionError && (
+        <p role="alert" className="text-sm text-destructive">
+          {t("create.repositoryDetectionFailed")}
+        </p>
+      )}
+      {!isBuildConfigValid(form) && (
+        <p role="alert" className="text-sm text-destructive">
+          {t("create.invalidBuildConfig")}
+        </p>
+      )}
 
       <div className="grid gap-3 sm:grid-cols-2">
         <ConfigField
@@ -1889,13 +2947,6 @@ function BuildStep({
 
       {isStaticBuild && (
         <section className="space-y-3">
-          <ConfigField
-            id="static-output-dir"
-            label={t("create.outputDir")}
-            placeholder="dist"
-            value={form.staticOutputDir}
-            onChange={(v) => setField("staticOutputDir", v)}
-          />
           <label className="flex cursor-pointer items-start gap-3 rounded-md border border-border bg-background p-3 transition-colors hover:bg-muted/30">
             <input
               type="checkbox"
@@ -1937,6 +2988,7 @@ function BuildStep({
               label={t("create.installCommand")}
               placeholder="npm install"
               value={form.installCommand}
+              maxLength={2000}
               onChange={(v) => setField("installCommand", v)}
             />
             <ConfigField
@@ -1944,6 +2996,7 @@ function BuildStep({
               label={t("create.buildCommand")}
               placeholder="npm run build"
               value={form.buildCommand}
+              maxLength={2000}
               onChange={(v) => setField("buildCommand", v)}
             />
             {!isStaticBuild && (
@@ -1952,6 +3005,7 @@ function BuildStep({
                 label={t("create.startCommand")}
                 placeholder="node dist/index.js"
                 value={form.startCommand}
+                maxLength={2000}
                 onChange={(v) => setField("startCommand", v)}
               />
             )}
@@ -1962,11 +3016,25 @@ function BuildStep({
               value={form.watchPaths}
               onChange={(v) => setField("watchPaths", v)}
             />
+            <ConfigField
+              id="runtime-port"
+              label={t("create.runtimePort")}
+              placeholder="3000"
+              value={form.runtimePort}
+              onChange={(v) => setField("runtimePort", v)}
+            />
+            <ConfigField
+              id="static-output-dir"
+              label={t("create.outputDir")}
+              placeholder="dist"
+              value={form.staticOutputDir}
+              onChange={(v) => setField("staticOutputDir", v)}
+            />
           </div>
 
           {!isStaticBuild && (
             <div className="space-y-2 border-t border-border/60 pt-3">
-              <p className="text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+              <p className="text-xs font-semibold text-muted-foreground">
                 {t("create.healthcheck")}
               </p>
               <div className="grid gap-3 sm:grid-cols-2">
@@ -1991,6 +3059,7 @@ function BuildStep({
                     max={65535}
                     placeholder="3000"
                     value={form.healthcheckPort}
+                    className="min-h-11 text-base"
                     onChange={(e) =>
                       setField("healthcheckPort", e.target.value)
                     }
@@ -2012,11 +3081,13 @@ function BuildStep({
 function ResourcesStep({
   form,
   classification,
+  embeddedSqlite,
   value,
   onChange,
 }: {
   form: FormState
   classification: StackClassification | null
+  embeddedSqlite: boolean
   value: PlanSelectorValue
   onChange: (v: PlanSelectorValue) => void
 }): React.JSX.Element {
@@ -2040,7 +3111,9 @@ function ResourcesStep({
           : form.buildMethod
   const databaseValue =
     form.database.mode === "none"
-      ? t("create.noneValue")
+      ? embeddedSqlite
+        ? t("create.embeddedSqlite")
+        : t("create.noneValue")
       : form.database.mode === "existing"
         ? t("create.existingDatabaseValue")
         : t("create.newDatabaseValue", {
@@ -2065,7 +3138,7 @@ function ResourcesStep({
 
       <section className="rounded-2xl bg-panel">
         <div className="border-b border-border px-4 py-3">
-          <h3 className="text-sm font-semibold">{t("create.summary")}</h3>
+          <h3 className="text-sm font-medium">{t("create.summary")}</h3>
           <p className="mt-1 text-xs text-muted-foreground">
             {t("create.reviewHint")}
           </p>
@@ -2106,10 +3179,12 @@ function ResourcesStep({
 
       <section className="grid gap-3 lg:grid-cols-2">
         <div className="rounded-2xl bg-panel p-4">
-          <h3 className="text-sm font-semibold">{t("create.variables")}</h3>
+          <h3 className="text-sm font-medium">{t("create.variables")}</h3>
           <p className="mt-1 text-xs text-muted-foreground">
             {t("create.manualVars", { count: envCount })}
-            {dbVars.length > 0 ? t("create.plusDbVars", { count: dbVars.length }) : ""}
+            {dbVars.length > 0
+              ? t("create.plusDbVars", { count: dbVars.length })
+              : ""}
             .
           </p>
           <div className="mt-3 flex flex-wrap gap-1">
@@ -2141,7 +3216,7 @@ function ResourcesStep({
         </div>
 
         <div className="rounded-2xl bg-panel p-4">
-          <h3 className="text-sm font-semibold">
+          <h3 className="text-sm font-medium">
             {t("create.selectedResources")}
           </h3>
           <div className="mt-3 grid gap-2 text-sm">
@@ -2190,9 +3265,9 @@ function ReviewTile({
 }): React.JSX.Element {
   return (
     <div className="min-w-0 border-b border-border px-4 py-3 xl:border-r xl:border-b-0 xl:last:border-r-0">
-      <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-        {label}
-      </p>
+          <p className="text-xs font-medium text-muted-foreground">
+            {label}
+          </p>
       <p
         className={cn(
           "mt-1 truncate text-sm text-foreground",
@@ -2231,6 +3306,7 @@ function DetectedPanel({
   classification: StackClassification
 }): React.JSX.Element {
   const { t } = useTranslation("apps")
+  const evidence = classification.evidence ?? classification.signals
   const labelByConfidence: Record<StackClassification["confidence"], string> = {
     high: t("create.detected"),
     medium: t("create.probable"),
@@ -2239,25 +3315,50 @@ function DetectedPanel({
   return (
     <div className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3">
       <div className="flex items-center gap-2">
-        <span className="rounded-full bg-primary/15 px-1.5 py-0.5 font-sans text-[9px] font-semibold tracking-wide text-primary uppercase">
+        <span className="rounded-sm bg-primary/15 px-1.5 py-0.5 font-sans text-xs font-semibold text-primary">
           {labelByConfidence[classification.confidence]}
+        </span>
+        <span className="text-xs text-muted-foreground">
+          {t("create.confidence")}: {classification.confidence}
         </span>
         <span className="text-sm font-medium">
           {classification.framework ?? classification.stack}
         </span>
       </div>
-      {classification.signals.length > 0 && (
-        <div className="flex flex-wrap gap-1">
-          {classification.signals.map((s) => (
-            <span
-              key={s}
-              className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
-            >
-              {s}
-            </span>
-          ))}
+      {evidence.length > 0 && (
+        <div className="space-y-1">
+          <p className="text-xs font-medium text-muted-foreground">
+            {t("create.evidence")}
+          </p>
+          <div className="flex min-w-0 flex-wrap gap-1">
+            {evidence.map((s) => (
+              <span
+                key={s}
+                className="max-w-full rounded bg-muted px-1.5 py-0.5 font-mono text-xs break-all text-muted-foreground"
+              >
+                {s}
+              </span>
+            ))}
+          </div>
         </div>
       )}
+      {classification.candidates && classification.candidates.length > 0 ? (
+        <div className="space-y-1">
+          <p className="text-xs font-medium text-muted-foreground">
+            {t("create.candidates")}
+          </p>
+          <div className="flex min-w-0 flex-wrap gap-1">
+            {classification.candidates.map((candidate) => (
+              <span
+                key={candidate.presetId}
+                className="max-w-full rounded bg-amber-500/10 px-1.5 py-0.5 text-xs break-all text-amber-700 dark:text-amber-300"
+              >
+                {candidate.framework ?? candidate.stack}
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : null}
       {classification.warnings.length > 0 && (
         <ul className="space-y-0.5">
           {classification.warnings.map((w) => (
@@ -2270,6 +3371,8 @@ function DetectedPanel({
                 ? t("create.composeImagesOnly")
                 : w === "compose_native_unavailable"
                   ? t("create.composeNativeUnavailable")
+                  : w === "framework_choice_required"
+                    ? t("create.frameworkChoiceRequired")
                   : w}
             </li>
           ))}
@@ -2296,7 +3399,7 @@ function LaravelRuntimePanel({
             {t("create.laravelSqliteHint")}
           </p>
         </div>
-        <span className="rounded-full bg-primary/10 px-1.5 py-0.5 font-sans text-[9px] font-semibold tracking-wide text-primary uppercase">
+        <span className="rounded-sm bg-primary/10 px-1.5 py-0.5 font-sans text-xs font-semibold text-primary">
           SQLite
         </span>
       </div>
@@ -2318,6 +3421,20 @@ function LaravelRuntimePanel({
         </span>
       </label>
     </section>
+  )
+}
+
+/** Required build args still present in the list without a build-time value. */
+function missingBuildArgs(
+  vars: Array<InitialEnvVar>,
+  required: ReadonlyArray<string>
+): Array<string> {
+  return required.filter((key) =>
+    vars.some(
+      (item) =>
+        item.key.trim() === key &&
+        (!item.value || item.phase === "runtime")
+    )
   )
 }
 
@@ -2472,11 +3589,13 @@ function DatabaseStep({
   onChange,
   databases,
   isLoading,
+  sqliteFiles,
 }: {
   value: DatabaseSelection
   onChange: (value: DatabaseSelection) => void
   databases: Array<Database>
   isLoading: boolean
+  sqliteFiles: Array<string>
 }): React.JSX.Element {
   const { t } = useTranslation("apps")
   const runningDatabases = databases.filter((db) => db.status === "running")
@@ -2489,7 +3608,9 @@ function DatabaseStep({
     <div className="flex flex-col gap-4">
       <section className="flex flex-col gap-2">
         <p className="text-sm font-medium">{t("create.steps.database")}</p>
-        <p className="text-xs text-muted-foreground">{t("create.linkDbHint")}</p>
+        <p className="text-xs text-muted-foreground">
+          {t("create.linkDbHint")}
+        </p>
         <Select
           value={value.mode}
           onValueChange={(mode) => update({ mode: mode as DatabaseMode })}
@@ -2499,13 +3620,47 @@ function DatabaseStep({
           </SelectTrigger>
           <SelectContent>
             <SelectGroup>
-              <SelectItem value="none">{t("create.noDatabase")}</SelectItem>
-              <SelectItem value="existing">{t("create.linkExisting")}</SelectItem>
+              <SelectItem value="none">
+                {sqliteFiles.length > 0
+                  ? t("create.embeddedSqliteOption")
+                  : t("create.noDatabase")}
+              </SelectItem>
+              <SelectItem value="existing">
+                {t("create.linkExisting")}
+              </SelectItem>
               <SelectItem value="new">{t("create.createThenLink")}</SelectItem>
             </SelectGroup>
           </SelectContent>
         </Select>
       </section>
+
+      {sqliteFiles.length > 0 && (
+        <section className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-medium">
+                {t("create.sqliteDetected")}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {t("create.sqliteDetectedHint")}
+              </p>
+            </div>
+            <span className="rounded-sm bg-primary/10 px-1.5 py-0.5 font-sans text-xs font-semibold text-primary">
+              SQLite
+            </span>
+          </div>
+          <ul className="space-y-1">
+            {sqliteFiles.map((file) => (
+              <li
+                key={file}
+                className="truncate font-mono text-xs text-muted-foreground"
+              >
+                {file}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {value.mode !== "none" && (
         <section className="flex flex-col gap-2">
@@ -2645,17 +3800,21 @@ function EnvStep({
   probes,
   source,
   repoFullName,
+  organizationId,
   branch,
   rootDir,
   database,
   databases,
+  requiredBuildArgs,
 }: {
   vars: Array<InitialEnvVar>
   onChange: (vars: Array<InitialEnvVar>) => void
+  requiredBuildArgs: ReadonlyArray<string>
   classification: StackClassification | null
   probes: ProbeResults | undefined
   source: SourceKind
   repoFullName?: string
+  organizationId?: string
   branch: string
   rootDir: string
   database: DatabaseSelection
@@ -2748,7 +3907,12 @@ function EnvStep({
       .catch((err: Error) => {
         if (cancelled) return
         setDatabaseValues(null)
-        setDatabaseValuesError(err.message)
+        setDatabaseValuesError(
+          localizedCreateError(
+            err,
+            t("create.cannotReadDb", { message: t("errors:unexpected") })
+          )
+        )
       })
       .finally(() => {
         if (!cancelled) setDatabaseValuesLoading(false)
@@ -2822,6 +3986,7 @@ function EnvStep({
         ref: branch,
         path: selectedEnvFile,
         rootDir: rootDir || undefined,
+        organizationId,
       })
       const ignoredKeys = new Set<string>()
       const next = vars.filter((item) => {
@@ -2852,9 +4017,7 @@ function EnvStep({
       onChange(next)
       setIgnoredDatabaseImportKeys(Array.from(ignoredKeys).sort())
     } catch (err) {
-      setEnvImportError(
-        err instanceof Error ? err.message : t("create.importFailed")
-      )
+      setEnvImportError(localizedCreateError(err, t("create.importFailed")))
     } finally {
       setIsImportingEnv(false)
     }
@@ -2884,6 +4047,30 @@ function EnvStep({
         {classification?.stack === "symfony" && (
           <div className="rounded-md border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-muted-foreground">
             {t("create.symfonyDetected")}
+          </div>
+        )}
+
+        {requiredBuildArgs.length > 0 && (
+          <div
+            className={cn(
+              "rounded-md border px-3 py-2 text-xs",
+              missingBuildArgs(vars, requiredBuildArgs).length > 0
+                ? "border-amber-500/30 bg-amber-50 text-amber-900 dark:bg-amber-500/10 dark:text-amber-100"
+                : "border-border bg-muted/30 text-muted-foreground"
+            )}
+          >
+            <p className="font-medium">{t("create.requiredBuildArgs")}</p>
+            <p className="mt-1">{t("create.requiredBuildArgsHint")}</p>
+            <div className="mt-1 flex flex-wrap gap-1">
+              {requiredBuildArgs.map((key) => (
+                <code
+                  key={key}
+                  className="rounded bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                >
+                  {key}
+                </code>
+              ))}
+            </div>
           </div>
         )}
 
@@ -2924,16 +4111,19 @@ function EnvStep({
                 type="button"
                 size="sm"
                 variant="outline"
+                loading={isImportingEnv}
                 disabled={
-                  isImportingEnv ||
                   source === "image" ||
+                  (source === "github" && !organizationId) ||
                   !repoFullName ||
                   !branch ||
                   !selectedEnvFile
                 }
                 onClick={() => void importSelectedEnvFile()}
               >
-                {isImportingEnv ? t("create.importing") : t("create.importVars")}
+                {isImportingEnv
+                  ? t("create.importing")
+                  : t("create.importVars")}
               </Button>
             </div>
             {envImportError && (
@@ -2991,7 +4181,9 @@ function EnvStep({
                 className="grid gap-2 rounded-lg border border-primary/20 bg-primary/5 p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_8rem_2.25rem]"
               >
                 <div className="space-y-1">
-                  <label className="text-xs font-medium">{t("create.key")}</label>
+                  <label className="text-xs font-medium">
+                    {t("create.key")}
+                  </label>
                   <Input value={key} readOnly className="font-mono" />
                   {importedConflict && (
                     <p className="text-[11px] text-muted-foreground">
@@ -3116,7 +4308,9 @@ function EnvStep({
                         <SelectItem value="runtime">
                           {t("create.runtime")}
                         </SelectItem>
-                        <SelectItem value="build">{t("create.build")}</SelectItem>
+                        <SelectItem value="build">
+                          {t("create.build")}
+                        </SelectItem>
                         <SelectItem value="both">{t("create.both")}</SelectItem>
                       </SelectGroup>
                     </SelectContent>
@@ -3173,7 +4367,7 @@ function BuildMethodCard({
       <div className="flex w-full items-center justify-between">
         <span className="text-sm font-medium">{label}</span>
         {detected && (
-          <span className="rounded-full bg-primary/10 px-1.5 py-0.5 font-sans text-[9px] font-medium tracking-wide text-primary uppercase">
+          <span className="rounded-sm bg-primary/10 px-1.5 py-0.5 font-sans text-xs font-medium text-primary">
             {t("create.detected")}
           </span>
         )}
@@ -3218,6 +4412,7 @@ interface ConfigFieldProps {
   label: string
   placeholder: string
   value: string
+  maxLength?: number
   onChange: (v: string) => void
 }
 
@@ -3226,6 +4421,7 @@ function ConfigField({
   label,
   placeholder,
   value,
+  maxLength,
   onChange,
 }: ConfigFieldProps): React.JSX.Element {
   return (
@@ -3237,9 +4433,10 @@ function ConfigField({
         id={id}
         type="text"
         placeholder={placeholder}
+        maxLength={maxLength}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="font-mono"
+        className="min-h-11 font-mono text-base"
       />
     </div>
   )
@@ -3262,6 +4459,74 @@ function DockerIcon({ className }: { className?: string }): React.JSX.Element {
 // ---------------------------------------------------------------------------
 // Build POST /apps body from form state
 // ---------------------------------------------------------------------------
+
+const COMMAND_FIELD_KEYS: ReadonlyArray<BuildConfigField> = [
+  "installCommand",
+  "buildCommand",
+  "startCommand",
+]
+const INVALID_BUILD_CONFIG_ERROR = "INVALID_BUILD_CONFIG"
+
+function parseCommandOverride(value: string): string | null {
+  const parsed = CommandSchema.safeParse(blankToNull(value))
+  if (!parsed.success) {
+    throw new Error(INVALID_BUILD_CONFIG_ERROR)
+  }
+  return parsed.data
+}
+
+function parsePortOverride(
+  value: string,
+  schema: typeof RuntimePortSchema | typeof HealthcheckPortSchema
+): number | null {
+  const normalized = blankToNull(value)
+  if (normalized === null || normalized === undefined) return null
+  if (!/^\d+$/.test(normalized)) {
+    throw new Error(INVALID_BUILD_CONFIG_ERROR)
+  }
+  const parsed = Number(normalized)
+  const result = schema.safeParse(parsed)
+  if (!result.success) {
+    throw new Error(INVALID_BUILD_CONFIG_ERROR)
+  }
+  return result.data
+}
+
+function isBuildConfigValid(form: FormState): boolean {
+  const commandValues = COMMAND_FIELD_KEYS.map((key) => form[key])
+  if (
+    commandValues.some(
+      (value) => !CommandSchema.safeParse(blankToNull(value)).success
+    )
+  ) {
+    return false
+  }
+
+  const normalizedHealthcheckPath = blankToNull(form.healthcheckPath)
+  if (
+    normalizedHealthcheckPath !== null &&
+    normalizedHealthcheckPath !== undefined &&
+    !HealthcheckPathSchema.safeParse(normalizedHealthcheckPath).success
+  ) {
+    return false
+  }
+
+  for (const [value, schema] of [
+    [form.runtimePort, RuntimePortSchema],
+    [form.healthcheckPort, HealthcheckPortSchema],
+  ] as const) {
+    const normalized = blankToNull(value)
+    if (normalized === null || normalized === undefined) continue
+    if (
+      !/^\d+$/.test(normalized) ||
+      !schema.safeParse(Number(normalized)).success
+    ) {
+      return false
+    }
+  }
+
+  return true
+}
 
 export function buildCreateAppBody(
   form: FormState,
@@ -3300,13 +4565,37 @@ export function buildCreateAppBody(
     }
 
     body.buildMethod = form.buildMethod
+    body.frameworkPreset = form.presetId || null
     if (form.rootDir) body.rootDir = form.rootDir
     if (form.dockerfilePath) body.dockerfilePath = form.dockerfilePath
-    if (form.installCommand) body.installCommand = form.installCommand
-    if (form.buildCommand) body.buildCommand = form.buildCommand
-    if (form.startCommand) body.startCommand = form.startCommand
-    if (form.buildMethod === "static") {
+    if (
+      form.presetId ||
+      form.buildFieldTouched.installCommand ||
+      form.installCommand
+    ) {
+      body.installCommand = parseCommandOverride(form.installCommand)
+    }
+    if (
+      form.presetId ||
+      form.buildFieldTouched.buildCommand ||
+      form.buildCommand
+    ) {
+      body.buildCommand = parseCommandOverride(form.buildCommand)
+    }
+    if (
+      form.presetId ||
+      form.buildFieldTouched.startCommand ||
+      form.startCommand
+    ) {
+      body.startCommand = parseCommandOverride(form.startCommand)
+    }
+    if (
+      form.buildMethod === "static" ||
+      form.buildFieldTouched.staticOutputDir
+    ) {
       body.staticOutputDir = form.staticOutputDir.trim() || "dist"
+    }
+    if (form.buildMethod === "static") {
       body.staticSpaFallback = form.staticSpaFallback
     }
 
@@ -3318,26 +4607,51 @@ export function buildCreateAppBody(
       : undefined
     if (watchPaths && watchPaths.length > 0) body.watchPaths = watchPaths
 
-    const parsedPort =
-      form.healthcheckPort.trim() !== ""
-        ? Number.parseInt(form.healthcheckPort.trim(), 10)
-        : undefined
-    const validPort =
-      parsedPort !== undefined &&
-      Number.isFinite(parsedPort) &&
-      parsedPort >= 1 &&
-      parsedPort <= 65535
-        ? parsedPort
-        : undefined
+    const shouldSendRuntimePort = Boolean(
+      form.presetId ||
+      form.buildFieldTouched.runtimePort ||
+      form.runtimePort.trim()
+    )
+    const validRuntimePort = shouldSendRuntimePort
+      ? parsePortOverride(form.runtimePort, RuntimePortSchema)
+      : undefined
+    if (validRuntimePort !== undefined) body.runtimePort = validRuntimePort
 
-    if (form.buildMethod !== "static" && form.healthcheckPath) {
+    const selectedPreset = getBuildPresets().find(
+      (preset) => preset.id === form.presetId
+    )
+    const healthcheckDefaults = selectedPreset?.defaults.healthcheck
+    if (form.buildMethod !== "static") {
+      const normalizedHealthcheckPath = blankToNull(form.healthcheckPath)
+      let healthcheckPath: string | undefined
+      if (normalizedHealthcheckPath !== null) {
+        const parsedHealthcheckPath = HealthcheckPathSchema.safeParse(
+          normalizedHealthcheckPath
+        )
+        if (!parsedHealthcheckPath.success) {
+          throw new Error(INVALID_BUILD_CONFIG_ERROR)
+        }
+        healthcheckPath = parsedHealthcheckPath.data
+      }
+      const shouldSendHealthcheckPort = Boolean(
+        form.presetId ||
+        form.buildFieldTouched.healthcheckPort ||
+        form.healthcheckPort.trim()
+      )
+      const validPort = shouldSendHealthcheckPort
+        ? parsePortOverride(form.healthcheckPort, HealthcheckPortSchema)
+        : undefined
       body.healthcheck = {
-        path: form.healthcheckPath,
-        port: validPort,
-        intervalS: 5,
-        timeoutS: 3,
-        retries: 6,
-        startPeriodS: 0,
+        ...(healthcheckPath ? { path: healthcheckPath } : {}),
+        port: shouldSendHealthcheckPort
+          ? validPort
+          : validRuntimePort !== undefined
+            ? validRuntimePort
+            : (healthcheckDefaults?.port ?? undefined),
+        intervalS: healthcheckDefaults?.intervalS,
+        timeoutS: healthcheckDefaults?.timeoutS,
+        retries: healthcheckDefaults?.retries,
+        startPeriodS: healthcheckDefaults?.startPeriodS,
       }
     }
   }

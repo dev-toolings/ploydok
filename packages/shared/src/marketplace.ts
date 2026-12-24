@@ -54,6 +54,7 @@ export const ServiceSummary = z.object({
   template_version: z.string().nullable(),
   status: ServiceStatus.nullable(),
   domain: z.string().nullable(),
+  publicUrl: z.string().url().nullable().optional(),
   created_at: z.date().or(z.string()),
 })
 export type ServiceSummary = z.infer<typeof ServiceSummary>
@@ -76,3 +77,11 @@ export const CreateServiceFromTemplateBody = z.object({
 export type CreateServiceFromTemplateBody = z.infer<
   typeof CreateServiceFromTemplateBody
 >
+
+// Upstream versions are free-form: "1.9" and "v1.9" both occur, as do tags such
+// as "latest". Prefix "v" only to numeric versions, and never twice.
+export function formatTemplateVersion(version: string): string {
+  const trimmed = version.trim()
+  const numeric = /^[vV]?(\d.*)$/.exec(trimmed)
+  return numeric ? `v${numeric[1]}` : trimmed
+}

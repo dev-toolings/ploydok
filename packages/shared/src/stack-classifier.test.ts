@@ -8,6 +8,7 @@ import {
   frameworkGuardrailDefaults,
   type ProbeResults,
   type Stack,
+  type StackClassification,
   type BuildMethodRecommendation,
 } from "./stack-classifier"
 
@@ -425,14 +426,41 @@ describe("classifyStack — static + unknown", () => {
 })
 
 describe("classifyStack — tie-breaking & edge cases", () => {
-  it("Node + Django markers: manage.py wins (Django is more specific)", () => {
+  it("Node + Django markers: asks for a choice instead of guessing", () => {
     const r = classifyStack(
       probes(["package.json", "manage.py", "requirements.txt"])
     )
-    // Note: current order checks PHP then JS then Python. package.json triggers node
-    // BEFORE django check is reached. This is by design: if both exist, the repo is
-    // a hybrid and we default to Node. Document this behavior.
-    expect(r.stack).toBe("node")
+    const candidates = (r as StackClassification & { candidates?: unknown[] })
+      .candidates
+    expect(r.ambiguous).toBe(true)
+    expect(r.confidence).toBe("low")
+    expect(Array.isArray(candidates)).toBe(true)
+    expect(candidates?.length).toBeGreaterThan(1)
+    const candidateStacks = (candidates ?? []).map((candidate) =>
+      typeof candidate === "string"
+        ? candidate
+        : (candidate as { stack?: string; id?: string }).stack ??
+          (candidate as { id?: string }).id
+    )
+    expect(candidateStacks).toEqual(
+      expect.arrayContaining(["node", "django"])
+    )
+  })
+
+  it("Next.js + Nuxt markers: asks for a choice instead of using config order", () => {
+    const r = classifyStack(
+      probes(["package.json", "next.config.mjs", "nuxt.config.ts"])
+    )
+    const candidates = (r as StackClassification & { candidates?: unknown[] })
+      .candidates
+    expect(r.ambiguous).toBe(true)
+    expect(r.confidence).toBe("low")
+    expect(candidates?.map((candidate) =>
+      typeof candidate === "string"
+        ? candidate
+        : (candidate as { stack?: string; id?: string }).stack ??
+          (candidate as { id?: string }).id
+    )).toEqual(expect.arrayContaining(["next", "nuxt"]))
   })
 
   it("Laravel + compose.yaml: compose wins (user is explicit about compose)", () => {
@@ -505,5 +533,51 @@ describe("classifyStack — suggestedEnvVars", () => {
       probes(["Dockerfile", "composer.json", "symfony.lock"])
     )
     expect(r.suggestedEnvVars).toEqual({})
+  })
+})
+
+describe("TanStack Start production adapter", () => {
+  const signals = probes(["package.json", "bun.lock", "vite.config.ts"])
+  const pkg = {
+    dependencies: { "@tanstack/react-start": "1", nitro: "3" },
+    scripts: { build: "vite build" },
+  }
+  const config =
+    'import { nitro } from "nitro/vite"; export default { plugins: [nitro()] }'
+
+  it("infers Nitro's server entry with the repository runtime", () => {
+    const manifests = {
+      "package.json": JSON.stringify(pkg),
+      "vite.config.ts": config,
+    }
+    expect(
+      classifyStackWithManifests(signals, manifests).suggestedStartCommand
+    ).toBe("bun .output/server/index.mjs")
+    expect(
+      classifyStackWithManifests({ ...signals, "bun.lock": false }, manifests)
+        .suggestedStartCommand
+    ).toBe("node .output/server/index.mjs")
+  })
+
+  it("preserves start scripts and leaves custom adapters explicit", () => {
+    const withStart = {
+      ...pkg,
+      scripts: { ...pkg.scripts, start: "custom-server" },
+    }
+    expect(
+      classifyStackWithManifests(signals, {
+        "package.json": JSON.stringify(withStart),
+        "vite.config.ts": config,
+      }).suggestedStartCommand
+    ).toBeUndefined()
+    const custom = classifyStackWithManifests(signals, {
+      "package.json": JSON.stringify(pkg),
+      "vite.config.ts": config.replace(
+        "nitro()",
+        'nitro({ preset: "cloudflare" })'
+      ),
+    })
+    expect(custom.suggestedStartCommand).toBeUndefined()
+    expect(custom.requiresStartCommand).toBe(true)
   })
 })

@@ -1,8 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
+import { RiQuestionLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
+import { Label } from "@workspace/ui/components/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@workspace/ui/components/select"
 import { Textarea } from "@workspace/ui/components/textarea"
 import {
   Dialog,
@@ -14,20 +23,21 @@ import {
 } from "../../i18n/dialog"
 import { useImportGitHubApp } from "../../../lib/github"
 import { apiBaseUrl } from "../../../lib/api/base"
-import type { ImportGitHubAppPayload } from "../../../lib/github"
+import type { GitHubAppSummary, ImportGitHubAppPayload } from "../../../lib/github"
 
 interface GitHubAppSetupCardProps {
-  isPending: boolean
-  onCreate: () => void
+  isPending?: boolean
+  onCreate?: () => void
   onImported: () => void
-  error: string | null
+  error?: string | null
   mode?: "setup" | "reconnect"
+  registeredApps?: Array<GitHubAppSummary>
+  compact?: boolean
 }
 
 /**
  * Instance-level GitHub App setup: create one through the manifest flow, or
- * reconnect an existing App after a local DB reset. Rendered both by the
- * settings panel and by the onboarding wizard.
+ * reconnect an existing App. Shared by settings and onboarding.
  */
 export function GitHubAppSetupCard({
   isPending,
@@ -35,9 +45,18 @@ export function GitHubAppSetupCard({
   onImported,
   error,
   mode = "setup",
+  registeredApps,
+  compact = false,
 }: GitHubAppSetupCardProps): React.JSX.Element {
   const { t } = useTranslation("settings")
   const importApp = useImportGitHubApp()
+  const importFormId = React.useId()
+  const appSelectId = React.useId()
+  const [selectedAppId, setSelectedAppId] = React.useState("")
+  const registeredApp =
+    registeredApps?.length === 1
+      ? registeredApps[0]
+      : registeredApps?.find((app) => app.id === selectedAppId)
   const [showImport, setShowImport] = React.useState(mode === "reconnect")
   const [form, setForm] = React.useState<ImportGitHubAppPayload>({
     appId: "",
@@ -54,13 +73,16 @@ export function GitHubAppSetupCard({
       })
     : null
   const reconnectUrls = useReconnectUrls()
+  const appId = (registeredApps ? registeredApp?.app_id ?? "" : form.appId).trim()
+  const slug = (registeredApps ? registeredApp?.slug ?? "" : form.slug).trim()
+  const name = (registeredApps ? registeredApp?.name ?? "" : form.name).trim()
   const canImport = Boolean(
-    form.appId.trim() &&
+    appId &&
     form.clientId.trim() &&
     form.clientSecret.trim() &&
     form.privateKey.trim() &&
-    form.slug.trim() &&
-    form.name.trim()
+    slug &&
+    name
   )
 
   const updateField =
@@ -73,13 +95,14 @@ export function GitHubAppSetupCard({
     event: React.FormEvent<HTMLFormElement>
   ): Promise<void> {
     event.preventDefault()
+    if (!canImport || importApp.isPending) return
     try {
       await importApp.mutateAsync({
         ...form,
-        appId: form.appId.trim(),
+        appId,
         clientId: form.clientId.trim(),
-        slug: form.slug.trim(),
-        name: form.name.trim(),
+        slug,
+        name,
         clientSecret: form.clientSecret.trim(),
         privateKey: form.privateKey.trim(),
         webhookSecret: form.webhookSecret?.trim() ?? "",
@@ -92,64 +115,106 @@ export function GitHubAppSetupCard({
 
   return (
     <div className="flex flex-col items-start gap-4">
-      <div className="flex items-center gap-3">
-        <div className="flex size-10 items-center justify-center rounded-full bg-muted">
-          <GitHubIcon className="size-5 text-muted-foreground" />
+      {!compact && !registeredApps && (
+        <div className="flex items-center gap-3">
+          <div className="flex size-10 items-center justify-center rounded-full bg-muted">
+            <GitHubIcon className="size-5 text-muted-foreground" />
+          </div>
+          <div>
+            <p className="text-sm font-medium">
+              {mode === "reconnect"
+                ? t("github.reconnectTitle")
+                : t("github.notConfigured")}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {mode === "reconnect"
+                ? t("github.reconnectHint")
+                : t("github.notConfiguredHint")}
+            </p>
+          </div>
         </div>
-        <div>
-          <p className="text-sm font-medium">
-            {mode === "reconnect"
-              ? t("github.reconnectTitle")
-              : t("github.notConfigured")}
-          </p>
-          <p className="text-xs text-muted-foreground">
-            {mode === "reconnect"
-              ? t("github.reconnectHint")
-              : t("github.notConfiguredHint")}
-          </p>
-        </div>
-      </div>
+      )}
       {error && (
         <p className="text-sm text-destructive" role="alert">
           {error}
         </p>
       )}
-      {mode === "setup" && (
-        <div className="flex flex-wrap gap-2">
-          <Button
-            onClick={onCreate}
-            size="sm"
-            loading={isPending}
-            disabled={importApp.isPending}
-          >
-            {isPending ? t("github.redirecting") : t("github.createApp")}
-          </Button>
-          <Button
-            type="button"
-            onClick={() => setShowImport((value) => !value)}
-            size="sm"
-            variant="outline"
-            disabled={isPending || importApp.isPending}
-          >
-            {t("github.reconnectExisting")}
-          </Button>
-        </div>
-      )}
+      <div className="flex w-full flex-wrap items-center gap-2">
+        {mode === "setup" && (
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              onClick={() => setShowImport((value) => !value)}
+              size="sm"
+              aria-expanded={showImport}
+              aria-controls={showImport ? importFormId : undefined}
+              disabled={isPending || importApp.isPending}
+              className="max-sm:min-h-11"
+            >
+              {t("github.reconnectExisting")}
+            </Button>
+            <Button
+              type="button"
+              onClick={onCreate}
+              size="sm"
+              variant="outline"
+              loading={isPending}
+              disabled={importApp.isPending}
+              className="max-sm:min-h-11"
+            >
+              {isPending ? t("github.redirecting") : t("github.createApp")}
+            </Button>
+          </div>
+        )}
+        <ReconnectGuide
+          appSlug={slug}
+          apiOrigin={reconnectUrls.apiOrigin}
+          webOrigin={reconnectUrls.webOrigin}
+        />
+      </div>
       {showImport && (
         <form
+          id={importFormId}
           className="grid w-full gap-3 border-t border-border pt-4 md:grid-cols-2"
           onSubmit={(event) => void handleImport(event)}
         >
-          <ReconnectGuide
-            appSlug={form.slug.trim()}
-            apiOrigin={reconnectUrls.apiOrigin}
-            webOrigin={reconnectUrls.webOrigin}
-          />
+          {registeredApps && registeredApps.length > 1 && (
+            <div className="flex flex-col gap-1.5 md:col-span-2">
+              <Label htmlFor={appSelectId}>{t("github.appTitle")}</Label>
+              <Select
+                value={selectedAppId}
+                disabled={importApp.isPending}
+                onValueChange={(id) => {
+                  setSelectedAppId(id)
+                  setForm((current) => ({
+                    ...current,
+                    clientId: "",
+                    clientSecret: "",
+                    privateKey: "",
+                    webhookSecret: "",
+                  }))
+                  importApp.reset()
+                }}
+              >
+                <SelectTrigger id={appSelectId} className="w-full">
+                  <SelectValue placeholder={t("github.selectAppToReconnect")} />
+                </SelectTrigger>
+                <SelectContent>
+                  {registeredApps.map((app) => (
+                    <SelectItem key={app.id} value={app.id}>
+                      {app.name} ({app.app_id})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           <label className="flex flex-col gap-1.5 text-xs font-medium">
             {t("github.appId")}
             <Input
-              value={form.appId}
+              value={registeredApps ? appId : form.appId}
               onChange={updateField("appId")}
+              readOnly={registeredApps !== undefined}
               inputMode="numeric"
             />
           </label>
@@ -160,16 +225,18 @@ export function GitHubAppSetupCard({
           <label className="flex flex-col gap-1.5 text-xs font-medium">
             {t("github.appSlug")}
             <Input
-              value={form.slug}
+              value={registeredApps ? slug : form.slug}
               onChange={updateField("slug")}
+              readOnly={registeredApps !== undefined}
               placeholder="ploydok-local"
             />
           </label>
           <label className="flex flex-col gap-1.5 text-xs font-medium">
             {t("github.appNameShort")}
             <Input
-              value={form.name}
+              value={registeredApps ? name : form.name}
               onChange={updateField("name")}
+              readOnly={registeredApps !== undefined}
               placeholder="Ploydok Local"
             />
           </label>
@@ -262,17 +329,18 @@ function ReconnectGuide({
 
   return (
     <Dialog>
-      <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-background p-3 md:col-span-2">
-        <p className="text-xs text-muted-foreground">
-          {t("github.needHelpCredentials")}
-        </p>
-        <DialogTrigger asChild>
-          <Button type="button" size="sm" variant="outline">
-            {t("github.howToReconnect")}
-          </Button>
-        </DialogTrigger>
-      </div>
-      <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-2xl">
+      <DialogTrigger asChild>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="max-sm:min-h-11 sm:ml-auto"
+        >
+          <RiQuestionLine aria-hidden="true" />
+          {t("github.help")}
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{t("github.howToReconnectTitle")}</DialogTitle>
           <DialogDescription>
@@ -280,7 +348,7 @@ function ReconnectGuide({
           </DialogDescription>
         </DialogHeader>
 
-        <ol className="space-y-4 text-xs leading-5">
+        <ol className="list-decimal space-y-4 pl-5 text-sm leading-5">
           <li className="space-y-2">
             <p className="font-medium">{t("github.guideStep1Title")}</p>
             <p className="text-muted-foreground">
@@ -307,7 +375,26 @@ function ReconnectGuide({
           </li>
 
           <li className="space-y-2">
-            <p className="font-medium">{t("github.guideStep2Title")}</p>
+            <p className="font-medium">{t("github.guideStep3Title")}</p>
+            <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
+              <li>{t("github.guideStep3AppId")}</li>
+              <li>{t("github.guideStep3Secret")}</li>
+              <li>{t("github.guideStep3Key")}</li>
+              <li>{t("github.guideStep3Webhook")}</li>
+            </ul>
+          </li>
+
+          <li className="space-y-2">
+            <p className="font-medium">{t("github.guideSaveTitle")}</p>
+            <p className="text-muted-foreground">{t("github.guideSaveBody")}</p>
+          </li>
+        </ol>
+
+        <details className="rounded-lg border border-border px-3 py-2">
+          <summary className="cursor-pointer font-medium">
+            {t("github.guideStep2Title")}
+          </summary>
+          <div className="mt-2 space-y-2">
             <p className="text-muted-foreground">
               {t("github.guideStep2Body")}
             </p>
@@ -323,18 +410,8 @@ function ReconnectGuide({
                 {t("github.localhostHint")}
               </p>
             ) : null}
-          </li>
-
-          <li className="space-y-2">
-            <p className="font-medium">{t("github.guideStep3Title")}</p>
-            <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
-              <li>{t("github.guideStep3AppId")}</li>
-              <li>{t("github.guideStep3Secret")}</li>
-              <li>{t("github.guideStep3Key")}</li>
-              <li>{t("github.guideStep3Webhook")}</li>
-            </ul>
-          </li>
-        </ol>
+          </div>
+        </details>
       </DialogContent>
     </Dialog>
   )

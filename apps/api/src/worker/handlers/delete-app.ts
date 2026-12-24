@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * Delete-app cascade handler — Coolify-style.
+ * Delete-app cascade handler: Coolify-style.
  *
  * Steps performed (each one best-effort, all errors collected and surfaced):
  *  1. Stop the Swarm service (if any) then leftover blue/green containers.
- *  2. Wipe registry images (manifests with keepPerRepo=0) + reclaim blobs.
+ *  2. Delete app registry manifests and local images. Scheduled GC reclaims blobs.
  *  3. Remove Caddy upstream/route for the app.
  *  4. Delete on-disk build workspaces (~/.ploydok-dev/builds/<appId>/).
- *  5. Delete the `apps` row — `builds`, `domains`, `env_vars` cascade via FK.
+ *  5. Delete the `apps` row: `builds`, `domains`, `env_vars` cascade via FK.
  *
  * Triggered by job `app.delete.requested`. Each option flag mirrors the
  * Coolify API (`delete_volumes`, `docker_cleanup`, `delete_configurations`,
@@ -15,24 +15,25 @@
  */
 import path from "node:path"
 import { rm } from "node:fs/promises"
-import { and, eq, ne } from "drizzle-orm"
+import { eq } from "drizzle-orm"
 import { z } from "zod"
-import { apps, databases, projects, services, app_delete_jobs } from "@ploydok/db"
+import { apps, app_delete_jobs } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { claimQueuedRow } from "../queue-claim"
 import { auditUnauthorized, auditClaimed } from "../queue-audit"
 import { env } from "../../env"
 import { workerLog as logger } from "../logger"
 import { CaddyClient } from "../../caddy/client.js"
-import { detachCaddyFromProjectNetwork } from "../../caddy/attachment.js"
+import { projectHasRemainingNetworkConsumers, removeProjectNetworks } from "../../caddy/attachment.js"
 import { getSharedAgent } from "../../debug/singletons.js"
 import { staticRootForApp } from "./build-static.js"
-import { runRegistryGc } from "./gc-registry.js"
+import { deleteRepository } from "../registry.js"
+import { imageRepoForApp } from "../../services/runtime-containers.js"
 import { purgeAppVolumeRoot } from "../../services/app-volumes.js"
 
 export interface DeleteAppOptions {
   appId: string
-  /** Wipe registry images + blobs. Default true. */
+  /** Wipe app registry manifests and local images. Default true. */
   deleteImages?: boolean
   /** Stop + force-remove the Docker containers. Default true. */
   dockerCleanup?: boolean
@@ -51,6 +52,7 @@ export interface DeleteAppResult {
   steps: {
     containers: { ok: boolean; error?: string }
     registry: { ok: boolean; tagsDeleted: number; error?: string }
+    localImages: { ok: boolean; error?: string }
     caddy: { ok: boolean; error?: string }
     buildArtifacts: { ok: boolean; error?: string }
     staticArtifacts: { ok: boolean; error?: string }
@@ -70,38 +72,31 @@ function errToString(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-async function projectHasRemainingNetworkConsumers(
-  db: Db,
-  projectId: string,
-  deletingAppId: string
-): Promise<boolean> {
-  const siblingApps = await db
-    .select({ id: apps.id })
-    .from(apps)
-    .where(and(eq(apps.project_id, projectId), ne(apps.id, deletingAppId)))
-    .limit(1)
+// Docker refuses to delete an image while a container still references it.
+// Swarm tasks and retained blue/green containers disappear shortly after the
+// stop step, so a bounded retry absorbs that window instead of leaving an
+// orphan image behind.
+const IMAGE_IN_USE = /being used by|must be forced|status code 409/i
+const IMAGE_REMOVE_ATTEMPTS = 5
+const IMAGE_REMOVE_RETRY_MS = Number(Bun.env["PLOYDOK_IMAGE_REMOVE_RETRY_MS"] ?? 2_000)
 
-  if (siblingApps.length > 0) {
-    return true
+async function removeImageWithRetry(image: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await getSharedAgent().imageRemove({ image, allTags: true })
+      return
+    } catch (err) {
+      if (attempt >= IMAGE_REMOVE_ATTEMPTS || !IMAGE_IN_USE.test(errToString(err))) throw err
+      log.info({ image, attempt }, "image still in use, retrying removal")
+      await new Promise((resolve) => setTimeout(resolve, IMAGE_REMOVE_RETRY_MS))
+    }
   }
+}
 
-  const projectDatabases = await db
-    .select({ id: databases.id })
-    .from(databases)
-    .where(eq(databases.project_id, projectId))
-    .limit(1)
-
-  if (projectDatabases.length > 0) {
-    return true
-  }
-
-  const projectServices = await db
-    .select({ id: services.id })
-    .from(services)
-    .where(eq(services.project_id, projectId))
-    .limit(1)
-
-  return projectServices.length > 0
+export function failedDeleteSteps(result: DeleteAppResult): string[] {
+  return Object.entries(result.steps)
+    .filter(([, step]) => !step.ok)
+    .map(([name]) => name)
 }
 
 /**
@@ -111,7 +106,7 @@ async function projectHasRemainingNetworkConsumers(
 export async function handleDeleteApp(
   db: Db,
   job: { id: string; payload: unknown }
-): Promise<void> {
+): Promise<DeleteAppResult | undefined> {
   const rawPayload =
     typeof job.payload === "string" ? JSON.parse(job.payload) : job.payload
   const payload = DeleteAppPayloadSchema.parse(rawPayload)
@@ -122,7 +117,7 @@ export async function handleDeleteApp(
         jobName: "app.delete.requested",
         jobId: job.id,
         payload,
-        reason: "legacy payload format — drop after queue drain",
+        reason: "legacy payload format: drop after queue drain",
       })
       return
     }
@@ -179,6 +174,7 @@ export async function handleDeleteApp(
     steps: {
       containers: { ok: true },
       registry: { ok: true, tagsDeleted: 0 },
+      localImages: { ok: true },
       caddy: { ok: true },
       buildArtifacts: { ok: true },
       staticArtifacts: { ok: true },
@@ -226,29 +222,45 @@ export async function handleDeleteApp(
       }
     }
 
-    // 2. Registry: wipe all manifests for this app + reclaim blobs.
+    // 2. Wipe only this app's normal and preview repositories. Retention GC
+    // protects rollback images, so it must not be used for permanent deletion.
+    // Blob reclamation belongs to scheduled registry GC, never this cascade.
     if (deleteImages) {
-      try {
-        // gc.registry exception: keep this as a direct call rather than enqueueing
-        // through `system_jobs`. The auth gate is already enforced upstream by the
-        // claim of `app_delete_jobs` (sprint 6bis), and `keepPerRepo: 0` is the only
-        // caller that uses the wipe-everything mode. Async-via-queue would create
-        // transient states ("app deleted but GC pending"). See
-        // Shared system job producer for cleanup/follow-up work.
-        const gc = await runRegistryGc({ db, appFilter: appId, keepPerRepo: 0 })
-        result.steps.registry = { ok: true, tagsDeleted: gc.tagsDeleted }
-      } catch (err) {
-        result.steps.registry = {
-          ok: false,
-          tagsDeleted: 0,
-          error: errToString(err),
+      const repo = imageRepoForApp(appId)
+      const registryErrors: string[] = []
+      const localErrors: string[] = []
+      const registries = new Set([
+        env.PLOYDOK_REGISTRY_URL.replace(/^https?:\/\//, ""),
+        env.PLOYDOK_REGISTRY_PUSH_URL.replace(/^https?:\/\//, ""),
+      ])
+      for (const repository of [repo, `preview-${repo}`]) {
+        try {
+          const cleanup = await deleteRepository(repository)
+          result.steps.registry.tagsDeleted += cleanup.tagsDeleted
+          registryErrors.push(...cleanup.errors)
+        } catch (err) {
+          registryErrors.push(`${repository}: ${errToString(err)}`)
         }
-        log.warn({ appId, err }, "registry cleanup failed (continuing)")
+        for (const registry of registries) {
+          const image = `${registry}/${repository}`
+          try {
+            await removeImageWithRetry(image)
+          } catch (err) {
+            localErrors.push(`${image}: ${errToString(err)}`)
+          }
+        }
+      }
+      if (registryErrors.length) {
+        result.steps.registry.ok = false
+        result.steps.registry.error = registryErrors.join("; ")
+      }
+      if (localErrors.length) {
+        result.steps.localImages = { ok: false, error: localErrors.join("; ") }
       }
     }
 
     // 3. Caddy: delete upstream/route. (stopApp already calls removeUpstream
-    //    when dockerCleanup ran — this is the explicit fallback for the case
+    //    when dockerCleanup ran: this is the explicit fallback for the case
     //    where containers were skipped or stopApp failed before reaching it.)
     if (deleteCaddyRoutes && !dockerCleanup) {
       try {
@@ -288,11 +300,11 @@ export async function handleDeleteApp(
       log.warn({ appId, err }, "app-volumes cleanup failed (continuing)")
     }
 
-    // 4b. Per-project network cleanup (Phase 1.C).
+    // 4b. Remove both project networks after the last consumer leaves.
     //
     // Before deleting the `apps` row we check whether this is the last runtime
-    // consumer of its project. If so and the project has a network_name set,
-    // drop the Docker bridge network. Best-effort: failures are non-fatal.
+    // consumer of its project. Runtime endpoints also guard overlay removal.
+    // Overlay failures are retried by periodic ingress reconciliation.
     try {
       const [appRow] = await db
         .select({ project_id: apps.project_id })
@@ -308,38 +320,7 @@ export async function handleDeleteApp(
         )
 
         if (!hasRemainingConsumers) {
-          const [projRow] = await db
-            .select({ network_name: projects.network_name })
-            .from(projects)
-            .where(eq(projects.id, appRow.project_id))
-            .limit(1)
-
-          if (projRow?.network_name) {
-            try {
-              const agent = getSharedAgent()
-              // Caddy must leave the project network before Docker accepts to
-              // delete it (`network_remove` fails 403 while endpoints remain).
-              await detachCaddyFromProjectNetwork(agent, projRow.network_name)
-              await agent.networkRemove({ networkId: projRow.network_name })
-              await db
-                .update(projects)
-                .set({ network_name: null })
-                .where(eq(projects.id, appRow.project_id))
-              log.info(
-                {
-                  appId,
-                  projectId: appRow.project_id,
-                  network: projRow.network_name,
-                },
-                "project network removed (last app deleted)"
-              )
-            } catch (err) {
-              log.warn(
-                { appId, projectId: appRow.project_id, err },
-                "networkRemove failed (non-fatal)"
-              )
-            }
-          }
+          await removeProjectNetworks(getSharedAgent(), db, appRow.project_id)
         }
       }
     } catch (err) {
@@ -357,16 +338,16 @@ export async function handleDeleteApp(
 
     log.info({ appId, result }, "delete-app cascade finished")
 
-    // Update the app_delete_job row with the final status.
-    const finalStatus = Object.values(result.steps).every((step) => step.ok)
-    ? "succeeded"
-    : "failed"
-    const errorMsg = Object.values(result.steps)
-      .filter((step) => step.error)
-      .map((step) => step.error)
+    // The app is deleted once its row is gone: leftover cleanup steps are
+    // warnings recorded on the job, not a failed deletion.
+    const finalStatus = result.steps.dbCascade.ok ? "succeeded" : "failed"
+    const errorMsg = Object.entries(result.steps)
+      .filter(([, step]) => step.error)
+      .map(([name, step]) => `[${name}] ${step.error}`)
       .join("; ")
 
     await finalize(finalStatus, errorMsg)
+    return result
   } catch (err) {
     await finalize("failed", errToString(err))
     throw err

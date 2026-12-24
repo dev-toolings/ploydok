@@ -98,7 +98,7 @@ export function CachedReposPanel(
     <section className="space-y-4">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h2 className="text-base font-semibold">{title}</h2>
+          <h2 className="text-base font-medium">{title}</h2>
           <p className="text-sm text-muted-foreground">{description}</p>
         </div>
         {onSyncAll && entries.length > 1 && (
@@ -224,7 +224,7 @@ function CacheRow({
   )
 }
 
-function StatusPill({
+export function StatusPill({
   status,
 }: {
   status: "fresh" | "stale" | "syncing"
@@ -232,7 +232,7 @@ function StatusPill({
   const { t } = useTranslation("settings")
   if (status === "syncing") {
     return (
-      <span className="inline-flex items-center gap-1 font-sans text-[10px] tracking-wide text-blue-600 uppercase dark:text-blue-400">
+      <span className="inline-flex items-center gap-1 font-sans text-xs text-blue-600 dark:text-blue-400">
         <RiRefreshLine className="size-3 animate-spin" />
         {t("cache.syncingShort")}
       </span>
@@ -240,14 +240,14 @@ function StatusPill({
   }
   if (status === "fresh") {
     return (
-      <span className="inline-flex items-center gap-1 font-sans text-[10px] tracking-wide text-emerald-600 uppercase dark:text-emerald-400">
+      <span className="inline-flex items-center gap-1 font-sans text-xs text-emerald-600 dark:text-emerald-400">
         <RiCheckboxCircleFill className="size-3" />
         {t("cache.fresh")}
       </span>
     )
   }
   return (
-    <span className="inline-flex items-center gap-1 font-sans text-[10px] tracking-wide text-amber-600 uppercase dark:text-amber-400">
+    <span className="inline-flex items-center gap-1 font-sans text-xs text-amber-600 dark:text-amber-400">
       <RiErrorWarningFill className="size-3" />
       {t("cache.stale")}
     </span>
@@ -259,7 +259,7 @@ function StatusPill({
 // to keep this pure and SSR-safe.
 // ---------------------------------------------------------------------------
 
-function formatAge(ms: number): string {
+export function formatAge(ms: number): string {
   const sec = Math.max(0, Math.floor(ms / 1000))
   if (sec < 60) return i18n.t("settings:cache.ageSeconds", { count: sec })
   const min = Math.floor(sec / 60)

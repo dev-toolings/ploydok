@@ -29,10 +29,13 @@ describe("GitHubAppSetupCard recovery mode", () => {
     expect(view.getByText("Reconnect the GitHub App")).toBeTruthy()
     expect(view.getByLabelText("App ID")).toBeTruthy()
     expect(view.getByRole("button", { name: "Save existing App" })).toBeTruthy()
-    expect(view.queryByRole("button", { name: "Create GitHub App" })).toBeNull()
-    expect(view.queryByText("How to reconnect the GitHub App")).toBeNull()
-    fireEvent.click(view.getByRole("button", { name: "How to reconnect" }))
-    expect(view.getByText("How to reconnect the GitHub App")).toBeTruthy()
+    expect(view.queryByRole("button", { name: "Create an app" })).toBeNull()
+    expect(view.queryByRole("dialog")).toBeNull()
+    fireEvent.click(view.getByRole("button", { name: "Help" }))
+    expect(
+      view.getByRole("dialog", { name: "Reconnect an existing app" })
+    ).toBeTruthy()
+    fireEvent.click(view.getByText("Settings for a different Ploydok URL"))
     expect(
       view.getByText("http://localhost:3335/github/app/callback")
     ).toBeTruthy()

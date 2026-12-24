@@ -14,6 +14,7 @@
   "creating": "Creating…",
   "edit": "Edit",
   "copy": "Copy",
+  "copyFailed": "Copy failed. Select the text and copy it manually.",
   "copied": "Copied",
   "refresh": "Refresh",
   "search": "Search",
@@ -76,6 +77,16 @@
     "lightTheme": "Light theme",
     "darkTheme": "Dark theme"
   },
+  "buildActivity": {
+    "label_one": "Build in progress",
+    "label_other": "{{count}} builds in progress",
+    "open": "Open the running build"
+  },
+  "appActivity": {
+    "deleting": "Deletion queued…",
+    "stopping": "Stopping…",
+    "many": "{{count}} operations in progress"
+  },
   "nav": {
     "workspace": "Workspace",
     "platform": "Platform",
@@ -84,6 +95,7 @@
     "dashboard": "Dashboard",
     "applications": "Applications",
     "databases": "Databases",
+    "storage": "Storage",
     "services": "Services",
     "deployments": "Deployments",
     "marketplace": "Marketplace",
@@ -105,7 +117,6 @@
     "registry": "Registry",
     "notifications": "Notifications",
     "apiTokens": "API tokens",
-    "apiTokensTooltip": "Planned — API tokens are not generally available.",
     "guide": "Guide",
     "changelog": "Changelog",
     "settings": "Settings",
@@ -115,6 +126,7 @@
     "closeNavigation": "Close navigation",
     "collapseSidebar": "Collapse sidebar",
     "expandSidebar": "Expand sidebar",
+    "quickSearch": "Quick Search",
     "openWorkspaceSwitcher": "Open workspace switcher",
     "selectWorkspacePlaceholder": "Select workspace",
     "myOrganization": "My Organization",

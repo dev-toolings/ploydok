@@ -9,11 +9,16 @@ import {
   ALL_PROBE_KEYS,
   MANIFEST_FILE_PROBE_KEYS,
   classifyStackWithManifests,
+  frameworkGuardrailDefaults,
+  classificationForPreset,
+  getFrameworkPreset,
+  FRAMEWORK_PRESETS,
 } from "@ploydok/shared"
 import type { ManifestContents, StackClassification } from "@ploydok/shared"
 import {
   updateBuildStatus,
   getAppForUser,
+  getLastSucceededBuild,
   insertAuditLog,
 } from "@ploydok/db/queries"
 import { claimQueuedRow } from "../queue-claim"
@@ -23,6 +28,7 @@ import { cleanupQueue, gcQueue, logArchiveQueue } from "../queues"
 import type { Db } from "@ploydok/db"
 import { getRegistryCredential } from "@ploydok/db/queries"
 import { env } from "../../env"
+import { resolveFrameworkPresetConfig } from "../../services/framework-preset"
 import { decryptField } from "../../github/app-credentials"
 import { GitHubProvider } from "../../github/client"
 import { GitHubCache } from "../../github/cache"
@@ -30,6 +36,7 @@ import { getInstallationToken } from "../../github/installation-tokens"
 import { assertGitLabProjectSelection } from "../../gitlab/connection"
 import { cloneRepo } from "../git"
 import { detectBuildMethod } from "../detect"
+import { resolveRepositoryRoot } from "../repository-targets"
 import { detectDockerfilePort } from "../detect-port"
 import { buildImage } from "../buildkit"
 import { logBus } from "../log-bus"
@@ -44,11 +51,14 @@ import {
   planComposeSwarmDeploy,
   readComposeFileFromWorkspace,
   swarmAgentFromGrpc,
+  waitForSwarmServiceCondition,
+  removeComposeSwarmServices,
 } from "../compose-swarm"
 import { createAgentClient } from "../../agent/client.js"
 import { ensureCaddyOnProjectNetwork } from "../../caddy/attachment.js"
 import { ensureProjectSwarmNetwork } from "../../services/projects.js"
 import { CaddyClient } from "../../caddy/client.js"
+import { publishHealthyAppRoute, syncAppDomainAliases } from "../../domains/routing.js"
 import {
   dispatchStaticDeploy,
   gcOldShas,
@@ -85,6 +95,7 @@ import {
   DeployCancelledError,
   DeployLeaseLostError,
   fenceDeploySideEffect,
+  runOwnedDeployReconciliation,
 } from "../app-deploy-lock"
 
 export function deploymentOutcomeForError(
@@ -172,6 +183,7 @@ interface AppForDeploy {
   build_command: string | null
   start_command: string | null
   build_method: string | null
+  framework_preset: string | null
   static_output_dir: string | null
   static_spa_fallback: boolean | null
   cdn_mode: "off" | "internal" | "external"
@@ -239,6 +251,7 @@ async function getAppForDeploy(db: Db, appId: string): Promise<AppForDeploy> {
       build_command: apps.build_command,
       start_command: apps.start_command,
       build_method: apps.build_method,
+      framework_preset: apps.framework_preset,
       static_output_dir: apps.static_output_dir,
       static_spa_fallback: apps.static_spa_fallback,
       cdn_mode: apps.cdn_mode,
@@ -312,6 +325,8 @@ async function classifyWorkspaceStack(params: {
     ...base,
     stack: "symfony",
     framework: "Symfony",
+    presetId: "symfony",
+    preset: FRAMEWORK_PRESETS.symfony,
     confidence: "high",
     suggestedEnvVars: {
       NIXPACKS_PHP_ROOT_DIR: "/app/public",
@@ -342,46 +357,8 @@ function defaultRuntimePortForStack(
   method: "docker" | "nixpacks" | "static",
   classification: StackClassification
 ): number | null {
-  if (method === "static") return null
-  if (
-    method === "nixpacks" &&
-    (classification.stack === "laravel" ||
-      classification.stack === "symfony" ||
-      classification.stack === "php")
-  ) {
-    return 80
-  }
-  if (method === "nixpacks") {
-    if (
-      classification.stack === "django" ||
-      classification.stack === "flask" ||
-      classification.stack === "fastapi" ||
-      classification.stack === "python"
-    ) {
-      return 8000
-    }
-    if (classification.stack === "astro") return 4321
-    if (classification.stack === "elixir") return 4000
-    if (
-      classification.stack === "go" ||
-      classification.stack === "rust" ||
-      classification.stack === "java"
-    ) {
-      return 8080
-    }
-    if (
-      classification.stack === "hono" ||
-      classification.stack === "next" ||
-      classification.stack === "remix" ||
-      classification.stack === "node" ||
-      classification.stack === "bun" ||
-      classification.stack === "deno" ||
-      classification.stack === "ruby"
-    ) {
-      return 3000
-    }
-  }
-  return null
+  if (method !== "nixpacks") return null
+  return frameworkGuardrailDefaults(classification).defaults.runtimePort ?? null
 }
 
 /**
@@ -624,7 +601,37 @@ export async function handleDeploy(
     }
   }
 
-  const rawMethod = app.build_method ?? "auto"
+  const selectedPreset = getFrameworkPreset(app.framework_preset)
+  if (app.framework_preset != null && !selectedPreset) {
+    throw new FatalDeployError(
+      "Stored framework preset is invalid; select a preset again"
+    )
+  }
+  const presetFields = resolveFrameworkPresetConfig({
+    framework_preset: app.framework_preset,
+    install_command: app.install_command,
+    build_command: app.build_command,
+    start_command: app.start_command,
+    build_method: app.build_method,
+    static_output_dir: app.static_output_dir,
+    runtime_port: app.runtime_port,
+    healthcheck_path: undefined,
+    healthcheck_port: undefined,
+    healthcheck_interval_s: undefined,
+    healthcheck_timeout_s: undefined,
+    healthcheck_retries: undefined,
+    healthcheck_start_period_s: undefined,
+  })
+  const installCommand = presetFields.install_command
+  const buildCommand = presetFields.build_command
+  let startCommand = presetFields.start_command
+  const previousSuccessfulBuild =
+    !selectedPreset &&
+    (app.build_method === null || app.build_method === "auto")
+      ? await getLastSucceededBuild(db, app.id)
+      : null
+  const allowLegacyAmbiguous = Boolean(previousSuccessfulBuild)
+  const rawMethod = presetFields.build_method
   if (rawMethod === "railpack") {
     recordDeploymentOutcome("application_failed")
     throw new FatalDeployError(
@@ -818,6 +825,7 @@ export async function handleDeploy(
           db,
           agent: getSharedAgent(),
           appId: app.id,
+          ownerId: app.owner_id,
           projectId: app.project_id,
           imageRef,
           env: secretEnv,
@@ -876,6 +884,7 @@ export async function handleDeploy(
           db,
           agent: getSharedAgent(),
           appId: app.id,
+          ownerId: app.owner_id,
           projectId: app.project_id,
           imageRef,
           env: secretEnv,
@@ -1029,6 +1038,30 @@ export async function handleDeploy(
     // Capture for finally block commit status hooks
     resolvedCommitShaFinal = resolvedCommitSha
 
+    const resolvedRoot = await resolveRepositoryRoot({
+      workspacePath,
+      rootDir: app.root_dir,
+      hasExplicitConfig:
+        Boolean(
+          app.dockerfile_path ||
+          app.nixpacks_config_path ||
+          installCommand ||
+          buildCommand ||
+          startCommand ||
+          Boolean(selectedPreset)
+        ) || ![null, "auto", "nixpacks"].includes(app.build_method),
+      allowLegacyAmbiguous,
+      onWarning: (warning) => onLog(`[deploy] warning: ${warning}`),
+    })
+    if (resolvedRoot !== app.root_dir) {
+      app.root_dir = resolvedRoot
+      await db
+        .update(apps)
+        .set({ root_dir: resolvedRoot, updated_at: new Date() })
+        .where(and(eq(apps.id, app.id), currentDeployLeaseCondition()))
+      onLog(`[deploy] detected application root ${resolvedRoot}`)
+    }
+
     // 2. Detect build method.
     const detectedOverride =
       normalizedMethod === "docker" ||
@@ -1040,6 +1073,9 @@ export async function handleDeploy(
     const detected = await detectBuildMethod({
       workspacePath,
       override: detectedOverride,
+      frameworkPreset: app.framework_preset,
+      allowLegacyAmbiguous,
+      onWarning: (warning) => onLog(`[deploy] warning: ${warning}`),
       ...(app.root_dir !== null && { rootDir: app.root_dir }),
       ...(app.dockerfile_path !== null
         ? { dockerfilePath: app.dockerfile_path }
@@ -1086,23 +1122,31 @@ export async function handleDeploy(
     // Framework env guardrail: creation-time auto-injection is best effort and
     // older apps may predate it. Re-check the cloned source on every deploy and
     // persist missing framework-critical vars before build/runtime env is read.
-    const workspaceClassification = await classifyWorkspaceStack({
+    const detectedClassification = await classifyWorkspaceStack({
       workspacePath,
       rootDir: app.root_dir,
     })
+    const workspaceClassification = selectedPreset
+      ? classificationForPreset(selectedPreset.id, detectedClassification)
+      : detectedClassification
+    if (selectedPreset) {
+      onLog(`[deploy] using saved framework preset ${selectedPreset.id}`)
+    }
     if (
       detected.method === "nixpacks" &&
-      app.start_command === null &&
+      !selectedPreset &&
+      startCommand === null &&
       workspaceClassification.suggestedStartCommand
     ) {
-      app.start_command = workspaceClassification.suggestedStartCommand
+      startCommand = workspaceClassification.suggestedStartCommand
+      app.start_command = startCommand
       await db
         .update(apps)
         .set({ start_command: app.start_command, updated_at: new Date() })
         .where(and(eq(apps.id, app.id), currentDeployLeaseCondition()))
       runtimePublished = true
       onLog(
-        `[deploy] inferred start command for ${workspaceClassification.framework ?? workspaceClassification.stack}: ${app.start_command}`
+        `[deploy] inferred start command for ${workspaceClassification.framework ?? workspaceClassification.stack}: ${startCommand}`
       )
     }
     try {
@@ -1251,8 +1295,6 @@ export async function handleDeploy(
       )
       onLog(`[deploy] using ${composeFile.filename}`)
       const network = await ensureProjectSwarmNetwork(db, app.project_id)
-      await fenceDeploySideEffect()
-      await ensureCaddyOnProjectNetwork(getSharedAgent(), network)
       const kindToken = `${app.slug}-${app.id}`.replace(/[^a-z0-9-]+/gi, "-")
       const plan = planComposeSwarmDeploy({
         compose: composeFile.contents,
@@ -1266,16 +1308,78 @@ export async function handleDeploy(
           "ploydok.owner_id": app.owner_id,
         },
       })
-      const swarm = swarmAgentFromGrpc(createAgentClient())
+      const entrypoint = plan.services.find((service) => service.name === plan.entrypoint?.name)
+      const swarmClient = createAgentClient()
+      const swarm = swarmAgentFromGrpc(swarmClient)
       await fenceDeploySideEffect()
-      const names = await deployPlannedComposeStack(swarm, plan)
+      const names = await deployPlannedComposeStack(swarm, plan, {
+        onPoll: fenceDeploySideEffect,
+      }).catch((error) => {
+        swarmClient.close()
+        throw error
+      })
+      try {
+        if (entrypoint) await waitForSwarmServiceCondition(swarm, {
+          serviceName: entrypoint.name,
+          condition: entrypoint.healthcheck ? "service_healthy" : "service_started",
+          replicas: entrypoint.replicas, restartPolicy: entrypoint.restartPolicy,
+          onPoll: fenceDeploySideEffect,
+        })
+        // Let the entrypoint materialize the overlay before connecting Caddy.
+        if (entrypoint) {
+          await fenceDeploySideEffect()
+          await ensureCaddyOnProjectNetwork(getSharedAgent(), network)
+        }
+      } catch (error) {
+        await runOwnedDeployReconciliation(() => removeComposeSwarmServices(swarm, names))
+        throw error
+      } finally {
+        swarmClient.close()
+      }
       if (app.domain && plan.entrypoint) {
-        await fenceDeploySideEffect()
-        await new CaddyClient().setUpstream(
-          app.id,
-          app.domain,
-          { host: plan.entrypoint.name, port: plan.entrypoint.port }
-        )
+        try {
+          await fenceDeploySideEffect()
+          const routeResult = await publishHealthyAppRoute({
+            db, appId: app.id, buildId, hostname: app.domain,
+            getCurrentRouteHost: () => getSharedCaddy().getRouteHost(app.id),
+            proxied: app.cdn_mode === "external",
+            beforePersist: fenceDeploySideEffect,
+            applyRoute: async () => {
+              await fenceDeploySideEffect()
+              const caddy = new CaddyClient()
+              const upstream = { host: plan.entrypoint!.name, port: plan.entrypoint!.port }
+              await caddy.setUpstream(app.id, app.domain!, upstream)
+            },
+            afterRoute: async () => {
+              const caddy = new CaddyClient()
+              const upstream = { host: plan.entrypoint!.name, port: plan.entrypoint!.port }
+              const aliases = await syncAppDomainAliases({
+                db, appId: app.id, caddy, upstream,
+                beforeSideEffect: fenceDeploySideEffect,
+              })
+              if (aliases.errors.length) throw new Error("Alias routing requires attention")
+            },
+          })
+          if (!routeResult.routeApplied) {
+            onLog(
+              `[deploy] compose stack is healthy but its primary route requires DNS/TLS action`
+            )
+          }
+        } catch (error) {
+          await runOwnedDeployReconciliation(() => {
+            const cleanupClient = createAgentClient()
+            const cleanupSwarm = swarmAgentFromGrpc(cleanupClient)
+            return removeComposeSwarmServices(cleanupSwarm, names).finally(() => {
+              cleanupClient.close()
+            })
+          }).catch((cleanupError) =>
+            workerLog.error(
+              { appId: app.id, names, cleanupError },
+              "compose: failed to remove services after route publication error"
+            )
+          )
+          throw error
+        }
         onLog(
           `[deploy] Caddy upstream ${plan.entrypoint.name}:${plan.entrypoint.port}`
         )
@@ -1290,6 +1394,11 @@ export async function handleDeploy(
           container_id: null,
           status: "running",
           runtime_port: plan.entrypoint?.port ?? app.runtime_port,
+          runtime_has_healthcheck: Boolean(
+            plan.services.find(
+              (service) => service.name === plan.entrypoint?.name
+            )?.healthcheck
+          ),
           updated_at: new Date(),
         })
         .where(and(eq(apps.id, app.id), currentDeployLeaseCondition()))
@@ -1306,12 +1415,12 @@ export async function handleDeploy(
       const staticResult = await dispatchStaticDeploy(
         app.id,
         commitSha,
-        app.static_output_dir ?? "dist",
+        app.static_output_dir ?? presetFields.static_output_dir ?? "dist",
         {
           workspacePath,
           rootDir: app.root_dir,
-          installCommand: app.install_command,
-          buildCommand: app.build_command,
+          installCommand,
+          buildCommand,
           env: buildEnv,
           onLog,
           ...(currentDeployAbortSignal()
@@ -1330,16 +1439,39 @@ export async function handleDeploy(
 
       if (app.domain) {
         await fenceDeploySideEffect()
-        await getSharedCaddy().upsertStaticRoute({
-          appId: app.id,
-          host: app.domain,
-          root: caddyStaticRootForApp(app.id),
-          spaFallback: app.static_spa_fallback ?? true,
-          cdn: app,
+        const routeResult = await publishHealthyAppRoute({
+          db, appId: app.id, buildId, hostname: app.domain,
+          getCurrentRouteHost: () => getSharedCaddy().getRouteHost(app.id),
+          proxied: app.cdn_mode === "external",
+          beforePersist: fenceDeploySideEffect,
+          applyRoute: async () => {
+            await fenceDeploySideEffect()
+            await getSharedCaddy().upsertStaticRoute({
+              appId: app.id,
+              host: app.domain!,
+              root: caddyStaticRootForApp(app.id),
+              spaFallback: app.static_spa_fallback ?? true,
+              cdn: app,
+            })
+          },
+          afterRoute: async () => {
+            const aliases = await syncAppDomainAliases({
+              db, appId: app.id, caddy: getSharedCaddy(),
+              static: { root: caddyStaticRootForApp(app.id), spaFallback: app.static_spa_fallback ?? true },
+              beforeSideEffect: fenceDeploySideEffect,
+            })
+            if (aliases.errors.length) throw new Error("Alias routing requires attention")
+          },
         })
-        await fenceDeploySideEffect()
-        await purgeCloudflareForApp(db, app.id)
-        onLog(`[deploy] Caddy static route updated for ${app.domain}`)
+        if (!routeResult.routeApplied) {
+          onLog(
+            `[deploy] static artifact is live but its primary route requires DNS/TLS action`
+          )
+        } else {
+          await fenceDeploySideEffect()
+          await purgeCloudflareForApp(db, app.id)
+          onLog(`[deploy] Caddy static route updated for ${app.domain}`)
+        }
       }
 
       const keep = app.keep_per_repo ?? 3
@@ -1359,6 +1491,7 @@ export async function handleDeploy(
         })
         .where(and(eq(apps.id, app.id), currentDeployLeaseCondition()))
 
+      rollbackStaticPromotion = null
       finalPatch = { finishedAt: new Date() }
       finalStatus = "succeeded"
       await fenceDeploySideEffect()
@@ -1406,6 +1539,9 @@ export async function handleDeploy(
           // them ONLY as --secret mounts. Passing them as --build-arg bakes
           // the plaintext into the image history, visible via `docker history`.
           buildSecrets: buildEnv,
+          runtimeOnlyEnvKeys: Object.keys(runtimeSecretEnv).filter(
+            (key) => !(key in buildEnv)
+          ),
           onLog,
           ...(currentDeployAbortSignal()
             ? { signal: currentDeployAbortSignal()! }
@@ -1474,11 +1610,11 @@ export async function handleDeploy(
             configFile: app.nixpacks_config_path,
           }),
           ...(app.node_version !== null && { nodeVersion: app.node_version }),
-          ...(app.install_command !== null && {
-            installCmd: app.install_command,
+          ...(installCommand !== null && {
+            installCmd: installCommand,
           }),
-          ...(app.build_command !== null && { buildCmd: app.build_command }),
-          ...(app.start_command !== null && { startCmd: app.start_command }),
+          ...(buildCommand !== null && { buildCmd: buildCommand }),
+          ...(startCommand !== null && { startCmd: startCommand }),
           ...(Object.keys(buildEnv).length > 0 && { buildEnv }),
         })
         if (plan) {
@@ -1536,11 +1672,11 @@ export async function handleDeploy(
             configFile: app.nixpacks_config_path,
           }),
           ...(app.node_version !== null && { nodeVersion: app.node_version }),
-          ...(app.install_command !== null && {
-            installCmd: app.install_command,
+          ...(installCommand !== null && {
+            installCmd: installCommand,
           }),
-          ...(app.build_command !== null && { buildCmd: app.build_command }),
-          ...(app.start_command !== null && { startCmd: app.start_command }),
+          ...(buildCommand !== null && { buildCmd: buildCommand }),
+          ...(startCommand !== null && { startCmd: startCommand }),
           ...(Object.keys(buildEnv).length > 0 && { buildEnv }),
           ...(Object.keys(runtimeSecretEnv).length > 0 && {
             runtimeEnv: runtimeSecretEnv,
@@ -1625,6 +1761,7 @@ export async function handleDeploy(
         db,
         agent: getSharedAgent(),
         appId: app.id,
+        ownerId: app.owner_id,
         projectId: app.project_id,
         imageRef,
         env: runtimeSecretEnv,
@@ -1687,6 +1824,7 @@ export async function handleDeploy(
         db,
         agent: getSharedAgent(),
         appId: app.id,
+        ownerId: app.owner_id,
         projectId: app.project_id,
         imageRef,
         env: runtimeSecretEnv,
@@ -1813,6 +1951,13 @@ export async function handleDeploy(
 
     finalStatus = "failed"
     finalPatch = { finishedAt: new Date(), errorMessage: msg }
+    await rollbackStaticPromotion?.().catch((rollbackError) =>
+      workerLog.error(
+        { appId: app.id, buildId, rollbackError },
+        "static deploy: failed to restore the previous promotion after failure"
+      )
+    )
+    rollbackStaticPromotion = null
     commitStatusErrorState =
       err instanceof FatalDeployError ? "failure" : "error"
     deploymentOutcome = deploymentOutcomeForError(err)

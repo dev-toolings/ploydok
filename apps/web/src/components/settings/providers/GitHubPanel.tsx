@@ -2,7 +2,16 @@
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
+import {
+  RiAddLine,
+  RiExternalLinkLine,
+  RiLoader4Line,
+  RiMore2Line,
+  RiRefreshLine,
+} from "@remixicon/react"
 import { Button } from "@workspace/ui/components/button"
+import { Input } from "@workspace/ui/components/input"
+import { Label } from "@workspace/ui/components/label"
 import { cn } from "@workspace/ui/lib/utils"
 import {
   AlertDialog,
@@ -15,11 +24,26 @@ import {
   AlertDialogTitle,
 } from "@workspace/ui/components/alert-dialog"
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@workspace/ui/components/dropdown-menu"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "../../i18n/dialog"
+import {
   useCreateGitHubAppFlow,
   useForgetLocalGitHubApp,
   useGitHubAppConfig,
   useGitHubAppCredentialsStatus,
   useGitHubCacheStatus,
+  useGitHubOrganizationLookup,
   useInstallations,
   useRemoveGitHubInstallation,
   useResetGitHubApp,
@@ -28,13 +52,16 @@ import {
 import { useMe } from "../../../lib/auth"
 import { useGitProviderStatus } from "../../../lib/git-providers"
 import { apiBaseUrl } from "../../../lib/api/base"
-import { CachedReposPanel } from "./CachedReposPanel"
+import { usePendingAction } from "../../../lib/hooks/use-pending-action"
+import { CachedReposPanel, StatusPill, formatAge } from "./CachedReposPanel"
 import { GitHubAppSetupCard, GitHubIcon } from "./GitHubAppSetupCard"
 import { SyncProgressDialog } from "./SyncProgressDialog"
 import { useSyncWithProgress } from "./useSyncWithProgress"
+import type { CachedReposEntry } from "./CachedReposPanel"
 import type {
   AppInstallation,
   GitHubAppCredentialsStatus,
+  GitHubAppSummary,
 } from "../../../lib/github"
 
 type CredentialsStatus = GitHubAppCredentialsStatus["status"] | undefined
@@ -50,6 +77,7 @@ const INSTALL_ERROR_KEYS = [
   "state_mismatch",
   "missing_installation_id",
   "sync_failed",
+  "github_app_required",
 ] as const
 
 type InstallErrorKey = (typeof INSTALL_ERROR_KEYS)[number]
@@ -74,15 +102,20 @@ export function canLoadGitHubInstallations(
 
 export function GitHubCredentialsRecovery({
   unreadable,
+  apps,
+  onImported,
 }: {
   unreadable: boolean
+  apps?: Array<GitHubAppSummary>
+  onImported?: () => void
 }): React.JSX.Element | null {
   const { t } = useTranslation("settings")
   const [dialogOpen, setDialogOpen] = React.useState(false)
   const [dialogDismissed, setDialogDismissed] = React.useState(false)
   const [forgetDialogOpen, setForgetDialogOpen] = React.useState(false)
+  const [reconnectOpen, setReconnectOpen] = React.useState(false)
   const forgetLocalApp = useForgetLocalGitHubApp()
-  const reconnectApp = useCreateGitHubAppFlow("/settings/git-providers/github")
+  const canReconnect = Boolean(apps?.length)
 
   React.useEffect(() => {
     if (
@@ -97,6 +130,7 @@ export function GitHubCredentialsRecovery({
       setDialogOpen(false)
       setDialogDismissed(false)
       setForgetDialogOpen(false)
+      setReconnectOpen(false)
     }
   }, [dialogDismissed, unreadable])
 
@@ -126,18 +160,34 @@ export function GitHubCredentialsRecovery({
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            loading={reconnectApp.isPending}
-            onClick={() => void reconnectApp.start()}
-          >
-            {t("github.reconnectApp")}
-          </Button>
+          <Dialog open={reconnectOpen} onOpenChange={setReconnectOpen}>
+            <DialogTrigger asChild>
+              <Button size="sm" variant="outline" disabled={!canReconnect}>
+                {t("github.reconnectApp")}
+              </Button>
+            </DialogTrigger>
+            {apps && (
+              <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl">
+                <DialogHeader>
+                  <DialogTitle>{t("github.reconnectTitle")}</DialogTitle>
+                  <DialogDescription>
+                    {t("github.reconnectHint")}
+                  </DialogDescription>
+                </DialogHeader>
+                <GitHubAppSetupCard
+                  mode="reconnect"
+                  registeredApps={apps}
+                  onImported={() => {
+                    setReconnectOpen(false)
+                    onImported?.()
+                  }}
+                />
+              </DialogContent>
+            )}
+          </Dialog>
           <Button
             size="sm"
             variant="destructive"
-            disabled={reconnectApp.isPending}
             onClick={() => {
               forgetLocalApp.reset()
               setForgetDialogOpen(true)
@@ -146,17 +196,11 @@ export function GitHubCredentialsRecovery({
             {t("github.resetLocal")}
           </Button>
         </div>
-        {reconnectApp.error && (
-          <p className="text-sm text-destructive" role="alert">
-            {reconnectApp.error}
-          </p>
-        )}
       </div>
 
       <AlertDialog
         open={dialogOpen}
         onOpenChange={(open) => {
-          if (reconnectApp.isPending) return
           setDialogOpen(open)
           if (!open) setDialogDismissed(true)
         }}
@@ -170,14 +214,8 @@ export function GitHubCredentialsRecovery({
               {t("github.credentialsNeedAttentionHint")}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {reconnectApp.error && (
-            <p className="text-sm text-destructive" role="alert">
-              {reconnectApp.error}
-            </p>
-          )}
           <AlertDialogFooter className="grid grid-cols-1 @min-[28rem]/github-recovery:grid-cols-2 @min-[38rem]/github-recovery:grid-cols-[auto_minmax(0,1fr)_minmax(0,1fr)]">
             <AlertDialogCancel
-              disabled={reconnectApp.isPending}
               className={cn(
                 recoveryDialogActionClassName,
                 "col-start-1 row-start-3 @min-[28rem]/github-recovery:row-start-2 @min-[38rem]/github-recovery:row-start-1"
@@ -191,7 +229,6 @@ export function GitHubCredentialsRecovery({
                 "row-start-2 @min-[28rem]/github-recovery:col-start-2 @min-[38rem]/github-recovery:row-start-1"
               )}
               variant="destructive"
-              disabled={reconnectApp.isPending}
               onClick={() => {
                 setDialogOpen(false)
                 setDialogDismissed(true)
@@ -206,8 +243,12 @@ export function GitHubCredentialsRecovery({
                 recoveryDialogActionClassName,
                 "col-start-1 row-start-1 @min-[28rem]/github-recovery:col-span-2 @min-[38rem]/github-recovery:col-span-1 @min-[38rem]/github-recovery:col-start-3"
               )}
-              loading={reconnectApp.isPending}
-              onClick={() => void reconnectApp.start()}
+              disabled={!canReconnect}
+              onClick={() => {
+                setDialogOpen(false)
+                setDialogDismissed(true)
+                setReconnectOpen(true)
+              }}
             >
               {t("github.reconnectApp")}
             </Button>
@@ -275,19 +316,40 @@ export function GitHubPanel(): React.JSX.Element {
   const { data: appConfig, isLoading: appLoading } = useGitHubAppConfig({
     enabled: isAdmin,
   })
+  // Started together with the App config instead of after it: each query
+  // in the chain used to paint its own skeleton.
   const credentialsStatus = useGitHubAppCredentialsStatus({
-    enabled: isAdmin && appConfig?.configured === true,
+    enabled: isAdmin,
+  })
+  const installationsEnabled = isAdmin
+    ? canLoadGitHubInstallations(
+        appConfig?.configured === true,
+        credentialsStatus.data?.status
+      )
+    : providerStatus.data?.github.configured === true
+  const installations = useInstallations({ enabled: installationsEnabled })
+  const cacheStatus = useGitHubCacheStatus({
+    enabled: isAdmin && installationsEnabled,
   })
   const createApp = useCreateGitHubAppFlow("/settings/git-providers/github")
   const resetApp = useResetGitHubApp()
+  const [resettingAppId, setResettingAppId] = React.useState<string | null>(
+    null
+  )
   const [resetError, setResetError] = React.useState<string | null>(null)
   const [appSuccess, setAppSuccess] = React.useState<boolean>(
     appParam === "created"
   )
   const credentialsUnreadable = credentialsStatus.data?.status === "unreadable"
 
-  if (meLoading || providerStatus.isLoading) {
-    return <GitHubStatusSkeleton />
+  if (
+    meLoading ||
+    providerStatus.isLoading ||
+    (isAdmin &&
+      (appLoading || credentialsStatus.isLoading || cacheStatus.isLoading)) ||
+    installations.isLoading
+  ) {
+    return <GitHubPanelSkeleton />
   }
 
   if (!isAdmin) {
@@ -295,67 +357,69 @@ export function GitHubPanel(): React.JSX.Element {
     return (
       <div className="space-y-6">
         <GitHubUserConnection status={status} />
-        {status?.configured && (
-          <InstallationsCard
-            role="member"
-            installUrl={connectionHref(status.install_url)}
-          />
-        )}
+        {status?.configured && <InstallationsCard role="member" />}
       </div>
     )
   }
 
-  const handleResetApp = async (): Promise<void> => {
+  const handleResetApp = async (appId: string): Promise<void> => {
     setResetError(null)
+    setResettingAppId(appId)
     try {
-      await resetApp.mutateAsync()
+      await resetApp.mutateAsync(appId)
       setAppSuccess(false)
     } catch (err) {
       setResetError(
         err instanceof Error ? err.message : t("github.resetFailed")
       )
+    } finally {
+      setResettingAppId(null)
     }
   }
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-base font-semibold">{t("github.appTitle")}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t("github.appDescription")}
-        </p>
-      </div>
-
-      <div className="space-y-4 rounded-2xl bg-panel p-6">
-        {appSuccess && (
-          <p
-            className="text-sm text-green-600 dark:text-green-400"
-            role="status"
-          >
+      {appSuccess &&
+        appConfig?.configured &&
+        credentialsStatus.data?.status === "readable" && (
+          <p className="text-sm text-green-600 dark:text-green-400" role="status">
             {t("github.configuredSuccess")}
           </p>
         )}
-        {appLoading ? (
-          <GitHubStatusSkeleton />
-        ) : appConfig?.configured ? (
-          <GitHubAppConfiguredState
-            name={appConfig.name!}
-            slug={appConfig.slug!}
-            isPending={resetApp.isPending}
-            onReset={() => void handleResetApp()}
-            error={resetError}
-          />
-        ) : (
+
+      {appConfig?.configured ? (
+        <InstallationsCard
+          role="admin"
+          accounts={{
+            apps: appConfig.apps ?? [],
+            installationsEnabled,
+            resettingAppId,
+            resetError,
+            onResetApp: (appId) => void handleResetApp(appId),
+            organizationApp: {
+              isPending: createApp.isPending,
+              error: createApp.error,
+              onCreate: (organization) => void createApp.start(organization),
+            },
+          }}
+        />
+      ) : (
+        <div className="rounded-2xl bg-panel p-4 sm:p-5">
           <GitHubAppSetupCard
+            compact
             isPending={createApp.isPending}
             onCreate={() => void createApp.start()}
             onImported={() => setAppSuccess(true)}
             error={createApp.error}
           />
-        )}
-      </div>
+        </div>
+      )}
 
-      <GitHubCredentialsRecovery unreadable={credentialsUnreadable} />
+      <GitHubCredentialsRecovery
+        unreadable={credentialsUnreadable}
+        apps={appConfig?.apps}
+        onImported={() => setAppSuccess(true)}
+      />
 
       {appConfig?.configured && credentialsStatus.isError && (
         <p className="text-sm text-destructive" role="alert">
@@ -363,16 +427,6 @@ export function GitHubPanel(): React.JSX.Element {
             message: credentialsStatus.error.message,
           })}
         </p>
-      )}
-
-      {canLoadGitHubInstallations(
-        appConfig?.configured === true,
-        credentialsStatus.data?.status
-      ) && (
-        <InstallationsCard
-          role="admin"
-          installUrl={connectionHref(appConfig?.install_url)}
-        />
       )}
     </div>
   )
@@ -401,7 +455,7 @@ function GitHubUserConnection({
           <GitHubIcon className="size-5" />
         </div>
         <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-semibold">
+          <h2 className="text-sm font-medium">
             {status?.connected
               ? t("github.connected")
               : t("github.connectAccount")}
@@ -421,15 +475,85 @@ function GitHubUserConnection({
 
 type InstallationRole = "admin" | "member"
 
+/** One GitHub owner: its App (admin view) and its installation, if any. */
+export interface GitHubAccount {
+  key: string
+  app: GitHubAppSummary | null
+  installation: AppInstallation | null
+}
+
+/**
+ * Pairs each App with its installation. A private App is installable only on
+ * its owner, so it has at most one; installations recorded before their App
+ * was known are matched on the owner login, then listed on their own.
+ */
+export function buildGitHubAccounts(
+  apps: ReadonlyArray<GitHubAppSummary>,
+  installations: ReadonlyArray<AppInstallation>
+): Array<GitHubAccount> {
+  const used = new Set<number>()
+  const accounts: Array<GitHubAccount> = apps.map((app) => {
+    const installation =
+      installations.find((inst) => inst.githubAppId === app.id) ??
+      installations.find(
+        (inst) =>
+          !inst.githubAppId &&
+          !!app.owner_login &&
+          inst.accountLogin.toLowerCase() === app.owner_login.toLowerCase()
+      ) ??
+      null
+    if (installation) used.add(installation.id)
+    return { key: app.id, app, installation }
+  })
+  for (const installation of installations) {
+    if (used.has(installation.id)) continue
+    accounts.push({
+      key: `installation-${installation.id}`,
+      app: null,
+      installation,
+    })
+  }
+  return accounts
+}
+
+interface AdminAccountsProps {
+  apps: ReadonlyArray<GitHubAppSummary>
+  installationsEnabled: boolean
+  resettingAppId: string | null
+  resetError: string | null
+  onResetApp: (appId: string) => void
+  organizationApp: {
+    isPending: boolean
+    error: string | null
+    onCreate: (organization: string) => void
+  }
+}
+
 export function InstallationsCard({
   role,
-  installUrl: installUrlFallback,
+  accounts,
 }: {
   role: InstallationRole
-  installUrl: string | null
+  accounts?: AdminAccountsProps
 }): React.JSX.Element {
   const { t } = useTranslation("settings")
-  const { data, isLoading, isFetching, error, refetch } = useInstallations()
+  const { data, isLoading, error, refetch } = useInstallations({
+    enabled: accounts?.installationsEnabled ?? true,
+  })
+  const [resetTarget, setResetTarget] = React.useState<
+    GitHubAppSummary | undefined
+  >(undefined)
+  const [installingAppId, setInstallingAppId] = React.useState<string | null>(
+    null
+  )
+  // Mount and focus refetches are automatic: only an explicit click spins.
+  const [refreshing, setRefreshing] = React.useState(false)
+  const install = usePendingAction(
+    async (url: string): Promise<void> => {
+      window.location.href = url
+    },
+    { keepPendingOnSuccess: true }
+  )
   const remove = useRemoveGitHubInstallation()
   const [pendingId, setPendingId] = React.useState<number | null>(null)
   const [revokeError, setRevokeError] = React.useState<string | null>(null)
@@ -483,17 +607,14 @@ export function InstallationsCard({
     return () => clearTimeout(timer)
   }, [refetch, t])
 
-  const handleStartInstall = (url: string): void => {
-    if (typeof window === "undefined") return
-    window.location.href = url
-  }
-
+  // The dialog closes at once; the row keeps a loader until the refreshed
+  // list no longer shows the installation (the mutation awaits the refetch).
   const handleRemove = async (installation: AppInstallation): Promise<void> => {
     setRevokeError(null)
+    setSelectedInstallation(undefined)
     setPendingId(installation.id)
     try {
       await remove.mutateAsync(installation.id)
-      setSelectedInstallation(undefined)
     } catch (err) {
       setRevokeError(
         err instanceof Error
@@ -507,9 +628,38 @@ export function InstallationsCard({
     }
   }
 
-  const installUrl = data?.installUrl ?? installUrlFallback ?? ""
+  const handleInstall = (app: GitHubAppSummary): void => {
+    const url = connectionHref(app.install_url)
+    if (!url) return
+    setInstallingAppId(app.id)
+    void install.run(url).catch(() => undefined)
+  }
+
   const hasInstallation =
     Boolean(justInstalled) || Boolean(data && data.installations.length > 0)
+  const autoSync = React.useMemo(
+    () =>
+      justInstalled?.syncId
+        ? { installationId: justInstalled.id, syncId: justInstalled.syncId }
+        : null,
+    [justInstalled]
+  )
+  // Admin accounts fold the repository cache into each account row.
+  const cacheSync = useGitHubCacheSync(
+    accounts ? autoSync : null,
+    accounts?.installationsEnabled ?? false
+  )
+  const cacheEntries = cacheSync.cache.data?.installations ?? []
+  const cacheEntryFor = (
+    installation: AppInstallation | null
+  ): CachedReposEntry | undefined =>
+    installation
+      ? cacheEntries.find(
+          (entry) =>
+            entry.id === `github:${installation.id}` ||
+            entry.id === String(installation.id)
+        )
+      : undefined
 
   return (
     <>
@@ -518,34 +668,50 @@ export function InstallationsCard({
         data-testid="github-installations-header"
       >
         <div>
-          <h2 className="text-base font-semibold">
-            {t("github.installations")}
+          <h2 className="text-base font-medium">
+            {accounts ? t("github.accounts.title") : t("github.installations")}
           </h2>
           <p className="text-sm text-muted-foreground">
-            {role === "admin"
-              ? t("github.installationsHintAdmin")
-              : t("github.installationsHintMember")}
+            {accounts
+              ? t("github.accounts.hint")
+              : role === "admin"
+                ? t("github.installationsHintAdmin")
+                : t("github.installationsHintMember")}
           </p>
         </div>
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:shrink-0 sm:flex-row sm:flex-wrap sm:justify-end">
-          {role === "admin" && installUrl && (
+          {accounts ? (
+            hasInstallation && (
+              <Button
+                className="w-full sm:w-auto"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  void cacheSync.startSync({}).catch(() => undefined)
+                }
+                loading={cacheSync.isSyncing && cacheSync.scope === "all"}
+                disabled={cacheSync.isSyncing}
+              >
+                <RiRefreshLine aria-hidden="true" />
+                {cacheSync.isSyncing && cacheSync.scope === "all"
+                  ? t("cache.syncing")
+                  : t("cache.syncAll")}
+              </Button>
+            )
+          ) : (
             <Button
               className="w-full sm:w-auto"
+              variant="outline"
               size="sm"
-              onClick={() => handleStartInstall(installUrl)}
+              onClick={() => {
+                setRefreshing(true)
+                void refetch().finally(() => setRefreshing(false))
+              }}
+              loading={refreshing}
             >
-              {t("github.addAccount")}
+              {refreshing ? t("github.refreshing") : t("common:refresh")}
             </Button>
           )}
-          <Button
-            className="w-full sm:w-auto"
-            variant="outline"
-            size="sm"
-            onClick={() => void refetch()}
-            loading={isFetching}
-          >
-            {isFetching ? t("github.refreshing") : t("common:refresh")}
-          </Button>
         </div>
       </div>
 
@@ -562,45 +728,104 @@ export function InstallationsCard({
         </p>
       )}
 
-      <div className="space-y-4 rounded-2xl bg-panel p-6">
-        {isLoading ? (
-          <GitHubStatusSkeleton />
-        ) : error ? (
-          <p className="text-sm text-destructive" role="alert">
-            {t("github.loadInstallationsFailed", { message: error.message })}
-          </p>
-        ) : !data || data.installations.length === 0 ? (
-          <InstallationsEmptyState />
-        ) : (
-          <ul className="divide-y divide-border">
-            {data.installations.map((inst) => (
-              <InstallationRow
-                key={inst.id}
-                installation={inst}
-                isPending={pendingId === inst.id}
-                role={role}
-                onRemove={() => {
-                  setRevokeError(null)
-                  setSelectedInstallation(inst)
-                }}
-              />
-            ))}
-          </ul>
-        )}
-      </div>
-
-      {role === "admin" && hasInstallation && (
-        <GitHubCacheSection
-          autoSync={
-            justInstalled?.syncId
-              ? {
-                  installationId: justInstalled.id,
-                  syncId: justInstalled.syncId,
-                }
-              : null
-          }
-        />
+      {accounts ? (
+        <div className="space-y-4 rounded-2xl bg-panel p-6">
+          {accounts.installationsEnabled && isLoading ? (
+            <GitHubStatusSkeleton />
+          ) : (
+            <ul className="divide-y divide-border">
+              {buildGitHubAccounts(
+                accounts.apps,
+                data?.installations ?? []
+              ).map((account) => (
+                <GitHubAccountRow
+                  key={account.key}
+                  account={account}
+                  cacheEntry={cacheEntryFor(account.installation)}
+                  syncing={
+                    cacheSync.isSyncing &&
+                    account.installation !== null &&
+                    (cacheSync.scope === "all" ||
+                      cacheSync.scope === String(account.installation.id) ||
+                      cacheSync.scope === `github:${account.installation.id}`)
+                  }
+                  syncDisabled={cacheSync.isSyncing}
+                  onSync={() => {
+                    if (!account.installation) return
+                    void cacheSync
+                      .startSync({
+                        installationId: String(account.installation.id),
+                      })
+                      .catch(() => undefined)
+                  }}
+                  installPending={
+                    install.pending && installingAppId === account.app?.id
+                  }
+                  removing={
+                    account.app !== null &&
+                    accounts.resettingAppId === account.app.id
+                      ? "remove"
+                      : account.installation !== null &&
+                          pendingId === account.installation.id
+                        ? "revoke"
+                        : null
+                  }
+                  onInstall={() => account.app && handleInstall(account.app)}
+                  onRevoke={() => {
+                    if (!account.installation) return
+                    setRevokeError(null)
+                    setSelectedInstallation(account.installation)
+                  }}
+                  onReset={() => account.app && setResetTarget(account.app)}
+                />
+              ))}
+            </ul>
+          )}
+          {error && (
+            <p className="text-sm text-destructive" role="alert">
+              {t("github.loadInstallationsFailed", { message: error.message })}
+            </p>
+          )}
+          {accounts.resetError && (
+            <p className="text-sm text-destructive" role="alert">
+              {accounts.resetError}
+            </p>
+          )}
+          <AddGitHubOrganizationApp {...accounts.organizationApp} />
+        </div>
+      ) : (
+        <div className="space-y-4 rounded-2xl bg-panel p-6">
+          {isLoading ? (
+            <GitHubStatusSkeleton />
+          ) : error ? (
+            <p className="text-sm text-destructive" role="alert">
+              {t("github.loadInstallationsFailed", { message: error.message })}
+            </p>
+          ) : !data || data.installations.length === 0 ? (
+            <InstallationsEmptyState />
+          ) : (
+            <ul className="divide-y divide-border">
+              {data.installations.map((inst) => (
+                <InstallationRow
+                  key={inst.id}
+                  installation={inst}
+                  isPending={pendingId === inst.id}
+                  role={role}
+                  onRemove={() => {
+                    setRevokeError(null)
+                    setSelectedInstallation(inst)
+                  }}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
       )}
+
+      {accounts
+        ? cacheSync.dialog
+        : role === "admin" &&
+          hasInstallation && <GitHubCacheSection autoSync={autoSync} />}
 
       <AlertDialog
         open={selectedInstallation !== undefined}
@@ -661,19 +886,225 @@ export function InstallationsCard({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <AlertDialog
+        open={resetTarget !== undefined}
+        onOpenChange={(open) => {
+          if (!open) setResetTarget(undefined)
+        }}
+      >
+        <AlertDialogContent className="max-w-[calc(100vw-2rem)]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("github.resetAppConfirm")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("github.resetAppHint", { name: resetTarget?.name })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className={responsiveDialogActionClassName}>
+              {t("common:cancel")}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              className={responsiveDialogActionClassName}
+              variant="destructive"
+              onClick={() => {
+                if (resetTarget) accounts?.onResetApp(resetTarget.id)
+                setResetTarget(undefined)
+              }}
+            >
+              {t("github.resetApp")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   )
 }
 
-function GitHubCacheSection({
-  autoSync,
+function GitHubAccountRow({
+  account,
+  cacheEntry,
+  syncing,
+  syncDisabled,
+  onSync,
+  installPending,
+  removing,
+  onInstall,
+  onRevoke,
+  onReset,
 }: {
-  autoSync: { installationId: string; syncId: string } | null
+  account: GitHubAccount
+  cacheEntry: CachedReposEntry | undefined
+  syncing: boolean
+  syncDisabled: boolean
+  onSync: () => void
+  installPending: boolean
+  removing: "revoke" | "remove" | null
+  onInstall: () => void
+  onRevoke: () => void
+  onReset: () => void
 }): React.JSX.Element {
+  const { t } = useTranslation("settings")
+  const { app, installation } = account
+  const login =
+    installation?.accountLogin || app?.owner_login || app?.name || ""
+  const type = installation?.accountType || app?.owner_type || null
+  const count = installation?.repositoryCount ?? null
+  const selection = !installation
+    ? null
+    : installation.repositorySelection === "all"
+      ? t("github.allRepositories")
+      : count === null
+        ? t("github.accounts.selectedRepositories")
+        : t("github.repository", { count })
+
+  return (
+    <li
+      aria-busy={removing !== null}
+      className={cn(
+        "flex flex-col gap-3 py-4 transition-opacity first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:gap-4",
+        removing && "pointer-events-none opacity-60"
+      )}
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-4">
+        {installation?.avatarUrl ? (
+          <img
+            src={installation.avatarUrl}
+            alt=""
+            className="size-10 shrink-0 rounded-full"
+          />
+        ) : (
+          <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-muted">
+            <GitHubIcon className="size-5 text-muted-foreground" />
+          </div>
+        )}
+        <div className="min-w-0">
+          <p className="flex flex-wrap items-center gap-x-2 text-sm font-medium">
+            <span className="truncate">@{login}</span>
+            {type && (
+              <span className="text-xs font-normal text-muted-foreground">
+                {type === "Organization"
+                  ? t("github.accounts.organization")
+                  : t("github.accounts.personal")}
+              </span>
+            )}
+            {cacheEntry && (
+              <StatusPill status={syncing ? "syncing" : cacheEntry.status} />
+            )}
+          </p>
+          <p className="truncate text-xs text-muted-foreground">
+            {!installation ? (
+              <span className="text-amber-700 dark:text-amber-400">
+                {t("github.accounts.notInstalled")}
+              </span>
+            ) : cacheEntry ? (
+              t("cache.repoCount", {
+                count: cacheEntry.repoCount,
+                age: formatAge(cacheEntry.ageMs),
+              })
+            ) : (
+              selection
+            )}
+            {installation?.suspendedAt && (
+              <span className="ml-1 text-destructive">
+                · {t("github.suspended")}
+              </span>
+            )}
+          </p>
+        </div>
+      </div>
+      <div className="flex items-center gap-2 sm:shrink-0">
+        {removing ? (
+          <span
+            role="status"
+            className="inline-flex h-8 items-center gap-1.5 text-sm text-muted-foreground"
+          >
+            <RiLoader4Line className="size-4 animate-spin" aria-hidden="true" />
+            {removing === "revoke"
+              ? t("github.revoking")
+              : t("github.accounts.removing")}
+          </span>
+        ) : (
+          <>
+            {app && !installation && (
+              <Button size="sm" loading={installPending} onClick={onInstall}>
+                {t("github.accounts.install")}
+              </Button>
+            )}
+            {installation && (
+              <Button
+                size="sm"
+                variant="outline"
+                loading={syncing}
+                disabled={syncDisabled}
+                onClick={onSync}
+              >
+                <RiRefreshLine aria-hidden="true" />
+                {syncing ? t("cache.syncing") : t("cache.sync")}
+              </Button>
+            )}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={t("github.accounts.more", { login })}
+                >
+                  <RiMore2Line aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-auto">
+                {installation?.htmlUrl && (
+                  <DropdownMenuItem className="whitespace-nowrap" asChild>
+                    <a
+                      href={installation.htmlUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {t("github.accounts.manage")}
+                      <RiExternalLinkLine aria-hidden="true" />
+                    </a>
+                  </DropdownMenuItem>
+                )}
+                {installation && (
+                  <DropdownMenuItem
+                    className="whitespace-nowrap"
+                    onSelect={onRevoke}
+                  >
+                    {t("github.accounts.revokeInstallation")}
+                  </DropdownMenuItem>
+                )}
+                {app && (
+                  <DropdownMenuItem
+                    className="whitespace-nowrap"
+                    variant="destructive"
+                    onSelect={onReset}
+                  >
+                    {t("github.accounts.deleteApp")}
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>
+        )}
+      </div>
+    </li>
+  )
+}
+
+/**
+ * Repository cache status plus the sync flow (trigger, progress dialog,
+ * per-installation scope). An `autoSync` started by the install callback is
+ * followed once.
+ */
+function useGitHubCacheSync(
+  autoSync: { installationId: string; syncId: string } | null,
+  enabled: boolean
+) {
   const { t } = useTranslation("settings")
   const queryClient = useQueryClient()
   const sync = useSyncGitHubInstallations()
-  const cache = useGitHubCacheStatus({})
+  const cache = useGitHubCacheStatus({ enabled })
   const progress = useSyncWithProgress()
   const [scope, setScope] = React.useState<"all" | string | undefined>(
     undefined
@@ -688,6 +1119,9 @@ function GitHubCacheSection({
     if (progress.status === "done" && previousStatus !== "done") {
       void cache.refetch()
       void queryClient.invalidateQueries({ queryKey: ["github", "repos"] })
+      void queryClient.invalidateQueries({
+        queryKey: ["github", "installations"],
+      })
       setScope(undefined)
     }
     if (progress.status === "error" || progress.status === "idle") {
@@ -714,25 +1148,12 @@ function GitHubCacheSection({
     }
   }
 
-  return (
-    <>
-      <CachedReposPanel
-        title={t("github.cachedTitle")}
-        description={t("github.cachedHint")}
-        entries={cache.data?.installations ?? []}
-        isLoading={cache.isLoading}
-        isError={cache.isError}
-        errorMessage={cache.error?.message}
-        isSyncing={sync.isPending || progress.status === "running"}
-        syncingScope={progress.status === "running" ? scope : undefined}
-        onSyncOne={(installationId) => startSync({ installationId })}
-        onSyncAll={() => startSync({})}
-        emptyState={
-          <p className="text-sm text-muted-foreground">
-            {t("github.cachedEmpty")}
-          </p>
-        }
-      />
+  return {
+    cache,
+    scope,
+    startSync,
+    isSyncing: sync.isPending || progress.status === "running",
+    dialog: (
       <SyncProgressDialog
         open={progress.open}
         onClose={progress.close}
@@ -743,6 +1164,41 @@ function GitHubCacheSection({
         errorMessage={progress.errorMessage}
         providerLabel={t("github.title")}
       />
+    ),
+  }
+}
+
+function GitHubCacheSection({
+  autoSync,
+}: {
+  autoSync: { installationId: string; syncId: string } | null
+}): React.JSX.Element {
+  const { t } = useTranslation("settings")
+  const { cache, scope, startSync, isSyncing, dialog } = useGitHubCacheSync(
+    autoSync,
+    true
+  )
+
+  return (
+    <>
+      <CachedReposPanel
+        title={t("github.cachedTitle")}
+        description={t("github.cachedHint")}
+        entries={cache.data?.installations ?? []}
+        isLoading={cache.isLoading}
+        isError={cache.isError}
+        errorMessage={cache.error?.message}
+        isSyncing={isSyncing}
+        syncingScope={isSyncing ? scope : undefined}
+        onSyncOne={(installationId) => startSync({ installationId })}
+        onSyncAll={() => startSync({})}
+        emptyState={
+          <p className="text-sm text-muted-foreground">
+            {t("github.cachedEmpty")}
+          </p>
+        }
+      />
+      {dialog}
     </>
   )
 }
@@ -823,6 +1279,34 @@ function InstallationsEmptyState(): React.JSX.Element {
   )
 }
 
+/** Mirrors the loaded accounts section so the page paints one skeleton. */
+function GitHubPanelSkeleton(): React.JSX.Element {
+  const { t } = useTranslation("common")
+  return (
+    <div className="space-y-4" aria-busy="true" aria-label={t("loading")}>
+      <div className="space-y-2">
+        <div className="h-4 w-36 skeleton-surface rounded" />
+        <div className="h-3 w-80 max-w-full skeleton-surface rounded" />
+      </div>
+      <div className="divide-y divide-border rounded-2xl bg-panel p-6">
+        {[0, 1].map((row) => (
+          <div
+            key={row}
+            className="flex items-center gap-4 py-4 first:pt-0 last:pb-0"
+          >
+            <div className="size-10 shrink-0 skeleton-surface rounded-full" />
+            <div className="flex-1 space-y-2">
+              <div className="h-4 w-32 skeleton-surface rounded" />
+              <div className="h-3 w-48 max-w-full skeleton-surface rounded" />
+            </div>
+            <div className="hidden h-8 w-36 skeleton-surface rounded-md sm:block" />
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function GitHubStatusSkeleton(): React.JSX.Element {
   const { t } = useTranslation("common")
   return (
@@ -840,99 +1324,135 @@ function GitHubStatusSkeleton(): React.JSX.Element {
   )
 }
 
-interface GitHubAppConfiguredStateProps {
-  name: string
-  slug: string
-  isPending: boolean
-  onReset: () => void
-  error: string | null
-}
+// Same rule as GitHub logins: alphanumerics and single hyphens, 39 max.
+const GITHUB_LOGIN_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/
 
-function GitHubAppConfiguredState({
-  name,
-  slug,
+function AddGitHubOrganizationApp({
   isPending,
-  onReset,
+  onCreate,
   error,
-}: GitHubAppConfiguredStateProps): React.JSX.Element {
+}: {
+  isPending: boolean
+  onCreate: (organization: string) => void
+  error: string | null
+}): React.JSX.Element {
   const { t } = useTranslation("settings")
-  const [resetDialogOpen, setResetDialogOpen] = React.useState(false)
+  const [open, setOpen] = React.useState(false)
+  const [organization, setOrganization] = React.useState("")
+  const [debounced, setDebounced] = React.useState("")
+  const trimmed = organization.trim()
+  const valid = GITHUB_LOGIN_PATTERN.test(trimmed)
 
-  const handleResetConfirm = (): void => {
-    setResetDialogOpen(false)
-    onReset()
+  React.useEffect(() => {
+    const timer = setTimeout(() => setDebounced(valid ? trimmed : ""), 400)
+    return () => clearTimeout(timer)
+  }, [trimmed, valid])
+
+  const lookup = useGitHubOrganizationLookup(debounced)
+  const settled = debounced === trimmed && valid
+  const found =
+    settled && lookup.data && !lookup.data.hasApp ? lookup.data : null
+
+  if (!open) {
+    return (
+      <div className="border-t border-border pt-4">
+        <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+          <RiAddLine aria-hidden="true" />
+          {t("github.orgApp.open")}
+        </Button>
+      </div>
+    )
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center gap-4">
-        <div className="flex size-10 items-center justify-center rounded-full bg-muted">
-          <GitHubIcon className="size-5 text-muted-foreground" />
-        </div>
-        <div>
-          <p className="text-sm font-medium">
-            <span className="font-semibold">{name}</span>{" "}
-            <span className="text-xs text-muted-foreground">({slug})</span>
-          </p>
-          <p className="text-xs text-muted-foreground">
-            {t("github.registeredHint")}
-          </p>
-        </div>
-        <div className="ml-auto">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-green-500/10 px-2.5 py-0.5 text-xs font-medium text-green-600 dark:text-green-400">
-            <span
-              className="size-1.5 rounded-full bg-current"
-              aria-hidden="true"
-            />
-            {t("github.configured")}
-          </span>
-        </div>
+    <form
+      className="space-y-3 border-t border-border pt-4"
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (found) onCreate(found.login)
+      }}
+    >
+      <div className="space-y-1">
+        <p className="text-sm font-medium">{t("github.orgApp.title")}</p>
+        <p className="text-xs text-muted-foreground">
+          {t("github.orgApp.hint")}
+        </p>
       </div>
-
+      <div className="space-y-1">
+        <Label htmlFor="github-org-app-login">{t("github.orgApp.label")}</Label>
+        <Input
+          id="github-org-app-login"
+          value={organization}
+          onChange={(event) => setOrganization(event.target.value)}
+          placeholder={t("github.orgApp.placeholder")}
+          autoComplete="off"
+          autoFocus
+          spellCheck={false}
+        />
+      </div>
+      <div className="min-h-10 text-sm" aria-live="polite">
+        {trimmed && !valid ? (
+          <p className="text-destructive">{t("github.orgApp.invalid")}</p>
+        ) : !settled || lookup.isFetching ? (
+          trimmed ? (
+            <p className="text-muted-foreground">
+              {t("github.orgApp.checking")}
+            </p>
+          ) : null
+        ) : lookup.error ? (
+          <p className="text-destructive">
+            {lookup.error.status === 404
+              ? t("github.orgApp.notFound", { login: trimmed })
+              : t("github.orgApp.lookupFailed")}
+          </p>
+        ) : lookup.data?.hasApp ? (
+          <p className="text-muted-foreground">
+            {t("github.orgApp.alreadyConnected", { login: lookup.data.login })}
+          </p>
+        ) : found ? (
+          <div className="flex items-center gap-3">
+            {found.avatarUrl ? (
+              <img
+                src={found.avatarUrl}
+                alt=""
+                className="size-10 rounded-full"
+              />
+            ) : null}
+            <div className="min-w-0">
+              <p className="truncate font-medium">
+                {found.name ?? found.login}
+              </p>
+              <p className="truncate text-xs text-muted-foreground">
+                @{found.login}
+              </p>
+            </div>
+          </div>
+        ) : null}
+      </div>
+      <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            setOpen(false)
+            setOrganization("")
+          }}
+        >
+          {t("common:cancel")}
+        </Button>
+        <Button type="submit" size="sm" disabled={!found} loading={isPending}>
+          {isPending
+            ? t("github.orgApp.redirecting")
+            : t("github.orgApp.create")}
+        </Button>
+      </div>
       {error && (
         <p className="text-sm text-destructive" role="alert">
           {error}
         </p>
       )}
-
-      <div className="flex items-center gap-2 border-t border-border pt-2">
-        <Button
-          variant="destructive"
-          size="sm"
-          onClick={() => setResetDialogOpen(true)}
-          loading={isPending}
-        >
-          {isPending ? t("github.uninstalling") : t("github.resetApp")}
-        </Button>
-      </div>
-
-      <AlertDialog
-        open={resetDialogOpen}
-        onOpenChange={(open) => {
-          if (!isPending) setResetDialogOpen(open)
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("github.resetAppConfirm")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("github.resetAppHint", { name })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={isPending}>
-              {t("common:cancel")}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              loading={isPending}
-              onClick={handleResetConfirm}
-            >
-              {isPending ? t("github.uninstalling") : t("github.resetApp")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </div>
+    </form>
   )
 }

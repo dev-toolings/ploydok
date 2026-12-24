@@ -13,6 +13,7 @@
 // `docker compose up -d --force-recreate caddy` without restarting the API),
 // the missing routes are detected and re-pushed → self-heal.
 
+import { apps as appsTable, domains } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import type { Logger } from "pino"
 import type { CaddyClient } from "../caddy/client.js"
@@ -26,16 +27,16 @@ import {
   reconcileServiceRoutes,
   type ReconcileResult,
 } from "../caddy/reconciler.js"
-import { reconcileCaddyAttachments } from "../caddy/attachment.js"
+import { reconcileCaddyAttachments, reconcileUnusedProjectOverlays } from "../caddy/attachment.js"
 
 export interface IngressReconcilePassResult {
   appRoutes: ReconcileResult
   serviceRoutes: ReconcileResult
   databaseProxies: ReconcileResult
   attachments: { attached: number; skipped: number; failed: number }
-  /** total non-zero `synced` across all categories — when > 0, we just self-healed drift */
+  /** total non-zero `synced` across all categories: when > 0, we just self-healed drift */
   totalSynced: number
-  /** total `failed` across all categories — when > 0, retry next tick */
+  /** total `failed` across all categories: when > 0, retry next tick */
   totalFailed: number
   /** all categories reached `bootstrapped: true` and no failures */
   ok: boolean
@@ -54,13 +55,43 @@ export async function reconcileIngressOnce(opts: {
     fetchRunningServicesForCaddy(db),
     fetchPublicDatabaseProxiesForCaddy(db),
   ])
-  const [appRoutes, serviceRoutes, databaseProxies, attachments] =
+  // Legacy task migration replaces Caddy once. Converge attachments before
+  // restoring routes on the standalone runtime.
+  const attachments = await reconcileCaddyAttachments(agent, db)
+  try {
+    const cleanup = await reconcileUnusedProjectOverlays(agent, db)
+    attachments.failed += cleanup.failed
+  } catch (err) {
+    attachments.failed++
+    logger.warn({ err }, "unused project overlay reconciliation failed")
+  }
+  const [appRoutes, serviceRoutes, databaseProxies] =
     await Promise.all([
-      reconcileCaddyRoutes({ caddy, logger, apps }),
+      reconcileCaddyRoutes({
+        caddy,
+        logger,
+        apps,
+        db,
+        agent,
+        enableDeployLease: true,
+      }),
       reconcileServiceRoutes({ caddy, logger, services }),
       reconcileDatabaseTcpProxies({ caddy, logger, databases }),
-      reconcileCaddyAttachments(agent, db),
     ])
+
+  // Canonical hosts also include extra domains. This restores logger state after
+  // Caddy restarts from its Caddyfile, even when upstreams have not changed.
+  const [primaryHosts, extraHosts] = await Promise.all([
+    db.select({ host: appsTable.domain }).from(appsTable),
+    db.select({ host: domains.hostname }).from(domains),
+  ])
+  await caddy.ensureRequestLogging([
+    ...new Set(
+      [...primaryHosts, ...extraHosts]
+        .map((row) => row.host)
+        .filter((host): host is string => Boolean(host))
+    ),
+  ])
 
   const totalSynced =
     appRoutes.synced + serviceRoutes.synced + databaseProxies.synced

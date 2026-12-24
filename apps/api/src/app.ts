@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Hono } from "hono"
+import type { ApiBindings } from "./bun-fetch"
 import { HTTPException } from "hono/http-exception"
 import { cors } from "hono/cors"
 import { nanoid } from "nanoid"
@@ -12,6 +13,7 @@ import { createAuthRouter } from "./routes/auth"
 import { shouldUseSecureCookies } from "./auth/jwt"
 import { requireAuth, type AuthUser } from "./auth/middleware"
 import { createApiTokensRouter } from "./routes/api-tokens"
+import { createMcpHandler } from "./mcp/route"
 import { countActive } from "./auth/backup-codes"
 import { createDebugRouter } from "./debug/index.js"
 import { getSharedAgent, getSharedCaddy } from "./debug/singletons.js"
@@ -38,6 +40,7 @@ import { secretsRouter } from "./routes/secrets"
 import { createDatabasesRouter } from "./routes/databases"
 import { createAdminerRouter } from "./routes/adminer"
 import { createBackupsRouter } from "./routes/backups"
+import { createStorageDestinationsRouter } from "./routes/storage-destinations"
 import { createAppsDatabasesLinkRouter } from "./routes/apps-databases-link"
 import { appsProtectionRouter } from "./routes/apps-protection"
 import { createOrganizationsRouter } from "./routes/organizations"
@@ -68,7 +71,11 @@ import {
 import { collectOperationalMetrics } from "./observability/operational-metrics"
 import { buildHealthReport, buildPublicStatus } from "./observability/health"
 import { createOpenApiDocument } from "./openapi"
-import { isStripeWebhookRequest } from "./security/csrf-exemptions"
+import {
+  isMcpRequest,
+  isStripeWebhookRequest,
+} from "./security/csrf-exemptions"
+import { getMcpPrincipal } from "./auth/mcp-principal"
 import {
   invitationOwnerRateLimit,
   invitationRegisterRateLimit,
@@ -128,7 +135,7 @@ const db = createDb(env.DATABASE_URL)
 // ---------------------------------------------------------------------------
 
 type AppVariables = { reqId: string; user?: AuthUser }
-export const app = new Hono<{ Variables: AppVariables }>()
+export const app = new Hono<{ Bindings: ApiBindings; Variables: AppVariables }>()
 
 // 1. Logger middleware global — loggue toutes les requêtes, même en cas de throw.
 //    Injecte un req_id pour corréler logs + réponse (header `x-request-id`).
@@ -205,6 +212,15 @@ app.use("*", async (c, next) => {
     return next()
   }
 
+  // In-process call from an MCP tool: already authenticated, no browser.
+  if (getMcpPrincipal(c)) {
+    return next()
+  }
+
+  if (isMcpRequest(c.req.method, c.req.path, c.req.raw.headers)) {
+    return next()
+  }
+
   // /auth/refresh est protégé par le cookie refresh HttpOnly (non lisible par JS,
   // donc inutilisable en CSRF). Pas de double-submit requis ici — évite les
   // races entre GET /auth/csrf (set cookie) et POST /auth/refresh qui suivent.
@@ -233,7 +249,7 @@ app.use("*", async (c, next) => {
   }
 
   // /auth/dev-login is gated hard by NODE_ENV !== "prod" inside the handler
-  // and by a loopback-Origin check. No CSRF cookie exists yet at first call.
+  // and by a loopback socket check. No CSRF cookie exists yet at first call.
   if (c.req.path === "/auth/dev-login" && env.NODE_ENV !== "prod") {
     return next()
   }
@@ -410,6 +426,11 @@ app.use("/api-tokens", requireAuth(db))
 app.use("/api-tokens/*", requireAuth(db))
 app.route("/api-tokens", createApiTokensRouter(db))
 
+// MCP endpoint (Streamable HTTP). Public URL: /api/mcp behind the installer's
+// Caddy, which strips the /api prefix.
+app.use("/mcp", requireAuth(db))
+app.all("/mcp", createMcpHandler(db, app))
+
 // Host VPS stats (Sprint 6.6) — auth requise.
 app.use("/host-stats", requireAuth(db))
 app.use("/host-stats/*", requireAuth(db))
@@ -442,6 +463,7 @@ app.use("/github/app/import", requireAuth(db))
 app.use("/github/app/config", requireAuth(db))
 app.use("/github/app/config/local", requireAuth(db))
 app.use("/github/app/credentials/status", requireAuth(db))
+app.use("/github/app/organization-lookup", requireAuth(db))
 app.use("/github/installations", requireAuth(db))
 app.use("/github/installations/*", requireAuth(db))
 app.route("/github", githubRouter)
@@ -541,6 +563,10 @@ app.use("/databases/*/backup-now*", requireAuth(db))
 app.use("/databases/*/restore*", requireAuth(db))
 app.use("/backups/*", requireAuth(db))
 app.route("/", createBackupsRouter(db))
+
+// Workspace backup destinations: members can inspect; owners can mutate.
+app.use("/orgs/*/storage-destinations*", requireAuth(db))
+app.route("/orgs", createStorageDestinationsRouter(db))
 
 // Apps ↔ Databases link routes
 app.use("/apps/*/databases/*", requireAuth(db))

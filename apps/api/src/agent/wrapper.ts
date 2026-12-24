@@ -4,6 +4,7 @@ import { type ServiceError, status as GrpcStatus } from "@grpc/grpc-js"
 import { childLogger } from "../logger"
 import type {
   AgentClient,
+  IngressStatusResponse,
   ContainerCreateRequest,
   ContainerCreateResponse,
   ContainerStartRequest,
@@ -64,6 +65,7 @@ import type {
 } from "@ploydok/agent-proto"
 import { createAgentClient, type AgentClientOptions } from "./client.js"
 import { AgentError, toAgentError } from "./errors.js"
+import { noteAgentReachable, noteAgentUnavailable } from "./availability.js"
 
 // ---------------------------------------------------------------------------
 // Logger
@@ -99,16 +101,18 @@ function callUnary<Req, Res>(
         if (err) {
           const agentErr = toAgentError(err)
           if (agentErr.isTransient && remaining > 0) {
-            log.warn(
+            log.debug(
               { code: agentErr.code, remaining },
               "appel gRPC échoué, nouvelle tentative"
             )
             // Retry immédiat — back-off plus sophistiqué peut être ajouté ici
             attempt(remaining - 1)
           } else {
+            if (agentErr.isTransient) noteAgentUnavailable(agentErr)
             reject(agentErr)
           }
         } else {
+          noteAgentReachable()
           resolve(res)
         }
       })
@@ -162,6 +166,11 @@ function streamToAsyncIterable<T>(
           return { done: false, value: item.value as T }
         },
         return(): Promise<IteratorResult<T>> {
+          finished = true
+          queue.length = 0
+          resolveNext?.()
+          resolveNext = null
+          stream.cancel()
           stream.destroy()
           return Promise.resolve({
             done: true,
@@ -202,7 +211,7 @@ export class Agent {
 
   containerCreate(
     req: ContainerCreateRequest,
-    timeoutMs?: number
+    timeoutMs: number = 330_000
   ): Promise<ContainerCreateResponse> {
     log.debug({ name: req.name, image: req.image }, "containerCreate")
     return callUnary(
@@ -319,6 +328,13 @@ export class Agent {
       (r, m, opts, cb) => this.client.listContainers(r, m, opts, cb),
       req,
       timeoutMs
+    )
+  }
+
+  ingressStatus(timeoutMs = 3_000): Promise<IngressStatusResponse> {
+    return callUnary(
+      (r, m, opts, cb) => this.client.ingressStatus(r, m, opts, cb),
+      {}, timeoutMs, 0
     )
   }
 

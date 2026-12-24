@@ -3,19 +3,26 @@
 // Swarm runtime runner for app-level load balancing.
 
 import * as grpc from "@grpc/grpc-js"
-import { and, eq } from "drizzle-orm"
+import { and, desc, eq, inArray } from "drizzle-orm"
 import { AgentClient } from "@ploydok/agent-proto"
 import type {
+  ListContainersResponse,
   ListServiceTasksResponse,
+  LogLine,
   ServiceCreateResponse,
   ServiceRollbackResponse,
   ServiceUpdateImageResponse,
   SwarmEnsureSingleNodeResponse,
+  SwarmServiceSpec,
+  SwarmTaskSnapshot,
 } from "@ploydok/agent-proto"
 import { apps, builds, projects } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { createAgentClient } from "../agent/client.js"
+import { toAgentError } from "../agent/errors.js"
 import { CaddyClient } from "../caddy/client.js"
+import { publishHealthyAppRoute, syncAppDomainAliases } from "../domains/routing.js"
+import { assertDomainAvailable, withDomainLock } from "../domains/availability.js"
 import { ensureCaddyOnProjectNetwork } from "../caddy/attachment.js"
 import { getSharedAgent } from "../debug/singletons.js"
 import { listRuntimeAppVolumeMounts } from "../services/app-volumes.js"
@@ -27,8 +34,10 @@ import { purgeCloudflareForApp } from "../cloudflare/purge.js"
 import { logBus } from "./log-bus.js"
 import { workerLog } from "./logger.js"
 import { buildEnvForDeploy } from "../secrets/resolver.js"
+import { classifyAppDomainWithInstanceBase } from "../domains/app-domain.js"
 import { PLANS } from "@ploydok/shared"
 import type { PlanName } from "@ploydok/shared"
+import { healthcheckTest } from "./healthcheck-shell.js"
 import {
   currentDeployLease,
   currentDeployLeaseCondition,
@@ -39,6 +48,8 @@ import {
 
 const DEFAULT_TASK_POLL_MS = 2_000
 const DEFAULT_TASK_TIMEOUT_MS = 180_000
+const FAILURE_LOG_LINES = 30
+const FAILURE_LOG_TIMEOUT_MS = 5_000
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function grpcUnary<Res>(
@@ -70,21 +81,6 @@ function runtimeServiceName(app: { id: string; slug: string }): string {
   return `ploydok-app-${slug || "app"}-${token}`
 }
 
-function healthcheckShell(port: number, path: string): string {
-  return (
-    `for host in 127.0.0.1 "$(hostname 2>/dev/null)"; do ` +
-    `[ -z "$host" ] && continue; ` +
-    `if command -v curl >/dev/null 2>&1; then ` +
-    `code="$(curl -sS -m 5 -o /dev/null -w '%{http_code}' "http://$host:${port}${path}" || true)"; ` +
-    `case "$code" in [234][0-9][0-9]) exit 0;; esac; ` +
-    `fi; ` +
-    `if command -v wget >/dev/null 2>&1; then ` +
-    `wget -q -O /dev/null --timeout=5 "http://$host:${port}${path}" && exit 0; ` +
-    `fi; ` +
-    `done; exit 1`
-  )
-}
-
 function resolveResourceLimits(row: {
   plan: string
   cpu_limit: number | null
@@ -104,35 +100,180 @@ function taskIsRunning(status: string): boolean {
   return normalized.includes("up ") || normalized.includes("running")
 }
 
-function taskIsHealthy(status: string): boolean {
-  const normalized = status.toLowerCase()
-  return taskIsRunning(status) && !normalized.includes("unhealthy")
+function isUnavailableRollbackImage(error: unknown): boolean {
+  const agentError = toAgentError(error)
+  const detail = `${agentError.details} ${agentError.message}`.toLowerCase()
+  return /manifest unknown|manifest .*not found|no such image|image .*not found|not found.*image|pull access denied|repository .*does not exist|failed to resolve source metadata/.test(
+    detail
+  )
 }
 
-async function waitForServiceHealthy(opts: {
+class UnavailableRollbackImageError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "UnavailableRollbackImageError"
+  }
+}
+
+export function taskIsHealthy(
+  task: SwarmTaskSnapshot,
+  hasHealthcheck = true
+): boolean {
+  if (task.running === false) return false
+  const reportedCheck = task.healthStatus !== undefined && task.healthStatus !== "none"
+  const legacyCheck = /\((?:healthy|unhealthy|health:\s*starting)\)/i.test(task.status)
+  if (!hasHealthcheck && !reportedCheck && !legacyCheck) {
+    if (task.running !== undefined) return task.running
+    return taskIsRunning(task.status)
+  }
+  if (task.healthStatus !== undefined) {
+    return task.running === true && task.healthStatus === "healthy"
+  }
+  // Older agents expose health only in the Docker status text.
+  return taskIsRunning(task.status) && /\(healthy\)/i.test(task.status)
+}
+
+/** One readable line per task instead of the raw snapshot. */
+export function describeTasks(tasks: readonly SwarmTaskSnapshot[]): string {
+  if (tasks.length === 0) return "no task scheduled"
+  return tasks
+    .map((task) =>
+      [
+        `task ${task.id.slice(0, 12)}`,
+        `state=${task.state || task.status || "unknown"}`,
+        task.running === false && task.exitCode !== undefined && task.exitCode >= 0
+          ? `exit=${task.exitCode}`
+          : null,
+        task.healthStatus && task.healthStatus !== "none"
+          ? `health=${task.healthStatus}`
+          : null,
+        task.error ? `error=${task.error}` : null,
+      ]
+        .filter(Boolean)
+        .join(" ")
+    )
+    .join("; ")
+}
+
+/** The task whose container output best explains a failed rollout. */
+export function taskForLogs(
+  tasks: readonly SwarmTaskSnapshot[]
+): SwarmTaskSnapshot | undefined {
+  const withContainer = tasks.filter((task) => task.containerId)
+  return (
+    withContainer.find((task) => task.running === false) ??
+    withContainer.find((task) => task.healthStatus === "unhealthy") ??
+    withContainer[0]
+  )
+}
+
+function readContainerTail(
+  agent: InstanceType<typeof AgentClient>,
+  containerId: string
+): Promise<string[]> {
+  return new Promise((resolve) => {
+    const lines: string[] = []
+    const stream = agent.containerLogs({
+      containerId,
+      follow: false,
+      sinceUnix: 0,
+      tail: FAILURE_LOG_LINES,
+    })
+    const done = () => {
+      clearTimeout(timer)
+      resolve(lines)
+    }
+    // Logs only enrich the failure: never let them hang or mask it.
+    const timer = setTimeout(() => {
+      stream.cancel()
+      resolve(lines)
+    }, FAILURE_LOG_TIMEOUT_MS)
+    stream.on("data", (entry: LogLine) => lines.push(entry.line))
+    stream.on("end", done)
+    stream.on("error", done)
+  })
+}
+
+class SwarmRolloutError extends Error {
+  constructor(message: string, readonly automaticRollback: boolean) {
+    super(message)
+    this.name = "SwarmRolloutError"
+  }
+}
+
+export async function waitForServiceHealthy(opts: {
   agent: InstanceType<typeof AgentClient>
   serviceName: string
   replicas: number
   channel: string
+  hasHealthcheck?: boolean
+  failOnUnavailableImage?: boolean
   timeoutMs?: number
+  pollMs?: number
+  expectUpdate?: boolean
+  nativeRollback?: boolean
 }) {
   const timeoutAt = Date.now() + (opts.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS)
   let last: ListServiceTasksResponse | null = null
+  let failure: string | undefined
+  let automaticRollback = false
   while (Date.now() < timeoutAt) {
+    await fenceDeploySideEffect()
     last = await grpcUnary<ListServiceTasksResponse>(
       opts.agent.listServiceTasks.bind(opts.agent),
-      { serviceName: opts.serviceName }
+      { serviceName: opts.serviceName, includeHistory: true }
     )
-    const healthy = last.tasks.filter((task) => taskIsHealthy(task.status))
-    if (healthy.length >= opts.replicas) return last
+    if (last.updateState === undefined) {
+      throw new Error("Swarm rollout inspection is unavailable: upgrade the agent before deploying")
+    }
+    const state = last.updateState
+    automaticRollback = state.startsWith("rollback_") && !opts.nativeRollback
+    if (state === "paused" || state === "rollback_paused" || automaticRollback) {
+      failure = `update ${state}${last.updateMessage ? `: ${last.updateMessage}` : ""}`
+      break
+    }
+    if (opts.failOnUnavailableImage) {
+      const unavailableTask = last.tasks.find(
+        (task) => task.matchesServiceSpec === true && task.error && isUnavailableRollbackImage(task.error)
+      )
+      if (unavailableTask) {
+        throw new UnavailableRollbackImageError(unavailableTask.error)
+      }
+    }
+    const healthy = new Set(last.tasks.filter((task) =>
+      task.matchesServiceSpec === true &&
+      task.desiredState === "running" &&
+      taskIsHealthy(task, opts.hasHealthcheck ?? true)
+    ).map((task) => task.slot))
+    const completed = opts.nativeRollback
+      ? state === "rollback_completed"
+      : state === "completed" || (!opts.expectUpdate && state === "")
+    if (completed && healthy.size >= opts.replicas) return last
     logBus.publish(
       opts.channel,
-      `[swarm] waiting for healthy tasks ${healthy.length}/${opts.replicas}`
+      `[swarm] waiting for healthy tasks ${healthy.size}/${opts.replicas} (update=${state || "none"})`
     )
-    await sleep(DEFAULT_TASK_POLL_MS)
+    await sleep(opts.pollMs ?? DEFAULT_TASK_POLL_MS)
   }
-  throw new Error(
-    `Swarm service ${opts.serviceName} did not reach ${opts.replicas} healthy task(s): ${JSON.stringify(last?.tasks ?? [])}`
+  const tasks = last?.tasks ?? []
+  const desiredTasks = tasks.filter((task) => task.matchesServiceSpec === true)
+  const failedTasks = tasks.filter((task) => task.error || task.healthStatus === "unhealthy")
+  const culprit = taskForLogs(failedTasks) ?? taskForLogs(desiredTasks) ?? taskForLogs(tasks)
+  const output = culprit
+    ? await readContainerTail(opts.agent, culprit.containerId)
+    : []
+  for (const line of output) {
+    logBus.publish(opts.channel, `[container] ${line}`)
+  }
+  const summary = `Swarm service ${opts.serviceName} ${failure ?? `did not reach ${opts.replicas} healthy task(s)`}: ${describeTasks(tasks)}`
+  throw Object.assign(
+    new SwarmRolloutError(
+      output.length > 0
+        ? `${summary}\nLast container output:\n${output.join("\n")}`
+        : summary,
+      automaticRollback
+    ),
+    { classifyMessage: summary }
   )
 }
 
@@ -151,6 +292,7 @@ export interface RunSwarmDeployOptions {
 export interface RunSwarmDeployResult {
   serviceName: string
   runtimeRef: string
+  routeApplied: boolean
 }
 
 export async function runSwarmDeploy(
@@ -170,6 +312,7 @@ export async function runSwarmDeploy(
       healthcheck_timeout_s: apps.healthcheck_timeout_s,
       healthcheck_retries: apps.healthcheck_retries,
       healthcheck_start_period_s: apps.healthcheck_start_period_s,
+      runtime_has_healthcheck: apps.runtime_has_healthcheck,
       plan: apps.plan,
       cpu_limit: apps.cpu_limit,
       mem_limit_bytes: apps.mem_limit_bytes,
@@ -210,6 +353,7 @@ export async function runSwarmDeploy(
   const caddy = new CaddyClient(opts.caddyBaseUrl)
   const createsService = !app.swarm_service_name
   let runtimeMutated = false
+  let primaryRouteApplied = !app.domain
 
   try {
     logBus.publish(channel, `[swarm] ensuring single-node swarm`)
@@ -238,8 +382,6 @@ export async function runSwarmDeploy(
       network,
       sharedAgent
     )
-    await fenceDeploySideEffect()
-    await ensureCaddyOnProjectNetwork(sharedAgent, network)
     const resourceLimits = resolveResourceLimits(app)
     const containerEnv = {
       ...opts.env,
@@ -248,7 +390,7 @@ export async function runSwarmDeploy(
       PLOYDOK_SERVICE_NAME: serviceName,
     }
 
-    const spec = {
+    const spec: SwarmServiceSpec = {
       name: serviceName,
       image: imageRef,
       env: containerEnv,
@@ -269,7 +411,7 @@ export async function runSwarmDeploy(
       command: [],
       user: "",
       healthcheck: {
-        test: ["CMD-SHELL", healthcheckShell(hcPort, hcPath)],
+        test: healthcheckTest(hcPort, hcPath),
         intervalSeconds: app.healthcheck_interval_s ?? 5,
         timeoutSeconds: app.healthcheck_timeout_s ?? 3,
         retries: app.healthcheck_retries ?? 6,
@@ -283,6 +425,7 @@ export async function runSwarmDeploy(
       updateOrder: app.update_order ?? "start-first",
       failureAction: app.failure_action ?? "rollback",
       stopGracePeriodSeconds: app.stop_grace_period_s ?? 10,
+      restartCondition: "any",
     }
 
     if (!app.swarm_service_name) {
@@ -314,18 +457,54 @@ export async function runSwarmDeploy(
       runtimeMutated = true
     }
 
-    await waitForServiceHealthy({ agent, serviceName, replicas, channel })
+    await waitForServiceHealthy({
+      agent,
+      serviceName,
+      replicas,
+      channel,
+      hasHealthcheck: Boolean(spec.healthcheck),
+      expectUpdate: !createsService,
+    })
+
+    // A fresh overlay only exists locally once a workload task has joined it.
+    // Caddy is itself a Swarm task, so Docker cannot materialize it on connect.
+    await fenceDeploySideEffect()
+    await ensureCaddyOnProjectNetwork(sharedAgent, network)
 
     if (app.domain) {
       await fenceDeploySideEffect()
-      await caddy.setUpstream(
-        appId,
-        app.domain,
-        { host: serviceName, port: runtimePort },
-        { cdn: app }
-      )
-      await fenceDeploySideEffect()
-      await purgeCloudflareForApp(db, appId)
+      const routingBuildId = currentDeployLease()?.buildId
+      const routeResult = await publishHealthyAppRoute({
+        db, appId, hostname: app.domain,
+        ...(routingBuildId ? { buildId: routingBuildId } : {}),
+        getCurrentRouteHost: () => caddy.getRouteHost(appId),
+        proxied: app.cdn_mode === "external",
+        beforePersist: fenceDeploySideEffect,
+        applyRoute: async () => {
+          await fenceDeploySideEffect()
+          await caddy.setUpstream(appId, app.domain!, {
+            host: serviceName, port: runtimePort,
+          }, { cdn: app })
+        },
+        afterRoute: async () => {
+          const aliases = await syncAppDomainAliases({
+            db, appId, caddy, upstream: { host: serviceName, port: runtimePort },
+            beforeSideEffect: fenceDeploySideEffect,
+          })
+          if (aliases.errors.length) throw new Error("Alias routing requires attention")
+        },
+      })
+      const routeApplied = routeResult.routeApplied
+      primaryRouteApplied = routeApplied
+      if (routeApplied) {
+        await fenceDeploySideEffect()
+        await purgeCloudflareForApp(db, appId)
+      } else {
+        logBus.publish(
+          channel,
+          `[swarm] service is healthy but its primary route requires DNS/TLS action`
+        )
+      }
     }
 
     await fenceDeploySideEffect()
@@ -336,6 +515,7 @@ export async function runSwarmDeploy(
         swarm_service_name: serviceName,
         container_id: null,
         status: "running",
+        runtime_has_healthcheck: Boolean(spec.healthcheck),
         updated_at: new Date(),
       })
       .where(and(eq(apps.id, appId), currentDeployLeaseCondition()))
@@ -346,7 +526,7 @@ export async function runSwarmDeploy(
       )
     }
 
-    const result = { serviceName, runtimeRef: serviceName }
+    const result = { serviceName, runtimeRef: serviceName, routeApplied: primaryRouteApplied }
     if (opts.onLive) await opts.onLive(result)
     logBus.publish(channel, `[swarm] service live: ${serviceName}`)
     workerLog.info(
@@ -364,7 +544,7 @@ export async function runSwarmDeploy(
           "swarm: partial service reconciliation failed"
         )
       )
-    } else if (runtimeMutated) {
+    } else if (runtimeMutated && !(error instanceof SwarmRolloutError && error.automaticRollback)) {
       await runOwnedDeployReconciliation(async () => {
         await grpcUnary<ServiceRollbackResponse>(
           agent.serviceRollback.bind(agent),
@@ -388,6 +568,8 @@ export async function scaleSwarmApp(appId: string, replicas: number, db: Db) {
     .select({
       service: apps.swarm_service_name,
       id: apps.id,
+      build_method: apps.build_method,
+      runtime_has_healthcheck: apps.runtime_has_healthcheck,
     })
     .from(apps)
     .where(eq(apps.id, appId))
@@ -405,6 +587,7 @@ export async function scaleSwarmApp(appId: string, replicas: number, db: Db) {
       serviceName: app.service,
       replicas,
       channel: `runtime:${appId}`,
+      hasHealthcheck: app.runtime_has_healthcheck ?? app.build_method !== "compose",
     })
     await db
       .update(apps)
@@ -412,6 +595,41 @@ export async function scaleSwarmApp(appId: string, replicas: number, db: Db) {
       .where(eq(apps.id, appId))
   } finally {
     agent.close()
+  }
+}
+
+/**
+ * Swarm removes a service immediately but shuts its task containers down
+ * asynchronously (stop grace period). Anything that reuses the app's
+ * resources afterwards (image removal, network teardown) must wait for the
+ * containers to be gone, or Docker answers "image is being used".
+ */
+export async function waitForAppContainersGone(opts: {
+  agent: Pick<AgentClient, "listContainers">
+  appId: string
+  serviceNames: readonly string[]
+  timeoutMs?: number
+  pollMs?: number
+}): Promise<{ gone: boolean; remaining: string[] }> {
+  const deadline = Date.now() + (opts.timeoutMs ?? 45_000)
+  const pollMs = opts.pollMs ?? 500
+  for (;;) {
+    const res = await grpcUnary<ListContainersResponse>(
+      opts.agent.listContainers.bind(opts.agent),
+      { kindFilter: "app" }
+    )
+    const remaining = res.containers
+      .filter(
+        (c) =>
+          c.appId === opts.appId ||
+          opts.serviceNames.some(
+            (name) => c.name === name || c.name.startsWith(`${name}.`)
+          )
+      )
+      .map((c) => c.name)
+    if (remaining.length === 0) return { gone: true, remaining }
+    if (Date.now() >= deadline) return { gone: false, remaining }
+    await sleep(pollMs)
   }
 }
 
@@ -437,6 +655,19 @@ export async function stopSwarmApp(appId: string, db: Db) {
     for (const serviceName of names) {
       await grpcUnary(agent.serviceRemove.bind(agent), { serviceName })
     }
+    if (names.length > 0) {
+      const wait = await waitForAppContainersGone({
+        agent,
+        appId,
+        serviceNames: names,
+      })
+      if (!wait.gone) {
+        workerLog.warn(
+          { appId, remaining: wait.remaining },
+          "swarm task containers still present after service removal"
+        )
+      }
+    }
     await caddy.removeUpstream(appId)
     await db
       .update(apps)
@@ -461,6 +692,11 @@ export async function rollbackSwarmApp(
   const appRows = await db
     .select({
       service: apps.swarm_service_name,
+      domain: apps.domain,
+      cdn_mode: apps.cdn_mode,
+      build_method: apps.build_method,
+      runtime_has_healthcheck: apps.runtime_has_healthcheck,
+      runtime_port: apps.runtime_port,
       replicas: apps.replicas,
       update_parallelism: apps.update_parallelism,
       update_delay_s: apps.update_delay_s,
@@ -474,38 +710,164 @@ export async function rollbackSwarmApp(
   const app = appRows[0]
   if (!app?.service) throw new Error(`App ${appId} has no Swarm service`)
 
+  const targets = await db.select({
+    id: builds.id, image_tag: builds.image_tag, routing_domain: builds.routing_domain,
+  }).from(builds).where(and(
+    eq(builds.app_id, appId),
+    ...(targetBuildId ? [eq(builds.id, targetBuildId)] : [inArray(builds.status, ["succeeded", "succeeded_with_warning"])]),
+  )).orderBy(desc(builds.created_at)).limit(targetBuildId ? 1 : 2)
+  const target = targets[targetBuildId ? 0 : 1]
+  if (targetBuildId && !target) {
+    throw new Error(`Rollback target not found for app ${appId}`)
+  }
+  const domain = target?.routing_domain ?? app.domain
   const agent = createAgentClient()
+  let runtimeMutated = false
+  let useNativeRollback = !target || !target.image_tag
+  let nativeRollbackApplied = false
   try {
-    if (targetBuildId) {
-      const rows = await db
-        .select({ image_tag: builds.image_tag })
-        .from(builds)
-        .where(and(eq(builds.id, targetBuildId), eq(builds.app_id, appId)))
-        .limit(1)
-      const image = rows[0]?.image_tag
-      if (!image)
-        throw new Error(`Rollback build ${targetBuildId} has no image tag`)
-      await grpcUnary(agent.serviceUpdateImage.bind(agent), {
-        serviceName: app.service,
-        image,
-        replicas: app.replicas ?? 1,
-        updateParallelism: app.update_parallelism ?? 1,
-        updateDelaySeconds: app.update_delay_s ?? 10,
-        updateMonitorSeconds: app.update_monitor_s ?? 30,
-        updateOrder: app.update_order ?? "start-first",
-        failureAction: app.failure_action ?? "rollback",
-      })
+    if (useNativeRollback) {
+      workerLog.info(
+        { appId, serviceName: app.service },
+        "swarm rollback: no historical image available, using native service rollback"
+      )
+      await fenceDeploySideEffect()
+      runtimeMutated = true
+      await grpcUnary<ServiceRollbackResponse>(
+        agent.serviceRollback.bind(agent),
+        { serviceName: app.service }
+      )
+      nativeRollbackApplied = true
     } else {
-      await grpcUnary(agent.serviceRollback.bind(agent), {
+      if (!target?.image_tag) {
+        throw new Error(`Rollback build ${target?.id ?? targetBuildId} has no image tag`)
+      }
+      try {
+        await fenceDeploySideEffect()
+        await grpcUnary(agent.serviceUpdateImage.bind(agent), {
+          serviceName: app.service,
+          image: target.image_tag,
+          replicas: app.replicas ?? 1,
+          updateParallelism: app.update_parallelism ?? 1,
+          updateDelaySeconds: app.update_delay_s ?? 10,
+          updateMonitorSeconds: app.update_monitor_s ?? 30,
+          updateOrder: app.update_order ?? "start-first",
+          failureAction: app.failure_action ?? "rollback",
+        })
+        runtimeMutated = true
+      } catch (error) {
+        if (!isUnavailableRollbackImage(error)) throw error
+        workerLog.warn(
+          { appId, serviceName: app.service, image: target.image_tag },
+          "swarm rollback: historical image unavailable, using native service rollback"
+        )
+        useNativeRollback = true
+        await fenceDeploySideEffect()
+        runtimeMutated = true
+        await grpcUnary<ServiceRollbackResponse>(
+          agent.serviceRollback.bind(agent),
+          { serviceName: app.service }
+        )
+        nativeRollbackApplied = true
+      }
+    }
+    const hasHealthcheck =
+      app.runtime_has_healthcheck ?? app.build_method !== "compose"
+    try {
+      await waitForServiceHealthy({
+        agent,
         serviceName: app.service,
+        replicas: app.replicas ?? 1,
+        channel: `runtime:${appId}`,
+        hasHealthcheck,
+        failOnUnavailableImage: !useNativeRollback,
+        expectUpdate: !useNativeRollback,
+        nativeRollback: useNativeRollback,
+      })
+    } catch (error) {
+      if (
+        useNativeRollback ||
+        !(error instanceof UnavailableRollbackImageError)
+      ) {
+        throw error
+      }
+      workerLog.warn(
+        { appId, serviceName: app.service },
+        "swarm rollback: task reported unavailable historical image, using native service rollback"
+      )
+      useNativeRollback = true
+      await fenceDeploySideEffect()
+      runtimeMutated = true
+      await grpcUnary<ServiceRollbackResponse>(
+        agent.serviceRollback.bind(agent),
+        { serviceName: app.service }
+      )
+      nativeRollbackApplied = true
+      await waitForServiceHealthy({
+        agent,
+        serviceName: app.service,
+        replicas: app.replicas ?? 1,
+        channel: `runtime:${appId}`,
+        hasHealthcheck,
+        nativeRollback: true,
       })
     }
-    await waitForServiceHealthy({
-      agent,
-      serviceName: app.service,
-      replicas: app.replicas ?? 1,
-      channel: `runtime:${appId}`,
+    if (domain) {
+      await withDomainLock(db, domain, async (tx, hostname) => {
+        await assertDomainAvailable(tx, hostname, { excludeAppId: appId })
+      })
+      const caddy = new CaddyClient()
+      const upstream = { host: app.service, port: app.runtime_port ?? 3000 }
+      const routeResult = await publishHealthyAppRoute({
+        db, appId, hostname: domain,
+        getCurrentRouteHost: () => caddy.getRouteHost(appId),
+        proxied: app.cdn_mode === "external",
+        beforePersist: fenceDeploySideEffect,
+        applyRoute: async () => {
+          await fenceDeploySideEffect()
+          await caddy.setUpstream(appId, domain, upstream)
+        },
+        afterRoute: async () => {
+          const aliases = await syncAppDomainAliases({ db, appId, caddy, upstream, beforeSideEffect: fenceDeploySideEffect })
+          if (aliases.errors.length) throw new Error("Alias routing requires attention")
+        },
+      })
+      const routeApplied = routeResult.routeApplied
+      if (!routeApplied) {
+        logBus.publish(
+          `runtime:${appId}`,
+          `[swarm] rollback service is healthy but its primary route requires DNS/TLS action`
+        )
+      }
+    }
+    await fenceDeploySideEffect()
+    await db.update(apps).set({
+      ...(domain
+        ? {
+            domain,
+            domain_source: classifyAppDomainWithInstanceBase(domain),
+          }
+        : {}),
+      status: "running",
+      updated_at: new Date(),
     })
+      .where(and(eq(apps.id, appId), currentDeployLeaseCondition()))
+  } catch (error) {
+    if (runtimeMutated && (!useNativeRollback || nativeRollbackApplied) &&
+      !(error instanceof SwarmRolloutError && error.automaticRollback)) {
+      await runOwnedDeployReconciliation(async () => {
+        await grpcUnary<ServiceRollbackResponse>(
+          agent.serviceRollback.bind(agent),
+          { serviceName: app.service }
+        )
+      }).catch((cleanupError) =>
+        workerLog.error(
+          { appId, serviceName: app.service, cleanupError },
+          "swarm rollback: failed to restore the previous service snapshot"
+        )
+      )
+    }
+    throw error
   } finally {
     agent.close()
   }

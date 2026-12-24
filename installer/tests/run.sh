@@ -58,6 +58,7 @@ assert_file "$TMP/root/etc/systemd/system/ploydok.service"
 assert_file "$TMP/root/usr/local/bin/ploydok-cli"
 assert_file "$TMP/root/usr/local/lib/ploydok/ploydok-dr"
 assert_file "$TMP/root/usr/local/lib/ploydok/verify-restored-platform"
+assert_file "$TMP/root/usr/local/lib/ploydok/migrate-stack-descriptor"
 assert_not_exists "$TMP/root/var/lib/ploydok/docker-compose.yml"
 assert_not_exists "$TMP/root/var/lib/ploydok/postgres"
 assert_not_exists "$TMP/root/var/lib/ploydok/redis"
@@ -72,6 +73,8 @@ assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "registry-data:/var/l
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "moby/buildkit:v0.29.0-rootless"
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "buildkit-cache:/home/user/.local/share/buildkit"
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "/var/run/docker.sock:/var/run/docker.sock"
+assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "/storage:/var/lib/ploydok/storage"
+[[ -d "$TMP/root/var/lib/ploydok/storage" ]] || { echo "missing storage dir" >&2; exit 1; }
 compose_api_block="$(sed -n '/^  api:/,/^  web:/p' "$TMP/root/opt/ploydok/docker-compose.yml")"
 compose_agent_block="$(sed -n '/^  agent:/,/^  caddy:/p' "$TMP/root/opt/ploydok/docker-compose.yml")"
 assert_text_not_contains "$compose_api_block" "/var/run/docker.sock"
@@ -108,6 +111,11 @@ assert_contains "$TMP/root/var/lib/ploydok/.env" "PLOYDOK_REGISTRY_API_URL=regis
 assert_contains "$TMP/root/var/lib/ploydok/.env" "PLOYDOK_BUILDKIT_ADDR=tcp://buildkitd:1234"
 assert_contains "$TMP/root/var/lib/ploydok/.env" "PLOYDOK_AGENT_ADDR=agent:50051"
 assert_contains "$TMP/root/var/lib/ploydok/config/buildkitd.toml" '[registry."registry:5000"]'
+assert_contains "$TMP/root/var/lib/ploydok/config/buildkitd.toml" 'gc = true'
+assert_contains "$TMP/root/var/lib/ploydok/config/buildkitd.toml" 'keepDuration = "168h"'
+assert_contains "$TMP/root/var/lib/ploydok/config/buildkitd.toml" 'maxUsedSpace = "3GB"'
+assert_contains "$TMP/root/var/lib/ploydok/config/buildkitd.toml" 'reservedSpace = "512MB"'
+assert_contains "$TMP/root/var/lib/ploydok/config/buildkitd.toml" 'minFreeSpace = "2GB"'
 assert_contains "$TMP/root/var/lib/ploydok/config/validator.toml" 'allowed_registries = ['
 assert_contains "$TMP/root/var/lib/ploydok/config/validator.toml" '"registry:5000"'
 assert_contains "$TMP/root/var/lib/ploydok/config/validator.toml" 'volume_prefix = "/var/lib/ploydok/volumes"'
@@ -211,6 +219,16 @@ release_upgrade_output="$(
 )"
 assert_text_contains "$release_upgrade_output" "docker pull ghcr.io/dev-toolings/ploydok-api@$release_digest"
 assert_text_contains "$release_upgrade_output" "docker pull ghcr.io/dev-toolings/ploydok-caddy@$release_digest"
+
+sed -i 's#ghcr.io/dev-toolings/#127.0.0.1:5000/#g' "$release_manifest"
+local_registry_upgrade_output="$(
+  PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_INSTALL_ROOT="$TMP/root" PLOYDOK_INSTALL_SKIP_COSIGN=1 \
+    bash "$ROOT/installer/ploydok-cli" upgrade --data-dir=/var/lib/ploydok \
+      --version=shuttle-test --image-manifest=/var/lib/ploydok/release-images.env \
+      --include-data-plane 2>&1
+)"
+assert_text_contains "$local_registry_upgrade_output" "docker pull 127.0.0.1:5000/ploydok-api@$release_digest"
+assert_text_contains "$local_registry_upgrade_output" "docker pull 127.0.0.1:5000/ploydok-caddy@$release_digest"
 
 printf '%s\n' 'PLOYDOK_API_IMAGE=ghcr.io/dev-toolings/ploydok-api:mutable' >"$release_manifest"
 if PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_INSTALL_ROOT="$TMP/root" PLOYDOK_INSTALL_SKIP_COSIGN=1 \
@@ -324,7 +342,7 @@ assert_contains "$TMP/bootstrap-root/var/lib/ploydok/.env" "PLOYDOK_SETUP_TOKEN_
 assert_contains "$TMP/bootstrap-root/var/lib/ploydok/.env" "PLOYDOK_COOKIE_SECURE=auto"
 assert_contains "$TMP/bootstrap-root/var/lib/ploydok/.env" "PLOYDOK_TRUST_PROXY_HEADERS=true"
 
-PLOYDOK_INSTALL_DRY_RUN=1 \
+swarm_install_output="$(PLOYDOK_INSTALL_DRY_RUN=1 \
 PLOYDOK_INSTALL_ROOT="$TMP/swarm-root" \
 PLOYDOK_PUBLIC_HOST="ploydok.test" \
 bash "$ROOT/installer/install.sh" \
@@ -332,8 +350,9 @@ bash "$ROOT/installer/install.sh" \
   --data-dir=/var/lib/ploydok \
   --skip-docker-install \
   --yes \
-  --version=test
+  --version=test 2>&1)"
 
+assert_text_contains "$swarm_install_output" "docker swarm update --task-history-limit 2"
 assert_file "$TMP/swarm-root/opt/ploydok/docker-stack.yml"
 assert_file "$TMP/swarm-root/opt/ploydok/CaddyAdminProxyfile"
 assert_file "$TMP/swarm-root/usr/local/lib/ploydok/port-isolation.sh"
@@ -351,8 +370,14 @@ assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "published: 80"
 assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "published: 443"
 assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "/var/lib/ploydok/keys:/var/lib/ploydok/keys"
 assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "moby/buildkit:v0.29.0"
-assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "buildkit-cache:/var/lib/buildkit"
-assert_text_not_contains "$(sed -n '/^  buildkitd:/,/^networks:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "buildkit-cache:/home/user/.local/share/buildkit"
+# Swarm silently drops the service-level tmpfs key; /tmp must be a tmpfs mount.
+! grep -qE '^    tmpfs:' "$TMP/swarm-root/opt/ploydok/docker-stack.yml" || { echo "docker-stack.yml must not use the service-level tmpfs key" >&2; exit 1; }
+assert_text_contains "$(sed -n '/^  api:/,/^  web:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "type: tmpfs"
+assert_text_contains "$(sed -n '/^  web:/,/^  agent:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "type: tmpfs"
+assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "buildkit-rootless-cache:/home/user/.local/share/buildkit"
+assert_text_contains "$(sed -n '/^  buildkitd:/,/^  prometheus:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "moby/buildkit:v0.29.0-rootless@sha256:"
+assert_text_contains "$(sed -n '/^  buildkitd:/,/^  prometheus:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "--oci-worker-no-process-sandbox"
+assert_text_not_contains "$(cat "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" ":/var/lib/buildkit"
 assert_contains "$TMP/swarm-root/opt/ploydok/Caddyfile" "admin unix//run/caddy-admin/admin.sock|0660"
 assert_text_not_contains "$(cat "$TMP/swarm-root/opt/ploydok/Caddyfile")" "admin 0.0.0.0:2019"
 assert_contains "$TMP/swarm-root/opt/ploydok/CaddyAdminProxyfile" "reverse_proxy unix//run/caddy-admin/admin.sock"
@@ -402,6 +427,7 @@ assert_text_contains "$agent_block" "/pki/server.key:/var/lib/ploydok/pki/server
 assert_text_not_contains "$agent_block" "/client.key:"
 assert_text_not_contains "$agent_block" "/ca.key:"
 assert_text_contains "$caddy_block" "- ploydok-public"
+assert_text_contains "$caddy_block" "replicas: 0"
 assert_text_not_contains "$caddy_block" "- ploydok-management"
 assert_text_contains "$caddy_admin_block" "- ploydok-management"
 assert_text_not_contains "$caddy_admin_block" "- ploydok-public"
@@ -433,7 +459,12 @@ assert_contains "$TMP/swarm-root/usr/local/lib/ploydok/update-stack.sh" 'IMAGE_P
 assert_contains "$TMP/swarm-root/usr/local/lib/ploydok/update-stack.sh" 'stop-stack.sh wait'
 assert_contains "$TMP/swarm-root/etc/systemd/system/ploydok-update.service" '/usr/local/lib/ploydok/update-stack.sh'
 
+cat >"$TMP/check-upgrade-env.sh" <<'EOF'
+trap '[[ "$(printenv PLOYDOK_RUNTIME_UID)" == 1234 && "$(printenv PLOYDOK_RUNTIME_GID)" == 1235 && -n "$(printenv PLOYDOK_PG_PASSWORD)" && -n "$(printenv PLOYDOK_REDIS_PASSWORD)" ]]' EXIT
+EOF
+sed -i 's/^PLOYDOK_RUNTIME_UID=.*/PLOYDOK_RUNTIME_UID=1234/; s/^PLOYDOK_RUNTIME_GID=.*/PLOYDOK_RUNTIME_GID=1235/' "$TMP/swarm-root/var/lib/ploydok/.env"
 swarm_upgrade_output="$(
+  BASH_ENV="$TMP/check-upgrade-env.sh" PLOYDOK_RUNTIME_UID=wrong PLOYDOK_RUNTIME_GID=wrong \
   PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_INSTALL_ROOT="$TMP/swarm-root" PLOYDOK_INSTALL_SKIP_COSIGN=1 \
     bash "$ROOT/installer/ploydok-cli" upgrade --data-dir=/var/lib/ploydok --version=test2 2>&1
 )"
@@ -442,12 +473,32 @@ assert_text_contains "$swarm_upgrade_output" "docker pull ghcr.io/dev-toolings/p
 assert_text_contains "$swarm_upgrade_output" "--network ploydok_ploydok ghcr.io/dev-toolings/ploydok-api:test2"
 assert_text_contains "$swarm_upgrade_output" "bun run /app/packages/db/src/migrate.ts"
 assert_text_contains "$swarm_upgrade_output" "docker stack deploy --resolve-image always"
+assert_text_contains "$swarm_upgrade_output" "docker swarm update --task-history-limit 2"
 assert_text_not_contains "$swarm_upgrade_output" "docker stack rm"
+assert_text_not_contains "$swarm_upgrade_output" "migrate legacy stack descriptor"
+# A descriptor rendered by an older installer is migrated during the upgrade.
+sed -i '/^  api:$/a\    tmpfs:\n      - /tmp:rw,noexec,nosuid,size=256m' "$TMP/swarm-root/opt/ploydok/docker-stack.yml"
+legacy_upgrade_output="$(
+  PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_INSTALL_ROOT="$TMP/swarm-root" PLOYDOK_INSTALL_SKIP_COSIGN=1 \
+    bash "$ROOT/installer/ploydok-cli" upgrade --data-dir=/var/lib/ploydok --version=test2 2>&1
+)"
+assert_text_contains "$legacy_upgrade_output" "migrate legacy stack descriptor constructs in $TMP/swarm-root/opt/ploydok/docker-stack.yml"
+# Root BuildKit cannot run under Swarm; the upgrade asks for the installer.
+cp "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "$TMP/swarm-stack.yml"
+sed -i 's#moby/buildkit:v0.29.0-rootless@#moby/buildkit:v0.29.0@#' "$TMP/swarm-root/opt/ploydok/docker-stack.yml"
+if root_buildkit_output="$(PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_INSTALL_ROOT="$TMP/swarm-root" PLOYDOK_INSTALL_SKIP_COSIGN=1 \
+  bash "$ROOT/installer/ploydok-cli" upgrade --data-dir=/var/lib/ploydok --version=test2 2>&1)"; then
+  echo "upgrade must refuse a root BuildKit descriptor" >&2
+  exit 1
+fi
+assert_text_contains "$root_buildkit_output" "rootless BuildKit migration required"
+cp "$TMP/swarm-stack.yml" "$TMP/swarm-root/opt/ploydok/docker-stack.yml"
 reinstall_output="$(PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_INSTALL_ROOT="$TMP/swarm-root" \
   PLOYDOK_PUBLIC_HOST=ploydok.test bash "$ROOT/installer/install.sh" \
   --mode=takeover --skip-docker-install --yes --version=test2 2>&1)"
 assert_text_contains "$reinstall_output" "systemctl reload-or-restart ploydok-port-isolation.service"
 assert_text_contains "$reinstall_output" "systemctl reload-or-restart ploydok.service"
+assert_text_contains "$reinstall_output" "docker swarm update --task-history-limit 2"
 assert_text_not_contains "$reinstall_output" "systemctl restart ploydok.service"
 assert_text_not_contains "$reinstall_output" "systemctl stop ploydok.service"
 assert_text_not_contains "$reinstall_output" "docker stack rm"
@@ -555,12 +606,19 @@ for identity in '' '^https://github\.com/example/fork/\.github/workflows/release
   assert_text_contains "$signature_output" "--certificate-identity-regexp $expected_identity"
 done
 assert_contains "$TMP/root/var/lib/ploydok/.env" "PLOYDOK_IMAGE_REGISTRY=ghcr.io/dev-toolings"
+unsigned_output="$(PATH="$TMP/cosign-bin:$PATH" PLOYDOK_INSTALL_DRY_RUN=1 \
+  PLOYDOK_INSTALL_SKIP_COSIGN=1 PLOYDOK_INSTALL_ROOT="$TMP/root" \
+  bash "$ROOT/installer/ploydok-cli" upgrade --version=test-local 2>&1)"
+assert_text_contains "$unsigned_output" "image signature verification explicitly skipped"
+assert_text_not_contains "$unsigned_output" "--certificate-oidc-issuer"
 assert_text_contains "$(bash "$ROOT/installer/install.sh" --help)" "PLOYDOK_COSIGN_IDENTITY_REGEXP"
 assert_contains "$TMP/swarm-root/usr/local/lib/ploydok/update-stack.sh" 'PLOYDOK_COSIGN_IDENTITY_REGEXP:-$IDENTITY_REGEX'
 
+bash "$ROOT/installer/tests/migrate-stack-descriptor.sh"
 bash "$ROOT/installer/tests/bootstrap.sh"
 bash "$ROOT/installer/tests/disaster-recovery.sh"
 bash "$ROOT/installer/tests/release-images.sh"
 bash "$ROOT/installer/tests/stack-stop.sh"
+bash "$ROOT/installer/tests/ingress-runtime.sh"
 
 echo "installer tests OK"

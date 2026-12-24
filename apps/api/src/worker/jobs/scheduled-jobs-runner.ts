@@ -11,7 +11,6 @@
  * 4. Update the run record with status/output/error
  * 5. Persist last_run_* and next_run_at on the job row
  */
-import { nanoid } from "nanoid"
 import { and, eq, lt } from "drizzle-orm"
 import { CronExpressionParser } from "cron-parser"
 import { apps, projects, scheduled_job_runs, type Db } from "@ploydok/db"
@@ -24,7 +23,8 @@ import {
 } from "@ploydok/db/queries"
 import { childLogger } from "../../logger"
 import type { Agent as WrappedAgent } from "../../agent/wrapper"
-import { resolveRuntimeContainer } from "../../services/runtime-containers"
+import { ensureProjectNetwork } from "../../services/projects"
+import { ephemeralContainerName, resolveRuntimeContainer } from "../../services/runtime-containers"
 
 const log = childLogger("scheduled-jobs.cron")
 
@@ -105,15 +105,6 @@ function isConcurrentRunConstraint(err: unknown): boolean {
   )
 }
 
-function scheduledJobContainerName(jobId: string): string {
-  const safeJobId = jobId
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 24)
-  return `ploydok-scheduled-job-${safeJobId || "job"}-${nanoid(6).toLowerCase()}`
-}
-
 async function execCommandInContainer(
   agent: WrappedAgent,
   opts: {
@@ -129,23 +120,25 @@ async function execCommandInContainer(
   let stdout = ""
   let stderr = ""
 
-  exec.send({
-    start: {
-      containerId: opts.containerId,
-      cmd: opts.command,
-      tty: false,
-      cols: 220,
-      rows: 50,
-      user: "",
-    },
-  })
-
   const timeoutHandle = setTimeout(() => {
     timedOut = true
     exec.close()
   }, opts.timeoutMs)
 
   try {
+    exec.send({
+      start: {
+        containerId: opts.containerId,
+        // The strict agent accepts shell entrypoints only. Positional arguments
+        // preserve the configured argv without evaluating its contents as shell code.
+        cmd: ["sh", "-c", 'exec "$@"', "scheduled-job", ...opts.command],
+        tty: false,
+        cols: 220,
+        rows: 50,
+        user: "",
+      },
+    })
+
     for await (const frame of exec.events) {
       if (frame.stdout?.length) {
         stdout = appendLogTail(
@@ -257,19 +250,21 @@ async function executeContainerCommand(
   }
 
   const projectRows = await db
-    .select({ network_name: projects.network_name })
+    .select({ network_name: projects.network_name, owner_id: projects.owner_id })
     .from(projects)
     .where(eq(projects.id, job.org_id))
     .limit(1)
-  const networkName = projectRows[0]?.network_name ?? null
+  const project = projectRows[0]
+  if (!project) throw new Error(`Project not found: ${job.org_id}`)
+  const networkName = project.network_name ?? await ensureProjectNetwork(db, job.org_id, agent)
 
   const created = await agent.containerCreate({
-    name: scheduledJobContainerName(job.id),
+    name: ephemeralContainerName("scheduled-job", job.id),
     image,
     env: normalizeEnv(job.env),
     command: ["sleep", String(Math.ceil(timeoutMs / 1000) + 30)],
-    networks: networkName ? [networkName] : [],
-    network: networkName ?? "",
+    networks: [networkName],
+    network: networkName,
     volumes: [],
     ports: [],
     restartPolicy: "no",
@@ -280,6 +275,9 @@ async function executeContainerCommand(
     },
     labels: {
       "ploydok.kind": "scheduled-job",
+      // Standalone jobs use their own id as the workload id.
+      "ploydok.app_id": job.app_id ?? job.id,
+      "ploydok.owner_id": project.owner_id,
       "ploydok.org_id": job.org_id,
       "ploydok.scheduled_job_id": job.id,
     },

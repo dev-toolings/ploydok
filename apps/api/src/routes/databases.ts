@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Hono } from "hono"
+import { AgentError } from "../agent/errors"
+import { logContainers } from "../services/log-provenance"
 import type { MiddlewareHandler } from "hono"
 import { z } from "zod"
 import { and, desc, eq, isNotNull, sql } from "drizzle-orm"
@@ -40,6 +42,7 @@ import { encryptSecret } from "../secrets/crypto"
 import { normalizePostgresConnectionString } from "../databases/connection-strings"
 import { createAdminerSession, isAdminerSupportedDatabase } from "../adminer"
 import { requireScope } from "../auth/require-scope"
+import { backupDeadlineTimestampSeconds } from "../backups/freshness"
 
 const log = childLogger("databases.routes")
 
@@ -178,8 +181,11 @@ function listShape(row: DatabaseRow) {
 
 type BackupSummary = {
   backup_enabled: boolean | null
+  backup_schedule_cron: string | null
+  backup_configured_at: Date | null
   latest_backup_status: "running" | "succeeded" | "failed" | null
   latest_backup_at: Date | null
+  last_successful_backup_at: Date | null
   linked_apps: LinkedApp[] | null
 }
 
@@ -191,11 +197,26 @@ type LinkedApp = {
 }
 
 function listShapeWithBackupSummary(row: DatabaseRow, summary: BackupSummary) {
+  const backupDeadline =
+    summary.backup_schedule_cron === null
+      ? null
+      : backupDeadlineTimestampSeconds({
+          schedule_cron: summary.backup_schedule_cron,
+          configured_at: summary.backup_configured_at,
+          last_success_at: summary.last_successful_backup_at,
+        })
+
   return {
     ...listShape(row),
     backup_enabled: summary.backup_enabled ?? false,
+    backup_deadline_at:
+      backupDeadline === null
+        ? null
+        : new Date(backupDeadline * 1_000).toISOString(),
     latest_backup_status: summary.latest_backup_status,
     latest_backup_at: summary.latest_backup_at?.toISOString() ?? null,
+    last_successful_backup_at:
+      summary.last_successful_backup_at?.toISOString() ?? null,
     linked_apps: summary.linked_apps ?? [],
   }
 }
@@ -279,6 +300,13 @@ async function getDbForOwner(db: Db, dbId: string, userId: string) {
   return Boolean(rows[0])
 }
 
+function databaseSpawnError(err: unknown, fallback: string) {
+  if (err instanceof AgentError && err.details.startsWith("image_pull ")) {
+    return { code: "IMAGE_PULL_ERROR", message: err.details }
+  }
+  return { code: "SPAWN_ERROR", message: fallback }
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function createDatabasesRouter(db: Db): Hono<any, any, any> {
   const router = new Hono<AppEnv>()
@@ -358,10 +386,7 @@ export function createDatabasesRouter(db: Db): Hono<any, any, any> {
           )
           return c.json(
             {
-              error: {
-                code: "SPAWN_ERROR",
-                message: "Failed to resume database creation",
-              },
+              error: databaseSpawnError(err, "Failed to resume database creation"),
             },
             500
           )
@@ -401,7 +426,7 @@ export function createDatabasesRouter(db: Db): Hono<any, any, any> {
       }
       log.error({ err, projectId, kind, name }, "database spawn failed")
       return c.json(
-        { error: { code: "SPAWN_ERROR", message: "Failed to spawn database" } },
+        { error: databaseSpawnError(err, "Failed to spawn database") },
         500
       )
     }
@@ -505,6 +530,24 @@ export function createDatabasesRouter(db: Db): Hono<any, any, any> {
         backup_enabled: sql<boolean>`bool_or(${backup_configs.enabled})`.as(
           "backup_enabled"
         ),
+        backup_config_id: sql<string | null>`(
+          array_agg(
+            ${backup_configs.id}
+            ORDER BY ${backup_configs.created_at} DESC, ${backup_configs.id} DESC
+          ) FILTER (WHERE ${backup_configs.enabled})
+        )[1]`.as("backup_config_id"),
+        backup_schedule_cron: sql<string | null>`(
+          array_agg(
+            ${backup_configs.schedule_cron}
+            ORDER BY ${backup_configs.created_at} DESC, ${backup_configs.id} DESC
+          ) FILTER (WHERE ${backup_configs.enabled})
+        )[1]`.as("backup_schedule_cron"),
+        backup_configured_at: sql<Date | null>`(
+          array_agg(
+            ${backup_configs.created_at}
+            ORDER BY ${backup_configs.created_at} DESC, ${backup_configs.id} DESC
+          ) FILTER (WHERE ${backup_configs.enabled})
+        )[1]`.as("backup_configured_at"),
       })
       .from(backup_configs)
       .where(eq(backup_configs.database_id, databases.id))
@@ -516,10 +559,32 @@ export function createDatabasesRouter(db: Db): Hono<any, any, any> {
         started_at: backups.started_at,
       })
       .from(backups)
-      .where(eq(backups.database_id, databases.id))
+      .where(
+        and(
+          eq(backups.database_id, databases.id),
+          eq(backups.config_id, backupProtection.backup_config_id)
+        )
+      )
       .orderBy(desc(backups.started_at), desc(backups.id))
       .limit(1)
       .as("latest_backup")
+
+    const lastSuccessfulBackup = db
+      .select({
+        finished_at: backups.finished_at,
+      })
+      .from(backups)
+      .where(
+        and(
+          eq(backups.database_id, databases.id),
+          eq(backups.config_id, backupProtection.backup_config_id),
+          eq(backups.status, "succeeded"),
+          isNotNull(backups.finished_at)
+        )
+      )
+      .orderBy(desc(backups.finished_at), desc(backups.id))
+      .limit(1)
+      .as("last_successful_backup")
 
     const linkedApps = db
       .select({
@@ -553,8 +618,11 @@ export function createDatabasesRouter(db: Db): Hono<any, any, any> {
       .select({
         db: databases,
         backup_enabled: backupProtection.backup_enabled,
+        backup_schedule_cron: backupProtection.backup_schedule_cron,
+        backup_configured_at: backupProtection.backup_configured_at,
         latest_backup_status: latestBackup.status,
         latest_backup_at: latestBackup.started_at,
+        last_successful_backup_at: lastSuccessfulBackup.finished_at,
         linked_apps: linkedApps.linked_apps,
       })
       .from(databases)
@@ -569,6 +637,7 @@ export function createDatabasesRouter(db: Db): Hono<any, any, any> {
       )
       .leftJoinLateral(backupProtection, sql`true`)
       .leftJoinLateral(latestBackup, sql`true`)
+      .leftJoinLateral(lastSuccessfulBackup, sql`true`)
       .leftJoinLateral(linkedApps, sql`true`)
 
     if (projectId) {
@@ -581,8 +650,11 @@ export function createDatabasesRouter(db: Db): Hono<any, any, any> {
       rows.map((row) =>
         listShapeWithBackupSummary(row.db, {
           backup_enabled: row.backup_enabled,
+          backup_schedule_cron: row.backup_schedule_cron,
+          backup_configured_at: row.backup_configured_at,
           latest_backup_status: row.latest_backup_status,
           latest_backup_at: row.latest_backup_at,
+          last_successful_backup_at: row.last_successful_backup_at,
           linked_apps: row.linked_apps,
         })
       )
@@ -955,7 +1027,12 @@ export function createDatabasesRouter(db: Db): Hono<any, any, any> {
           entry.stream = line.stream
         lines.push(entry)
       }
-      return c.json({ lines, containerFound: true })
+      return c.json({
+        lines,
+        containerFound: true,
+        containers: await logContainers(agent, [row.container_id]),
+        index: 0,
+      })
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       return c.json({ error: { code: "RUNTIME_LOGS_ERROR", message } }, 500)

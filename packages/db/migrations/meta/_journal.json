@@ -582,6 +582,104 @@
       "when": 1791980773550,
       "tag": "0083_service_declared_entrypoint",
       "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1792083139711,
+      "tag": "0084_domain_routing_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1792083139712,
+      "tag": "0085_routing_dns_tls_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1792086469785,
+      "tag": "0086_domain_routing_drift_repair",
+      "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1792086901332,
+      "tag": "0087_runtime_healthcheck_truth",
+      "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1792092125200,
+      "tag": "0088_framework_detection",
+      "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1792093992884,
+      "tag": "0089_org_github_installations",
+      "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1792093992885,
+      "tag": "0090_github_installation_legacy_backfill",
+      "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1792093992886,
+      "tag": "0091_storage_destinations",
+      "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1792093992887,
+      "tag": "0092_storage_destination_secret_ownership",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1792093992888,
+      "tag": "0093_storage_destination_secret_cloning",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1792100000000,
+      "tag": "0094_github_app_per_owner",
+      "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1792100100000,
+      "tag": "0095_storage_destination_provider",
+      "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1792152900000,
+      "tag": "0096_storage_destination_local_folder",
+      "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1792420000000,
+      "tag": "0097_api_token_mcp",
+      "breakpoints": true
     }
   ]
 }

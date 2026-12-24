@@ -2,6 +2,7 @@
 import * as React from "react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@workspace/ui/components/button"
+import { Input } from "@workspace/ui/components/input"
 import { useGitLabCacheStatus, useGitLabRepos } from "../../lib/gitlab"
 import type { GitRepo } from "@ploydok/shared"
 
@@ -82,12 +83,12 @@ export function GitLabRepoSelector({
 
   return (
     <div className="space-y-3">
-      <input
+      <Input
         type="search"
         placeholder={t("apps:create.searchGitLab")}
         value={search}
         onChange={(e) => setSearch(e.target.value)}
-        className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:ring-2 focus:ring-ring focus:outline-none"
+        className="h-9"
         aria-label={t("apps:repo.searchGitLabAria")}
       />
 
@@ -174,7 +175,7 @@ export function RepoItem({
         }
       }}
     >
-      <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted font-sans text-[10px] text-muted-foreground uppercase">
+      <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted font-sans text-xs text-muted-foreground">
         {repoName.slice(0, 2)}
       </div>
       <div className="min-w-0 flex-1">
@@ -184,7 +185,7 @@ export function RepoItem({
             {namespace}
           </span>
           {repo.private ? (
-            <span className="ml-auto shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+            <span className="ml-auto shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
               {t("apps:repo.private")}
             </span>
           ) : null}

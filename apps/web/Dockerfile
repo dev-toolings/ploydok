@@ -3,7 +3,7 @@
 # Build context must be the monorepo root.
 #   docker build -f apps/web/Dockerfile -t ghcr.io/makfly/ploydok-web:0.0.1 .
 
-FROM oven/bun:1.3-debian AS builder
+FROM oven/bun:1-debian AS builder
 WORKDIR /app
 
 COPY package.json bun.lock turbo.json tsconfig.base.json ./
@@ -17,9 +17,10 @@ RUN set -eux; \
     public_css="$(find apps/web/.output/public/assets -maxdepth 1 -type f -name 'globals-*.css' -printf '%f\n' | head -n 1)"; \
     test -n "$public_css"; \
     find apps/web/.output/server -type f -name '*.mjs' \
-      -exec sed -i -E "s#/assets/globals-[A-Za-z0-9_-]+\\.css#/assets/${public_css}#g" {} +
+      -exec sed -i -E "s#/assets/globals-[A-Za-z0-9_-]+\\.css#/assets/${public_css}#g" {} +; \
+    chmod -R a+rX apps/web/.output
 
-FROM oven/bun:1.3-debian AS runtime
+FROM oven/bun:1-debian AS runtime
 WORKDIR /app
 
 RUN apt-get update \

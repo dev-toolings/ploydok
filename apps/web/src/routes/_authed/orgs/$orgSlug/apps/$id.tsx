@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
+import { cn } from "@workspace/ui/lib/utils"
 import {
   Outlet,
   createFileRoute,
@@ -21,28 +22,31 @@ function AppDetailLayout(): React.JSX.Element {
   const loaderData = Route.useLoaderData()
   const { data: app } = useApp(appId, { initialData: loaderData.app })
   const currentOrgSlug = useCurrentOrganizationSlug()
-  const pathname = useRouterState({ select: (s) => s.location.pathname })
+  const pathname = useRouterState({
+    select: (s) => (s.resolvedLocation ?? s.location).pathname,
+  })
 
   const currentApp = app
   const isLogsRoute =
     pathname === `/apps/${appId}/logs` ||
+    pathname === `/orgs/${currentOrgSlug}/apps/${appId}/logs`
+  const isShellRoute =
     pathname === `/apps/${appId}/shell` ||
-    pathname === `/orgs/${currentOrgSlug}/apps/${appId}/logs` ||
     pathname === `/orgs/${currentOrgSlug}/apps/${appId}/shell`
+  const fillsAvailableHeight = isLogsRoute || isShellRoute
 
   return (
     <div
-      className={
-        isLogsRoute
-          ? "flex min-h-0 w-full flex-1 flex-col bg-background pb-[calc(6rem+env(safe-area-inset-bottom))]"
-          : "flex w-full flex-1 flex-col bg-background pb-[calc(6rem+env(safe-area-inset-bottom))]"
-      }
+      className={cn(
+        "flex w-full flex-1 flex-col bg-background pb-[calc(6rem+env(safe-area-inset-bottom))]",
+        fillsAvailableHeight && "min-h-0"
+      )}
     >
       {currentApp ? <AppBar app={currentApp} /> : null}
 
       <main
         className={
-          isLogsRoute
+          fillsAvailableHeight
             ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
             : "min-w-0 flex-1"
         }

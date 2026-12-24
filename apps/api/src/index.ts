@@ -5,6 +5,7 @@ import postgres from "postgres"
 import { drizzle } from "drizzle-orm/postgres-js"
 import { migrate } from "drizzle-orm/postgres-js/migrator"
 import { app } from "./app"
+import { createApiFetch } from "./bun-fetch"
 import { env } from "./env"
 import { wsHandler } from "./routes/ws"
 import { getSharedCaddy, getSharedAgent } from "./debug/singletons.js"
@@ -18,6 +19,15 @@ import { reconcileRuntimeAppsOnBoot } from "./services/app-runtime-reconciler.js
 import { reconcileSwarmProjectNetworks } from "./services/projects.js"
 import { reconcileResourceCreations } from "./services/resource-creation-reconciler.js"
 import { migrateDockerAppsToSwarmOnBoot } from "./services/swarm-migration.js"
+import {
+  assertNoCaseInsensitiveAppDomainDuplicates,
+  backfillStorageDestinations,
+} from "@ploydok/db"
+import {
+  backfillAppDomainMetadata,
+  deriveDefaultAppDomainBase,
+} from "./domains/app-domain.js"
+import { recheckMigrationRoutingDrift } from "./domains/routing.js"
 
 const log = childLogger("boot")
 
@@ -48,7 +58,10 @@ async function runMigrationsOnBoot(): Promise<void> {
   try {
     await sql`SELECT pg_advisory_lock(hashtext('ploydok:drizzle-migrations'))`
     log.info({ migrationsFolder }, "applying drizzle migrations on boot")
-    await migrate(drizzle(sql), { migrationsFolder })
+    await assertNoCaseInsensitiveAppDomainDuplicates(sql)
+    const migratedDb = drizzle(sql)
+    await migrate(migratedDb, { migrationsFolder })
+    await backfillStorageDestinations(migratedDb, env.MASTER_KEY)
     log.info("drizzle migrations applied")
   } finally {
     await sql`SELECT pg_advisory_unlock(hashtext('ploydok:drizzle-migrations'))`.catch(
@@ -61,6 +74,22 @@ async function runMigrationsOnBoot(): Promise<void> {
 async function bootInfra(db: Db): Promise<void> {
   const caddy = getSharedCaddy()
   const agent = getSharedAgent()
+
+  // 0086 marked every active domain action_required and nothing revisited it.
+  // This pass only rewrites stored evidence. It does not edit Caddy routes.
+  try {
+    const routing = await recheckMigrationRoutingDrift(db)
+    const considered =
+      routing.managedReady +
+      routing.customReady +
+      routing.customActionRequired +
+      routing.deferred
+    if (considered > 0) {
+      log.info(routing, "routing migration recheck complete")
+    }
+  } catch (err) {
+    log.warn({ err }, "routing migration recheck failed (non-fatal)")
+  }
 
   await reconcileIngressWithRetry(db, caddy, agent)
 
@@ -218,16 +247,27 @@ if (import.meta.main) {
     }
   }
 
+  const workerDb = createDb(env.DATABASE_URL)
+  if (env.NODE_ENV !== "test") {
+    const backfill = await backfillAppDomainMetadata(
+      workerDb,
+      deriveDefaultAppDomainBase({
+        explicitBase: env.PLOYDOK_DOMAIN_BASE,
+        publicHost: env.PLOYDOK_PUBLIC_HOST,
+      })
+    )
+    if (backfill.appsUpdated > 0 || backfill.buildsUpdated > 0) {
+      log.info(backfill, "app domain metadata backfill complete")
+    }
+  }
+
   // M3.2: pass the BunWebSocket handler so Bun can upgrade WS connections.
   // idleTimeout: 0 disables the 10 s default so long-lived SSE streams
   // (GET /events) don't get chunk-encoded-truncated before their first
   // heartbeat. Per-request sockets are still closed on client abort.
   const server = Bun.serve({
     port: env.PORT,
-    fetch: (request, server) =>
-      app.fetch(request, {
-        remoteAddress: server.requestIP(request)?.address,
-      } as never),
+    fetch: createApiFetch(app),
     websocket: wsHandler,
     idleTimeout: 0,
   })
@@ -236,7 +276,6 @@ if (import.meta.main) {
     `api listening on :${env.PORT}`
   )
 
-  const workerDb = createDb(env.DATABASE_URL)
   const worker = startWorker(workerDb)
   log.info("worker started (polling jobs every 2s)")
 

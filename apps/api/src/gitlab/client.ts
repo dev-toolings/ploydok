@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { GitBranchSchema, GitRepoSchema } from "@ploydok/shared"
+import {
+  GitBranchSchema,
+  GitRepoSchema,
+  ManifestTooLargeError,
+} from "@ploydok/shared"
 import type {
   CommitStatusInput,
   GitBranch,
@@ -145,18 +149,54 @@ export class GitLabProvider implements GitProvider {
 
     const contentLength = Number(res.headers.get("content-length") ?? "0")
     if (contentLength > 64 * 1024) {
-      throw new Error(
+      throw new ManifestTooLargeError(
         `GitLab /projects/${fullName}/repository/files/${filePath}/raw is too large`
       )
     }
 
     const content = await res.text()
     if (content.length > 64 * 1024) {
-      throw new Error(
+      throw new ManifestTooLargeError(
         `GitLab /projects/${fullName}/repository/files/${filePath}/raw is too large`
       )
     }
     return content
+  }
+
+  async listFiles(
+    token: string,
+    fullName: string,
+    ref: string
+  ): Promise<string[]> {
+    const files: string[] = []
+    for (let page = 1; page <= 100; page++) {
+      const query = new URLSearchParams({
+        ref,
+        recursive: "true",
+        per_page: "100",
+        page: String(page),
+      })
+      const res = await fetch(
+        `${this.apiBase}/projects/${encodeURIComponent(fullName)}/repository/tree?${query}`,
+        { headers: this.headers(token) }
+      )
+      if (res.status !== 200)
+        throw new Error(`GitLab repository tree returned ${res.status}`)
+      const entries = (await res.json()) as {
+        path: string
+        type: string
+        mode?: string
+      }[]
+      files.push(
+        ...entries
+          .filter((entry) => entry.type === "blob" && entry.mode !== "120000")
+          .map((entry) => entry.path)
+      )
+      if (!res.headers.get("x-next-page")) return files
+    }
+    throw new Error(
+      "Repository tree is incomplete; select a root directory manually"
+    )
   }
 
   /** Build a clone URL embedding the OAuth token (for `git clone`). */

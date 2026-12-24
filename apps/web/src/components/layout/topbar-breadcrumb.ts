@@ -43,16 +43,6 @@ export function extractAppName(
   return data?.app?.name ?? null
 }
 
-export function extractAppStatus(
-  matches: ReadonlyArray<MatchWithLoader>
-): string | null {
-  const appMatch = findAppMatch(matches)
-  if (!appMatch) return null
-  const data = appMatch.loaderData as
-    { app?: { status?: string | null } } | undefined
-  return data?.app?.status ?? null
-}
-
 function normalizePathname(pathname: string): string {
   if (!pathname || pathname === "/") return "/"
   return pathname.endsWith("/") ? pathname.slice(0, -1) || "/" : pathname
@@ -149,7 +139,8 @@ export function resolveTopbarBreadcrumb(
     if (
       segments[0] === "git-providers" ||
       segments[0] === "registry" ||
-      segments[0] === "notifications"
+      segments[0] === "notifications" ||
+      segments[0] === "api-tokens"
     ) {
       items[0] = integrations
     }
@@ -176,6 +167,11 @@ export function resolveTopbarBreadcrumb(
 
     if (segments[0] === "notifications") {
       items.push(navItem("notifications"))
+      return items
+    }
+
+    if (segments[0] === "api-tokens") {
+      items.push(navItem("apiTokens"))
       return items
     }
 

@@ -5,8 +5,21 @@ import type {
   AppStatus,
   Build,
   BuildStatus,
+  FrameworkDetection,
+  FrameworkPresetId,
   RestartPolicy,
 } from "@ploydok/shared"
+
+export type AppRoutingStatus = "pending" | "ready" | "action_required"
+export type AppRoutingIssue = "dns" | "tls" | "runtime"
+
+export interface AppRoutingState {
+  status: AppRoutingStatus
+  issue?: AppRoutingIssue | null
+  error?: string | null
+  dnsStatus?: "valid" | "missing" | "mismatch" | "error" | "unknown" | null
+  tlsStatus?: "pending" | "issued" | "failed" | "not_required" | "unknown" | null
+}
 
 export interface AppListItem {
   id: string
@@ -18,6 +31,7 @@ export interface AppListItem {
   branch?: string
   domain?: string
   publicUrl?: string
+  routing?: AppRoutingState | null
   repoFullName?: string
   imageRef?: string | null
   /** apps.container_id — the canonical container the runner wrote at last
@@ -31,7 +45,6 @@ export interface AppListItem {
   lastImageDigest?: string | null
   pendingImageDigest?: string | null
 }
-
 export interface AppDetail extends AppListItem {
   gitProvider?: string
   imagePullPolicy?: "always" | "if_not_present" | null
@@ -43,6 +56,8 @@ export interface AppDetail extends AppListItem {
   buildCommand?: string
   startCommand?: string
   buildMethod?: string
+  frameworkPreset?: FrameworkPresetId | null
+  frameworkDetection?: FrameworkDetection
   staticOutputDir?: string
   staticSpaFallback?: boolean
   runtimePort?: number | null
@@ -74,8 +89,16 @@ export interface AppDetail extends AppListItem {
   builds?: Array<Build>
 }
 
+export interface RawAppListItem extends Omit<
+  AppListItem,
+  "createdAt" | "updatedAt"
+> {
+  createdAt: number | string
+  updatedAt: number | string
+}
+
 export interface AppsResponse {
-  apps: Array<AppListItem>
+  apps: Array<RawAppListItem>
 }
 
 export interface BuildsResponse {
@@ -87,6 +110,8 @@ export interface BuildsResponse {
 // and `app.healthcheckPort` directly).
 export interface RawAppDetail extends Omit<
   AppDetail,
+  | "createdAt"
+  | "updatedAt"
   | "healthcheckPath"
   | "healthcheckPort"
   | "healthcheckIntervalS"
@@ -94,6 +119,8 @@ export interface RawAppDetail extends Omit<
   | "healthcheckRetries"
   | "healthcheckStartPeriodS"
 > {
+  createdAt: number | string
+  updatedAt: number | string
   healthcheck?: {
     path?: string | null
     port?: number | null
@@ -104,7 +131,7 @@ export interface RawAppDetail extends Omit<
   } | null
 }
 
-export type AppSettingsPatch = Partial<
+type AppSettingsPatchValues = Omit<
   Pick<
     AppDetail,
     | "branch"
@@ -116,6 +143,7 @@ export type AppSettingsPatch = Partial<
     | "buildCommand"
     | "startCommand"
     | "buildMethod"
+    | "frameworkPreset"
     | "staticOutputDir"
     | "staticSpaFallback"
     | "runtimePort"
@@ -134,8 +162,15 @@ export type AppSettingsPatch = Partial<
     | "iconUrl"
     | "quickLinks"
     | "trackLatest"
-  >
+  >,
+  "installCommand" | "buildCommand" | "startCommand"
 >
+
+export type AppSettingsPatch = Partial<AppSettingsPatchValues> & {
+  installCommand?: string | null
+  buildCommand?: string | null
+  startCommand?: string | null
+}
 
 export interface AppStatusEventPayload {
   appId?: string
@@ -173,8 +208,4 @@ export interface RegistryUsage {
   tags: number
   bytes: number
   diskPct: number
-}
-
-export interface BuildWithApp extends Build {
-  appName: string
 }

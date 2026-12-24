@@ -25,6 +25,7 @@ import { Route as AuthedAppsSplatRouteImport } from './routes/_authed/apps.$'
 import { Route as AuthedDatabasesSplatRouteImport } from './routes/_authed/databases.$'
 import { Route as AuthedOrgsOrgSlugRouteImport } from './routes/_authed/orgs/$orgSlug'
 import { Route as AuthedSettingsIndexRouteImport } from './routes/_authed/settings/index'
+import { Route as AuthedSettingsApiTokensRouteImport } from './routes/_authed/settings/api-tokens'
 import { Route as AuthedSettingsNotificationsRouteImport } from './routes/_authed/settings/notifications'
 import { Route as AuthedSettingsRegistryRouteImport } from './routes/_authed/settings/registry'
 import { Route as AuthedSettingsSecurityRouteImport } from './routes/_authed/settings/security'
@@ -43,6 +44,7 @@ import { Route as AuthedOrgsOrgSlugMonitoringRouteImport } from './routes/_authe
 import { Route as AuthedOrgsOrgSlugScheduledJobsRouteImport } from './routes/_authed/orgs/$orgSlug/scheduled-jobs'
 import { Route as AuthedOrgsOrgSlugSettingsRouteImport } from './routes/_authed/orgs/$orgSlug/settings'
 import { Route as AuthedOrgsOrgSlugSharedEnvRouteImport } from './routes/_authed/orgs/$orgSlug/shared-env'
+import { Route as AuthedOrgsOrgSlugStorageRouteImport } from './routes/_authed/orgs/$orgSlug/storage'
 import { Route as AuthedOrgsOrgSlugTagsRouteImport } from './routes/_authed/orgs/$orgSlug/tags'
 import { Route as AuthedSettingsGitProvidersIndexRouteImport } from './routes/_authed/settings/git-providers/index'
 import { Route as AuthedSettingsGitProvidersSlugRouteImport } from './routes/_authed/settings/git-providers/$slug'
@@ -61,6 +63,7 @@ import { Route as AuthedOrgsOrgSlugServicesIdRouteImport } from './routes/_authe
 import { Route as AuthedOrgsOrgSlugSettingsIndexRouteImport } from './routes/_authed/orgs/$orgSlug/settings/index'
 import { Route as AuthedOrgsOrgSlugSettingsBillingRouteImport } from './routes/_authed/orgs/$orgSlug/settings/billing'
 import { Route as AuthedOrgsOrgSlugSettingsGeneralRouteImport } from './routes/_authed/orgs/$orgSlug/settings/general'
+import { Route as AuthedOrgsOrgSlugSettingsGithubRouteImport } from './routes/_authed/orgs/$orgSlug/settings/github'
 import { Route as AuthedOrgsOrgSlugSettingsSsoRouteImport } from './routes/_authed/orgs/$orgSlug/settings/sso'
 import { Route as AuthedOrgsOrgSlugAppsIdIndexRouteImport } from './routes/_authed/orgs/$orgSlug/apps/$id/index'
 import { Route as AuthedOrgsOrgSlugAppsIdAdvancedRouteImport } from './routes/_authed/orgs/$orgSlug/apps/$id/advanced'
@@ -150,6 +153,11 @@ const AuthedOrgsOrgSlugRoute = AuthedOrgsOrgSlugRouteImport.update({
 const AuthedSettingsIndexRoute = AuthedSettingsIndexRouteImport.update({
   id: '/settings/',
   path: '/settings/',
+  getParentRoute: () => AuthedRoute,
+} as any)
+const AuthedSettingsApiTokensRoute = AuthedSettingsApiTokensRouteImport.update({
+  id: '/settings/api-tokens',
+  path: '/settings/api-tokens',
   getParentRoute: () => AuthedRoute,
 } as any)
 const AuthedSettingsNotificationsRoute =
@@ -252,6 +260,12 @@ const AuthedOrgsOrgSlugSharedEnvRoute =
   AuthedOrgsOrgSlugSharedEnvRouteImport.update({
     id: '/shared-env',
     path: '/shared-env',
+    getParentRoute: () => AuthedOrgsOrgSlugRoute,
+  } as any)
+const AuthedOrgsOrgSlugStorageRoute =
+  AuthedOrgsOrgSlugStorageRouteImport.update({
+    id: '/storage',
+    path: '/storage',
     getParentRoute: () => AuthedOrgsOrgSlugRoute,
   } as any)
 const AuthedOrgsOrgSlugTagsRoute = AuthedOrgsOrgSlugTagsRouteImport.update({
@@ -360,6 +374,12 @@ const AuthedOrgsOrgSlugSettingsGeneralRoute =
     path: '/general',
     getParentRoute: () => AuthedOrgsOrgSlugSettingsRoute,
   } as any)
+const AuthedOrgsOrgSlugSettingsGithubRoute =
+  AuthedOrgsOrgSlugSettingsGithubRouteImport.update({
+    id: '/github',
+    path: '/github',
+    getParentRoute: () => AuthedOrgsOrgSlugSettingsRoute,
+  } as any)
 const AuthedOrgsOrgSlugSettingsSsoRoute =
   AuthedOrgsOrgSlugSettingsSsoRouteImport.update({
     id: '/sso',
@@ -447,6 +467,7 @@ export interface FileRoutesByFullPath {
   '/apps/$': typeof AuthedAppsSplatRoute
   '/databases/$': typeof AuthedDatabasesSplatRoute
   '/orgs/$orgSlug': typeof AuthedOrgsOrgSlugRouteWithChildren
+  '/settings/api-tokens': typeof AuthedSettingsApiTokensRoute
   '/settings/notifications': typeof AuthedSettingsNotificationsRoute
   '/settings/registry': typeof AuthedSettingsRegistryRoute
   '/settings/security': typeof AuthedSettingsSecurityRouteWithChildren
@@ -465,6 +486,7 @@ export interface FileRoutesByFullPath {
   '/orgs/$orgSlug/scheduled-jobs': typeof AuthedOrgsOrgSlugScheduledJobsRoute
   '/orgs/$orgSlug/settings': typeof AuthedOrgsOrgSlugSettingsRouteWithChildren
   '/orgs/$orgSlug/shared-env': typeof AuthedOrgsOrgSlugSharedEnvRoute
+  '/orgs/$orgSlug/storage': typeof AuthedOrgsOrgSlugStorageRoute
   '/orgs/$orgSlug/tags': typeof AuthedOrgsOrgSlugTagsRoute
   '/settings/git-providers/$slug': typeof AuthedSettingsGitProvidersSlugRoute
   '/settings/security/passkey': typeof AuthedSettingsSecurityPasskeyRoute
@@ -480,6 +502,7 @@ export interface FileRoutesByFullPath {
   '/orgs/$orgSlug/services/$id': typeof AuthedOrgsOrgSlugServicesIdRoute
   '/orgs/$orgSlug/settings/billing': typeof AuthedOrgsOrgSlugSettingsBillingRoute
   '/orgs/$orgSlug/settings/general': typeof AuthedOrgsOrgSlugSettingsGeneralRoute
+  '/orgs/$orgSlug/settings/github': typeof AuthedOrgsOrgSlugSettingsGithubRoute
   '/orgs/$orgSlug/settings/sso': typeof AuthedOrgsOrgSlugSettingsSsoRoute
   '/orgs/$orgSlug/apps/': typeof AuthedOrgsOrgSlugAppsIndexRoute
   '/orgs/$orgSlug/databases/': typeof AuthedOrgsOrgSlugDatabasesIndexRoute
@@ -510,6 +533,7 @@ export interface FileRoutesByTo {
   '/admin/disk': typeof AuthedAdminDiskRoute
   '/apps/$': typeof AuthedAppsSplatRoute
   '/databases/$': typeof AuthedDatabasesSplatRoute
+  '/settings/api-tokens': typeof AuthedSettingsApiTokensRoute
   '/settings/notifications': typeof AuthedSettingsNotificationsRoute
   '/settings/registry': typeof AuthedSettingsRegistryRoute
   '/invitations/accept': typeof PublicInvitationsAcceptRoute
@@ -526,6 +550,7 @@ export interface FileRoutesByTo {
   '/orgs/$orgSlug/monitoring': typeof AuthedOrgsOrgSlugMonitoringRoute
   '/orgs/$orgSlug/scheduled-jobs': typeof AuthedOrgsOrgSlugScheduledJobsRoute
   '/orgs/$orgSlug/shared-env': typeof AuthedOrgsOrgSlugSharedEnvRoute
+  '/orgs/$orgSlug/storage': typeof AuthedOrgsOrgSlugStorageRoute
   '/orgs/$orgSlug/tags': typeof AuthedOrgsOrgSlugTagsRoute
   '/settings/git-providers/$slug': typeof AuthedSettingsGitProvidersSlugRoute
   '/settings/security/passkey': typeof AuthedSettingsSecurityPasskeyRoute
@@ -540,6 +565,7 @@ export interface FileRoutesByTo {
   '/orgs/$orgSlug/services/$id': typeof AuthedOrgsOrgSlugServicesIdRoute
   '/orgs/$orgSlug/settings/billing': typeof AuthedOrgsOrgSlugSettingsBillingRoute
   '/orgs/$orgSlug/settings/general': typeof AuthedOrgsOrgSlugSettingsGeneralRoute
+  '/orgs/$orgSlug/settings/github': typeof AuthedOrgsOrgSlugSettingsGithubRoute
   '/orgs/$orgSlug/settings/sso': typeof AuthedOrgsOrgSlugSettingsSsoRoute
   '/orgs/$orgSlug/apps': typeof AuthedOrgsOrgSlugAppsIndexRoute
   '/orgs/$orgSlug/databases': typeof AuthedOrgsOrgSlugDatabasesIndexRoute
@@ -574,6 +600,7 @@ export interface FileRoutesById {
   '/_authed/apps/$': typeof AuthedAppsSplatRoute
   '/_authed/databases/$': typeof AuthedDatabasesSplatRoute
   '/_authed/orgs/$orgSlug': typeof AuthedOrgsOrgSlugRouteWithChildren
+  '/_authed/settings/api-tokens': typeof AuthedSettingsApiTokensRoute
   '/_authed/settings/notifications': typeof AuthedSettingsNotificationsRoute
   '/_authed/settings/registry': typeof AuthedSettingsRegistryRoute
   '/_authed/settings/security': typeof AuthedSettingsSecurityRouteWithChildren
@@ -592,6 +619,7 @@ export interface FileRoutesById {
   '/_authed/orgs/$orgSlug/scheduled-jobs': typeof AuthedOrgsOrgSlugScheduledJobsRoute
   '/_authed/orgs/$orgSlug/settings': typeof AuthedOrgsOrgSlugSettingsRouteWithChildren
   '/_authed/orgs/$orgSlug/shared-env': typeof AuthedOrgsOrgSlugSharedEnvRoute
+  '/_authed/orgs/$orgSlug/storage': typeof AuthedOrgsOrgSlugStorageRoute
   '/_authed/orgs/$orgSlug/tags': typeof AuthedOrgsOrgSlugTagsRoute
   '/_authed/settings/git-providers/$slug': typeof AuthedSettingsGitProvidersSlugRoute
   '/_authed/settings/security/passkey': typeof AuthedSettingsSecurityPasskeyRoute
@@ -607,6 +635,7 @@ export interface FileRoutesById {
   '/_authed/orgs/$orgSlug/services/$id': typeof AuthedOrgsOrgSlugServicesIdRoute
   '/_authed/orgs/$orgSlug/settings/billing': typeof AuthedOrgsOrgSlugSettingsBillingRoute
   '/_authed/orgs/$orgSlug/settings/general': typeof AuthedOrgsOrgSlugSettingsGeneralRoute
+  '/_authed/orgs/$orgSlug/settings/github': typeof AuthedOrgsOrgSlugSettingsGithubRoute
   '/_authed/orgs/$orgSlug/settings/sso': typeof AuthedOrgsOrgSlugSettingsSsoRoute
   '/_authed/orgs/$orgSlug/apps/': typeof AuthedOrgsOrgSlugAppsIndexRoute
   '/_authed/orgs/$orgSlug/databases/': typeof AuthedOrgsOrgSlugDatabasesIndexRoute
@@ -640,6 +669,7 @@ export interface FileRouteTypes {
     | '/apps/$'
     | '/databases/$'
     | '/orgs/$orgSlug'
+    | '/settings/api-tokens'
     | '/settings/notifications'
     | '/settings/registry'
     | '/settings/security'
@@ -658,6 +688,7 @@ export interface FileRouteTypes {
     | '/orgs/$orgSlug/scheduled-jobs'
     | '/orgs/$orgSlug/settings'
     | '/orgs/$orgSlug/shared-env'
+    | '/orgs/$orgSlug/storage'
     | '/orgs/$orgSlug/tags'
     | '/settings/git-providers/$slug'
     | '/settings/security/passkey'
@@ -673,6 +704,7 @@ export interface FileRouteTypes {
     | '/orgs/$orgSlug/services/$id'
     | '/orgs/$orgSlug/settings/billing'
     | '/orgs/$orgSlug/settings/general'
+    | '/orgs/$orgSlug/settings/github'
     | '/orgs/$orgSlug/settings/sso'
     | '/orgs/$orgSlug/apps/'
     | '/orgs/$orgSlug/databases/'
@@ -703,6 +735,7 @@ export interface FileRouteTypes {
     | '/admin/disk'
     | '/apps/$'
     | '/databases/$'
+    | '/settings/api-tokens'
     | '/settings/notifications'
     | '/settings/registry'
     | '/invitations/accept'
@@ -719,6 +752,7 @@ export interface FileRouteTypes {
     | '/orgs/$orgSlug/monitoring'
     | '/orgs/$orgSlug/scheduled-jobs'
     | '/orgs/$orgSlug/shared-env'
+    | '/orgs/$orgSlug/storage'
     | '/orgs/$orgSlug/tags'
     | '/settings/git-providers/$slug'
     | '/settings/security/passkey'
@@ -733,6 +767,7 @@ export interface FileRouteTypes {
     | '/orgs/$orgSlug/services/$id'
     | '/orgs/$orgSlug/settings/billing'
     | '/orgs/$orgSlug/settings/general'
+    | '/orgs/$orgSlug/settings/github'
     | '/orgs/$orgSlug/settings/sso'
     | '/orgs/$orgSlug/apps'
     | '/orgs/$orgSlug/databases'
@@ -766,6 +801,7 @@ export interface FileRouteTypes {
     | '/_authed/apps/$'
     | '/_authed/databases/$'
     | '/_authed/orgs/$orgSlug'
+    | '/_authed/settings/api-tokens'
     | '/_authed/settings/notifications'
     | '/_authed/settings/registry'
     | '/_authed/settings/security'
@@ -784,6 +820,7 @@ export interface FileRouteTypes {
     | '/_authed/orgs/$orgSlug/scheduled-jobs'
     | '/_authed/orgs/$orgSlug/settings'
     | '/_authed/orgs/$orgSlug/shared-env'
+    | '/_authed/orgs/$orgSlug/storage'
     | '/_authed/orgs/$orgSlug/tags'
     | '/_authed/settings/git-providers/$slug'
     | '/_authed/settings/security/passkey'
@@ -799,6 +836,7 @@ export interface FileRouteTypes {
     | '/_authed/orgs/$orgSlug/services/$id'
     | '/_authed/orgs/$orgSlug/settings/billing'
     | '/_authed/orgs/$orgSlug/settings/general'
+    | '/_authed/orgs/$orgSlug/settings/github'
     | '/_authed/orgs/$orgSlug/settings/sso'
     | '/_authed/orgs/$orgSlug/apps/'
     | '/_authed/orgs/$orgSlug/databases/'
@@ -938,6 +976,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedSettingsIndexRouteImport
       parentRoute: typeof AuthedRoute
     }
+    '/_authed/settings/api-tokens': {
+      id: '/_authed/settings/api-tokens'
+      path: '/settings/api-tokens'
+      fullPath: '/settings/api-tokens'
+      preLoaderRoute: typeof AuthedSettingsApiTokensRouteImport
+      parentRoute: typeof AuthedRoute
+    }
     '/_authed/settings/notifications': {
       id: '/_authed/settings/notifications'
       path: '/settings/notifications'
@@ -1062,6 +1107,13 @@ declare module '@tanstack/react-router' {
       path: '/shared-env'
       fullPath: '/orgs/$orgSlug/shared-env'
       preLoaderRoute: typeof AuthedOrgsOrgSlugSharedEnvRouteImport
+      parentRoute: typeof AuthedOrgsOrgSlugRoute
+    }
+    '/_authed/orgs/$orgSlug/storage': {
+      id: '/_authed/orgs/$orgSlug/storage'
+      path: '/storage'
+      fullPath: '/orgs/$orgSlug/storage'
+      preLoaderRoute: typeof AuthedOrgsOrgSlugStorageRouteImport
       parentRoute: typeof AuthedOrgsOrgSlugRoute
     }
     '/_authed/orgs/$orgSlug/tags': {
@@ -1190,6 +1242,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedOrgsOrgSlugSettingsGeneralRouteImport
       parentRoute: typeof AuthedOrgsOrgSlugSettingsRoute
     }
+    '/_authed/orgs/$orgSlug/settings/github': {
+      id: '/_authed/orgs/$orgSlug/settings/github'
+      path: '/github'
+      fullPath: '/orgs/$orgSlug/settings/github'
+      preLoaderRoute: typeof AuthedOrgsOrgSlugSettingsGithubRouteImport
+      parentRoute: typeof AuthedOrgsOrgSlugSettingsRoute
+    }
     '/_authed/orgs/$orgSlug/settings/sso': {
       id: '/_authed/orgs/$orgSlug/settings/sso'
       path: '/sso'
@@ -1280,6 +1339,7 @@ declare module '@tanstack/react-router' {
 interface AuthedOrgsOrgSlugSettingsRouteChildren {
   AuthedOrgsOrgSlugSettingsBillingRoute: typeof AuthedOrgsOrgSlugSettingsBillingRoute
   AuthedOrgsOrgSlugSettingsGeneralRoute: typeof AuthedOrgsOrgSlugSettingsGeneralRoute
+  AuthedOrgsOrgSlugSettingsGithubRoute: typeof AuthedOrgsOrgSlugSettingsGithubRoute
   AuthedOrgsOrgSlugSettingsSsoRoute: typeof AuthedOrgsOrgSlugSettingsSsoRoute
   AuthedOrgsOrgSlugSettingsIndexRoute: typeof AuthedOrgsOrgSlugSettingsIndexRoute
 }
@@ -1290,6 +1350,7 @@ const AuthedOrgsOrgSlugSettingsRouteChildren: AuthedOrgsOrgSlugSettingsRouteChil
       AuthedOrgsOrgSlugSettingsBillingRoute,
     AuthedOrgsOrgSlugSettingsGeneralRoute:
       AuthedOrgsOrgSlugSettingsGeneralRoute,
+    AuthedOrgsOrgSlugSettingsGithubRoute: AuthedOrgsOrgSlugSettingsGithubRoute,
     AuthedOrgsOrgSlugSettingsSsoRoute: AuthedOrgsOrgSlugSettingsSsoRoute,
     AuthedOrgsOrgSlugSettingsIndexRoute: AuthedOrgsOrgSlugSettingsIndexRoute,
   }
@@ -1347,6 +1408,7 @@ interface AuthedOrgsOrgSlugRouteChildren {
   AuthedOrgsOrgSlugScheduledJobsRoute: typeof AuthedOrgsOrgSlugScheduledJobsRoute
   AuthedOrgsOrgSlugSettingsRoute: typeof AuthedOrgsOrgSlugSettingsRouteWithChildren
   AuthedOrgsOrgSlugSharedEnvRoute: typeof AuthedOrgsOrgSlugSharedEnvRoute
+  AuthedOrgsOrgSlugStorageRoute: typeof AuthedOrgsOrgSlugStorageRoute
   AuthedOrgsOrgSlugTagsRoute: typeof AuthedOrgsOrgSlugTagsRoute
   AuthedOrgsOrgSlugIndexRoute: typeof AuthedOrgsOrgSlugIndexRoute
   AuthedOrgsOrgSlugAppsIdRoute: typeof AuthedOrgsOrgSlugAppsIdRouteWithChildren
@@ -1370,6 +1432,7 @@ const AuthedOrgsOrgSlugRouteChildren: AuthedOrgsOrgSlugRouteChildren = {
   AuthedOrgsOrgSlugScheduledJobsRoute: AuthedOrgsOrgSlugScheduledJobsRoute,
   AuthedOrgsOrgSlugSettingsRoute: AuthedOrgsOrgSlugSettingsRouteWithChildren,
   AuthedOrgsOrgSlugSharedEnvRoute: AuthedOrgsOrgSlugSharedEnvRoute,
+  AuthedOrgsOrgSlugStorageRoute: AuthedOrgsOrgSlugStorageRoute,
   AuthedOrgsOrgSlugTagsRoute: AuthedOrgsOrgSlugTagsRoute,
   AuthedOrgsOrgSlugIndexRoute: AuthedOrgsOrgSlugIndexRoute,
   AuthedOrgsOrgSlugAppsIdRoute: AuthedOrgsOrgSlugAppsIdRouteWithChildren,
@@ -1416,6 +1479,7 @@ interface AuthedRouteChildren {
   AuthedAppsSplatRoute: typeof AuthedAppsSplatRoute
   AuthedDatabasesSplatRoute: typeof AuthedDatabasesSplatRoute
   AuthedOrgsOrgSlugRoute: typeof AuthedOrgsOrgSlugRouteWithChildren
+  AuthedSettingsApiTokensRoute: typeof AuthedSettingsApiTokensRoute
   AuthedSettingsNotificationsRoute: typeof AuthedSettingsNotificationsRoute
   AuthedSettingsRegistryRoute: typeof AuthedSettingsRegistryRoute
   AuthedSettingsSecurityRoute: typeof AuthedSettingsSecurityRouteWithChildren
@@ -1434,6 +1498,7 @@ const AuthedRouteChildren: AuthedRouteChildren = {
   AuthedAppsSplatRoute: AuthedAppsSplatRoute,
   AuthedDatabasesSplatRoute: AuthedDatabasesSplatRoute,
   AuthedOrgsOrgSlugRoute: AuthedOrgsOrgSlugRouteWithChildren,
+  AuthedSettingsApiTokensRoute: AuthedSettingsApiTokensRoute,
   AuthedSettingsNotificationsRoute: AuthedSettingsNotificationsRoute,
   AuthedSettingsRegistryRoute: AuthedSettingsRegistryRoute,
   AuthedSettingsSecurityRoute: AuthedSettingsSecurityRouteWithChildren,
@@ -1474,10 +1539,11 @@ export const routeTree = rootRouteImport
   ._addFileTypes<FileRouteTypes>()
 
 import type { getRouter } from './router.tsx'
-import type { createStart } from '@tanstack/react-start'
+import type { startInstance } from './start.ts'
 declare module '@tanstack/react-start' {
   interface Register {
     ssr: true
     router: Awaited<ReturnType<typeof getRouter>>
+    config: Awaited<ReturnType<typeof startInstance.getOptions>>
   }
 }

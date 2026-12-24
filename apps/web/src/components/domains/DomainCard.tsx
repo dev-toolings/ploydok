@@ -21,6 +21,7 @@ import {
   RiShuffleLine,
 } from "@remixicon/react"
 import { toast } from "sonner"
+import { copyToClipboard, notifyCopyFailed } from "../../lib/clipboard"
 import type { Domain, TlsStatus } from "../../lib/domains"
 
 // ---------------------------------------------------------------------------
@@ -29,9 +30,12 @@ import type { Domain, TlsStatus } from "../../lib/domains"
 
 function TlsBadge({ status }: { status: TlsStatus }): React.JSX.Element {
   const { t } = useTranslation("apps")
+  if (status === "not_required") {
+    return <span className="text-xs text-muted-foreground">{t("routing.tlsStatus.not_required")}</span>
+  }
   if (status === "issued") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400">
+      <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400">
         <span className="size-1.5 rounded-full bg-emerald-500" />
         {t("domains.issued")}
       </span>
@@ -39,14 +43,14 @@ function TlsBadge({ status }: { status: TlsStatus }): React.JSX.Element {
   }
   if (status === "failed") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800 dark:bg-red-900/30 dark:text-red-400">
+      <span className="inline-flex items-center gap-1 rounded-md bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800 dark:bg-red-900/30 dark:text-red-400">
         <span className="size-1.5 rounded-full bg-red-500" />
         {t("domains.failed")}
       </span>
     )
   }
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-400">
+    <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-400">
       <span className="size-1.5 animate-pulse rounded-full bg-amber-500" />
       {t("domains.pending")}
     </span>
@@ -101,8 +105,12 @@ export function DomainCard({
   const actionLocked = Boolean(lockReason)
 
   async function copyTxtValue(value: string, label: string) {
-    await navigator.clipboard.writeText(value)
-    toast.success(t("domains.copied", { label }))
+    try {
+      await copyToClipboard(value)
+      toast.success(t("domains.copied", { label }))
+    } catch {
+      notifyCopyFailed()
+    }
   }
 
   return (
@@ -119,7 +127,7 @@ export function DomainCard({
         <div className="flex shrink-0 items-center gap-1 self-start">
           <TlsBadge status={domain.tlsStatus} />
 
-          {domain.tlsStatus !== "issued" && (
+          {(domain.tlsStatus !== "issued" && domain.tlsStatus !== "not_required") && (
             <Button
               size="sm"
               variant="ghost"
@@ -168,7 +176,7 @@ export function DomainCard({
               <AlertDialogFooter>
                 <AlertDialogCancel>{t("common:cancel")}</AlertDialogCancel>
                 <AlertDialogAction
-                  className="bg-none bg-destructive text-white hover:bg-destructive/90"
+                  className="bg-none bg-destructive text-white hover:bg-none hover:bg-destructive/90 active:bg-none"
                   onClick={() => onDelete(domain.id)}
                 >
                   {t("domains.remove")}
@@ -202,7 +210,7 @@ export function DomainCard({
         </div>
       )}
 
-      {domain.verifyError && domain.tlsStatus !== "issued" && (
+      {domain.verifyError && (domain.tlsStatus !== "issued" && domain.tlsStatus !== "not_required") && (
         <p className="text-xs text-destructive">{domain.verifyError}</p>
       )}
     </div>
@@ -222,7 +230,7 @@ function TxtRecordField({
   return (
     <div className="min-w-0 rounded border border-amber-200/80 bg-background/70 p-2 dark:border-amber-800/50 dark:bg-background/40">
       <div className="mb-1 flex items-center justify-between gap-2">
-        <span className="text-[10px] font-medium uppercase text-amber-700 dark:text-amber-500">
+        <span className="text-xs font-medium text-amber-700 dark:text-amber-500">
           {label}
         </span>
         <Button

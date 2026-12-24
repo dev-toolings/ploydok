@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
+import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import { Button } from "@workspace/ui/components/button"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@workspace/ui/components/select"
 import {
   Field,
   FieldContent,
@@ -35,6 +43,7 @@ export function ImportEnvDialog({
   defaultScope = "shared",
   onOpenChange,
 }: ImportEnvDialogProps): React.JSX.Element {
+  const { t } = useTranslation("workspace")
   const [file, setFile] = React.useState<File | null>(null)
   const [scope, setScope] = React.useState<SecretScope>(defaultScope)
   const [phase, setPhase] = React.useState<SecretPhase>("runtime")
@@ -50,9 +59,7 @@ export function ImportEnvDialog({
       { file, scope, phase },
       {
         onSuccess: ({ imported }) => {
-          toast.success(
-            `Imported ${imported} secret${imported !== 1 ? "s" : ""}`
-          )
+          toast.success(t("secrets.imported", { count: imported }))
           setFile(null)
           if (fileInputRef.current) fileInputRef.current.value = ""
           onOpenChange(false)
@@ -68,16 +75,12 @@ export function ImportEnvDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Import .env file</DialogTitle>
-          <DialogDescription>
-            Upload a .env file. Scope prefixes like{" "}
-            <code className="text-xs">@prod MY_KEY=value</code> override the
-            default scope.
-          </DialogDescription>
+          <DialogTitle>{t("secrets.importTitle")}</DialogTitle>
+          <DialogDescription>{t("secrets.importHint")}</DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4">
           <Field>
-            <FieldLabel htmlFor="import-file">.env file</FieldLabel>
+            <FieldLabel htmlFor="import-file">{t("secrets.file")}</FieldLabel>
             <FieldContent>
               <input
                 ref={fileInputRef}
@@ -89,44 +92,52 @@ export function ImportEnvDialog({
                 required
               />
             </FieldContent>
-            <FieldDescription>
-              Standard .env format with optional @scope prefixes
-            </FieldDescription>
+            <FieldDescription>{t("secrets.fileHint")}</FieldDescription>
           </Field>
 
           <Field>
-            <FieldLabel htmlFor="import-scope">Default scope</FieldLabel>
+            <FieldLabel htmlFor="import-scope">
+              {t("secrets.defaultScope")}
+            </FieldLabel>
             <FieldContent>
-              <select
-                id="import-scope"
+              <Select
                 value={scope}
-                onChange={(e) => setScope(e.target.value as SecretScope)}
-                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm"
+                onValueChange={(next) => setScope(next as SecretScope)}
               >
-                {SCOPES.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger id="import-scope">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {SCOPES.map((s) => (
+                    <SelectItem key={s} value={s}>
+                      {s}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </FieldContent>
           </Field>
 
           <Field>
-            <FieldLabel htmlFor="import-phase">Default phase</FieldLabel>
+            <FieldLabel htmlFor="import-phase">
+              {t("secrets.defaultPhase")}
+            </FieldLabel>
             <FieldContent>
-              <select
-                id="import-phase"
+              <Select
                 value={phase}
-                onChange={(e) => setPhase(e.target.value as SecretPhase)}
-                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm"
+                onValueChange={(next) => setPhase(next as SecretPhase)}
               >
-                {PHASES.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger id="import-phase">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {PHASES.map((p) => (
+                    <SelectItem key={p} value={p}>
+                      {p}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </FieldContent>
           </Field>
 
@@ -136,10 +147,10 @@ export function ImportEnvDialog({
               variant="ghost"
               onClick={() => onOpenChange(false)}
             >
-              Cancel
+              {t("cancel", { ns: "common" })}
             </Button>
             <Button type="submit" loading={isPending} disabled={!file}>
-              {isPending ? "Importing…" : "Import"}
+              {isPending ? t("secrets.importing") : t("secrets.import")}
             </Button>
           </DialogFooter>
         </form>

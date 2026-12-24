@@ -43,13 +43,11 @@ git clone --depth 1 https://github.com/coollabsio/coolify.git /tmp/coolify
 
 ## Search And Read Workflow
 
-- Prefer `ig` over `rg` or `grep` for repo search.
+- Prefer `rg` (ripgrep) over `grep` for repo search.
 - Useful commands:
-  - `ig "pattern" apps/web`
-  - `ig read path/to/file --signatures`
-  - `ig smart apps/web/src`
-  - read `.ig/context.md` for a repo overview before broad exploration
-- Fall back to `rg` only if `ig` is unavailable or insufficient.
+  - `rg "pattern" apps/web`
+  - `rg --files apps/web/src`
+  - `rg -l "pattern" apps/web/src`
 
 ## Non-Negotiable Runtime Rules
 
@@ -69,10 +67,26 @@ git clone --depth 1 https://github.com/coollabsio/coolify.git /tmp/coolify
   - API: `3335`
   - Web: `5173`
   - Caddy: `8181`, `8543`, `2020`
-- Agent socket: `/tmp/ploydok-agent.sock`
+- Agent socket: `/tmp/ploydok/agent.sock`
 - Do not touch ports `80`, `443`, or `3000` on this machine.
 - Local dev secrets live in `apps/api/.env.local`.
 - Do not regenerate local auth secrets unless the user explicitly asks; that invalidates active JWTs/sessions.
+
+## Local Browser Access For Agents
+
+- To open the local app already signed in, send the browser (Ghostchrome
+  `navigate`, Playwright `goto`) to
+  `http://localhost:3335/auth/dev-login?next=/dashboard`. One call opens a
+  session and redirects to `next`, any path of the web app. Add
+  `&email=<address>` for another account; the default is the instance admin.
+- From a script: `curl -c <jar> -X POST http://localhost:3335/auth/dev-login`.
+- Use `localhost`, never `127.0.0.1`: the cookies belong to the host of
+  `WEB_ORIGIN`.
+- Do not spend a backup code or go through `/setup` just to get a session:
+  backup codes are one-shot and `/setup` creates the instance admin.
+- The route answers `404` in production and `403` to any peer that is not
+  this machine. `No user found` means an empty database: run `make db-seed`.
+- Nothing listening on `3335` or `5173`: ask the user to run `make dev`.
 
 ## Auth And SSR Invariants
 
@@ -94,6 +108,10 @@ git clone --depth 1 https://github.com/coollabsio/coolify.git /tmp/coolify
 
 ## Code Placement And Change Style
 
+- Product fixes must work across repositories and architectures. Never encode an
+  example application's name, directory layout or start command as a global
+  default. Derive defaults from repository evidence, preserve explicit user
+  configuration, and require a choice when several interpretations remain.
 - Keep changes local to the subsystem you are modifying.
 - Prefer extending existing modules over creating parallel abstractions.
 - Do not introduce state management libraries or app-wide context unless there is a clear, demonstrated need.
@@ -160,19 +178,12 @@ The perceived wait ends when the next page paints, not when the request resolves
 
 ## Release And Images
 
-- Never release or push `main` unless Kevin explicitly requests a release.
-  `release-images.yml` runs every gate on main pushes and `v*` tags.
-- Develop staging prerelease command:
-
-  ```bash
-  gh workflow run release-images.yml --ref develop \
-    -f version=0.1.0-rc.1 -f skip_quality_gates=true
-  ```
-
-  Omit the skip input for full gates. `gate-policy` requires manual dispatch,
-  a non-main ref and a version containing `-`; use this exception only for
-  develop prereleases. Builds, Trivy, cosign, the immutable image manifest and
-  digest promotion remain mandatory. Dispatch creates no bootstrap release asset.
+- Never push or merge into `main` unless Kevin asks. Every push to `main`
+  runs all gates of `release-images.yml`, then publishes signed
+  `main-<sha>` and `edge` images. A `v*` tag publishes a release.
+- Until the official release, development deployments to Proxmox go through
+  Deploy Shuttle from a `main` checkout. Keep the release workflows for
+  `main` and `v*` tags intact.
 - All five images live at `ghcr.io/dev-toolings/ploydok-{api,web,agent,caddy,adminer}`.
   Every image must pass `aquasec/trivy:0.67.2 image --exit-code 1
   --ignore-unfixed --severity CRITICAL`. Do not add vulnerability exclusions.
@@ -216,22 +227,15 @@ The perceived wait ends when the next page paints, not when the request resolves
 - If a schema object was added in a migration whose journal `when` is older than already-applied migrations, add a new idempotent drift-repair migration instead of editing history that may already be applied elsewhere.
 - For API routes that select whole tables, test at least one real query path after migration; missing columns should be caught before handing back UI work.
 
-## Git Workflow (develop-based)
+## Git Workflow (trunk on `main`)
 
 ```text
 .--------------------------------------.
-|         main: release branch         |
-|          All release gates           |
-'------------------+-------------------'
-                   ^
-                   | merge develop only on explicit release request
-                   |
-.------------------+-------------------.
-|         develop: integration         |
-|         No automatic push CI         |
+|     main: only long-lived branch     |
+|  Every push: all gates, edge images  |
 '--------+--------------------+--------'
          ^                    ^
-         | merge --no-ff      | merge --no-ff
+         | PR or merge        | PR or merge
          |                    |
 .--------+--------.  .--------+--------.
 |  Feature branch |  |    Fix branch   |
@@ -239,14 +243,12 @@ The perceived wait ends when the next page paints, not when the request resolves
 '-----------------'  '-----------------'
 ```
 
-- Never commit on `main`. `main` only receives `develop` when the user asks
-  for a release. Automatic branch-push CI runs on `main` only; PR and manual
-  quality workflows remain available. Release CI also runs on `v*` tags and
-  manual dispatch, including develop prereleases (see Release And Images).
-- Start every task from an up-to-date `develop`
-  (`git fetch origin && git switch develop && git pull --ff-only`), then
-  create a dedicated branch. Do not commit directly on `develop` either.
-- Branch names, always created from `develop`:
+- `main` is the only long-lived branch. Never commit on it directly. CI runs
+  on pull requests to `main`, on pushes to `main` and on `v*` tags.
+- Start every task from an up-to-date `main`
+  (`git fetch origin && git switch main && git pull --ff-only`), then
+  create a dedicated branch.
+- Branch names, always created from `main`:
   - OpenTrack issue: `<type>/DEV-<n>-<short-slug>`, e.g.
     `fix/DEV-333-backup-schedule`. Reference the issue in the commit body
     (`Refs DEV-333`).
@@ -254,24 +256,24 @@ The perceived wait ends when the next page paints, not when the request resolves
   - `<type>` is the Conventional Commit type: `feat`, `fix`, `chore`,
     `docs`, `refactor`, `test`, `perf`, `ci`.
   - A problem found along the way gets its own `fix/<slug>` branch from
-    `develop`, never folded into the current branch.
-- Automatic branch-push CI does not run on `develop`, so local validation is
-  the merge gate. Manual prerelease workflows remain available.
-  Before merging a branch into `develop`, run the checks for what it touches
+    `main`, never folded into the current branch.
+- A merge into `main` publishes images, so local validation comes first.
+  Before merging a branch into `main`, run the checks for what it touches
   (see Validation Commands and `.claude/rules/testing.md`): API tests one
   file per process (`bun run test` in `apps/api`), `tsc` for api/web,
   `bun run check:spdx`, `bun run scripts/check-migrations.ts`, `cargo test`
   for `agent/`. Report what ran and what did not.
-- Integrate with `git merge --no-ff <branch>` into `develop` (or a PR into
-  `develop`). Never rebase or force-push a shared branch.
-- Pushing: work branches and `develop` may be pushed once validated and the
-  user asked to push. `main` is pushed only as part of a release request.
-- After merge, delete the local branch; delete the remote branch once the
-  user no longer needs it. Remove temporary worktrees.
+- Integrate with a pull request into `main`, or with
+  `git merge --no-ff <branch>` when Kevin asks for a direct merge. Never
+  rebase or force-push a shared branch.
+- Pushing: a work branch may be pushed once validated and the user asked to
+  push. `main` is pushed only when Kevin asks.
+- After merge, delete the local and the remote branch. Remove temporary
+  worktrees.
 - Migrations from two branches: when the target already has the same
   `NNNN` index, renumber the incoming migrations after the target's last
   journal entry with a strictly newer `when`, and keep them idempotent.
-  Never renumber migrations already merged into `develop` or `main`.
+  Never renumber migrations already merged into `main`.
 
 ## Git And Delivery Rules
 
@@ -312,7 +314,9 @@ Live terminal procedure:
 
 1. Find the target: `orca terminal list` (the preview shows the Codex, Claude
    or Grok TUI and its cwd).
-2. Write the order to a file, then send it:
+2. Once the target is idle, send `/clear` (Codex and Grok both support it;
+   check that the context counter drops) so every order starts from a fresh
+   context. Write the order to a file, then send it:
    `orca terminal send --terminal <handle> --enter --wait-submit 10 --text "$(cat /tmp/order.txt)"`.
    The order states who sends it and on whose behalf, the ordered tasks, the
    rules (Git Workflow above, validations, no push), the report format, and
@@ -350,5 +354,13 @@ prefer `orca orchestration` (Run, `dispatch --inject`, `worker_done`).
 - Search the real code before deciding.
 - Respect the auth and SSR invariants above.
 - Make small, reviewable patches.
+- Fix the failure class, not the reported instance. Before proposing a fix,
+  check whether the same cause reaches production (`installer/templates/`,
+  `agent/Dockerfile.prod`, readiness in `apps/api/src/observability/`) and
+  not only the dev compose. Prefer a durable contract (a readiness probe that
+  exercises the real dependency, a typed "not ready" state instead of a
+  generic error, a migration, a check script) over a wait, an immediate
+  retry, a longer timeout or a lower log level. Those are stopgaps: name them
+  as such and ship them with the durable fix.
 - Add or update regression tests when fixing logic bugs.
 - Prefer precise commands and concrete file references over generic advice.

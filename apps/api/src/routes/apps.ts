@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { readFile } from "node:fs/promises"
+import { getRequestLogs, runtimeLogSource } from "../services/request-logs"
+import { readFile, stat } from "node:fs/promises"
 import * as nodePath from "node:path"
 import { createHash, randomBytes } from "node:crypto"
 import { Hono } from "hono"
 import type { MiddlewareHandler } from "hono"
 import type { Queue } from "bullmq"
 import { z } from "zod"
-import { and, eq, isNotNull } from "drizzle-orm"
+import { and, desc, eq, gt, inArray, isNotNull } from "drizzle-orm"
 import { nanoid } from "nanoid"
 import { createDb } from "@ploydok/db"
 import {
@@ -19,21 +20,32 @@ import {
   secrets,
   app_delete_jobs,
   system_jobs,
+  app_deploy_leases,
 } from "@ploydok/db"
 import {
   BuildMethodSchema,
   AppRuntimeSettingsSchema,
+  CommandSchema,
   GitProviderKindSchema,
   HealthcheckConfigSchema,
   ImagePullPolicySchema,
   RestartPolicySchema,
+  RuntimePortSchema,
   ALL_PROBE_KEYS,
   MANIFEST_FILE_PROBE_KEYS,
   classifyStackWithManifests,
+  getFrameworkPreset,
+  FrameworkDetectionSchema,
+  FrameworkPresetIdSchema,
+  classificationForPreset,
   AppQuickLinkSchema,
   SafeHttpUrlSchema,
 } from "@ploydok/shared"
-import type { ManifestContents, StackClassification } from "@ploydok/shared"
+import type {
+  FrameworkDetection,
+  ManifestContents,
+  StackClassification,
+} from "@ploydok/shared"
 import {
   getAppActivity,
   getAppForOwner,
@@ -58,8 +70,8 @@ import {
   recordClaimedCreationSagaStep,
 } from "@ploydok/db/queries"
 import {
-  hasGitHubInstallationForUser,
-  userOwnsGitHubInstallation,
+  organizationHasGitHubInstallationGrant,
+  userOwnsPersonalGitHubInstallation,
 } from "@ploydok/db/queries"
 import {
   assertGitLabProjectSelection,
@@ -86,7 +98,9 @@ import { resumeApplicationConfiguration } from "../services/application-creation
 import { encryptField, decryptField } from "../github/app-credentials"
 import { ghProvider } from "./github"
 import { getSharedAgent } from "../debug/singletons"
-import { resolveRuntimeContainer } from "../services/runtime-containers"
+import { isNotFound, toAgentError } from "../agent/errors"
+import { appLogSource } from "../services/log-provenance"
+import { runningBuildMatch } from "../services/runtime-build"
 import { resolveAppRuntimeContainerId } from "../services/runtime-target"
 import {
   reconcileAppStatus,
@@ -95,6 +109,10 @@ import {
 import { dispatch as notifyDispatch } from "../notify/index"
 import { createRedis } from "@ploydok/db"
 import { ensureDefaultOrganizationForUser } from "../services/organizations"
+import {
+  frameworkPresetCreateFields,
+  frameworkPresetPatchFields,
+} from "../services/framework-preset"
 import { ensureFrameworkEnvVars } from "../services/framework-env"
 import { encryptSecret } from "../secrets/crypto"
 import { getConnectionString } from "../databases/spawner"
@@ -102,6 +120,52 @@ import {
   DEFAULT_DATABASE_ENV_PREFIX,
   parseConnectionString,
 } from "./apps-databases-link"
+import {
+  buildPublicUrl as buildDomainPublicUrl,
+  deriveDefaultAppDomainBase,
+  normalizeAppHostname,
+  classifyAppDomain,
+} from "../domains/app-domain"
+import {
+  assertDomainAvailable,
+  DomainCollisionError,
+  InvalidAppDomainError,
+  findDomainCollisions,
+  isUniqueDomainConstraintError,
+  lockDomain,
+} from "../domains/availability"
+import {
+  inspectDomainDns,
+  publishHealthyAppRoute,
+  syncAppDomainAliases,
+} from "../domains/routing"
+import { CaddyClient } from "../caddy/client"
+import { ContainerHealthStatus } from "@ploydok/agent-proto"
+import { listSwarmTasks, taskIsHealthy } from "../worker/swarm-runner"
+import {
+  caddyStaticRootForApp,
+  staticRootForApp,
+} from "../worker/handlers/build-static"
+import { createRateLimiter } from "../webhooks/rate-limit"
+import { runtimeContainerNameCandidates } from "../services/runtime-containers"
+import {
+  currentDeployLease,
+  fenceDeploySideEffect,
+  withRoutingDeployLease as fenceRoutingBuild,
+} from "../worker/app-deploy-lock"
+
+export { deriveDefaultAppDomainBase } from "../domains/app-domain"
+
+const domainPreviewRateLimit = createRateLimiter({
+  redis: createRedis(env.REDIS_URL),
+  windowSec: 60,
+  max: 60,
+  keyPrefix: "rl:apps-domain-preview",
+  keyFrom: (c) => {
+    const user = c.get("user") as AuthUser | undefined
+    return user?.id ? `user:${user.id}` : { key: "user:unknown", max: 1 }
+  },
+})
 
 // ---------------------------------------------------------------------------
 // Validation schemas
@@ -119,6 +183,8 @@ function frameworkEnvClassificationForExplicitNixpacks(
     ...classification,
     stack: "symfony",
     framework: "Symfony",
+    presetId: "symfony",
+    preset: getFrameworkPreset("symfony")!,
     confidence: "high",
     signals: [
       ...classification.signals,
@@ -222,7 +288,7 @@ const RelativeWorkspacePathSchema = z
     }
   )
 
-const StaticOutputDirSchema = RelativeWorkspacePathSchema.default("dist")
+const StaticOutputDirSchema = RelativeWorkspacePathSchema.optional()
 const IdempotencyKeySchema = z
   .string()
   .trim()
@@ -265,14 +331,15 @@ const CreateAppBodyBase = z.object({
   dockerfilePath: RelativeWorkspacePathSchema.optional(),
   nixpacksConfigPath: NixpacksConfigPathSchema.optional(),
   nodeVersion: NodeVersionSchema.optional(),
-  installCommand: z.string().optional(),
-  buildCommand: z.string().optional(),
-  startCommand: z.string().optional(),
+  installCommand: CommandSchema.optional(),
+  buildCommand: CommandSchema.optional(),
+  startCommand: CommandSchema.optional(),
+  frameworkPreset: FrameworkPresetIdSchema.nullable().optional(),
   watchPaths: z.array(z.string()).optional(),
   buildMethod: DeployableBuildMethodSchema.optional(),
   staticOutputDir: StaticOutputDirSchema.optional(),
   staticSpaFallback: z.boolean().optional(),
-  runtimePort: z.number().int().positive().optional(),
+  runtimePort: RuntimePortSchema.nullable().optional(),
   runtime: AppRuntimeSettingsSchema.partial().optional(),
   restartPolicy: RestartPolicySchema.optional(),
   healthcheck: HealthcheckConfigSchema.partial().optional(),
@@ -390,65 +457,13 @@ export async function removeQueuedDeployBuild(
   }
 }
 
-function normalizeHostname(value: string | null | undefined): string {
-  const raw = value?.trim()
-  if (!raw) return ""
-  try {
-    const parsed = new URL(raw.includes("://") ? raw : `http://${raw}`)
-    return parsed.hostname.replace(/\.$/, "").toLowerCase()
-  } catch {
-    return raw
-      .replace(/^\w+:\/\//, "")
-      .replace(/:\d+$/, "")
-      .replace(/\.$/, "")
-      .toLowerCase()
-  }
-}
-
-function isIpv4Host(host: string): boolean {
-  const parts = host.split(".")
-  return (
-    parts.length === 4 &&
-    parts.every((part) => {
-      if (!/^\d{1,3}$/.test(part)) return false
-      const n = Number(part)
-      return n >= 0 && n <= 255
-    })
-  )
-}
-
-export function deriveDefaultAppDomainBase(opts: {
-  explicitBase?: string | null | undefined
-  publicHost?: string | null | undefined
-}): string {
-  const explicitBase = normalizeHostname(opts.explicitBase)
-  if (explicitBase) return explicitBase
-
-  const publicHost = normalizeHostname(opts.publicHost)
-  if (isIpv4Host(publicHost)) {
-    return `${publicHost.replace(/\./g, "-")}.sslip.io`
-  }
-
-  // `.localhost` resolves to loopback without any DNS or /etc/hosts entry, and
-  // wildcards work out of the box. A `.local` base would be swallowed by mDNS
-  // on most Linux hosts (`nsswitch` stops at `[NOTFOUND=return]`).
-  if (
-    !publicHost ||
-    publicHost === "localhost" ||
-    publicHost.endsWith(".local")
-  ) {
-    return "demo.localhost"
-  }
-
-  return `apps.${publicHost}`
-}
-
 function dnsSafeToken(value: string, length: number): string {
   const token = value
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, length)
+    .replace(/-$/, "a")
   return (
     token ||
     nanoid(length)
@@ -523,6 +538,44 @@ function nullToUndefined<T>(value: T | null): T | undefined {
   return value ?? undefined
 }
 
+function parseFrameworkDetection(
+  raw: string | null
+): FrameworkDetection | undefined {
+  if (!raw) return undefined
+  try {
+    const parsed = FrameworkDetectionSchema.safeParse(JSON.parse(raw))
+    return parsed.success ? parsed.data : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function frameworkDetectionForClassification(
+  classification: StackClassification,
+  rootDir?: string | null
+): FrameworkDetection {
+  const parsedPresetId = FrameworkPresetIdSchema.safeParse(
+    classification.presetId
+  )
+  return {
+    stack: classification.stack,
+    ...(classification.framework
+      ? { framework: classification.framework }
+      : {}),
+    presetId: parsedPresetId.success ? parsedPresetId.data : "unknown",
+    confidence: classification.confidence,
+    signals: [...classification.signals],
+    evidence: [...(classification.evidence ?? classification.signals)],
+    ...(classification.ambiguous !== undefined
+      ? { ambiguous: classification.ambiguous }
+      : {}),
+    ...(classification.candidates
+      ? { candidates: classification.candidates }
+      : {}),
+    ...(rootDir ? { rootDir } : {}),
+  }
+}
+
 async function resolveDeployJobAppIdFromPayload(
   db: Db,
   data: unknown
@@ -552,9 +605,10 @@ async function resolveDeployJobAppIdFromPayload(
 }
 
 function buildPublicUrl(domain: string | null): string | null {
-  if (!domain) return null
-  const port = env.PLOYDOK_PUBLIC_PORT ? `:${env.PLOYDOK_PUBLIC_PORT}` : ""
-  return `${env.PLOYDOK_PUBLIC_SCHEME}://${domain}${port}`
+  return buildDomainPublicUrl(domain, {
+    scheme: env.PLOYDOK_PUBLIC_SCHEME,
+    port: env.PLOYDOK_PUBLIC_PORT,
+  })
 }
 
 export function deriveCurrentBuildMetadata(
@@ -606,6 +660,8 @@ function serializeApp(
     installCommand: nullToUndefined(row.install_command),
     buildCommand: nullToUndefined(row.build_command),
     startCommand: nullToUndefined(row.start_command),
+    frameworkPreset: nullToUndefined(row.framework_preset),
+    frameworkDetection: parseFrameworkDetection(row.framework_detection),
     watchPaths: row.watch_paths
       ? (JSON.parse(row.watch_paths) as string[])
       : undefined,
@@ -627,6 +683,23 @@ function serializeApp(
     restartPolicy: row.restart_policy,
     domain: row.domain,
     publicUrl: buildPublicUrl(row.domain),
+    domainSource: row.domain_source,
+    routing: {
+      status: row.routing_status,
+      error: row.routing_error,
+      dnsStatus: row.routing_dns_status ?? "unknown",
+      tlsStatus: row.routing_tls_status ?? "unknown",
+      issue:
+        row.routing_dns_status && row.routing_dns_status !== "valid"
+          ? "dns"
+          : row.routing_tls_status &&
+              row.routing_tls_status !== "issued" &&
+              row.routing_tls_status !== "not_required"
+            ? "tls"
+            : row.routing_status === "action_required"
+              ? "runtime"
+              : null,
+    },
     containerId: row.container_id,
     currentCommitSha: buildMetadata.currentCommitSha,
     latestBuildId: buildMetadata.latestBuildId,
@@ -675,6 +748,8 @@ type AppPartialRow = {
   image_ref: string | null
   branch: string | null
   build_method: string | null
+  framework_preset: string | null
+  framework_detection: string | null
   domain: string | null
   container_id: string | null
   icon_url: string | null
@@ -699,6 +774,8 @@ function serializeAppPartial(row: AppPartialRow) {
     imageRef: row.image_ref,
     branch: nullToUndefined(row.branch),
     buildMethod: nullToUndefined(row.build_method),
+    frameworkPreset: nullToUndefined(row.framework_preset),
+    frameworkDetection: parseFrameworkDetection(row.framework_detection),
     domain: nullToUndefined(row.domain),
     publicUrl: nullToUndefined(buildPublicUrl(row.domain)),
     // Exposed so the dashboard can pin runtime/health to the canonical container
@@ -779,6 +856,178 @@ function serializeBuild(row: BuildRow) {
   }
 }
 
+type RecheckTarget =
+  | { kind: "proxy"; upstream: { host: string; port: number } }
+  | { kind: "static"; root: string; spaFallback: boolean }
+
+function appHasConfiguredHealthcheck(app: AppRow): boolean {
+  if (app.runtime_has_healthcheck !== null && app.runtime_has_healthcheck !== undefined) {
+    return app.runtime_has_healthcheck
+  }
+  if (app.build_method !== "compose") return true
+  return [
+    app.healthcheck_path,
+    app.healthcheck_port,
+    app.healthcheck_interval_s,
+    app.healthcheck_timeout_s,
+    app.healthcheck_retries,
+    app.healthcheck_start_period_s,
+  ].some((value) => value !== null && value !== undefined)
+}
+
+async function hasActiveDeployLease(db: Db, appId: string): Promise<boolean> {
+  const rows = await db
+    .select({ app_id: app_deploy_leases.app_id })
+    .from(app_deploy_leases)
+    .where(
+      and(
+        eq(app_deploy_leases.app_id, appId),
+        gt(app_deploy_leases.lease_until, new Date())
+      )
+    )
+    .limit(1)
+  return rows.length > 0
+}
+
+type RoutingApp = Pick<
+  AppRow,
+  "id" | "container_id" | "runtime_mode" | "swarm_service_name"
+>
+
+async function currentRoutingBuildId(
+  db: Db,
+  app: RoutingApp
+): Promise<string | null> {
+  const buildFilter = and(
+    eq(builds.app_id, app.id),
+    inArray(builds.status, ["succeeded", "succeeded_with_warning"]),
+    runningBuildMatch(app)
+  )
+  const rows = await db
+    .select({ id: builds.id })
+    .from(builds)
+    .where(buildFilter)
+    .orderBy(desc(builds.created_at), desc(builds.id))
+    .limit(1)
+  return rows[0]?.id ?? null
+}
+
+async function withRoutingDeployLease<T>(opts: {
+  db: Db
+  app: RoutingApp
+  task: () => Promise<T>
+}): Promise<T | null> {
+  const buildId = await currentRoutingBuildId(opts.db, opts.app)
+  if (!buildId) return null
+  return fenceRoutingBuild(opts.db, opts.app.id, buildId, opts.task)
+}
+
+async function cleanupRetainedDockerSlot(
+  app: AppRow,
+  previousUpstream: { host: string; port: number } | null,
+  currentUpstream: { host: string; port: number }
+): Promise<void> {
+  const ownedSlots = new Set([
+    ...runtimeContainerNameCandidates(app, "blue"),
+    ...runtimeContainerNameCandidates(app, "green"),
+  ])
+  const agent = getSharedAgent()
+  const listed = await agent.listContainers({ kindFilter: "app" })
+  const retained = listed.containers.filter(
+    (container) =>
+      container.appId === app.id &&
+      ownedSlots.has(container.name) &&
+      container.name !== currentUpstream.host
+  )
+  if (
+    retained.length === 0 &&
+    previousUpstream &&
+    ownedSlots.has(previousUpstream.host)
+  ) {
+    return
+  }
+  for (const container of retained) {
+    try {
+      await fenceDeploySideEffect()
+      await agent.containerStop({
+        containerId: container.id,
+        timeoutSeconds: 10,
+      })
+    } catch (error) {
+      if (isNotFound(toAgentError(error))) continue
+      throw error
+    }
+    try {
+      await fenceDeploySideEffect()
+      await agent.containerRemove({
+        containerId: container.id,
+        force: true,
+        removeVolumes: false,
+      })
+    } catch (error) {
+      if (isNotFound(toAgentError(error))) continue
+      throw error
+    }
+  }
+}
+
+export async function resolveHealthyRecheckTarget(
+  db: Db,
+  app: AppRow
+): Promise<RecheckTarget> {
+  if (app.build_method === "static" || app.status === "serving") {
+    const root = caddyStaticRootForApp(app.id)
+    const artifact = await stat(staticRootForApp(app.id)).catch(() => null)
+    if (!artifact?.isDirectory()) {
+      throw new Error("Static runtime artifact is unavailable")
+    }
+    return {
+      kind: "static",
+      root,
+      spaFallback: app.static_spa_fallback ?? true,
+    }
+  }
+
+  const port = app.runtime_port ?? 3000
+  if (app.runtime_mode === "swarm" && app.swarm_service_name) {
+    const tasks = await listSwarmTasks(app.id, db)
+    if (
+      tasks.filter((task) =>
+        taskIsHealthy(task, appHasConfiguredHealthcheck(app))
+      ).length < Math.max(1, app.replicas ?? 1)
+    ) {
+      throw new Error("Runtime is not healthy")
+    }
+    return {
+      kind: "proxy",
+      upstream: { host: app.swarm_service_name, port },
+    }
+  }
+
+  if (!app.container_id) {
+    throw new Error("Runtime container is unavailable")
+  }
+  const health = await getSharedAgent().inspectContainerHealth({
+    containerId: app.container_id,
+  })
+  const hasHealthcheck = appHasConfiguredHealthcheck(app)
+  if (
+    health.containerMissing ||
+    health.running !== true ||
+    (health.status !== ContainerHealthStatus.CONTAINER_HEALTH_STATUS_HEALTHY &&
+      !(
+        !hasHealthcheck &&
+        health.status === ContainerHealthStatus.CONTAINER_HEALTH_STATUS_NONE
+      ))
+  ) {
+    throw new Error("Runtime is not healthy")
+  }
+  return {
+    kind: "proxy",
+    upstream: { host: app.container_id, port },
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Router factory — accepts an injected DB for testability
 // ---------------------------------------------------------------------------
@@ -803,6 +1052,72 @@ export function createAppsRouter(db: Db): Hono {
     await next()
   }
 
+  // Preview the final host before an app exists. DNS is checked against the
+  // real resolver with a short timeout; an unavailable DNS record is reported
+  // as a pending action and never treated as proof that the host is ready.
+  router.get("/domain-preview", appsRead, domainPreviewRateLimit, async (c) => {
+    const rawDomain = c.req.query("domain") ?? c.req.query("hostname")
+    if (!rawDomain) {
+      return c.json(
+        { error: { code: "VALIDATION_ERROR", message: "domain is required" } },
+        400
+      )
+    }
+
+    const hostname = normalizeAppHostname(rawDomain)
+    if (!hostname) {
+      return c.json(
+        {
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "Domain must be a hostname without a path, port, or credentials",
+          },
+        },
+        400
+      )
+    }
+
+    const appId = c.req.query("appId")
+    if (appId && !(await getAppForUser(db, appId, getUser(c).id))) {
+      return c.json(
+        { error: { code: "NOT_FOUND", message: "App not found" } },
+        404
+      )
+    }
+
+    const domainBase = deriveDefaultAppDomainBase({
+      explicitBase: env.PLOYDOK_DOMAIN_BASE,
+      publicHost: env.PLOYDOK_PUBLIC_HOST,
+    })
+    const [collisions, dns] = await Promise.all([
+      findDomainCollisions(db, hostname, appId ? { excludeAppId: appId } : {}),
+      inspectDomainDns(hostname),
+    ])
+    // A preview must not perform an arbitrary-SNI TLS handshake. TLS becomes
+    // evidence only after the route has been published and rechecked.
+    const tls = {
+      status:
+        env.PLOYDOK_PUBLIC_SCHEME === "https"
+          ? ("pending" as const)
+          : ("not_required" as const),
+      checkedAt: new Date().toISOString(),
+      error:
+        env.PLOYDOK_PUBLIC_SCHEME === "https"
+          ? "TLS is checked after route publication"
+          : null,
+    }
+
+    return c.json({
+      available: collisions.length === 0,
+      normalizedHostname: hostname,
+      kind: classifyAppDomain(hostname, domainBase),
+      publicUrl: buildPublicUrl(hostname),
+      expectedRecords: dns.expectedRecords,
+      dns,
+      tls,
+    })
+  })
+
   router.get("/default-domain-config", appsRead, (c) => {
     const domainBase = deriveDefaultAppDomainBase({
       explicitBase: env.PLOYDOK_DOMAIN_BASE,
@@ -812,6 +1127,189 @@ export function createAppsRouter(db: Db): Hono {
       domainBase,
       publicScheme: env.PLOYDOK_PUBLIC_SCHEME,
       publicPort: env.PLOYDOK_PUBLIC_PORT ?? null,
+    })
+  })
+
+  router.post("/:id/routing/recheck", appsWrite, ownerOnly, sf, async (c) => {
+    const appId = c.req.param("id")!
+    const app = await getAppForOwner(db, appId, getUser(c).id)
+    if (!app) {
+      return c.json(
+        { error: { code: "NOT_FOUND", message: "App not found" } },
+        404
+      )
+    }
+    if (await hasActiveDeployLease(db, appId)) {
+      return c.json({
+        routing: {
+          status: "action_required",
+          issue: "runtime",
+          error: "Deployment is still in progress",
+          dnsStatus: app.routing_dns_status ?? "unknown",
+          tlsStatus: app.routing_tls_status ?? "unknown",
+        },
+      })
+    }
+    if (!app.domain) {
+      return c.json(
+        {
+          routing: {
+            status: "action_required",
+            issue: "runtime",
+            error: "Application has no public domain",
+            dnsStatus: "unknown",
+            tlsStatus: "unknown",
+          },
+        }
+      )
+    }
+
+    let target: RecheckTarget
+    try {
+      target = await resolveHealthyRecheckTarget(db, app)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      await db
+        .update(apps)
+        .set({
+          routing_status: "action_required",
+          routing_error: message,
+        })
+        .where(eq(apps.id, appId))
+      return c.json({
+        routing: {
+          status: "action_required",
+          issue: "runtime",
+          error: message,
+          dnsStatus: app.routing_dns_status ?? "unknown",
+          tlsStatus: app.routing_tls_status ?? "unknown",
+        },
+      })
+    }
+
+    const caddy = new CaddyClient()
+    let previousUpstream: { host: string; port: number } | null = null
+    if (await hasActiveDeployLease(db, appId)) {
+      return c.json({
+        routing: {
+          status: "action_required",
+          issue: "runtime",
+          error: "Deployment is still in progress",
+          dnsStatus: app.routing_dns_status ?? "unknown",
+          tlsStatus: app.routing_tls_status ?? "unknown",
+        },
+      })
+    }
+    const result = await withRoutingDeployLease({
+      db,
+      app,
+      task: async () => {
+        const currentApp = await getAppForOwner(db, appId, getUser(c).id)
+        if (
+          !currentApp ||
+          currentApp.container_id !== app.container_id ||
+          currentApp.domain !== app.domain ||
+          currentApp.status !== app.status ||
+          currentApp.updated_at?.getTime() !== app.updated_at?.getTime()
+        ) {
+          return null
+        }
+        try {
+          target = await resolveHealthyRecheckTarget(db, currentApp)
+        } catch {
+          return null
+        }
+        previousUpstream =
+          target.kind === "proxy" ? await caddy.getUpstream(appId) : null
+        const routingLease = currentDeployLease()
+        const routeResult = await publishHealthyAppRoute({
+          db,
+          appId,
+          ...(routingLease?.buildId ? { buildId: routingLease.buildId } : {}),
+          hostname: app.domain!,
+          getCurrentRouteHost: () => caddy.getRouteHost(appId),
+          proxied: app.cdn_mode === "external",
+          beforePersist: fenceDeploySideEffect,
+          applyRoute: async () => {
+            if (target.kind === "static") {
+              await fenceDeploySideEffect()
+              await caddy.upsertStaticRoute({
+                appId,
+                host: app.domain!,
+                root: target.root,
+                spaFallback: target.spaFallback,
+                cdn: app,
+              })
+              return
+            }
+            await fenceDeploySideEffect()
+            await caddy.setUpstream(appId, app.domain!, target.upstream, {
+              cdn: app,
+            })
+          },
+          afterRoute: async () => {
+            const aliases =
+              target.kind === "static"
+                ? await syncAppDomainAliases({
+                    db,
+                    appId,
+                    static: {
+                      root: target.root,
+                      spaFallback: target.spaFallback,
+                    },
+                    caddy,
+                    beforeSideEffect: fenceDeploySideEffect,
+                  })
+                : await syncAppDomainAliases({
+                    db,
+                    appId,
+                    upstream: target.upstream,
+                    caddy,
+                    beforeSideEffect: fenceDeploySideEffect,
+                  })
+            if (aliases.errors.length) {
+              throw new Error("Alias routing requires attention")
+            }
+          },
+        })
+        if (routeResult.routeApplied && target.kind === "proxy") {
+          await cleanupRetainedDockerSlot(
+            app,
+            previousUpstream,
+            target.upstream
+          )
+        }
+        return routeResult
+      },
+    })
+    if (!result) {
+      return c.json({
+        routing: {
+          status: "action_required",
+          issue: "runtime",
+          error: "Deployment is still in progress",
+          dnsStatus: app.routing_dns_status ?? "unknown",
+          tlsStatus: app.routing_tls_status ?? "unknown",
+        },
+      })
+    }
+    const issue =
+      result.dnsStatus !== "valid"
+        ? "dns"
+        : result.tlsStatus === "failed" || result.tlsStatus === "pending"
+          ? "tls"
+          : result.status === "action_required"
+            ? "runtime"
+            : null
+    return c.json({
+      routing: {
+        status: result.status,
+        issue,
+        error: result.error,
+        dnsStatus:
+          result.dnsStatus === "error" ? "unknown" : result.dnsStatus,
+        tlsStatus: result.tlsStatus,
+      },
     })
   })
 
@@ -879,41 +1377,10 @@ export function createAppsRouter(db: Db): Hono {
       )
     }
 
-    const [hasGitHubConnection, gitLabConnected] = await Promise.all([
-      hasGitHubInstallationForUser(db, user.id),
-      resolveGitLabConnection(db, user.id).then(
-        () => true,
-        () => false
-      ),
-    ])
-    if (body.gitProvider === "github") {
-      if (!hasGitHubConnection) {
-        return c.json(
-          {
-            error: {
-              code: "GIT_PROVIDER_NOT_CONNECTED",
-              message: "Connect GitHub before creating a GitHub app",
-            },
-          },
-          412
-        )
-      }
-      if (
-        !body.installationId ||
-        !(await userOwnsGitHubInstallation(db, user.id, body.installationId))
-      ) {
-        return c.json(
-          {
-            error: {
-              code: "GITHUB_INSTALLATION_NOT_ACCESSIBLE",
-              message:
-                "The selected GitHub installation is not accessible to this user",
-            },
-          },
-          412
-        )
-      }
-    }
+    const gitLabConnected = await resolveGitLabConnection(db, user.id).then(
+      () => true,
+      () => false
+    )
     if (body.gitProvider === "gitlab" && !gitLabConnected) {
       return c.json(
         {
@@ -986,6 +1453,32 @@ export function createAppsRouter(db: Db): Hono {
         user.display_name
       )
       projectId = organization.id
+    }
+
+    if (
+      body.gitProvider === "github" &&
+      (!body.installationId ||
+        (!(await organizationHasGitHubInstallationGrant(
+          db,
+          projectId,
+          body.installationId
+        )) &&
+          !(await userOwnsPersonalGitHubInstallation(
+            db,
+            user.id,
+            body.installationId
+          ))))
+    ) {
+      return c.json(
+        {
+          error: {
+            code: "GITHUB_INSTALLATION_NOT_ACCESSIBLE",
+            message:
+              "The selected GitHub installation is neither granted to this organization nor owned personally by this user",
+          },
+        },
+        412
+      )
     }
 
     const creationKey = body.idempotencyKey ?? null
@@ -1065,14 +1558,32 @@ export function createAppsRouter(db: Db): Hono {
     const slug =
       existingCreationApp?.slug ?? (await uniqueSlug(db, projectId, baseSlug))
 
-    // 3. Compute a directly reachable preview domain if absent.
-    const domain =
+    // 3. Compute and normalize the final host before persisting the app.
+    const requestedDomain =
       existingCreationApp?.domain ?? body.domain ?? defaultAppDomain(slug, id)
+    const domain = normalizeAppHostname(requestedDomain)
+    if (!domain) {
+      return c.json(
+        {
+          error: {
+            code: "INVALID_DOMAIN",
+            message:
+              "Domain must be a hostname without a path, port, or credentials",
+          },
+        },
+        400
+      )
+    }
+    const domainSource = classifyAppDomain(
+      domain,
+      deriveDefaultAppDomainBase({
+        explicitBase: env.PLOYDOK_DOMAIN_BASE,
+        publicHost: env.PLOYDOK_PUBLIC_HOST,
+      })
+    )
 
-    // 4. Build healthcheck fields
-    const hc = body.healthcheck ?? {}
-
-    const resolvedRuntimePort: number | null = body.runtimePort ?? null
+    // Snapshot registry defaults alongside explicit user values.
+    const presetFields = frameworkPresetCreateFields(body)
     const initialSecretRows = initialDatabaseVars
       ? (body.initialSecrets ?? []).filter(
           (item) => !Object.hasOwn(initialDatabaseVars!, item.key)
@@ -1101,6 +1612,9 @@ export function createAppsRouter(db: Db): Hono {
       newApp =
         existingCreationApp ??
         (await db.transaction(async (tx) => {
+          const txDb = tx as unknown as Db
+          await lockDomain(txDb, domain)
+          await assertDomainAvailable(txDb, domain)
           const inserted = await insertApp(tx as unknown as Db, {
             id,
             project_id: projectId,
@@ -1140,17 +1654,11 @@ export function createAppsRouter(db: Db): Hono {
             dockerfile_path: body.dockerfilePath ?? null,
             nixpacks_config_path: body.nixpacksConfigPath ?? null,
             node_version: body.nodeVersion ?? null,
-            install_command: body.installCommand ?? null,
-            build_command: body.buildCommand ?? null,
-            start_command: body.startCommand ?? null,
+            framework_detection: null,
             watch_paths: body.watchPaths
               ? JSON.stringify(body.watchPaths)
               : null,
-            build_method:
-              body.buildMethod === "docker"
-                ? "dockerfile"
-                : (body.buildMethod ?? "auto"),
-            static_output_dir: body.staticOutputDir ?? "dist",
+            ...presetFields,
             static_spa_fallback: body.staticSpaFallback ?? true,
             runtime_mode: body.runtime?.runtimeMode ?? "swarm",
             replicas: body.runtime?.replicas ?? 1,
@@ -1160,15 +1668,9 @@ export function createAppsRouter(db: Db): Hono {
             update_monitor_s: body.runtime?.updateMonitorS ?? 30,
             failure_action: body.runtime?.failureAction ?? "rollback",
             stop_grace_period_s: body.runtime?.stopGracePeriodS ?? 10,
-            runtime_port: resolvedRuntimePort,
             restart_policy: body.restartPolicy ?? "unless-stopped",
             domain,
-            healthcheck_path: hc.path ?? "/",
-            healthcheck_port: hc.port ?? resolvedRuntimePort ?? null,
-            healthcheck_interval_s: hc.intervalS ?? 5,
-            healthcheck_timeout_s: hc.timeoutS ?? 3,
-            healthcheck_retries: hc.retries ?? 6,
-            healthcheck_start_period_s: hc.startPeriodS ?? 0,
+            domain_source: domainSource,
             creation_idempotency_key: creationKey,
           })
           await createCreationSaga(tx, {
@@ -1184,6 +1686,35 @@ export function createAppsRouter(db: Db): Hono {
           return inserted
         }))
     } catch (err) {
+      if (err instanceof InvalidAppDomainError || err instanceof DomainCollisionError) {
+        return c.json(
+          {
+            error: {
+              code: err.code,
+              message: err.message,
+              ...(err instanceof DomainCollisionError
+                ? {
+                    collisions: err.collisions.map((collision) => ({
+                      resource: collision.resource,
+                    })),
+                  }
+                : {}),
+            },
+          },
+          err instanceof InvalidAppDomainError ? 400 : 409
+        )
+      }
+      if (isUniqueDomainConstraintError(err)) {
+        return c.json(
+          {
+            error: {
+              code: "DOMAIN_CONFLICT",
+              message: "Hostname is already in use",
+            },
+          },
+          409
+        )
+      }
       if (
         creationKey &&
         isUniqueConstraintError(
@@ -1234,10 +1765,7 @@ export function createAppsRouter(db: Db): Hono {
 
     // Auto-inject framework-aware env vars (Nixpacks only, git sources only).
     // Runs best-effort — failure must never block app creation.
-    const resolvedBuildMethod =
-      body.buildMethod === "docker"
-        ? "dockerfile"
-        : (body.buildMethod ?? "auto")
+    const resolvedBuildMethod = presetFields.build_method ?? "auto"
     const shouldAutoInject =
       body.gitProvider === "github" &&
       body.installationId &&
@@ -1256,7 +1784,9 @@ export function createAppsRouter(db: Db): Hono {
               probeResults[key] = await ghProvider.fileExists(
                 body.installationId!,
                 body.repoFullName!,
-                key,
+                body.rootDir && body.rootDir !== "."
+                  ? `${body.rootDir}/${key}`
+                  : key,
                 body.branch!
               )
             } catch {
@@ -1272,7 +1802,9 @@ export function createAppsRouter(db: Db): Hono {
               manifests[key] = await ghProvider.readFile(
                 body.installationId!,
                 body.repoFullName!,
-                key,
+                body.rootDir && body.rootDir !== "."
+                  ? `${body.rootDir}/${key}`
+                  : key,
                 body.branch!
               )
             } catch {
@@ -1284,13 +1816,20 @@ export function createAppsRouter(db: Db): Hono {
           probeResults,
           manifests
         )
-        const classification =
-          resolvedBuildMethod === "nixpacks"
-            ? frameworkEnvClassificationForExplicitNixpacks(
-                baseClassification,
-                probeResults
-              )
-            : baseClassification
+        const detectedClassification = baseClassification
+        const runtimeClassification = resolvedBuildMethod === "nixpacks"
+          ? frameworkEnvClassificationForExplicitNixpacks(baseClassification, probeResults)
+          : baseClassification
+        const classification = body.frameworkPreset
+          ? classificationForPreset(body.frameworkPreset, runtimeClassification)
+          : runtimeClassification
+        const detection = frameworkDetectionForClassification(
+          detectedClassification,
+          body.rootDir
+        )
+        newApp = await updateApp(db, id, {
+          framework_detection: JSON.stringify(detection),
+        })
         const { injected, skipped, repaired } = await ensureFrameworkEnvVars({
           db,
           appId: id,
@@ -1492,20 +2031,28 @@ export function createAppsRouter(db: Db): Hono {
       body.branch !== undefined ||
       body.installationId !== undefined ||
       body.gitlabProjectId !== undefined
-    const githubBindingChanged =
-      body.gitProvider !== undefined || body.installationId !== undefined
-    if (githubBindingChanged && effectiveProvider === "github") {
+    if (sourceSelectionChanged && effectiveProvider === "github") {
       const installationId =
         body.installationId ?? existing.github_installation_id
       if (
         !installationId ||
-        !(await userOwnsGitHubInstallation(db, user.id, installationId))
+        (!(await organizationHasGitHubInstallationGrant(
+          db,
+          existing.project_id,
+          installationId
+        )) &&
+          !(await userOwnsPersonalGitHubInstallation(
+            db,
+            user.id,
+            installationId
+          )))
       ) {
         return c.json(
           {
             error: {
               code: "GITHUB_INSTALLATION_NOT_ACCESSIBLE",
-              message: "The selected GitHub installation is not accessible",
+              message:
+                "The selected GitHub installation is neither granted to this organization nor owned personally by this user",
             },
           },
           412
@@ -1598,18 +2145,8 @@ export function createAppsRouter(db: Db): Hono {
     if (body.nixpacksConfigPath !== undefined)
       patch.nixpacks_config_path = body.nixpacksConfigPath
     if (body.nodeVersion !== undefined) patch.node_version = body.nodeVersion
-    if (body.installCommand !== undefined)
-      patch.install_command = body.installCommand
-    if (body.buildCommand !== undefined) patch.build_command = body.buildCommand
-    if (body.startCommand !== undefined) patch.start_command = body.startCommand
     if (body.watchPaths !== undefined)
       patch.watch_paths = JSON.stringify(body.watchPaths)
-    if (body.buildMethod !== undefined) {
-      patch.build_method =
-        body.buildMethod === "docker" ? "dockerfile" : body.buildMethod
-    }
-    if (body.staticOutputDir !== undefined)
-      patch.static_output_dir = body.staticOutputDir
     if (body.staticSpaFallback !== undefined)
       patch.static_spa_fallback = body.staticSpaFallback
     if (body.runtime?.runtimeMode !== undefined)
@@ -1628,10 +2165,36 @@ export function createAppsRouter(db: Db): Hono {
       patch.failure_action = body.runtime.failureAction
     if (body.runtime?.stopGracePeriodS !== undefined)
       patch.stop_grace_period_s = body.runtime.stopGracePeriodS
-    if (body.runtimePort !== undefined) patch.runtime_port = body.runtimePort
     if (body.restartPolicy !== undefined)
       patch.restart_policy = body.restartPolicy
-    if (body.domain !== undefined) patch.domain = body.domain
+    let domainChange: string | null = null
+    if (body.domain !== undefined) {
+      domainChange = normalizeAppHostname(body.domain)
+      if (!domainChange) {
+        return c.json(
+          {
+            error: {
+              code: "INVALID_DOMAIN",
+              message:
+                "Domain must be a hostname without a path, port, or credentials",
+            },
+          },
+          400
+        )
+      }
+      patch.domain = domainChange
+      patch.domain_source = classifyAppDomain(
+        domainChange,
+        deriveDefaultAppDomainBase({
+          explicitBase: env.PLOYDOK_DOMAIN_BASE,
+          publicHost: env.PLOYDOK_PUBLIC_HOST,
+        })
+      )
+      patch.routing_status = "pending"
+      patch.routing_error = null
+      patch.routing_dns_status = null
+      patch.routing_tls_status = null
+    }
     if (body.keepPerRepo !== undefined) patch.keep_per_repo = body.keepPerRepo
     if (body.auto_deploy_enabled !== undefined)
       patch.auto_deploy_enabled = body.auto_deploy_enabled
@@ -1651,19 +2214,34 @@ export function createAppsRouter(db: Db): Hono {
     if ("hooksTimeoutS" in body && body.hooksTimeoutS !== undefined)
       patch.hooks_timeout_s = body.hooksTimeoutS
 
-    if (body.healthcheck !== undefined) {
-      const hc = body.healthcheck
-      if (hc.path !== undefined) patch.healthcheck_path = hc.path
-      if (hc.port !== undefined) patch.healthcheck_port = hc.port
-      if (hc.intervalS !== undefined)
-        patch.healthcheck_interval_s = hc.intervalS
-      if (hc.timeoutS !== undefined) patch.healthcheck_timeout_s = hc.timeoutS
-      if (hc.retries !== undefined) patch.healthcheck_retries = hc.retries
-      if (hc.startPeriodS !== undefined)
-        patch.healthcheck_start_period_s = hc.startPeriodS
-    }
+    Object.assign(patch, frameworkPresetPatchFields(existing, body))
 
-    const updated = await updateApp(db, appId, patch)
+    let updated: AppRow | null
+    try {
+      updated = domainChange
+        ? await db.transaction(async (tx) => {
+            const txDb = tx as unknown as Db
+            await lockDomain(txDb, domainChange!)
+            await assertDomainAvailable(txDb, domainChange!, {
+              excludeAppId: appId,
+            })
+            return updateApp(txDb, appId, patch)
+          })
+        : await updateApp(db, appId, patch)
+    } catch (err) {
+      if (err instanceof DomainCollisionError || isUniqueDomainConstraintError(err)) {
+        return c.json(
+          {
+            error: {
+              code: "DOMAIN_CONFLICT",
+              message: "Hostname is already in use",
+            },
+          },
+          409
+        )
+      }
+      throw err
+    }
 
     // Docker only applies restart policy at container creation time.
     // If a running app changes policy, immediately recreate the runtime so the
@@ -1685,11 +2263,12 @@ export function createAppsRouter(db: Db): Hono {
   //
   // Marks the app as 'deleting', enqueues an `app.delete.requested` job, and
   // returns 202. The worker performs: stop+rm containers, wipe registry
-  // images+blobs, remove Caddy route, rm build artifacts, delete DB row
-  // (cascades builds/env_vars/domains via FK).
+  // manifests and local images, remove Caddy route, rm build artifacts, delete
+  // DB row (cascades builds/env_vars/domains via FK).
+  // Scheduled registry GC reclaims orphan blobs separately.
   //
   // Coolify-style query flags (all default true):
-  //   ?deleteImages=false        — keep registry manifests + blobs
+  //   ?deleteImages=false        : keep registry manifests and local images
   //   ?dockerCleanup=false       — leave the container running
   //   ?deleteBuildArtifacts=false — keep ~/.ploydok-dev/builds/<appId>/
   //   ?deleteCaddyRoutes=false   — leave the Caddy upstream wired
@@ -1825,7 +2404,7 @@ export function createAppsRouter(db: Db): Hono {
       )
     }
 
-    const { jobId } = await enqueueWithDbRow({
+    const { jobId, row } = await enqueueWithDbRow({
       db,
       queue: deployQueue,
       jobName: "deploy.requested",
@@ -1844,7 +2423,7 @@ export function createAppsRouter(db: Db): Hono {
       jobOptions: { attempts: 1 },
     })
 
-    return c.json({ ok: true, jobId, buildId: null }, 202)
+    return c.json({ ok: true, jobId, buildId: row.id }, 202)
   })
   // stop / restart / rollback are implemented in the [M3.3 lifecycle] block below.
   router.get("/:id/builds", appsRead, async (c) => {
@@ -2011,6 +2590,12 @@ export function createAppsRouter(db: Db): Hono {
   router.get("/:id/runtime-logs", appsRead, async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
+    const source = runtimeLogSource(c.req.query("source"))
+    if (!source)
+      return c.json(
+        { error: { code: "INVALID_SOURCE", message: "Invalid log source" } },
+        400
+      )
     const tailRaw = Number(c.req.query("tail") ?? 200)
     const tail = Number.isFinite(tailRaw)
       ? Math.max(1, Math.min(Math.floor(tailRaw), 1_000))
@@ -2024,22 +2609,33 @@ export function createAppsRouter(db: Db): Hono {
       )
     }
 
+    if (source !== "app" && !(await getAppForOwner(db, appId, user.id))) {
+      return c.json(
+        { error: { code: "NOT_FOUND", message: "App not found" } },
+        404
+      )
+    }
     try {
+      const requestLines =
+        source === "app" ? [] : await getRequestLogs(db).snapshot(appId, tail)
+      if (source === "requests") {
+        return c.json({ lines: requestLines, containerFound: true })
+      }
       const agent = getSharedAgent()
       const resolvedContainerId = await resolveAppRuntimeContainerId(
         db,
         appId,
         app.container_id
       )
-      const container = resolvedContainerId
-        ? await resolveRuntimeContainer(agent, {
-            appId,
-            preferredContainerRef: resolvedContainerId,
-          })
-        : null
-
+      const provenance = await appLogSource(
+        agent,
+        appId,
+        resolvedContainerId,
+        c.req.query("container")
+      )
+      const container = provenance?.containers[provenance.index]
       if (!container) {
-        return c.json({ lines: [], containerFound: false })
+        return c.json({ lines: requestLines, containerFound: source === "all" })
       }
 
       const lines: Array<{
@@ -2064,7 +2660,13 @@ export function createAppsRouter(db: Db): Hono {
         lines.push(entry)
       }
 
-      return c.json({ lines, containerFound: true })
+      return c.json({
+        lines: [...lines, ...requestLines]
+          .sort((a, b) => a.t - b.t)
+          .slice(-tail),
+        containerFound: true,
+        ...provenance,
+      })
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       return c.json({ error: { code: "RUNTIME_LOGS_ERROR", message } }, 500)
@@ -2337,12 +2939,12 @@ export function createAppsRouter(db: Db): Hono {
           404
         )
       }
-      if (targetBuild.status !== "succeeded") {
+      if (targetBuild.status !== "succeeded" && targetBuild.status !== "succeeded_with_warning") {
         return c.json(
           {
             error: {
               code: "INVALID_BUILD_STATUS",
-              message: `Cannot rollback to build with status '${targetBuild.status}' — only succeeded builds are allowed`,
+              message: `Cannot rollback to build with status '${targetBuild.status}': only successful builds are allowed`,
             },
           },
           400
@@ -2350,15 +2952,133 @@ export function createAppsRouter(db: Db): Hono {
       }
     }
 
-    try {
-      if (app.runtime_mode === "swarm") {
-        const { rollbackSwarmApp } = await import("../worker/swarm-runner.js")
-        await rollbackSwarmApp(appId, db, body.buildId)
-      } else {
-        const { rollbackApp } = await import("../worker/runner.js")
-        await rollbackApp(appId, db, body.buildId, undefined)
+    // The response only confirms that the rollback started under the app
+    // lease. The runtime switch itself (Swarm update monitor, health gate)
+    // continues afterwards and reports through the event bus, like deploy,
+    // stop and restart: a client waiting for completion would hit its own
+    // timeout before Swarm finishes.
+    type RollbackStart = { kind: "ok" | "conflict" | "invalid_target" }
+    const rollbackLogger = childLogger("apps-rollback")
+    let settleStart!: (start: RollbackStart | null) => void
+    let failStart!: (error: unknown) => void
+    let started = false
+    const startPromise = new Promise<RollbackStart | null>((resolve, reject) => {
+      settleStart = (start) => {
+        started = true
+        resolve(start)
       }
-      return c.json({ ok: true })
+      failStart = reject
+    })
+    const publishRollback = (status: "completed" | "failed", message: string, error?: string) => {
+      try {
+        eventBus.publish(`user:${user.id}`, {
+          type: "deploy.status_change",
+          appId,
+          message,
+          data: { rollback: status, ...(error ? { error } : {}) },
+        })
+      } catch (pubErr) {
+        rollbackLogger.warn({ pubErr, appId }, "eventBus publish rollback status failed (non-fatal)")
+      }
+    }
+    void withRoutingDeployLease({
+      db,
+      app,
+      task: async () => {
+        const currentApp = await getAppForUser(db, appId, user.id)
+        if (
+          !currentApp ||
+          currentApp.container_id !== app.container_id ||
+          currentApp.domain !== app.domain ||
+          currentApp.status !== app.status ||
+          currentApp.updated_at?.getTime() !== app.updated_at?.getTime()
+        ) {
+          settleStart({ kind: "conflict" })
+          return false
+        }
+        if (body.buildId) {
+          const targetBuild = await getBuildForApp(db, body.buildId, appId)
+          if (
+            !targetBuild ||
+            (targetBuild.status !== "succeeded" &&
+              targetBuild.status !== "succeeded_with_warning")
+          ) {
+            settleStart({ kind: "invalid_target" })
+            return false
+          }
+        }
+        settleStart({ kind: "ok" })
+        if (currentApp.runtime_mode === "swarm") {
+          const { rollbackSwarmApp } =
+            await import("../worker/swarm-runner.js")
+          await rollbackSwarmApp(appId, db, body.buildId)
+        } else {
+          const { rollbackApp } = await import("../worker/runner.js")
+          await rollbackApp(appId, db, body.buildId, undefined)
+        }
+        return true
+      },
+    })
+      .then((completed) => {
+        if (!started) {
+          settleStart(null)
+          return
+        }
+        if (completed) {
+          publishRollback("completed", "Rollback applied")
+          return
+        }
+        // The lease was lost after the switch began: the runtime may hold
+        // either build. Reconciliation restores the route from the database.
+        rollbackLogger.warn({ appId }, "rollback lost its deploy lease")
+        publishRollback("failed", "Rollback interrupted", "deploy lease lost")
+      })
+      .catch((error: unknown) => {
+        if (!started) {
+          failStart(error)
+          return
+        }
+        const message = error instanceof Error ? error.message : String(error)
+        rollbackLogger.error({ err: error, appId }, "rollback failed after start")
+        publishRollback("failed", "Rollback failed", message)
+      })
+
+    try {
+      const rollbackResult = await startPromise
+      if (!rollbackResult) {
+        return c.json(
+          {
+            error: {
+              code: "ROLLBACK_CONFLICT",
+              message: "The app changed or a deployment is in progress",
+            },
+          },
+          409
+        )
+      }
+      if (rollbackResult.kind === "conflict") {
+        return c.json(
+          {
+            error: {
+              code: "ROLLBACK_CONFLICT",
+              message: "The app changed while rollback was starting",
+            },
+          },
+          409
+        )
+      }
+      if (rollbackResult.kind === "invalid_target") {
+        return c.json(
+          {
+            error: {
+              code: "INVALID_BUILD_STATUS",
+              message: "The rollback target is no longer successful",
+            },
+          },
+          409
+        )
+      }
+      return c.json({ ok: true, accepted: true }, 202)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       return c.json({ error: { code: "ROLLBACK_FAILED", message } }, 500)

@@ -143,6 +143,10 @@
     "title": "Database details",
     "description": "Inspect and configure your database."
   },
+  "storageDestinations": {
+    "title": "Storage",
+    "description": "Manage reusable backup destinations."
+  },
   "scheduledJobs": {
     "title": "Scheduled jobs",
     "description": "Manage scheduled tasks for your resources."
@@ -206,5 +210,9 @@
   "mock": {
     "title": "OpenShip preview",
     "description": "Explore the OpenShip interface preview."
+  },
+  "apiTokens": {
+    "title": "MCP & API tokens",
+    "description": "Connect AI agents to Ploydok through MCP."
   }
 }

@@ -33,9 +33,6 @@ npm-debug.log*
 .DS_Store
 *.pem
 
-# instant-grep index
-.ig/
-
 # Agent reports and shared scratch state
 .ai/
 
@@ -59,3 +56,6 @@ infra/caddy/config/
 
 # local git worktrees
 .claude/worktrees/
+
+# Project MCP servers written by scripts/mcp/seed.sh (live tokens)
+.mcp.json

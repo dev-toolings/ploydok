@@ -4,6 +4,7 @@ import {
   UnsupportedComposeFeatureError,
   composeRequiresContainerRuntime,
   composeToContainers,
+  composeContainerName,
 } from "./compose-to-containers"
 
 const PREFIX = "ploydok-svc-test-abc123"
@@ -22,6 +23,23 @@ function run(
 }
 
 describe("composeToContainers", () => {
+  it("normalizes raw Nano IDs and long service keys without name collisions", () => {
+    const prefix = "ploydok-svc-vAabMU_x0H0WQxlqV9J1-"
+    for (const service of ["Web_App", "web-app", "a".repeat(100), "a".repeat(99) + "b"]) {
+      const name = composeContainerName(prefix, service)
+      expect(name).toMatch(/^ploydok-[a-z0-9][a-z0-9-]{0,62}$/)
+      expect(name).toBe(composeContainerName(prefix, service))
+    }
+    expect(composeContainerName(prefix, "Web_App")).not.toBe(
+      composeContainerName(prefix, "web-app")
+    )
+    expect(composeContainerName(prefix, "a".repeat(100))).not.toBe(
+      composeContainerName(prefix, "a".repeat(99) + "b")
+    )
+    expect(run("services:\n  Web_App:\n    image: nginx", { servicePrefix: prefix })[0]!.name)
+      .toBe(composeContainerName(prefix, "Web_App"))
+  })
+
   it("minimal single service", () => {
     const result = run(`
 services:
@@ -58,6 +76,70 @@ services:
     expect(result[0]!.name).toBe(`${PREFIX}-db`)
     expect(result[1]!.name).toBe(`${PREFIX}-app`)
     expect(result[1]!.dependsOn).toEqual(["db"])
+  })
+
+  it("preserves health and completion conditions for the orchestration wait", () => {
+    const result = run(`
+services:
+  app:
+    image: myapp:latest
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+  db:
+    image: postgres:16
+    healthcheck:
+      test: ["CMD", "pg_isready"]
+  migrate:
+    image: migrate:latest
+    restart: "no"
+`)
+
+    expect(result.map((service) => service.composeName)).toEqual([
+      "db",
+      "migrate",
+      "app",
+    ])
+    expect(result[2]!.dependsOn).toEqual(["db", "migrate"])
+    expect(result[2]!.dependsOnConditions).toEqual({
+      db: "service_healthy",
+      migrate: "service_completed_successfully",
+    })
+  })
+
+  it("refuses service_healthy when the dependency has no healthcheck", () => {
+    expect(() => run(`
+services:
+  app:
+    image: myapp:latest
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: postgres:16
+`)).toThrow(/service_healthy.*healthcheck|healthcheck.*service_healthy/i)
+  })
+
+  it("keeps a successful one-shot dependency eligible for service_completed_successfully", () => {
+    const result = run(`
+services:
+  app:
+    image: myapp:latest
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  migrate:
+    image: migrate:latest
+    restart: "no"
+`)
+
+    const migration = result.find((service) => service.composeName === "migrate")!
+    expect(migration.restartPolicy).toBe("no")
+    expect(result.find((service) => service.composeName === "app")!.dependsOnConditions).toEqual({
+      migrate: "service_completed_successfully",
+    })
   })
 
   it("environment as map", () => {
@@ -119,6 +201,22 @@ services:
     )
     expect(result[0]!.labels["user.label"]).toBe("hello")
     expect(result[0]!.labels["ploydok.service_id"]).toBe("uuid-123")
+  })
+
+  it("protects the service volume root from Compose and input label spoofing", () => {
+    const result = run(
+      `
+services:
+  svc:
+    image: alpine
+    labels:
+      ploydok.volume_root: compose-spoof
+`,
+      { labels: { "ploydok.volume_root": "input-spoof" } }
+    )
+    expect(result[0]!.labels["ploydok.volume_root"]).toBe(
+      `/var/lib/ploydok/volumes/${PREFIX}`
+    )
   })
 
   it("named volume → mapped under volumes root", () => {
@@ -315,8 +413,8 @@ services:
     ).toThrow(/"image" is required/)
   })
 
-  it("rejects readiness dependency conditions", () => {
-    expect(() => run('services:\n  app:\n    image: alpine\n    depends_on:\n      db:\n        condition: service_healthy\n  db:\n    image: postgres:16')).toThrow(/service_healthy/)
+  it("rejects unknown dependency conditions", () => {
+    expect(() => run('services:\n  app:\n    image: alpine\n    depends_on:\n      db:\n        condition: service_ready\n  db:\n    image: postgres:16')).toThrow(/service_ready|expected service_started/i)
   })
 
   it("networks override → UnsupportedComposeFeatureError", () => {
@@ -403,16 +501,35 @@ describe("volume source containment", () => {
     expect(() => run('services:\n  app:\n    image: alpine\n    volumes:\n      - type: bind\n        source: ../files/config.yaml\n        target: /config\n'))
       .toThrow('Service "app": volume source "../files/config.yaml" escapes the service volume directory');
   });
-  it.each(["/var/lib/ploydok/volumes/../x", "/var/lib/ploydok/volumes/a/../../x", "/var/lib/ploydok/volumes"])(
-    "rejects an absolute source outside the normalized volumes root: %s", source => {
+  it.each([
+    "/var/lib/ploydok/volumes/../x",
+    "/var/lib/ploydok/volumes/a/../../x",
+    "/var/lib/ploydok/volumes",
+    "/var/lib/ploydok/volumes/",
+    "/var/lib/ploydok/volumes//",
+    "/var/lib/ploydok/volumes/./",
+  ])(
+    "rejects an absolute source outside the service volume directory: %s", source => {
       expect(() => run(`services:
   app:
     image: alpine
     volumes: ["${source}:/config"]
 `))
-        .toThrow(`Service "app": volume source "${source}" escapes the volumes root`);
+        .toThrow(`Service "app": volume source "${source}" escapes the service volume directory`);
     }
   );
+  it.each([
+    `/var/lib/ploydok/volumes/${PREFIX}`,
+    `/var/lib/ploydok/volumes/${PREFIX}/`,
+    `/var/lib/ploydok/volumes/${PREFIX}-other/data`,
+    `/var/lib/ploydok/volumes/${PREFIX}other/data`,
+  ])("rejects the service root and other service lookalikes: %s", source => {
+    expect(() => run(`services:
+  app:
+    image: alpine
+    volumes: ["${source}:/config"]
+`)).toThrow(`Service "app": volume source "${source}" escapes the service volume directory`);
+  });
   it("rejects a directory whose prefix merely resembles the volumes root", () => {
     expect(() => run('services:\n  app:\n    image: alpine\n    volumes: ["/var/lib/ploydok/volumes-other/data:/data"]'))
       .toThrow(UnsupportedComposeFeatureError);
@@ -421,8 +538,20 @@ describe("volume source containment", () => {
     ["./data", `/var/lib/ploydok/volumes/${PREFIX}/data`],
     ["data/sub", `/var/lib/ploydok/volumes/${PREFIX}/data/sub`],
     ["a/../data", `/var/lib/ploydok/volumes/${PREFIX}/data`],
-    ["/var/lib/ploydok/volumes/a/../data", "/var/lib/ploydok/volumes/data"],
   ])("keeps and normalizes contained paths: %s", (source, expected) => {
+    const [container] = run(`services:
+  app:
+    image: alpine
+    volumes: ["${source}:/data:ro"]
+`);
+    expect(container!.volumes[0]).toEqual({ hostPath: expected, containerPath: "/data", readOnly: true });
+  });
+  it.each([
+    [`/var/lib/ploydok/volumes/${PREFIX}/data`, `/var/lib/ploydok/volumes/${PREFIX}/data`],
+    [`/var/lib/ploydok/volumes/${PREFIX}/data/`, `/var/lib/ploydok/volumes/${PREFIX}/data`],
+    [`/var/lib/ploydok/volumes/${PREFIX}/./data`, `/var/lib/ploydok/volumes/${PREFIX}/data`],
+    [`/var/lib/ploydok/volumes/${PREFIX}/nested/../data`, `/var/lib/ploydok/volumes/${PREFIX}/data`],
+  ])("keeps and normalizes an absolute descendant: %s", (source, expected) => {
     const [container] = run(`services:
   app:
     image: alpine

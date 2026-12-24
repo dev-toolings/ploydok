@@ -76,6 +76,10 @@ validate_agent_pki_bundle() {
 
 verify_image() {
   local image="$1"
+  if [[ "${PLOYDOK_INSTALL_SKIP_COSIGN:-0}" == "1" ]]; then
+    echo "[ploydok-cli] WARN: image signature verification explicitly skipped for $image (controlled staging upgrade)" >&2
+    return
+  fi
   local identity_regex='^https://github\.com/dev-toolings/ploydok/\.github/workflows/release-images\.yml@.*$'
   identity_regex="${PLOYDOK_COSIGN_IDENTITY_REGEXP:-$identity_regex}"
   if command -v cosign >/dev/null 2>&1; then
@@ -83,7 +87,7 @@ verify_image() {
       --certificate-oidc-issuer https://token.actions.githubusercontent.com \
       --certificate-identity-regexp "$identity_regex" \
       "$image"
-  elif [[ "$DRY_RUN" == "1" || "${PLOYDOK_INSTALL_SKIP_COSIGN:-0}" == "1" ]]; then
+  elif [[ "$DRY_RUN" == "1" ]]; then
     echo "[ploydok-cli] WARN: cosign not installed; image signature verification skipped for $image" >&2
   else
     echo "cosign is required to verify $image (set PLOYDOK_INSTALL_SKIP_COSIGN=1 only for controlled test upgrades)" >&2
@@ -156,7 +160,7 @@ compose_monitoring_healthcheck() {
 
 swarm_healthcheck() {
   [[ "$DRY_RUN" == "1" ]] && return 0
-  local desired running healthy ids id status
+  local desired running healthy ids id status api_id
   desired="$(docker service inspect --format '{{.Spec.Mode.Replicated.Replicas}}' ploydok_api 2>/dev/null || echo 0)"
   for _ in $(seq 1 90); do
     ids="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_api)"
@@ -164,11 +168,15 @@ swarm_healthcheck() {
     healthy=0
     while IFS= read -r id; do
       [[ -n "$id" ]] || continue
+      api_id="$id"
       status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id" 2>/dev/null || true)"
       [[ "$status" == "healthy" || "$status" == "running" ]] && healthy=$((healthy + 1))
     done <<<"$ids"
     if [[ "$desired" -gt 0 && "$running" -ge "$desired" && "$healthy" -ge "$desired" ]]; then
-      if swarm_monitoring_healthcheck; then return 0; fi
+      # Readiness includes the agent-owned standalone ingress revision and its
+      # real overlay allocation. API liveness alone cannot gate this upgrade.
+      if swarm_monitoring_healthcheck && docker exec "$api_id" bun -e \
+        "const r=await fetch('http://127.0.0.1:3335/health/ready');process.exit(r.ok?0:1)"; then return 0; fi
     fi
     sleep 1
   done
@@ -218,6 +226,22 @@ require_monitoring_assets() {
   grep -Eq '^[[:space:]]+prometheus:$' "$descriptor" &&
     grep -Eq '^[[:space:]]+alertmanager:$' "$descriptor" || {
       echo "monitoring descriptor migration required; rerun the signed installer for this release before upgrade" >&2
+      exit 2
+    }
+}
+
+require_rootless_buildkit() {
+  local descriptor="$1"
+  sed -n '/^  buildkitd:/,/^  [a-z-]*:$/p' "$descriptor" | grep -Fq -- '-rootless@sha256:' || {
+    echo "rootless BuildKit migration required; rerun the signed installer for this release before upgrade" >&2
+    exit 2
+  }
+}
+require_local_backup_mount() {
+  local descriptor="$1"
+  [[ -d "$(real_path "$DATA_DIR/storage")" ]] &&
+    grep -Fq '/storage:/var/lib/ploydok/storage' "$descriptor" || {
+      echo "local storage migration required; rerun the signed installer for this release before upgrade" >&2
       exit 2
     }
 }
@@ -295,6 +319,31 @@ runtime_kind() {
     printf 'swarm\n'
   else
     printf 'compose\n'
+  fi
+}
+
+# Descriptors rendered by an older installer keep constructs that Swarm
+# ignores or that leave a stopped service down; the upgrade rewrites them
+# before deploying. Keep these patterns aligned with migrate-stack-descriptor.
+migrate_stack_descriptor() {
+  local descriptor="$1" helper
+  local legacy_caddy
+  legacy_caddy="$(awk '/^  caddy:$/ { caddy=1; next } /^  [A-Za-z0-9_.-]+:/ { caddy=0 } caddy && /^      replicas: [1-9][0-9]*$/ { print }' "$descriptor")"
+  if [[ -z "$legacy_caddy" ]] && ! grep -qE "^    tmpfs:[[:space:]]*$|^        condition: on-failure[[:space:]]*$|127\.0\.0\.1:3335/health/ready'" "$descriptor"; then return 0; fi
+  if [[ "$DRY_RUN" == "1" ]]; then
+    echo "[ploydok-cli] dry-run: migrate legacy stack descriptor constructs in $descriptor"
+    return 0
+  fi
+  helper="${PLOYDOK_STACK_MIGRATOR:-$(dirname -- "${BASH_SOURCE[0]}")/migrate-stack-descriptor}"
+  [[ -f "$helper" ]] || helper="$(real_path /usr/local/lib/ploydok/migrate-stack-descriptor)"
+  [[ -f "$helper" ]] || {
+    echo "stack descriptor migration required: missing migrate-stack-descriptor; rerun the signed installer for this release before upgrade" >&2
+    return 1
+  }
+  local result
+  result="$(bash "$helper" "$descriptor")"
+  if [[ "$result" == "migrated" ]]; then
+    echo "[ploydok-cli] migrated legacy stack descriptor constructs in $descriptor"
   fi
 }
 
@@ -502,7 +551,22 @@ EOF
     env_file="$(real_path "$DATA_DIR/.env")"
     [[ -f "$descriptor" ]] || { echo "missing $runtime descriptor: $descriptor" >&2; exit 1; }
     [[ -f "$env_file" ]] || { echo "missing env file: $env_file" >&2; exit 1; }
+    if [[ "$runtime" == "swarm" ]]; then
+      # Swarm does not load env_file for descriptor interpolation. Read the
+      # installer-owned values as data, without evaluating shell expressions.
+      while IFS= read -r entry || [[ -n "$entry" ]]; do
+        case "$entry" in
+          PLOYDOK_RUNTIME_UID=*|PLOYDOK_RUNTIME_GID=*|PLOYDOK_PG_PASSWORD=*|PLOYDOK_REDIS_PASSWORD=*)
+            export "${entry%$'\r'}"
+            ;;
+        esac
+      done <"$env_file"
+      : "${PLOYDOK_RUNTIME_UID:?missing runtime UID}" "${PLOYDOK_RUNTIME_GID:?missing runtime GID}"
+      : "${PLOYDOK_PG_PASSWORD:?missing PostgreSQL password}" "${PLOYDOK_REDIS_PASSWORD:?missing Redis password}"
+    fi
     require_monitoring_assets "$descriptor"
+    require_local_backup_mount "$descriptor"
+    if [[ "$runtime" == "swarm" ]]; then require_rootless_buildkit "$descriptor"; fi
     run chmod 0400 \
       "$(real_path "$DATA_DIR/secrets/metrics-token")" \
       "$(real_path "$DATA_DIR/secrets/alert-webhook-url")"
@@ -538,7 +602,7 @@ EOF
           echo "duplicate image manifest key: $key" >&2
           exit 1
         }
-        [[ "$value" =~ ^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+/ploydok-${service}@sha256:[0-9a-f]{64}$ ]] || {
+        [[ "$value" =~ ^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)*/ploydok-${service}@sha256:[0-9a-f]{64}$ ]] || {
           echo "image manifest must pin ploydok-$service by sha256 digest" >&2
           exit 1
         }
@@ -596,6 +660,10 @@ EOF
           "$descriptor"
       done
     fi
+    if [[ "$runtime" == "swarm" ]] && ! migrate_stack_descriptor "$descriptor"; then
+      run cp "$backup_descriptor" "$descriptor"
+      exit 1
+    fi
 
     if [[ "$SKIP_MIGRATIONS" == "1" ]]; then
       echo "[ploydok-cli] WARN: migrations skipped by --skip-migrations" >&2
@@ -619,6 +687,8 @@ EOF
     fi
 
     if [[ "$runtime" == "swarm" ]]; then
+      # Keep the current task and one previous task per slot for diagnosis.
+      run docker swarm update --task-history-limit 2
       run bash "$(real_path /usr/local/lib/ploydok/stop-stack.sh)" wait
       if ! run docker stack deploy --resolve-image always --with-registry-auth --prune -c "$descriptor" ploydok; then
         echo "stack deploy failed; restoring previous stack descriptor" >&2

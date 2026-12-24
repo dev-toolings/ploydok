@@ -12,6 +12,15 @@ import * as installTokensMod from "../../github/installation-tokens"
 import * as providerReposQueries from "@ploydok/db/queries"
 import * as queues from "../queues"
 import * as queueAuditMod from "../queue-audit"
+import * as syncStatus from "../provider-sync-status"
+
+let writeStatusSpy: ReturnType<typeof spyOn>
+beforeEach(() => {
+  writeStatusSpy = spyOn(syncStatus, "writeSyncTargetStatus").mockResolvedValue(
+    undefined
+  )
+})
+afterEach(() => writeStatusSpy.mockRestore())
 
 // ---------------------------------------------------------------------------
 // Minimal mock DB
@@ -104,6 +113,7 @@ describe("handleSyncProviderRepos — GitHub fan-out", () => {
   let lockConfigSpy: ReturnType<typeof spyOn>
 
   const githubConfig = {
+    id: "singleton",
     app_id: "123",
     pem_enc: Buffer.from("ciphertext"),
     pem_nonce: Buffer.from("nonce"),
@@ -122,6 +132,7 @@ describe("handleSyncProviderRepos — GitHub fan-out", () => {
         suspendedAt: null,
         htmlUrl: "https://github.com/orgs/org-a",
         avatarUrl: "https://avatars.githubusercontent.com/org-a",
+        githubAppId: "singleton",
       },
       {
         id: 222,
@@ -131,6 +142,7 @@ describe("handleSyncProviderRepos — GitHub fan-out", () => {
         suspendedAt: null,
         htmlUrl: "https://github.com/orgs/org-b",
         avatarUrl: "https://avatars.githubusercontent.com/org-b",
+        githubAppId: "singleton",
       },
     ])
 
@@ -146,12 +158,12 @@ describe("handleSyncProviderRepos — GitHub fan-out", () => {
 
     getConfigSpy = spyOn(
       providerReposQueries,
-      "getGitHubAppConfig"
-    ).mockResolvedValue(githubConfig as never)
+      "listGitHubAppConfigs"
+    ).mockResolvedValue([githubConfig] as never)
     lockConfigSpy = spyOn(
       providerReposQueries,
-      "lockGitHubAppConfigForUse"
-    ).mockResolvedValue(githubConfig as never)
+      "lockGitHubAppConfigsForUse"
+    ).mockResolvedValue([githubConfig] as never)
   })
 
   afterEach(() => {
@@ -192,9 +204,14 @@ describe("handleSyncProviderRepos — GitHub fan-out", () => {
     await enqueueProviderReposSync({
       provider: "github",
       installationId: "github:999",
+      requestedBy: "actor",
+      syncId: "sync",
     })
 
     expect(mockEnqueue.mock.calls.length).toBe(1)
+    expect(writeStatusSpy).toHaveBeenCalledWith("actor", "sync", "github-999", {
+      status: "running",
+    })
     expect((mockEnqueue.mock.calls[0] as unknown[])[0]).toBe("github-999")
     expect((mockEnqueue.mock.calls[0] as unknown[])[1]).toMatchObject({
       provider: "github",
@@ -203,7 +220,7 @@ describe("handleSyncProviderRepos — GitHub fan-out", () => {
   })
 
   it("abandons without DB reinsertion or enqueue when config is deleted after fetch", async () => {
-    lockConfigSpy.mockResolvedValueOnce(null)
+    lockConfigSpy.mockResolvedValueOnce([])
     const { handleSyncProviderRepos } = await import("./sync-provider-repos")
     const db = mockDb()
     mockEnqueue.mockClear()
@@ -215,11 +232,13 @@ describe("handleSyncProviderRepos — GitHub fan-out", () => {
   })
 
   it("abandons stale fan-out when the same App is re-imported", async () => {
-    lockConfigSpy.mockResolvedValueOnce({
-      ...githubConfig,
-      pem_enc: Buffer.from("replacement-ciphertext"),
-      pem_nonce: Buffer.from("replacement-nonce"),
-    } as never)
+    lockConfigSpy.mockResolvedValueOnce([
+      {
+        ...githubConfig,
+        pem_enc: Buffer.from("replacement-ciphertext"),
+        pem_nonce: Buffer.from("replacement-nonce"),
+      },
+    ] as never)
     const { handleSyncProviderRepos } = await import("./sync-provider-repos")
     const db = mockDb()
     mockEnqueue.mockClear()
@@ -239,6 +258,9 @@ describe("handleSyncProviderRepos — GitHub per-installation", () => {
   let listReposSpy: ReturnType<typeof spyOn>
   let listInstallationsSpy: ReturnType<typeof spyOn>
   let replaceSnapshotSpy: ReturnType<typeof spyOn>
+  let legacyBackfillSpy: ReturnType<typeof spyOn>
+  let ownerAppSpy: ReturnType<typeof spyOn>
+  let bindAppSpy: ReturnType<typeof spyOn>
 
   beforeEach(async () => {
     const { ghProvider } = await import("../../routes/github")
@@ -255,6 +277,7 @@ describe("handleSyncProviderRepos — GitHub per-installation", () => {
         suspendedAt: null,
         htmlUrl: "https://github.com/orgs/org",
         avatarUrl: "https://avatars.githubusercontent.com/org",
+        githubAppId: "singleton",
       },
     ])
 
@@ -306,12 +329,27 @@ describe("handleSyncProviderRepos — GitHub per-installation", () => {
       providerReposQueries,
       "replaceInstallationSnapshot"
     ).mockResolvedValue(undefined)
+    legacyBackfillSpy = spyOn(
+      providerReposQueries,
+      "backfillLegacyGitHubInstallationGrants"
+    ).mockResolvedValue(0)
+    ownerAppSpy = spyOn(
+      providerReposQueries,
+      "getGitHubAppConfigForInstallation"
+    ).mockResolvedValue(null)
+    bindAppSpy = spyOn(
+      providerReposQueries,
+      "bindGitHubInstallationApp"
+    ).mockResolvedValue(undefined)
   })
 
   afterEach(() => {
     listReposSpy.mockRestore()
     listInstallationsSpy.mockRestore()
     replaceSnapshotSpy.mockRestore()
+    legacyBackfillSpy.mockRestore()
+    ownerAppSpy.mockRestore()
+    bindAppSpy.mockRestore()
   })
 
   it("publishes installation freshness and all pages as one snapshot", async () => {
@@ -321,10 +359,13 @@ describe("handleSyncProviderRepos — GitHub per-installation", () => {
     await handleSyncProviderRepos(db as never, {
       provider: "github",
       installationId: "999",
+      requestedBy: "actor",
+      syncId: "sync",
     })
 
     expect(listReposSpy).toHaveBeenCalledTimes(2)
     expect(replaceSnapshotSpy).toHaveBeenCalledTimes(1)
+    expect(legacyBackfillSpy).toHaveBeenCalledWith(db, "999")
 
     const [, installation, rows] = replaceSnapshotSpy.mock.calls[0] as [
       unknown,
@@ -334,6 +375,38 @@ describe("handleSyncProviderRepos — GitHub per-installation", () => {
     expect(installation.id).toBe("github:999")
     expect(installation.account_login).toBe("org")
     expect(rows).toHaveLength(3)
+    expect(writeStatusSpy).toHaveBeenCalledWith("actor", "sync", "github-999", {
+      status: "done",
+      totalRepos: 3,
+    })
+  })
+
+  it("binds a webhook-less installation to its App before listing repos", async () => {
+    const { handleSyncProviderRepos } = await import("./sync-provider-repos")
+    const db = mockDb()
+    const order: string[] = []
+    bindAppSpy.mockImplementation(async () => {
+      order.push("bind")
+    })
+    const listRepos = listReposSpy.getMockImplementation()
+    listReposSpy.mockImplementation(async (...args: unknown[]) => {
+      order.push("listRepos")
+      return listRepos!(...args)
+    })
+
+    await handleSyncProviderRepos(db as never, {
+      provider: "github",
+      installationId: "999",
+    })
+
+    expect(bindAppSpy).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({
+        external_id: "999",
+        github_app_id: "singleton",
+      })
+    )
+    expect(order[0]).toBe("bind")
   })
 
   it("keeps the previous cache when a GitHub page fails", async () => {
@@ -350,6 +423,7 @@ describe("handleSyncProviderRepos — GitHub per-installation", () => {
     ).rejects.toThrow("GitHub API down")
 
     expect(replaceSnapshotSpy).not.toHaveBeenCalled()
+    expect(legacyBackfillSpy).not.toHaveBeenCalled()
   })
 
   it("does not publish freshness or repos when a later GitHub page fails", async () => {
@@ -375,10 +449,17 @@ describe("handleSyncProviderRepos — GitHub per-installation", () => {
       handleSyncProviderRepos(db as never, {
         provider: "github",
         installationId: "999",
+        requestedBy: "actor",
+        syncId: "sync",
       })
     ).rejects.toThrow("GitHub page 2 unavailable")
+    expect(writeStatusSpy).toHaveBeenCalledWith("actor", "sync", "github-999", {
+      status: "error",
+      error: "GitHub page 2 unavailable",
+    })
 
     expect(replaceSnapshotSpy).not.toHaveBeenCalled()
+    expect(legacyBackfillSpy).not.toHaveBeenCalled()
   })
 
   it("rejects an unclaimable GitHub credential (missing trust source)", async () => {
@@ -483,6 +564,8 @@ describe("handleSyncProviderRepos — GitLab per-user", () => {
     await handleSyncProviderRepos(db as never, {
       provider: "gitlab",
       userId: "user-1",
+      requestedBy: "user-1",
+      syncId: "sync",
     })
 
     expect(listReposSpy).toHaveBeenCalled()
@@ -498,6 +581,10 @@ describe("handleSyncProviderRepos — GitLab per-user", () => {
     expect(rows[0]?.id).toBe("gitlab:42")
     expect(rows[0]?.full_name).toBe("group/project")
     expect(rows[0]?.provider).toBe("gitlab")
+    expect(writeStatusSpy).toHaveBeenCalledWith("user-1", "sync", "gitlab-user-1", {
+      status: "done",
+      totalRepos: 1,
+    })
 
     getGitLabConfigSpy.mockRestore()
     decryptSpy.mockRestore()

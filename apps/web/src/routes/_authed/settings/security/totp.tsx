@@ -22,10 +22,12 @@ import {
 import { Button } from "@workspace/ui/components/button"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { Switch } from "@workspace/ui/components/switch"
+import { Input } from "@workspace/ui/components/input"
 import { QRCodeSVG } from "qrcode.react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import { createPageHead } from "../../../../lib/page-metadata"
+import { copyToClipboard, notifyCopyFailed } from "../../../../lib/clipboard"
 import {
   useDeleteTotp,
   useEnrollTotp,
@@ -96,9 +98,13 @@ function TotpPage(): React.JSX.Element {
 
   const handleCopySecret = async (): Promise<void> => {
     if (!enrollData) return
-    await navigator.clipboard.writeText(enrollData.secret)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+    try {
+      await copyToClipboard(enrollData.secret)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      notifyCopyFailed()
+    }
   }
 
   const handleDelete = (): void => {
@@ -249,7 +255,7 @@ function TotpScanView({
         </div>
 
         <div className="w-full space-y-1">
-          <p className="font-sans text-[10px] tracking-wide text-muted-foreground uppercase">
+          <p className="font-sans text-xs text-muted-foreground">
             {t("totp.manualEntry")}
           </p>
           <div className="flex items-center gap-2">
@@ -270,11 +276,11 @@ function TotpScanView({
         <div className="w-full space-y-2">
           <label
             htmlFor="totp-code"
-            className="font-sans text-[10px] tracking-wide text-muted-foreground uppercase"
+            className="font-sans text-xs text-muted-foreground"
           >
             {t("totp.verificationCode")}
           </label>
-          <input
+          <Input
             id="totp-code"
             type="text"
             inputMode="numeric"
@@ -284,7 +290,7 @@ function TotpScanView({
             value={code}
             onChange={(e) => onCodeChange(e.target.value.replace(/\D/g, ""))}
             placeholder="000000"
-            className="w-full rounded-md border border-border bg-background px-3 py-2 text-center font-mono text-lg tracking-[0.4em] text-foreground placeholder:text-muted-foreground/40 focus:ring-2 focus:ring-primary focus:outline-none"
+            className="h-auto px-3 py-2 text-center font-mono text-lg tracking-[0.4em] placeholder:text-muted-foreground/40 md:text-lg"
             aria-describedby={error ? "totp-error" : undefined}
           />
           {error ? (
