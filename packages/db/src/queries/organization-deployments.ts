@@ -5,7 +5,7 @@
 
 import { and, count, desc, eq, gte, ilike, lte, or, sql } from "drizzle-orm"
 import type { Db } from "../client"
-import { apps, builds } from "../schema"
+import { apps, builds, users } from "../schema"
 
 export type OrganizationDeploymentStatus =
   | "pending"
@@ -38,6 +38,7 @@ const statuses = [
 export type OrganizationDeploymentRow = {
   build: typeof builds.$inferSelect
   app: Pick<typeof apps.$inferSelect, "id" | "name" | "slug">
+  requestedByName: string | null
 }
 
 export interface OrganizationDeploymentSummary {
@@ -96,9 +97,11 @@ export async function listOrganizationDeployments(
       .select({
         build: builds,
         app: { id: apps.id, name: apps.name, slug: apps.slug },
+        requestedByName: users.display_name,
       })
       .from(builds)
       .innerJoin(apps, eq(builds.app_id, apps.id))
+      .leftJoin(users, eq(builds.requested_by_user_id, users.id))
       .where(where)
       .orderBy(desc(builds.created_at), desc(builds.id))
       .limit(options.pageSize)

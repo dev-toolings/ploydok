@@ -2,8 +2,15 @@
 //
 // App CRUD queries — thin wrappers over Drizzle to keep routes clean.
 //
-import { and, desc, eq, isNotNull } from "drizzle-orm"
-import { apps, audit_log, builds, projects, memberships } from "../schema"
+import { and, desc, eq, getTableColumns, isNotNull } from "drizzle-orm"
+import {
+  apps,
+  audit_log,
+  builds,
+  projects,
+  memberships,
+  users,
+} from "../schema"
 import type { Db } from "../client"
 
 // ---------------------------------------------------------------------------
@@ -70,17 +77,20 @@ export async function getAppForOwner(
   return rows[0]?.app ?? null
 }
 
-export async function getAppByRepoAndOwner(
+/** Every GitHub app deployed from this repository. */
+export async function listGitHubAppsByRepo(
   db: Db,
   repoFullName: string
-): Promise<AppRow | null> {
-  const rows = await db
-    .select({ app: apps })
+): Promise<AppRow[]> {
+  return db
+    .select()
     .from(apps)
-    .where(eq(apps.repo_full_name, repoFullName))
-    .limit(1)
-
-  return rows[0]?.app ?? null
+    .where(
+      and(
+        eq(apps.git_provider, "github"),
+        eq(apps.repo_full_name, repoFullName)
+      )
+    )
 }
 
 /**
@@ -165,10 +175,14 @@ export async function listBuildsForApp(
   db: Db,
   appId: string,
   limit = 10
-): Promise<BuildRow[]> {
+): Promise<Array<BuildRow & { requested_by_name: string | null }>> {
   return db
-    .select()
+    .select({
+      ...getTableColumns(builds),
+      requested_by_name: users.display_name,
+    })
     .from(builds)
+    .leftJoin(users, eq(builds.requested_by_user_id, users.id))
     .where(eq(builds.app_id, appId))
     .orderBy(desc(builds.created_at))
     .limit(limit)

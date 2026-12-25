@@ -22,6 +22,7 @@ import {
   AlertDialogTrigger,
 } from "@workspace/ui/components/alert-dialog"
 import i18n from "../../lib/i18n"
+import { LocalDateTime } from "../../lib/time-zone"
 import type { TFunction } from "i18next"
 import type { ColumnDef } from "@workspace/ui/components/data-table"
 import type { Build, BuildStatus } from "@ploydok/shared"
@@ -30,7 +31,7 @@ import type { Build, BuildStatus } from "@ploydok/shared"
 // Helpers
 // ---------------------------------------------------------------------------
 
-const BUILD_STATUS_CLASS: Record<BuildStatus, string> = {
+export const BUILD_STATUS_CLASS: Record<BuildStatus, string> = {
   pending: "bg-muted text-muted-foreground",
   running: "bg-brand-100 dark:bg-[#162456]/60 text-brand-700 dark:text-[#51a2ff]",
   succeeded: "bg-pos-100 dark:bg-[#192e03]/60 text-pos-700 dark:text-[#9ae600]",
@@ -39,7 +40,7 @@ const BUILD_STATUS_CLASS: Record<BuildStatus, string> = {
   cancelled: "bg-muted text-muted-foreground",
 }
 
-const BUILD_STATUS_KEY: Record<BuildStatus, string> = {
+export const BUILD_STATUS_KEY: Record<BuildStatus, string> = {
   pending: "deployments.statusPending",
   running: "deployments.statusRunning",
   succeeded: "deployments.statusSucceeded",
@@ -48,7 +49,7 @@ const BUILD_STATUS_KEY: Record<BuildStatus, string> = {
   cancelled: "deployments.statusCancelled",
 }
 
-const IN_PROGRESS_STATUSES: ReadonlySet<BuildStatus> = new Set([
+export const IN_PROGRESS_STATUSES: ReadonlySet<BuildStatus> = new Set([
   "pending",
   "running",
 ])
@@ -117,17 +118,12 @@ function triggerSourceClass(source?: string | null): string {
   return TRIGGER_SOURCE_CLASS[source] ?? "bg-muted text-muted-foreground"
 }
 
-function shortenUserId(userId?: string | null): string | null {
-  if (!userId) return null
-  return userId.length > 8 ? userId.slice(0, 8) : userId
-}
-
 // Live-ticking duration cell. `formatDuration` reads `Date.now()` when the
 // build has no `finishedAt`, but React only re-renders on state changes —
 // so without a ticker the column was frozen until the next SSE-driven
 // refetch. A per-row 1s interval (only enabled while the build is in
 // progress) keeps the displayed value coherent with the wall clock.
-function LiveDurationCell({
+export function LiveDurationCell({
   startedAt,
   finishedAt,
   inProgress,
@@ -425,7 +421,7 @@ function makeColumns(
       header: t("deployments.triggeredBy"),
       cell: ({ row }) => {
         const source = row.original.source
-        const requestedBy = shortenUserId(row.original.requestedByUserId)
+        const requestedBy = row.original.requestedByName
         return (
           <div className="flex min-w-0 flex-col items-start gap-1">
             <span
@@ -438,8 +434,8 @@ function makeColumns(
             </span>
             {requestedBy ? (
               <span
-                className="font-mono text-xs text-muted-foreground"
-                title={row.original.requestedByUserId ?? undefined}
+                className="max-w-40 truncate text-xs text-muted-foreground"
+                title={requestedBy}
               >
                 {requestedBy}
               </span>
@@ -454,7 +450,7 @@ function makeColumns(
       cell: ({ row }) => (
         <span className="text-muted-foreground">
           {row.original.startedAt
-            ? new Date(row.original.startedAt).toLocaleString()
+            ? <LocalDateTime value={row.original.startedAt} />
             : "—"}
         </span>
       ),

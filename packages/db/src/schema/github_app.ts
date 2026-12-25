@@ -23,6 +23,8 @@ export const github_app = pgTable('github_app', {
   name: text('name').notNull(),
   owner_login: text('owner_login'),
   owner_type: text('owner_type'),
+  // GitHub Enterprise web origin; null means github.com.
+  base_url: text('base_url'),
   // AES-GCM encrypted blobs
   client_secret_enc: bytea('client_secret_enc').notNull(),
   client_secret_nonce: bytea('client_secret_nonce').notNull(),

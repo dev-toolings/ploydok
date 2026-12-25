@@ -57,7 +57,8 @@ describe("buildManifest", () => {
     expect(m.default_permissions.contents).toBe("read");
     expect(m.default_permissions.deployments).toBe("write");
     expect(m.default_permissions.metadata).toBe("read");
-    expect(m.default_permissions.pull_requests).toBe("read");
+    expect(m.default_permissions.pull_requests).toBe("write");
+    expect(m.default_permissions.checks).toBe("write");
   });
 
   it("uses production base URLs correctly", () => {

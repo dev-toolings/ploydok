@@ -9,6 +9,7 @@ import {
 } from "@ploydok/db/queries"
 import { staticRoot } from "./build-static"
 import { workerLog } from "../logger"
+import { reportPreviewOnPullRequest } from "../preview-comment"
 import { isNotFound, toAgentError } from "../../agent"
 import { getSharedAgent, getSharedCaddy } from "../../debug/singletons"
 import { runtimeContainerShortId } from "../../services/runtime-containers"
@@ -106,6 +107,7 @@ export async function handlePreviewTeardown(
       container_id: null,
     })
 
+    await reportPreviewOnPullRequest(db, { appId, prNumber, state: "removed" })
     log.info({ appId, prNumber }, "preview teardown complete")
   } catch (error) {
     log.error({ appId, prNumber, error }, "preview teardown failed")

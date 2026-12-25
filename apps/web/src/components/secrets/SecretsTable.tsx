@@ -9,6 +9,7 @@ import {
 import { Button } from "@workspace/ui/components/button"
 import { Badge } from "@workspace/ui/components/badge"
 import { useDeleteSecret } from "../../lib/secrets"
+import { LocalDateTime } from "../../lib/time-zone"
 import type { SecretMeta, SecretPhase, SecretScope } from "../../lib/secrets"
 
 interface SecretsTableProps {
@@ -82,7 +83,7 @@ export function SecretsTable({
               </td>
               <td className="px-4 py-3 text-xs text-muted-foreground">
                 {secret.updated_at
-                  ? new Date(secret.updated_at).toLocaleDateString()
+                  ? <LocalDateTime value={secret.updated_at} mode="date" />
                   : "—"}
               </td>
               <td className="px-4 py-3">

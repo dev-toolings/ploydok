@@ -23,7 +23,9 @@ import {
   getGitHubAppConfigByAppId,
   getGitHubAppConfigForInstallation,
   getInstallationStaleness,
+  claimWebhookReceipt,
   listGitHubAppConfigs,
+  markWebhookReceipt,
   lockGitHubAppConfigForReset,
   lockGitHubAppConfigForUse,
   listInstallations,
@@ -53,6 +55,11 @@ import {
 } from "../github/app-credentials"
 import { buildManifest } from "../github/manifest"
 import { signAppJwt } from "../github/jwt"
+import {
+  GITHUB_DOT_COM,
+  githubUrls,
+  parseGitHubBaseUrl,
+} from "../github/urls"
 import { childLogger } from "../logger"
 import { GitHubCache } from "../github/cache"
 import { GitHubProvider } from "../github/client"
@@ -63,7 +70,6 @@ import {
 } from "../github/installation-tokens"
 import { GitHubAppCredentialsError } from "../github/errors"
 import { handleWebhook, verifySignature } from "../github/webhook"
-import { findRecentByPayloadHash } from "../webhooks/deliveries"
 import { githubWebhookRateLimit } from "../webhooks/rate-limiters"
 import { enqueueProviderReposSync } from "../worker/handlers/sync-provider-repos"
 import { env } from "../env"
@@ -98,6 +104,7 @@ const ImportGitHubAppConfigBody = z.object({
   webhookSecret: z.string().optional().default(""),
   slug: z.string().trim().min(1),
   name: z.string().trim().min(1),
+  baseUrl: z.string().optional(),
 })
 
 function readFileProbeQuery(
@@ -313,11 +320,12 @@ function verifySignedPrefix(cookieValue: string): string | null {
 
 function signAppState(
   state: string,
-  returnTo: ProviderReturnPath = GITHUB_RETURN_FALLBACK
+  returnTo: ProviderReturnPath = GITHUB_RETURN_FALLBACK,
+  baseUrl: string | null = null
 ): string {
-  const payload = Buffer.from(JSON.stringify({ state, returnTo })).toString(
-    "base64url"
-  )
+  const payload = Buffer.from(
+    JSON.stringify({ state, returnTo, ...(baseUrl ? { baseUrl } : {}) })
+  ).toString("base64url")
   const mac = createHmac("sha256", env.SESSION_SECRET)
     .update(payload)
     .digest("hex")
@@ -333,19 +341,24 @@ function signAppState(
 function verifyAppState(
   cookieValue: string,
   state: string
-): { returnTo: ProviderReturnPath | null } | null {
+): { returnTo: ProviderReturnPath | null; baseUrl: string | null } | null {
   const payload = verifySignedPrefix(cookieValue)
   if (payload === null) return null
-  if (payload === state) return { returnTo: null }
+  if (payload === state) return { returnTo: null, baseUrl: null }
 
   try {
     const parsed = JSON.parse(Buffer.from(payload, "base64url").toString()) as {
       state?: unknown
       returnTo?: unknown
+      baseUrl?: unknown
     }
     if (parsed.state !== state) return null
+    // Signed by us, yet validated again: it becomes a server-side fetch target.
+    const base = parseGitHubBaseUrl(parsed.baseUrl)
+    if (!base.ok) return null
     return {
       returnTo: sanitizeReturnTo(parsed.returnTo, GITHUB_RETURN_FALLBACK),
+      baseUrl: base.baseUrl,
     }
   } catch {
     return null
@@ -461,21 +474,30 @@ function parseCookie(cookieHeader: string, name: string): string | null {
   return null
 }
 
-function buildInstallStartUrl(slug: string, state: string): string {
-  return `https://github.com/apps/${slug}/installations/new?state=${encodeURIComponent(state)}`
+function buildInstallStartUrl(
+  config: { slug: string; base_url: string | null },
+  state: string
+): string {
+  const { web } = githubUrls(config.base_url)
+  // GitHub Enterprise Server serves Apps under /github-apps.
+  const prefix = web === GITHUB_DOT_COM.web ? "apps" : "github-apps"
+  return `${web}/${prefix}/${config.slug}/installations/new?state=${encodeURIComponent(state)}`
 }
 
 function getInstallOAuthCallbackUrl(): string {
   return `${getApiOrigin()}/github/app/callback`
 }
 
-function buildInstallOAuthUrl(clientId: string, state: string): string {
+function buildInstallOAuthUrl(
+  config: { client_id: string; base_url: string | null },
+  state: string
+): string {
   const params = new URLSearchParams({
-    client_id: clientId,
+    client_id: config.client_id,
     redirect_uri: getInstallOAuthCallbackUrl(),
     state,
   })
-  return `https://github.com/login/oauth/authorize?${params.toString()}`
+  return `${githubUrls(config.base_url).web}/login/oauth/authorize?${params.toString()}`
 }
 
 type InstallOAuthState = {
@@ -548,10 +570,11 @@ type GitHubUserInstallationProof = {
 async function verifyGitHubOrganizationAdmin(
   accessToken: string,
   organizationLogin: string,
-  userLogin: string
+  userLogin: string,
+  api: string
 ): Promise<"verified" | "not_admin" | "permission_missing"> {
   const response = await fetch(
-    `https://api.github.com/orgs/${encodeURIComponent(
+    `${api}/orgs/${encodeURIComponent(
       organizationLogin
     )}/memberships/${encodeURIComponent(userLogin)}`,
     {
@@ -584,9 +607,10 @@ async function exchangeGitHubUserInstallations(
     config.client_secret_nonce as Buffer
   )
   if (!clientSecret) throw new Error("GitHub App OAuth is not configured")
+  const urls = githubUrls(config.base_url)
 
   const tokenResponse = await fetch(
-    "https://github.com/login/oauth/access_token",
+    `${urls.web}/login/oauth/access_token`,
     {
       method: "POST",
       headers: {
@@ -609,7 +633,7 @@ async function exchangeGitHubUserInstallations(
     throw new Error("GitHub OAuth token exchange returned no token")
   }
 
-  const userResponse = await fetch("https://api.github.com/user", {
+  const userResponse = await fetch(`${urls.api}/user`, {
     headers: {
       Accept: "application/vnd.github+json",
       Authorization: `Bearer ${tokenBody.access_token}`,
@@ -625,7 +649,7 @@ async function exchangeGitHubUserInstallations(
   }
 
   const installationsResponse = await fetch(
-    "https://api.github.com/user/installations?per_page=100",
+    `${urls.api}/user/installations?per_page=100`,
     {
       headers: {
         Accept: "application/vnd.github+json",
@@ -873,7 +897,7 @@ function dbRowToWire(row: ProviderRepoRow, accountLogin?: string) {
     defaultBranch: row.default_branch ?? "main",
     cloneUrl: row.html_url
       ? row.html_url.replace(/\/?$/, ".git")
-      : `https://github.com/${row.full_name}.git`,
+      : `${GITHUB_DOT_COM.web}/${row.full_name}.git`,
   }
 }
 
@@ -1695,7 +1719,7 @@ githubRouter.get("/installations/start", githubWriteScope, githubOwnerSession, a
       true
     )
   )
-  return c.redirect(buildInstallStartUrl(config.slug, state), 302)
+  return c.redirect(buildInstallStartUrl(config, state), 302)
 })
 
 for (const method of ["get", "post"] as const) {
@@ -1759,7 +1783,7 @@ for (const method of ["get", "post"] as const) {
           true
         )
       )
-      return c.redirect(buildInstallStartUrl(config.slug, state), 302)
+      return c.redirect(buildInstallStartUrl(config, state), 302)
     }
   )
 }
@@ -1987,7 +2011,7 @@ githubRouter.get("/app/setup", async (c) => {
             { append: true }
           )
           return c.redirect(
-            buildInstallOAuthUrl(config.client_id, oauthState),
+            buildInstallOAuthUrl(config, oauthState),
             302
           )
         }
@@ -2048,8 +2072,14 @@ githubRouter.post("/app/manifest", githubWriteScope, async (c) => {
   const body = (await c.req.json().catch(() => null)) as {
     return_to?: unknown
     organization?: unknown
+    base_url?: unknown
   } | null
   const returnTo = sanitizeReturnTo(body?.return_to, GITHUB_RETURN_FALLBACK)
+  const base = parseGitHubBaseUrl(body?.base_url)
+  if (!base.ok) {
+    return c.json({ error: "invalid_github_base_url" }, 400)
+  }
+  const { web } = githubUrls(base.baseUrl)
   // A private App is installable only on its owner, so an App for a GitHub
   // organization must be registered under that organization.
   const organization =
@@ -2075,7 +2105,7 @@ githubRouter.post("/app/manifest", githubWriteScope, async (c) => {
     "Set-Cookie",
     buildCookieStr(
       APP_STATE_COOKIE,
-      signAppState(state, returnTo),
+      signAppState(state, returnTo, base.baseUrl),
       APP_STATE_TTL_SECONDS,
       true
     )
@@ -2085,8 +2115,8 @@ githubRouter.post("/app/manifest", githubWriteScope, async (c) => {
     manifest,
     state,
     post_url: organization
-      ? `https://github.com/organizations/${encodeURIComponent(organization)}/settings/apps/new?state=${state}`
-      : `https://github.com/settings/apps/new?state=${state}`,
+      ? `${web}/organizations/${encodeURIComponent(organization)}/settings/apps/new?state=${state}`
+      : `${web}/settings/apps/new?state=${state}`,
   })
 })
 
@@ -2110,6 +2140,10 @@ githubRouter.post("/app/import", githubWriteScope, async (c) => {
     )
   }
 
+  const importBase = parseGitHubBaseUrl(parsed.data.baseUrl)
+  if (!importBase.ok) {
+    return c.json({ error: "invalid_github_base_url" }, 400)
+  }
   const privateKey = normalizePem(parsed.data.privateKey)
   if (!privateKey.includes("BEGIN") || !privateKey.includes("PRIVATE KEY")) {
     return c.json(
@@ -2142,7 +2176,7 @@ githubRouter.post("/app/import", githubWriteScope, async (c) => {
     owner?: { login: string; type: string } | null | undefined
   }
   try {
-    const response = await fetch("https://api.github.com/app", {
+    const response = await fetch(`${githubUrls(importBase.baseUrl).api}/app`, {
       headers: {
         Accept: "application/vnd.github+json",
         Authorization: `Bearer ${jwt}`,
@@ -2213,6 +2247,7 @@ githubRouter.post("/app/import", githubWriteScope, async (c) => {
     client_id: parsed.data.clientId,
     slug: verifiedApp.slug,
     name: verifiedApp.name,
+    base_url: importBase.baseUrl,
     ...(verifiedApp.owner
       ? {
           owner_login: verifiedApp.owner.login,
@@ -2321,7 +2356,8 @@ githubRouter.get("/app/callback", async (c) => {
         organizationMembership = await verifyGitHubOrganizationAdmin(
           proof.accessToken,
           installation.accountLogin,
-          proof.login
+          proof.login,
+          githubUrls(config.base_url).api
         )
       } catch (err) {
         log.warn(
@@ -2505,7 +2541,7 @@ githubRouter.get("/app/callback", async (c) => {
 
   // Exchange code → GitHub App credentials (no auth required)
   const ghRes = await fetch(
-    `https://api.github.com/app-manifests/${code}/conversions`,
+    `${githubUrls(appState.baseUrl).api}/app-manifests/${code}/conversions`,
     {
       method: "POST",
       headers: {
@@ -2549,6 +2585,7 @@ githubRouter.get("/app/callback", async (c) => {
     name: data.name,
     owner_login: data.owner?.login ?? null,
     owner_type: data.owner?.type ?? null,
+    base_url: appState.baseUrl,
     client_secret_enc: clientSecretResult.enc,
     client_secret_nonce: clientSecretResult.nonce,
     pem_enc: pemResult.enc,
@@ -2597,6 +2634,7 @@ githubRouter.get("/app/config", async (c) => {
       app_id: app.app_id,
       owner_login: app.owner_login,
       owner_type: app.owner_type,
+      base_url: app.base_url,
       install_url: getInstallationStartUrl(undefined, app.id),
     })),
   })
@@ -2614,9 +2652,13 @@ githubRouter.get("/app/organization-lookup", async (c) => {
   if (!GITHUB_LOGIN_PATTERN.test(login)) {
     return c.json({ error: "invalid_github_organization" }, 400)
   }
+  const lookupBase = parseGitHubBaseUrl(c.req.query("base_url"))
+  if (!lookupBase.ok) {
+    return c.json({ error: "invalid_github_base_url" }, 400)
+  }
   let res: Response
   try {
-    res = await fetch(`https://api.github.com/orgs/${encodeURIComponent(login)}`, {
+    res = await fetch(`${githubUrls(lookupBase.baseUrl).api}/orgs/${encodeURIComponent(login)}`, {
       headers: {
         Accept: "application/vnd.github+json",
         "User-Agent": "ploydok",
@@ -2901,7 +2943,7 @@ githubRouter.post("/webhook", githubWebhookRateLimit, async (c) => {
   const event = c.req.header("x-github-event") ?? "unknown"
   const deliveryId = c.req.header("x-github-delivery") ?? "unknown"
 
-  // Compute payload hash for dedup and audit (SHA-256 of raw body)
+  // SHA-256 of the raw body, kept on the delivery rows for audit
   const payloadHash = createHash("sha256").update(rawBodyBuffer).digest("hex")
 
   // GitHub names the sending App in this header. It is unauthenticated, so it
@@ -2944,14 +2986,6 @@ githubRouter.post("/webhook", githubWebhookRateLimit, async (c) => {
   }
   const githubAppId = signingApp.id
 
-  // Dedup only after the HMAC passes; otherwise an invalid delivery can shadow
-  // a later valid retry with the same body hash.
-  const existing = await findRecentByPayloadHash(db, payloadHash)
-  if (existing) {
-    log.debug({ deliveryId, payloadHash }, "duplicate payload — dedup skip")
-    return c.json({ ok: true, dedup: true })
-  }
-
   let payload: unknown
   try {
     payload = JSON.parse(body)
@@ -2959,20 +2993,50 @@ githubRouter.post("/webhook", githubWebhookRateLimit, async (c) => {
     return c.json({ error: "invalid json" }, 400)
   }
 
-  // Respond 200 quickly — process async to avoid GitHub timeout (10s)
-  queueMicrotask(() =>
-    handleWebhook(
+  // Claim the delivery id only after the HMAC passes, otherwise a forged
+  // request could shadow the real delivery. GitHub always sends the header;
+  // without it the delivery is handled unclaimed.
+  // Inspired by openship/packages/db/src/repos/webhook-delivery.repo.ts.
+  const receipt =
+    deliveryId === "unknown"
+      ? null
+      : { provider: "github", deliveryId, event }
+  if (receipt && !(await claimWebhookReceipt(db, receipt))) {
+    log.debug({ deliveryId, event }, "duplicate delivery — dedup skip")
+    return c.json({ ok: true, dedup: true })
+  }
+
+  // Handle before answering: GitHub never retries on its own, so a 200 sent
+  // ahead of the work would turn a crash into a silently lost event. The
+  // handlers only write rows and enqueue jobs, well inside GitHub's 10 s.
+  try {
+    await handleWebhook(
       db,
       event,
       payload,
       deliveryId,
       { payloadHash, rawBodyBuffer, githubAppId },
       { enqueue: enqueueProviderReposSync }
-    ).catch((err) =>
-      log.error({ err, event, deliveryId }, "webhook handler failed")
     )
-  )
+  } catch (err) {
+    log.error({ err, event, deliveryId }, "webhook handler failed")
+    if (receipt) {
+      await markWebhookReceipt(db, {
+        ...receipt,
+        status: "failed",
+        error: err instanceof Error ? err.message : String(err),
+      }).catch((markErr) =>
+        log.error({ err: markErr, deliveryId }, "webhook receipt not marked")
+      )
+    }
+    return c.json({ error: "handler_failed" }, 500)
+  }
 
+  if (receipt) {
+    await markWebhookReceipt(db, { ...receipt, status: "processed" }).catch(
+      (err) => log.error({ err, deliveryId }, "webhook receipt not marked")
+    )
+  }
   return c.json({ ok: true })
 })
 

@@ -11,6 +11,7 @@ import { telegramAdapter } from "./telegram"
 import { whatsappAdapter } from "./whatsapp"
 import { emailAdapter } from "./email"
 import { childLogger } from "../logger"
+import { eventBus } from "../worker/event-bus"
 
 const log = childLogger("notify.dispatcher")
 
@@ -20,6 +21,38 @@ const ADAPTERS: Record<string, NotificationAdapter> = {
   telegram: telegramAdapter,
   whatsapp: whatsappAdapter,
   email: emailAdapter,
+}
+
+// The bus already publishes these moments from the deploy handler; publishing
+// them again here would show each build twice in the bell.
+const PUBLISHED_BY_THE_WORKER = new Set<NotificationEvent>([
+  "build.started",
+  "build.succeeded",
+  "build.failed",
+  "deploy.succeeded",
+  "deploy.failed",
+])
+
+function publishInApp(
+  event: NotificationEvent,
+  payload: NotificationPayload,
+  userId: string
+): void {
+  if (PUBLISHED_BY_THE_WORKER.has(event)) return
+  const detail = payload.errorMessage ?? payload.advisorySummary
+  eventBus.publish(`user:${userId}`, {
+    type: event,
+    appId: payload.appId,
+    ...(payload.buildId ? { buildId: payload.buildId } : {}),
+    // Fallback text; the web app renders its own from `type` and `data`.
+    message: detail
+      ? `${event}: ${payload.appName} (${detail})`
+      : `${event}: ${payload.appName}`,
+    data: {
+      name: payload.appName,
+      ...(detail ? { detail } : {}),
+    },
+  })
 }
 
 interface DispatchScope {
@@ -34,6 +67,9 @@ export async function dispatch(
   payload: NotificationPayload,
   scope: DispatchScope,
 ): Promise<void> {
+  // In-app first: the owner sees the event even with no channel configured.
+  publishInApp(event, payload, scope.userId)
+
   let channels
   try {
     channels = await db

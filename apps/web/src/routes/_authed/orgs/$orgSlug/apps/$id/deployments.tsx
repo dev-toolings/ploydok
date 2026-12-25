@@ -4,21 +4,13 @@ import { useTranslation } from "react-i18next"
 import {
   RiCheckboxCircleLine,
   RiCloseCircleLine,
-  RiErrorWarningLine,
   RiLoader4Line,
 } from "@remixicon/react"
-import {
-  createFileRoute,
-  useNavigate,
-  useParams,
-  useRouterState,
-  useSearch,
-} from "@tanstack/react-router"
+import { createFileRoute, useNavigate } from "@tanstack/react-router"
 import { Separator } from "@workspace/ui/components/separator"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { createPageHead } from "../../../../../../lib/page-metadata"
 import { DeploymentsTable } from "../../../../../../components/apps/DeploymentsTable"
-import { BuildLogDrawer } from "../../../../../../components/apps/BuildLogDrawer"
 import { DeploymentTriggers } from "../../../../../../components/apps/DeploymentTriggers"
 import { WebhooksPanel } from "../../../../../../components/apps/WebhooksPanel"
 import { AppBuildRuntimeSettings } from "../../../../../../components/apps/AppBuildRuntimeSettings"
@@ -32,12 +24,9 @@ import {
   useEventsSubscription,
 } from "../../../../../../lib/events-provider"
 import i18n from "../../../../../../lib/i18n"
+import { appDeploymentPath } from "../../../../../../lib/organizations"
 import type { Build } from "@ploydok/shared"
 import type { BuildStatusEventPayload } from "../../../../../../lib/apps"
-
-interface DeploymentsSearch {
-  build?: string
-}
 
 type DeploymentLiveEventType =
   | "build.started"
@@ -58,14 +47,6 @@ const LIVE_EVENT_KEYS: Record<DeploymentLiveEventType, string> = {
   "build.failed": "deployments.buildFailed",
   "build.cancelled": "deployments.buildCancelled",
   "deploy.status_change": "deployments.deployUpdated",
-}
-
-function validateDeploymentsSearch(
-  search: Record<string, unknown>
-): DeploymentsSearch {
-  return {
-    build: typeof search["build"] === "string" ? search["build"] : undefined,
-  }
 }
 
 function useDeploymentLiveEvent(appId: string): DeploymentLiveEvent | null {
@@ -187,51 +168,20 @@ function DeploymentLiveBanner({ appId }: { appId: string }): React.JSX.Element {
 
 function AppDeploymentsTab(): React.JSX.Element {
   const { t } = useTranslation("apps")
-  const { id: routeAppId } = useParams({ strict: false })
-  const appId = routeAppId!
-  const { build: selectedBuildId } = useSearch({
-    strict: false,
-  })
+  const { orgSlug, id: appId } = Route.useParams()
   const navigate = useNavigate()
-  const pathname = useRouterState({
-    select: (state) => state.location.pathname,
-  })
 
   const { data: builds, isPending: buildsPending, error } = useBuilds(appId)
   const { data: app, isPending: appPending } = useApp(appId)
   const rollback = useRollbackApp(appId)
   const cancelBuild = useCancelBuild(appId)
 
-  const selectedBuild = React.useMemo(
-    () => builds?.find((b) => b.id === selectedBuildId),
-    [builds, selectedBuildId]
-  )
-  const selectedFailure =
-    selectedBuild?.status === "failed" && selectedBuild.errorMessage
-      ? {
-          label: t("deployments.buildFailed"),
-          message: selectedBuild.errorMessage,
-        }
-      : selectedBuild?.status === "succeeded_with_warning" &&
-          selectedBuild.postDeployError
-        ? {
-            label: t("deployments.postDeployFailed"),
-            message: selectedBuild.postDeployError,
-          }
-        : null
-
   const handleSelectBuild = React.useCallback(
     (buildId: string) => {
-      void navigate({
-        href: `${pathname}?build=${encodeURIComponent(buildId)}`,
-      })
+      void navigate({ href: appDeploymentPath(orgSlug, appId, buildId) })
     },
-    [navigate, pathname]
+    [navigate, orgSlug, appId]
   )
-
-  const handleCloseDrawer = React.useCallback(() => {
-    void navigate({ href: pathname })
-  }, [navigate, pathname])
 
   const handleRollback = React.useCallback(
     (build: Build) => {
@@ -261,39 +211,12 @@ function AppDeploymentsTab(): React.JSX.Element {
     <div className="w-full space-y-4 px-4 py-6 md:px-8 md:py-8">
       <DeploymentLiveBanner appId={appId} />
 
-      {selectedFailure ? (
-        <div className="rounded-lg border border-destructive/25 bg-destructive/10 p-4">
-          <div className="flex items-start gap-3">
-            <RiErrorWarningLine
-              className="mt-0.5 size-4 shrink-0 text-destructive"
-              aria-hidden="true"
-            />
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-semibold text-destructive">
-                {selectedFailure.label}
-              </p>
-              <pre className="mt-2 max-h-36 overflow-auto rounded-md bg-background p-3 font-mono text-xs break-words whitespace-pre-wrap text-foreground">
-                {selectedFailure.message}
-              </pre>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
       <DeploymentsTable
         builds={builds ?? []}
         isLoading={buildsPending}
         onSelectBuild={handleSelectBuild}
         onRollback={handleRollback}
         onCancel={handleCancel}
-      />
-
-      <BuildLogDrawer
-        appId={appId}
-        buildId={selectedBuildId}
-        build={selectedBuild}
-        appName={app?.name}
-        onClose={handleCloseDrawer}
       />
 
       <Separator />
@@ -341,6 +264,5 @@ export const Route = createFileRoute(
   "/_authed/orgs/$orgSlug/apps/$id/deployments"
 )({
   head: createPageHead("deployments"),
-  validateSearch: validateDeploymentsSearch,
   component: AppDeploymentsTab,
 })

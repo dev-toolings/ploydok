@@ -109,3 +109,39 @@ describe("dispatch filtering", () => {
     expect(updateMock).toHaveBeenCalledTimes(1)
   })
 })
+
+describe("dispatch in-app publication", () => {
+  it("shows a channel-only event in the owner's bell even with no channel", async () => {
+    const { eventBus } = await import("../worker/event-bus")
+    const { dispatch } = await import("./index")
+    const userId = `bell-${Date.now()}`
+    const received: Array<{ type: string; appId?: string; data?: unknown }> = []
+    const unsubscribe = eventBus.subscribe(`user:${userId}`, (e) =>
+      received.push(e),
+    )
+    try {
+      await dispatch(
+        makeDb([]),
+        makeRedis(),
+        "backup.failed",
+        { appId: "db1", appName: "orders", errorMessage: "disk full" },
+        { userId },
+      )
+      // The deploy handler already publishes this one on the bus.
+      await dispatch(
+        makeDb([]),
+        makeRedis(),
+        "build.started",
+        { appId: "a", appName: "A" },
+        { userId },
+      )
+    } finally {
+      unsubscribe()
+    }
+
+    expect(received).toHaveLength(1)
+    expect(received[0]!.type).toBe("backup.failed")
+    expect(received[0]!.appId).toBe("db1")
+    expect(received[0]!.data).toEqual({ name: "orders", detail: "disk full" })
+  })
+})

@@ -106,6 +106,9 @@
     "notConfiguredHint": "Create a new GitHub App, or reconnect the existing one after a local DB reset.",
     "redirecting": "Redirecting to GitHub...",
     "createApp": "Create an app",
+    "enterpriseUrl": "GitHub Enterprise address (optional)",
+    "enterpriseUrlHint": "Leave empty for github.com.",
+    "enterpriseUrlInvalid": "Enter an HTTPS address such as https://github.example.com, with nothing after the host.",
     "reconnectExisting": "Reconnect an existing app",
     "appSlug": "App slug",
     "appNameShort": "App name",
@@ -150,7 +153,7 @@
       "create": "Create the App for this organization",
       "redirecting": "Redirecting to GitHub...",
       "open": "Connect a GitHub organization",
-      "invalid": "A GitHub login uses letters, digits and hyphens only.",
+      "invalid": "A GitHub login uses letters, digits and hyphens only, 39 characters at most.",
       "checking": "Checking on GitHub...",
       "notFound": "No GitHub organization named \"{{login}}\".",
       "alreadyConnected": "@{{login}} is already connected.",
@@ -269,6 +272,12 @@
       },
       "image": {
         "auto_updated": "Image auto-updated"
+      },
+      "db": {
+        "rotated": "Database password rotated"
+      },
+      "cve": {
+        "detected": "Security advisory detected"
       }
     },
     "markReadFailed": "Could not mark as read. Try again.",
@@ -318,7 +327,40 @@
     "telegramStep2": "Start a conversation with your bot (or add it to a group/channel and send /start).",
     "telegramStep3": "Get the chat_id via getUpdates, or write to @userinfobot for your personal chat.",
     "telegramStep4": "Click Test after creating the channel to verify delivery.",
-    "e164": "E.164 format"
+    "e164": "E.164 format",
+    "pageTitle": "Notification channels",
+    "pageDescription": "Choose where alerts about your builds and deployments are sent.",
+    "listDescription": "Get alerted on the tools you already use when something happens.",
+    "emptyHint": "Add a channel and every build and deployment event lands in Discord, Telegram, or your inbox.",
+    "deleteConfirm": "Delete \"{{name}}\"?",
+    "channelDeleted": "Channel deleted",
+    "deleteFailed": "Could not delete the channel",
+    "testSent": "Test message sent",
+    "testFailed": "The test message failed to send",
+    "updateFailed": "Could not update the channel",
+    "noEvents": "No events selected",
+    "sendTest": "Send a test message",
+    "edit": "Edit",
+    "editNamed": "Edit {{name}}",
+    "deleteNamed": "Delete {{name}}",
+    "enable": "Enable",
+    "disable": "Disable",
+    "enableNamed": "Enable {{name}}",
+    "disableNamed": "Disable {{name}}",
+    "inApp": {
+      "title": "Notifications",
+      "bellUnread_one": "Notifications, {{count}} unread",
+      "bellUnread_other": "Notifications, {{count}} unread",
+      "viewAll": "View all notifications",
+      "channels": "Notification channels",
+      "empty": "No notifications yet",
+      "emptyHint": "Builds, deployments, backups and security advisories will be listed here as they happen.",
+      "historyTitle": "Notifications",
+      "historyDescription": "Everything that happened on your apps and databases over the last 30 days.",
+      "loadMore": "Load more",
+      "loadFailed": "Failed to load notifications: {{message}}",
+      "withName": "{{label}}: {{name}}"
+    }
   },
   "security": {
     "title": "Security",

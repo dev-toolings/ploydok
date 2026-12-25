@@ -14,6 +14,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { createPageHead } from "../../../../../../lib/page-metadata"
 import { apiFetch } from "../../../../../../lib/api/client"
 import { ApiError } from "../../../../../../lib/api/errors"
+import { useDateFormat } from "../../../../../../lib/time-zone"
 
 export const Route = createFileRoute(
   "/_authed/orgs/$orgSlug/apps/$id/previews"
@@ -109,13 +110,13 @@ function PreviewsPage() {
 
             <div className="space-y-1.5">
               <p className="text-sm font-medium">
-                {t("previews.notWired")}
+                {t("previews.empty")}
               </p>
               <p className="text-xs leading-relaxed text-muted-foreground">
                 {t("previews.plan")}
               </p>
               <p className="text-xs leading-relaxed text-muted-foreground">
-                {t("previews.backendHint")}
+                {t("previews.rules")}
               </p>
             </div>
 
@@ -125,7 +126,7 @@ function PreviewsPage() {
                 className="h-1.5 w-1.5 rounded-full bg-amber-500"
               />
               <span className="text-muted-foreground">
-                {t("previews.planned")}
+                {t("previews.offByDefault")}
               </span>
             </div>
           </div>
@@ -189,8 +190,9 @@ function PreviewCard({
     failed: "bg-red-100 text-red-800",
   }
 
+  const format = useDateFormat()
   const expiresAt = preview.expires_at
-    ? new Date(preview.expires_at).toLocaleString()
+    ? format.dateTime(preview.expires_at)
     : "—"
 
   return (
@@ -226,7 +228,7 @@ function PreviewCard({
         <div className="space-y-2">
           <p className="text-xs font-semibold text-gray-600">Created</p>
           <p className="text-sm">
-            {new Date(preview.created_at).toLocaleString()}
+            {format.dateTime(preview.created_at)}
           </p>
         </div>
 

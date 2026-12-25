@@ -67,10 +67,11 @@ use tonic::{Request, Response, Status};
 
 use ploydok_proto::agent::{
     agent_server::Agent, exec_frame, restore_chunk, BuildCachePruneRequest,
-    BuildCachePruneResponse, BuildProgress, ContainerCreateRequest, ContainerCreateResponse,
-    ContainerLogsRequest, ContainerRemoveRequest, ContainerRemoveResponse, ContainerStartRequest,
-    ContainerStartResponse, ContainerStatsRequest, ContainerStopRequest, ContainerStopResponse,
-    DiskUsageCategory, DiskUsageConsumer, DockerCleanupRequest, DockerCleanupResponse, DumpChunk,
+    BuildCachePruneResponse, BuildProgress, CleanupInventory, ContainerCreateRequest,
+    ContainerCreateResponse, ContainerLogsRequest, ContainerRemoveRequest, ContainerRemoveResponse,
+    ContainerStartRequest, ContainerStartResponse, ContainerStatsRequest, ContainerStopRequest,
+    ContainerStopResponse, DiskUsageCategory, DiskUsageConsumer, DockerCleanupRequest,
+    DockerCleanupResponse, DockerCleanupSelectedRequest, DockerCleanupSelectedResponse, DumpChunk,
     DumpRequest, ExecFrame, FileEntry, GetAuditPubkeyRequest, GetAuditPubkeyResponse,
     HostStatsRequest, HostStatsResponse, ImageBuildRequest, ImageDfRequest, ImageDfResponse,
     ImagePruneRequest, ImagePruneResponse, ImagePullRequest, ImagePushRequest, ImagePushResponse,
@@ -104,6 +105,7 @@ pub mod monitor;
 use monitor::Monitor;
 
 pub mod caddy_runtime;
+mod cleanup;
 pub mod http_probe;
 pub mod ingress_network;
 
@@ -627,6 +629,23 @@ mod rollout_spec_tests {
         }
         assert!(!task_matches_service_spec(&current, None));
     }
+}
+
+/// Docker Engine's build prune API is used directly because bollard does not
+/// expose the full builder-prune option set. `all=1` is fixed here rather than
+/// supplied by callers; it never addresses volumes.
+async fn prune_docker_build_cache() -> Result<i64, Status> {
+    let output = docker_socket_post("/build/prune?all=1", "{}").await?;
+    let response_body = output
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body)
+        .unwrap_or(&output);
+    let builder: serde_json::Value = serde_json::from_str(response_body)
+        .map_err(|e| Status::internal(format!("decode build prune response: {e}")))?;
+    Ok(builder
+        .get("SpaceReclaimed")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0))
 }
 
 async fn docker_socket_post(path: &str, json_body: &str) -> Result<String, Status> {
@@ -1358,6 +1377,16 @@ impl Agent for AgentService {
         _request: Request<ImageDfRequest>,
     ) -> Result<Response<ImageDfResponse>, Status> {
         let df = self.docker.df().await.map_err(|e| bollard_err("df", e))?;
+        // The disk measurements stay available when networks cannot be listed.
+        let networks = cleanup::unused_networks(&self.docker)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "unused networks unavailable");
+                Vec::new()
+            });
+        let cleanup_inventory = CleanupInventory {
+            candidates: cleanup::candidates(&df, &networks),
+        };
 
         let mut categories = Vec::new();
         let mut top_consumers = Vec::new();
@@ -1489,6 +1518,7 @@ impl Agent for AgentService {
             layers_size_bytes: df.layers_size.unwrap_or(0),
             top_consumers,
             cleanup_reclaimable_bytes: Some(cleanup_reclaimable_bytes),
+            cleanup_inventory: Some(cleanup_inventory),
         }))
     }
 
@@ -1681,20 +1711,7 @@ impl Agent for AgentService {
             .await
             .map_err(|e| bollard_err("prune_images", e))?;
 
-        // Docker Engine's build prune API is used directly because bollard
-        // does not expose the full builder-prune option set. `all=1` is fixed
-        // here rather than supplied by callers; it never addresses volumes.
-        let output = docker_socket_post("/build/prune?all=1", "{}").await?;
-        let response_body = output
-            .split_once("\r\n\r\n")
-            .map(|(_, body)| body)
-            .unwrap_or(&output);
-        let builder: serde_json::Value = serde_json::from_str(response_body)
-            .map_err(|e| Status::internal(format!("decode build prune response: {e}")))?;
-        let builder_reclaimed = builder
-            .get("SpaceReclaimed")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
+        let builder_reclaimed = prune_docker_build_cache().await?;
 
         let networks = self
             .docker
@@ -1717,6 +1734,15 @@ impl Agent for AgentService {
             builder_cache_space_reclaimed_bytes: builder_reclaimed,
             unused_networks_deleted: networks.networks_deleted.unwrap_or_default().len() as i32,
         }))
+    }
+
+    async fn docker_cleanup_selected(
+        &self,
+        request: Request<DockerCleanupSelectedRequest>,
+    ) -> Result<Response<DockerCleanupSelectedResponse>, Status> {
+        cleanup::clean_selected(&self.docker, request.into_inner())
+            .await
+            .map(Response::new)
     }
 
     async fn registry_garbage_collect(

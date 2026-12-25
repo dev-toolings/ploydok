@@ -41,6 +41,7 @@
   "comingSoon": "Bientôt",
   "planned": "Prévu",
   "unavailable": "Indisponible",
+  "scrollToTop": "Revenir en haut",
   "learnMore": "En savoir plus",
   "download": "Télécharger",
   "upload": "Téléverser",
@@ -115,7 +116,7 @@
     "tagsTooltip": "Prévu — le tagging transversal n'est pas encore disponible.",
     "gitProviders": "Fournisseurs Git",
     "registry": "Registre",
-    "notifications": "Notifications",
+    "notifications": "Canaux de notification",
     "apiTokens": "Jetons API",
     "guide": "Guide",
     "changelog": "Journal",
@@ -130,7 +131,8 @@
     "openWorkspaceSwitcher": "Ouvrir le sélecteur d'espace",
     "selectWorkspacePlaceholder": "Choisir un espace",
     "myOrganization": "Mon organisation",
-    "workspaceOwner": "Propriétaire de l'espace"
+    "workspaceOwner": "Propriétaire de l'espace",
+    "notificationHistory": "Notifications"
   },
   "commandPalette": {
     "title": "Palette de commandes",

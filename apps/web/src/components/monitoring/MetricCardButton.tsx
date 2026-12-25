@@ -4,7 +4,11 @@
 // delta discret, sparkline qui flotte en fond. Ouvre MetricDetailDialog au clic.
 
 import * as React from "react"
-import { RiCpuLine, RiDatabase2Line, RiExpandDiagonal2Line } from "@remixicon/react"
+import {
+  RiCpuLine,
+  RiDatabase2Line,
+  RiExpandDiagonal2Line,
+} from "@remixicon/react"
 
 import { cn } from "@workspace/ui/lib/utils"
 import { useTranslation } from "react-i18next"
@@ -67,10 +71,11 @@ export function MetricCardButton({
       aria-label={t("metricDetail", { label })}
       className={cn(
         "group/metric relative isolate flex w-full flex-col overflow-hidden",
-        "rounded-md border border-border bg-muted/30 px-3 py-2.5 text-left",
-        "transition-colors duration-200 ease-out hover:bg-muted/60",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1",
-        style.ring,
+        "cursor-pointer rounded-[10px] bg-panel-inset p-3 text-left",
+        "shadow-[0_1px_1px_0_#0000000d] dark:shadow-[0_1px_1px_0_#00000024]",
+        "transition-colors duration-200 ease-out hover:bg-accent/40",
+        "focus-visible:ring-2 focus-visible:outline-none",
+        style.ring
       )}
     >
       {/* Sparkline flottante en fond — SVG inline léger */}
@@ -81,33 +86,33 @@ export function MetricCardButton({
       />
 
       {/* Header: icon + label + expand hint */}
-      <div className="relative z-10 flex items-center justify-between">
+      <div className="relative z-10 flex w-full items-center justify-between">
         <div className="flex items-center gap-1.5 text-muted-foreground">
-          <Icon className="size-3" />
-          <span className="text-[10px] font-semibold tracking-[0.16em]">
+          <Icon className="size-4" />
+          <span className="text-[13px] leading-[18px] font-medium">
             {label}
           </span>
         </div>
         <RiExpandDiagonal2Line
           className={cn(
-            "size-3 shrink-0 text-muted-foreground/30 transition-all duration-200",
-            "group-hover/metric:text-muted-foreground group-hover/metric:rotate-45",
+            "size-3.5 shrink-0 text-muted-foreground/40 transition-all duration-200",
+            "group-hover/metric:rotate-45 group-hover/metric:text-muted-foreground"
           )}
         />
       </div>
 
       {/* Hero value + delta */}
-      <div className="relative z-10 mt-1.5 flex items-baseline gap-2">
+      <div className="relative z-10 mt-1 flex items-baseline gap-2">
         <span
           className={cn(
-            "font-sans text-[22px] leading-none font-semibold tabular-nums",
-            style.text,
+            "shrink-0 text-xl leading-7 font-medium whitespace-nowrap tabular-nums",
+            style.text
           )}
         >
           {value}
         </span>
         {deltaLabel ? (
-          <span className="font-sans text-xs leading-none tabular-nums text-muted-foreground">
+          <span className="min-w-0 truncate font-sans text-xs leading-4 text-muted-foreground tabular-nums">
             {deltaLabel}
           </span>
         ) : null}

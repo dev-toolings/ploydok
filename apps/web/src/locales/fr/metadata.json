@@ -56,7 +56,7 @@
     "description": "Gérez l’authentification et la sécurité de votre compte."
   },
   "notifications": {
-    "title": "Notifications",
+    "title": "Canaux de notification",
     "description": "Configurez vos préférences et canaux de notification."
   },
   "registry": {
@@ -214,5 +214,9 @@
   "apiTokens": {
     "title": "Jetons MCP et API",
     "description": "Connectez des agents IA à Ploydok via MCP."
+  },
+  "notificationHistory": {
+    "title": "Notifications",
+    "description": "Historique des événements de vos applications et bases de données."
   }
 }

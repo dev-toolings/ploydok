@@ -1,31 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useReducer } from "react"
 import { toast } from "sonner"
+import { IN_APP_EVENT_TYPES } from "@ploydok/shared"
 import { apiFetch } from "./api"
 import i18n from "./i18n"
-import { useEventsConnected, useEventsSubscription } from "./events-provider"
+import { useEventsConnected, useEventsSubscribeFn } from "./events-provider"
+import type { InAppEventType } from "@ploydok/shared"
 
-// ---------------------------------------------------------------------------
-// Types — duplicated from API contract intentionally.
-// Future cleanup: promote to packages/shared when stable.
-// ---------------------------------------------------------------------------
-
-export type NotificationType =
-  | "build.started"
-  | "build.succeeded"
-  | "build.failed"
-  | "build.cancelled"
-  | "deploy.status_change"
-  | "container.health"
-  | "provider.sync.started"
-  | "provider.sync.completed"
-  | "provider.sync.failed"
-  | "app.delete.queued"
-  | "app.deleted"
-  | "app.delete.failed"
-  | "app.stop.queued"
-  | "app.stopped"
-  | "app.stop.failed"
+export type NotificationType = InAppEventType
 
 export interface NotificationEvent {
   id: string
@@ -54,14 +36,53 @@ export interface NotificationsState {
 
 const MAX_ITEMS = 20
 
+export interface NotificationHistoryPage {
+  items: Array<NotificationEvent>
+  /** Cursor of the next older page, null on the last one. */
+  nextBefore: string | null
+}
+
+export function fetchNotificationHistory(
+  limit: number,
+  before?: string | null
+): Promise<NotificationHistoryPage> {
+  const query = new URLSearchParams({ limit: String(limit) })
+  if (before) query.set("before", before)
+  return apiFetch<NotificationHistoryPage>(`/events/history?${query}`)
+}
+
+/**
+ * Title and optional detail of a notification. Events that also go to the
+ * notification channels carry `data.name` and are worded here, in the active
+ * locale; the others keep the text the API wrote.
+ */
+export function describeNotification(item: NotificationEvent): {
+  title: string
+  detail?: string
+} {
+  const name = item.data?.name
+  const labelKey = `settings:notifications.events.${item.type}`
+  if (typeof name !== "string" || !i18n.exists(labelKey)) {
+    return { title: item.message }
+  }
+  const detail = item.data?.detail
+  return {
+    title: i18n.t("settings:notifications.inApp.withName", {
+      label: i18n.t(labelKey),
+      name,
+    }),
+    ...(typeof detail === "string" ? { detail } : {}),
+  }
+}
+
 type Action =
   | { type: "connect" }
   | { type: "disconnect" }
   | { type: "push"; payload: NotificationEvent }
+  | { type: "seed"; items: Array<NotificationEvent> }
   | { type: "hydrate"; lastReadAt: number }
   | { type: "markAllRead"; at: number }
   | { type: "markAllReadRollback"; lastReadAt: number }
-  | { type: "clear" }
 
 const initialState: NotificationsState = {
   items: [],
@@ -73,7 +94,7 @@ const initialState: NotificationsState = {
 
 export function notificationsReducer(
   state: NotificationsState,
-  action: Action,
+  action: Action
 ): NotificationsState {
   switch (action.type) {
     case "connect":
@@ -109,6 +130,22 @@ export function notificationsReducer(
       }
     }
 
+    case "seed": {
+      // Stored history, read or not. Live events may have landed first.
+      const known = new Set(state.items.map((it) => it.id))
+      const items = [
+        ...state.items,
+        ...action.items.filter((it) => !known.has(it.id)),
+      ]
+        .sort((a, b) => b.t - a.t)
+        .slice(0, MAX_ITEMS)
+      return {
+        ...state,
+        items,
+        unreadCount: items.filter((it) => it.t > state.lastReadAt).length,
+      }
+    }
+
     case "markAllRead":
       return { ...state, unreadCount: 0, lastReadAt: action.at }
 
@@ -118,9 +155,6 @@ export function notificationsReducer(
       const unread = state.items.filter((it) => it.t > action.lastReadAt).length
       return { ...state, lastReadAt: action.lastReadAt, unreadCount: unread }
     }
-
-    case "clear":
-      return { ...state, items: [], unreadCount: 0 }
 
     default:
       return state
@@ -136,7 +170,6 @@ export function notificationsReducer(
 export function useNotifications(): {
   state: NotificationsState
   markAllRead: () => void
-  clear: () => void
 } {
   const [state, dispatch] = useReducer(notificationsReducer, initialState)
   const connected = useEventsConnected()
@@ -157,7 +190,9 @@ export function useNotifications(): {
 
     const run = async (attempt: number): Promise<void> => {
       try {
-        const res = await apiFetch<{ lastReadAt: string | null }>("/events/read-state")
+        const res = await apiFetch<{ lastReadAt: string | null }>(
+          "/events/read-state"
+        )
         if (cancelled) return
         const ms = res.lastReadAt ? new Date(res.lastReadAt).getTime() : 0
         dispatch({ type: "hydrate", lastReadAt: ms })
@@ -180,58 +215,37 @@ export function useNotifications(): {
     }
   }, [])
 
-  // Un abonnement par type — appels stables dans le même ordre à chaque render.
-  const push = (payload: NotificationEvent) => dispatch({ type: "push", payload })
-  useEventsSubscription<NotificationEvent>("build.started", push, true, {
-    replay: true,
-  })
-  useEventsSubscription<NotificationEvent>("build.succeeded", push, true, {
-    replay: true,
-  })
-  useEventsSubscription<NotificationEvent>("build.failed", push, true, {
-    replay: true,
-  })
-  useEventsSubscription<NotificationEvent>("build.cancelled", push, true, {
-    replay: true,
-  })
-  useEventsSubscription<NotificationEvent>("deploy.status_change", push, true, {
-    replay: true,
-  })
-  useEventsSubscription<NotificationEvent>("container.health", push, true, {
-    replay: true,
-  })
-  // host.stats is continuous telemetry for the host cards. Do not subscribe:
-  // the reducer also drops it, so a generic fan-out cannot count it.
-  // provider.sync.progress is intentionally NOT subscribed: it fires once per
-  // page (potentially dozens per sync) and would flood the bell. The dialog
-  // consumes it directly.
-  useEventsSubscription<NotificationEvent>("provider.sync.started", push, true, {
-    replay: true,
-  })
-  useEventsSubscription<NotificationEvent>("provider.sync.completed", push, true, {
-    replay: true,
-  })
-  useEventsSubscription<NotificationEvent>("provider.sync.failed", push, true, {
-    replay: true,
-  })
-  useEventsSubscription<NotificationEvent>("app.delete.queued", push, true, {
-    replay: true,
-  })
-  useEventsSubscription<NotificationEvent>("app.deleted", push, true, {
-    replay: true,
-  })
-  useEventsSubscription<NotificationEvent>("app.delete.failed", push, true, {
-    replay: true,
-  })
-  useEventsSubscription<NotificationEvent>("app.stop.queued", push, true, {
-    replay: true,
-  })
-  useEventsSubscription<NotificationEvent>("app.stopped", push, true, {
-    replay: true,
-  })
-  useEventsSubscription<NotificationEvent>("app.stop.failed", push, true, {
-    replay: true,
-  })
+  // Seed the list from the stored history so read events and events older
+  // than the API process stay visible. The live stream still works without it.
+  useEffect(() => {
+    let cancelled = false
+    fetchNotificationHistory(MAX_ITEMS)
+      .then((page) => {
+        if (!cancelled) dispatch({ type: "seed", items: page.items })
+      })
+      .catch((err: unknown) => {
+        console.warn("notifications: failed to load history", err)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // host.stats and provider.sync.progress share the stream but are telemetry:
+  // they are not in IN_APP_EVENT_TYPES, and the reducer drops host.stats too.
+  // The bell is the one consumer that wants the replayed history.
+  const subscribe = useEventsSubscribeFn()
+  useEffect(() => {
+    if (!subscribe) return
+    const unsubscribers = IN_APP_EVENT_TYPES.map((type) =>
+      subscribe(type, (data) =>
+        dispatch({ type: "push", payload: data as NotificationEvent })
+      )
+    )
+    return () => {
+      for (const unsubscribe of unsubscribers) unsubscribe()
+    }
+  }, [subscribe])
 
   const markAllRead = () => {
     const previousLastReadAt = state.lastReadAt
@@ -252,7 +266,5 @@ export function useNotifications(): {
       toast.error(i18n.t("settings:notifications.markReadFailed"))
     })
   }
-  const clear = () => dispatch({ type: "clear" })
-
-  return { state, markAllRead, clear }
+  return { state, markAllRead }
 }

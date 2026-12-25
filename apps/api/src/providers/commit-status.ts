@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Db } from "@ploydok/db"
 import type { CommitStatusInput } from "@ploydok/shared"
-import { getInstallationToken } from "../github/installation-tokens"
+import { syncGitHubCheckRun } from "../github/check-runs"
+import { getInstallationAccess } from "../github/installation-tokens"
 import { resolveGitLabConnection } from "../gitlab/connection"
 import { childLogger } from "../logger"
 import { env } from "../env"
@@ -92,7 +93,7 @@ export async function postCommitStatusForApp(
   await opts.beforeSend?.()
   try {
     if (provider === "github") {
-      await postGitHubStatus(app, statusInput)
+      await postGitHubStatus(app, statusInput, buildId)
     } else {
       await postGitLabStatus(db, app, statusInput)
     }
@@ -107,7 +108,8 @@ export async function postCommitStatusForApp(
 
 async function postGitHubStatus(
   app: AppForCommitStatus,
-  input: Omit<CommitStatusInput, "token" | "context">
+  input: Omit<CommitStatusInput, "token" | "context">,
+  buildId: string | undefined
 ): Promise<void> {
   if (!app.github_installation_id) {
     log.debug(
@@ -116,9 +118,30 @@ async function postGitHubStatus(
     )
     return
   }
-  const token = await getInstallationToken(app.github_installation_id)
+  const access = await getInstallationAccess(app.github_installation_id)
+  // A check run carries a details page; an installation that has not accepted
+  // the Checks permission keeps the plain commit status.
+  if (
+    buildId &&
+    (await syncGitHubCheckRun(access, {
+      repoFullName: `${input.owner}/${input.repo}`,
+      sha: input.sha,
+      name: CONTEXT,
+      externalId: buildId,
+      state: input.state,
+      ...(input.targetUrl !== undefined && { detailsUrl: input.targetUrl }),
+      ...(input.description !== undefined && { summary: input.description }),
+    }))
+  ) {
+    return
+  }
   const ghProvider = getProvider("github")
-  await ghProvider.postCommitStatus({ ...input, context: CONTEXT, token })
+  await ghProvider.postCommitStatus({
+    ...input,
+    context: CONTEXT,
+    token: access.token,
+    apiBaseUrl: access.urls.api,
+  })
 }
 
 async function postGitLabStatus(

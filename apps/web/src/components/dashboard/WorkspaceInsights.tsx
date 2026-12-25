@@ -79,7 +79,10 @@ function DeltaBadge({
 
 function Skeleton({ className }: { className: string }) {
   return (
-    <div aria-hidden="true" className={cn("skeleton-surface rounded", className)} />
+    <div
+      aria-hidden="true"
+      className={cn("skeleton-surface rounded", className)}
+    />
   )
 }
 
@@ -93,6 +96,7 @@ export function KpiCard({
   value,
   delta,
   hint,
+  hintTone,
   loading = false,
   inverse = false,
 }: {
@@ -101,6 +105,7 @@ export function KpiCard({
   value: string
   delta?: number | null
   hint?: string
+  hintTone?: "success" | "warning" | "destructive"
   loading?: boolean
   inverse?: boolean
 }) {
@@ -122,9 +127,18 @@ export function KpiCard({
               <BigNumber>{value}</BigNumber>
               <DeltaBadge value={delta ?? null} inverse={inverse} />
             </div>
-            <span className="truncate text-[13px] leading-[18px] font-medium text-muted-foreground">
-              {hint ?? "\u00a0"}
-            </span>
+            {hint && hintTone ? (
+              <Badge
+                variant={hintTone}
+                className="h-[18px] max-w-full truncate"
+              >
+                {hint}
+              </Badge>
+            ) : (
+              <span className="truncate text-[13px] leading-[18px] font-medium text-muted-foreground">
+                {hint ?? "\u00a0"}
+              </span>
+            )}
           </>
         )}
       </div>
@@ -163,14 +177,14 @@ export function formatKpiDuration(ms: number | null): string {
 // Segmented control
 // ---------------------------------------------------------------------------
 
-function Segmented<T extends string | number>({
+export function Segmented<T extends string | number>({
   value,
   options,
   onChange,
   label,
 }: {
   value: T
-  options: ReadonlyArray<{ value: T; label: string }>
+  options: ReadonlyArray<{ value: T; label: React.ReactNode }>
   onChange: (value: T) => void
   label: string
 }) {
@@ -178,7 +192,7 @@ function Segmented<T extends string | number>({
     <div
       role="radiogroup"
       aria-label={label}
-      className="inline-flex shrink-0 items-start gap-0.5 rounded-[10px] bg-panel-inset/60 p-1 dark:bg-neutral-900"
+      className="inline-flex shrink-0 items-start gap-0.5 rounded-[10px] bg-[#ebebeb] p-1 dark:bg-neutral-900"
     >
       {options.map((option) => {
         const selected = option.value === value
@@ -192,7 +206,7 @@ function Segmented<T extends string | number>({
             className={cn(
               "cursor-pointer rounded-md px-2.5 py-1 text-sm whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
               selected
-                ? "bg-background font-medium text-foreground shadow-[0_1px_2px_0_#0000000d] dark:bg-neutral-800"
+                ? "bg-panel-inset font-medium text-foreground shadow-[0_1px_2px_0_#0000001a] dark:bg-neutral-800"
                 : "text-muted-foreground hover:text-foreground"
             )}
           >
@@ -394,7 +408,9 @@ export function AppsShowcaseCard({
           {visible.map((app) => (
             <li key={app.id}>
               <Link
-                to={organizationPath(orgSlug, `apps/${app.id}/settings`) as never}
+                to={
+                  organizationPath(orgSlug, `apps/${app.id}/settings`) as never
+                }
                 className="flex h-full min-w-0 flex-col justify-between gap-2.5 rounded-[10px] bg-panel-inset p-2.5 shadow-[0_1px_1px_0_#0000000d] transition-colors outline-none hover:bg-panel-inset/70 focus-visible:ring-2 focus-visible:ring-ring dark:shadow-[0_1px_1px_0_#00000024]"
               >
                 <span className="flex min-w-0 items-center gap-2.5">

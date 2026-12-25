@@ -85,6 +85,7 @@ import {
   CommandPaletteProvider,
   useCommandPaletteContext,
 } from "../../lib/hooks/command-palette-context"
+import { writeCollapsedNavGroups } from "../../lib/sidebar-groups"
 import { usePendingAction } from "../../lib/hooks/use-pending-action"
 import { useUnseenRelease } from "../../lib/hooks/use-unseen-release"
 import {
@@ -111,6 +112,7 @@ import type { OrganizationSummary } from "@ploydok/shared"
 
 interface AppShellProps {
   children: React.ReactNode
+  initialCollapsedNavGroups: ReadonlyArray<string>
 }
 
 interface ShellPageProps {
@@ -445,6 +447,24 @@ function useSidebarState(): {
   return { open, setOpen, toggle }
 }
 
+function useCollapsedNavGroups(initial: ReadonlyArray<string>): {
+  collapsed: ReadonlySet<string>
+  toggle: (id: string) => void
+} {
+  const [collapsed, setCollapsed] = React.useState<ReadonlySet<string>>(
+    () => new Set(initial)
+  )
+
+  const toggle = (id: string): void => {
+    const next = new Set(collapsed)
+    if (!next.delete(id)) next.add(id)
+    setCollapsed(next)
+    writeCollapsedNavGroups(next)
+  }
+
+  return { collapsed, toggle }
+}
+
 interface CreateWorkspaceDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -553,7 +573,10 @@ function CreateWorkspaceDialog({
   )
 }
 
-export function AppShell({ children }: AppShellProps): React.JSX.Element {
+export function AppShell({
+  children,
+  initialCollapsedNavGroups,
+}: AppShellProps): React.JSX.Element {
   const { t } = useTranslation("common")
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
@@ -586,6 +609,8 @@ export function AppShell({ children }: AppShellProps): React.JSX.Element {
     setOpen: setSidebarOpen,
     toggle: toggleSidebar,
   } = useSidebarState()
+  const { collapsed: collapsedNavGroups, toggle: toggleNavGroup } =
+    useCollapsedNavGroups(initialCollapsedNavGroups)
   const {
     unseen: unseenRelease,
     markSeen: markReleaseSeen,
@@ -640,7 +665,9 @@ export function AppShell({ children }: AppShellProps): React.JSX.Element {
     .join("")
     .slice(0, 2)
     .toUpperCase()
-  const workspaceInitial = (currentOrganization?.name ?? t("nav.myOrganization"))
+  const workspaceInitial = (
+    currentOrganization?.name ?? t("nav.myOrganization")
+  )
     .charAt(0)
     .toUpperCase()
   const availableOrganizations = React.useMemo(() => {
@@ -664,14 +691,20 @@ export function AppShell({ children }: AppShellProps): React.JSX.Element {
 
   const expanded = sidebarOpen || mobileNavOpen
   const state = expanded ? "expanded" : "collapsed"
-  const navGroups: Array<{ title: string; items: Array<ResolvedNavItem> }> = [
+  const navGroups: Array<{
+    id: string
+    title: string
+    items: Array<ResolvedNavItem>
+  }> = [
     {
+      id: "workspace",
       title: t("nav.workspace"),
       items: workspaceNav.map((item) =>
         resolveNavItem(item, currentOrgSlug, t)
       ),
     },
     {
+      id: "platform",
       title: t("nav.platform"),
       items: platformNav
         .filter((item) => !item.adminOnly || me?.is_instance_admin || meLoading)
@@ -683,6 +716,7 @@ export function AppShell({ children }: AppShellProps): React.JSX.Element {
         }),
     },
     {
+      id: "integrations",
       title: t("nav.integrations"),
       items: integrationsNav.map((item) =>
         resolveNavItem(item, currentOrgSlug, t)
@@ -790,7 +824,7 @@ export function AppShell({ children }: AppShellProps): React.JSX.Element {
                 expanded ? "p-3" : "px-[11px] py-3"
               )}
             >
-              <div className="-m-2 flex min-h-0 w-[calc(100%+16px)] flex-col gap-3 overflow-y-auto p-2 [scrollbar-width:none]">
+              <div className="-m-2 flex min-h-0 w-[calc(100%+16px)] [scrollbar-width:none] flex-col gap-3 overflow-y-auto p-2">
                 {/* Header: workspace menu + collapse */}
                 <div
                   className={cx(
@@ -814,7 +848,9 @@ export function AppShell({ children }: AppShellProps): React.JSX.Element {
                       <Select
                         open={workspaceSelectOpen}
                         onOpenChange={setWorkspaceSelectOpen}
-                        value={currentOrgSlug ?? currentOrganization?.slug ?? ""}
+                        value={
+                          currentOrgSlug ?? currentOrganization?.slug ?? ""
+                        }
                         onValueChange={handleWorkspaceSelect}
                       >
                         <SelectTrigger
@@ -832,16 +868,15 @@ export function AppShell({ children }: AppShellProps): React.JSX.Element {
                           <span className="flex min-w-0 items-center gap-0.5">
                             <span className="truncate">
                               <SelectValue
-                                placeholder={t("nav.selectWorkspacePlaceholder")}
+                                placeholder={t(
+                                  "nav.selectWorkspacePlaceholder"
+                                )}
                               />
                             </span>
                             <RiExpandUpDownLine className="size-4 shrink-0 text-neutral-400" />
                           </span>
                         </SelectTrigger>
-                        <SelectContent
-                          align="start"
-                          className="min-w-[220px]"
-                        >
+                        <SelectContent align="start" className="min-w-[220px]">
                           <SelectGroup>
                             {availableOrganizations.map((organization) => (
                               <SelectItem
@@ -873,7 +908,9 @@ export function AppShell({ children }: AppShellProps): React.JSX.Element {
                       onClick={handleCollapsedWorkspaceClick}
                       className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#d4d4d4] text-base leading-[22px] font-semibold text-neutral-500 outline-none focus-visible:ring-2 focus-visible:ring-[#3080ff] focus-visible:ring-offset-2 dark:bg-neutral-700 dark:text-neutral-300"
                       aria-label={t("nav.openWorkspaceSwitcher")}
-                      title={currentOrganization?.name ?? t("nav.myOrganization")}
+                      title={
+                        currentOrganization?.name ?? t("nav.myOrganization")
+                      }
                     >
                       {workspaceInitial}
                     </button>
@@ -892,7 +929,9 @@ export function AppShell({ children }: AppShellProps): React.JSX.Element {
                     onClick={toggleSidebar}
                     className="hidden cursor-pointer text-neutral-500 transition-transform duration-300 ease-in-out outline-none focus-visible:ring-2 focus-visible:ring-[#3080ff] md:block"
                     aria-label={
-                      expanded ? t("nav.collapseSidebar") : t("nav.expandSidebar")
+                      expanded
+                        ? t("nav.collapseSidebar")
+                        : t("nav.expandSidebar")
                     }
                     aria-expanded={expanded}
                   >
@@ -907,117 +946,137 @@ export function AppShell({ children }: AppShellProps): React.JSX.Element {
 
                 <SidebarQuickSearch expanded={expanded} />
 
-                {navGroups.map((group) => (
-                  <div key={group.title} className="flex flex-col gap-1">
-                    {expanded ? (
-                      <div className="flex h-6 shrink-0 items-center overflow-hidden px-2.5 text-xs font-medium text-neutral-500">
-                        {group.title}
-                      </div>
-                    ) : null}
-                    <ul
-                      className={cx(
-                        "flex w-full min-w-0 flex-col gap-1",
-                        expanded && "px-0.5"
-                      )}
-                    >
-                      {group.items.map((item) => {
-                        const Icon = item.icon
-                        if (item.loading) {
-                          return (
-                            <li key={item.id} aria-hidden="true">
-                              <div
-                                aria-busy="true"
-                                className={cx(
-                                  "flex h-9 items-center gap-2 overflow-hidden rounded-[10px] p-2",
-                                  expanded ? "w-full" : "w-9 justify-center"
-                                )}
-                              >
-                                <Skeleton className="size-5 shrink-0" />
-                                {expanded ? (
-                                  <Skeleton className="h-3 w-16" />
-                                ) : null}
-                              </div>
-                            </li>
-                          )
-                        }
-                        if (item.comingSoon || !item.to) {
-                          return (
-                            <li key={item.id}>
-                              <span
-                                title={item.tooltip ?? t("unavailable")}
-                                aria-disabled="true"
-                                className={cx(
-                                  "flex h-9 cursor-not-allowed items-center justify-between overflow-hidden rounded-[10px] p-2 text-neutral-400 dark:text-neutral-600",
-                                  expanded ? "w-full" : "w-9 justify-center"
-                                )}
-                              >
-                                <span className="flex min-w-0 items-center gap-2">
-                                  <Icon className="size-5 shrink-0" />
+                {navGroups.map((group) => {
+                  const groupOpen =
+                    !expanded || !collapsedNavGroups.has(group.id)
+                  const listId = `sidebar-nav-${group.id}`
+                  return (
+                    <div key={group.id} className="flex flex-col gap-1">
+                      {expanded ? (
+                        <button
+                          type="button"
+                          onClick={() => toggleNavGroup(group.id)}
+                          aria-expanded={groupOpen}
+                          aria-controls={listId}
+                          className="flex h-9 w-full shrink-0 cursor-pointer items-center justify-between gap-2 overflow-hidden rounded-[10px] px-2.5 text-sm font-semibold text-neutral-950 outline-none hover:bg-[#ebebeb] focus-visible:ring-2 focus-visible:ring-[#3080ff] dark:text-neutral-50 dark:hover:bg-neutral-800"
+                        >
+                          <span className="truncate">{group.title}</span>
+                          <RiArrowDownSLine
+                            aria-hidden="true"
+                            className={cx(
+                              "size-4 shrink-0 text-neutral-500 transition-transform duration-200 ease-[ease]",
+                              !groupOpen && "-rotate-90"
+                            )}
+                          />
+                        </button>
+                      ) : null}
+                      <ul
+                        id={listId}
+                        className={cx(
+                          "w-full min-w-0 flex-col gap-1",
+                          groupOpen ? "flex" : "hidden",
+                          expanded && "px-0.5"
+                        )}
+                      >
+                        {group.items.map((item) => {
+                          const Icon = item.icon
+                          if (item.loading) {
+                            return (
+                              <li key={item.id} aria-hidden="true">
+                                <div
+                                  aria-busy="true"
+                                  className={cx(
+                                    "flex h-8 items-center gap-2 overflow-hidden rounded-[10px] p-2",
+                                    expanded ? "w-full" : "w-9 justify-center"
+                                  )}
+                                >
+                                  <Skeleton className="size-5 shrink-0" />
                                   {expanded ? (
-                                    <span className="truncate text-sm font-medium">
-                                      {item.label}
+                                    <Skeleton className="h-3 w-16" />
+                                  ) : null}
+                                </div>
+                              </li>
+                            )
+                          }
+                          if (item.comingSoon || !item.to) {
+                            return (
+                              <li key={item.id}>
+                                <span
+                                  title={item.tooltip ?? t("unavailable")}
+                                  aria-disabled="true"
+                                  className={cx(
+                                    "flex h-8 cursor-not-allowed items-center justify-between overflow-hidden rounded-[10px] p-2 text-neutral-400 dark:text-neutral-600",
+                                    expanded ? "w-full" : "w-9 justify-center"
+                                  )}
+                                >
+                                  <span className="flex min-w-0 items-center gap-2">
+                                    <Icon className="size-5 shrink-0" />
+                                    {expanded ? (
+                                      <span className="truncate text-[13px] font-medium">
+                                        {item.label}
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                  {expanded ? (
+                                    <span
+                                      aria-hidden="true"
+                                      className="inline-flex shrink-0 items-center justify-center rounded-sm bg-[#ebebeb] px-1 py-px text-xs leading-4 font-semibold whitespace-nowrap text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400"
+                                    >
+                                      {item.comingSoon
+                                        ? t("planned")
+                                        : t("unavailable")}
                                     </span>
                                   ) : null}
                                 </span>
-                                {expanded ? (
-                                  <span
-                                    aria-hidden="true"
-                                    className="inline-flex shrink-0 items-center justify-center rounded-sm bg-[#ebebeb] px-1 py-px text-xs leading-4 font-semibold whitespace-nowrap text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400"
-                                  >
-                                    {item.comingSoon
-                                      ? t("planned")
-                                      : t("unavailable")}
-                                  </span>
-                                ) : null}
-                              </span>
-                            </li>
-                          )
-                        }
-                        const active = isNavActive(pathname, item.to)
-                        return (
-                          <li key={item.id}>
-                            <Link
-                              to={item.to}
-                              preload={false}
-                              title={item.label}
-                              aria-current={active ? "page" : undefined}
-                              className={cx(
-                                "flex h-9 items-center justify-between overflow-hidden rounded-[10px] p-2 transition-[width,background-color] duration-300 ease-in-out outline-none focus-visible:ring-2 focus-visible:ring-[#3080ff] focus-visible:ring-offset-2",
-                                expanded ? "w-full" : "w-9 justify-center",
-                                active
-                                  ? "bg-[#ebebeb] dark:bg-neutral-800"
-                                  : "hover:bg-[#ebebeb] dark:hover:bg-neutral-800"
-                              )}
-                            >
-                              <span className="flex min-w-0 items-center gap-2">
-                                <Icon
-                                  className={cx(
-                                    "size-5 shrink-0",
-                                    active
-                                      ? "text-neutral-950 dark:text-neutral-50"
-                                      : "text-neutral-500"
-                                  )}
-                                />
-                                {expanded ? (
-                                  <span
+                              </li>
+                            )
+                          }
+                          const active = isNavActive(pathname, item.to)
+                          return (
+                            <li key={item.id}>
+                              <Link
+                                to={item.to}
+                                preload={false}
+                                title={item.label}
+                                aria-current={active ? "page" : undefined}
+                                className={cx(
+                                  "flex h-8 items-center justify-between overflow-hidden rounded-[10px] p-2 transition-[width,background-color] duration-300 ease-in-out outline-none focus-visible:ring-2 focus-visible:ring-[#3080ff] focus-visible:ring-offset-2",
+                                  expanded ? "w-full" : "w-9 justify-center",
+                                  active
+                                    ? "bg-[#ebebeb] dark:bg-neutral-800"
+                                    : "hover:bg-[#ebebeb] dark:hover:bg-neutral-800"
+                                )}
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <Icon
                                     className={cx(
-                                      "truncate text-sm font-medium",
+                                      "size-5 shrink-0",
                                       active
                                         ? "text-neutral-950 dark:text-neutral-50"
                                         : "text-neutral-500"
                                     )}
-                                  >
-                                    {item.label}
-                                  </span>
-                                ) : null}
-                              </span>
-                            </Link>
-                          </li>
-                        )
-                      })}
-                    </ul>
-                  </div>
-                ))}
+                                  />
+                                  {expanded ? (
+                                    <span
+                                      className={cx(
+                                        "truncate text-[13px] font-medium",
+                                        active
+                                          ? "text-neutral-950 dark:text-neutral-50"
+                                          : "text-neutral-500"
+                                      )}
+                                    >
+                                      {item.label}
+                                    </span>
+                                  ) : null}
+                                </span>
+                              </Link>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    </div>
+                  )
+                })}
               </div>
 
               {/* Footer */}
@@ -1090,7 +1149,10 @@ export function AppShell({ children }: AppShellProps): React.JSX.Element {
                 {meLoading ? (
                   <SidebarProfileSkeleton expanded={expanded} />
                 ) : (
-                  <DropdownMenu open={profileOpen} onOpenChange={setProfileOpen}>
+                  <DropdownMenu
+                    open={profileOpen}
+                    onOpenChange={setProfileOpen}
+                  >
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
@@ -1130,123 +1192,121 @@ export function AppShell({ children }: AppShellProps): React.JSX.Element {
                         ) : null}
                       </button>
                     </DropdownMenuTrigger>
-                        <DropdownMenuContent
-                          side="right"
-                          align="end"
-                          sideOffset={8}
-                          className="w-[265px] max-w-[calc(100vw-2rem)] origin-bottom-left rounded-2xl border border-border bg-popover p-2.5 text-popover-foreground shadow-lg ring-1 ring-foreground/10"
-                        >
-                          <div className="flex w-full items-center gap-2 px-2 pt-1 pb-1">
-                            <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[image:var(--gradient-primary)] text-xs font-semibold text-white shadow-[0_0_0_1px_#3080ff,inset_0_1px_0_0_#ffffff40]">
-                              {initials}
-                            </span>
-                            <span className="flex min-w-0 flex-col items-start justify-center">
-                              <span className="truncate text-sm font-medium text-foreground">
-                                {displayName}
-                              </span>
-                              <span className="truncate text-xs text-muted-foreground">
-                                {email}
-                              </span>
-                            </span>
-                          </div>
+                    <DropdownMenuContent
+                      side="right"
+                      align="end"
+                      sideOffset={8}
+                      className="w-[265px] max-w-[calc(100vw-2rem)] origin-bottom-left rounded-2xl border border-border bg-popover p-2.5 text-popover-foreground shadow-lg ring-1 ring-foreground/10"
+                    >
+                      <div className="flex w-full items-center gap-2 px-2 pt-1 pb-1">
+                        <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[image:var(--gradient-primary)] text-xs font-semibold text-white shadow-[0_0_0_1px_#3080ff,inset_0_1px_0_0_#ffffff40]">
+                          {initials}
+                        </span>
+                        <span className="flex min-w-0 flex-col items-start justify-center">
+                          <span className="truncate text-sm font-medium text-foreground">
+                            {displayName}
+                          </span>
+                          <span className="truncate text-xs text-muted-foreground">
+                            {email}
+                          </span>
+                        </span>
+                      </div>
 
-                          <DropdownMenuSeparator className="-mx-2.5 my-2.5 h-px bg-border" />
+                      <DropdownMenuSeparator className="-mx-2.5 my-2.5 h-px bg-border" />
 
-                          {accountNavItems.map((item) => {
-                            const Icon = item.icon
-                            if (!item.to) return null
-                            const showReleaseDot =
-                              item.id === "changelog" && unseenRelease
-                            return (
-                              <DropdownMenuItem
-                                key={item.id}
-                                asChild
-                                className="cursor-pointer rounded-xl p-2 text-sm text-foreground"
-                              >
-                                <Link
-                                  to={item.to}
-                                  preload={false}
-                                  onClick={
-                                    showReleaseDot ? markReleaseSeen : undefined
-                                  }
-                                  className="flex items-center gap-2.5"
-                                >
-                                  <Icon className="size-4 shrink-0 text-muted-foreground" />
-                                  {item.label}
-                                  {showReleaseDot ? (
-                                    <span
-                                      aria-label={`New release v${version}`}
-                                      className="ml-auto inline-flex items-center gap-1 rounded-sm bg-primary/10 px-1.5 py-0.5 text-xs font-semibold text-primary"
-                                    >
-                                      <span
-                                        aria-hidden="true"
-                                        className="inline-block size-1.5 rounded-full bg-primary"
-                                      />
-                                      {t("new")}
-                                    </span>
-                                  ) : null}
-                                </Link>
-                              </DropdownMenuItem>
-                            )
-                          })}
-
+                      {accountNavItems.map((item) => {
+                        const Icon = item.icon
+                        if (!item.to) return null
+                        const showReleaseDot =
+                          item.id === "changelog" && unseenRelease
+                        return (
                           <DropdownMenuItem
+                            key={item.id}
                             asChild
                             className="cursor-pointer rounded-xl p-2 text-sm text-foreground"
                           >
                             <Link
-                              to="/settings/security"
+                              to={item.to}
                               preload={false}
+                              onClick={
+                                showReleaseDot ? markReleaseSeen : undefined
+                              }
                               className="flex items-center gap-2.5"
                             >
-                              <RiShieldCheckLine className="size-4 shrink-0 text-muted-foreground" />
-                              {t("nav.security")}
+                              <Icon className="size-4 shrink-0 text-muted-foreground" />
+                              {item.label}
+                              {showReleaseDot ? (
+                                <span
+                                  aria-label={`New release v${version}`}
+                                  className="ml-auto inline-flex items-center gap-1 rounded-sm bg-primary/10 px-1.5 py-0.5 text-xs font-semibold text-primary"
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    className="inline-block size-1.5 rounded-full bg-primary"
+                                  />
+                                  {t("new")}
+                                </span>
+                              ) : null}
                             </Link>
                           </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onSelect={(event) =>
-                              toggleTheme(event.currentTarget as Element)
-                            }
-                            className="flex cursor-pointer items-center justify-between gap-2.5 rounded-xl p-2 text-sm text-foreground"
-                          >
-                            <span className="flex items-center gap-2.5">
-                              {resolvedTheme === "dark" ? (
-                                <RiSunLine className="size-4 shrink-0 text-muted-foreground" />
-                              ) : (
-                                <RiMoonLine className="size-4 shrink-0 text-muted-foreground" />
-                              )}
-                              {resolvedTheme === "dark"
-                                ? t("theme.lightTheme")
-                                : t("theme.darkTheme")}
-                            </span>
-                            <span className="font-mono text-xs text-muted-foreground">
-                              {themeMode}
-                            </span>
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            variant="destructive"
-                            disabled={signOut.pending}
-                            // Keep the menu open, otherwise it closes on select
-                            // and the sign-out round trip happens with nothing
-                            // on screen.
-                            onSelect={(event) => {
-                              event.preventDefault()
-                              void signOut.run()
-                            }}
-                            className="cursor-pointer rounded-xl p-2 text-sm"
-                          >
-                            {signOut.pending ? (
-                              <RiLoader4Line className="size-4 shrink-0 animate-spin" />
-                            ) : (
-                              <RiLogoutBoxRLine className="size-4 shrink-0" />
-                            )}
-                            {signOut.pending
-                              ? t("signingOut")
-                              : t("signOut")}
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    )}
+                        )
+                      })}
+
+                      <DropdownMenuItem
+                        asChild
+                        className="cursor-pointer rounded-xl p-2 text-sm text-foreground"
+                      >
+                        <Link
+                          to="/settings/security"
+                          preload={false}
+                          className="flex items-center gap-2.5"
+                        >
+                          <RiShieldCheckLine className="size-4 shrink-0 text-muted-foreground" />
+                          {t("nav.security")}
+                        </Link>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onSelect={(event) =>
+                          toggleTheme(event.currentTarget as Element)
+                        }
+                        className="flex cursor-pointer items-center justify-between gap-2.5 rounded-xl p-2 text-sm text-foreground"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          {resolvedTheme === "dark" ? (
+                            <RiSunLine className="size-4 shrink-0 text-muted-foreground" />
+                          ) : (
+                            <RiMoonLine className="size-4 shrink-0 text-muted-foreground" />
+                          )}
+                          {resolvedTheme === "dark"
+                            ? t("theme.lightTheme")
+                            : t("theme.darkTheme")}
+                        </span>
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {themeMode}
+                        </span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        variant="destructive"
+                        disabled={signOut.pending}
+                        // Keep the menu open, otherwise it closes on select
+                        // and the sign-out round trip happens with nothing
+                        // on screen.
+                        onSelect={(event) => {
+                          event.preventDefault()
+                          void signOut.run()
+                        }}
+                        className="cursor-pointer rounded-xl p-2 text-sm"
+                      >
+                        {signOut.pending ? (
+                          <RiLoader4Line className="size-4 shrink-0 animate-spin" />
+                        ) : (
+                          <RiLogoutBoxRLine className="size-4 shrink-0" />
+                        )}
+                        {signOut.pending ? t("signingOut") : t("signOut")}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
               </div>
             </aside>
           </div>

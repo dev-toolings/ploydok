@@ -1,120 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
 import {
-  RiCheckboxCircleLine,
-  RiCloseCircleLine,
-  RiInformationLine,
   RiNotification3Fill,
   RiNotification3Line,
-  RiRefreshLine,
+  RiSettings3Line,
 } from "@remixicon/react"
-import { useNavigate } from "@tanstack/react-router"
+import { Link } from "@tanstack/react-router"
+import { useTranslation } from "react-i18next"
 import { resolveNotificationHref } from "../../lib/notification-destinations"
 import { useNotifications } from "../../lib/notifications"
 import { useCurrentOrganizationSlug } from "../../lib/organizations"
-import type {
-  NotificationEvent,
-  NotificationType,
-} from "../../lib/notifications"
+import { NotificationRow } from "../notifications/NotificationRow"
 
 function cx(...values: Array<string | false | null | undefined>): string {
   return values.filter(Boolean).join(" ")
 }
 
-function relativeTime(t: number): string {
-  const diffMs = Date.now() - t
-  const diffSec = Math.floor(diffMs / 1000)
-  if (diffSec < 60) return "il y a quelques secondes"
-  const diffMin = Math.floor(diffSec / 60)
-  if (diffMin < 60) return `il y a ${diffMin} min`
-  const diffH = Math.floor(diffMin / 60)
-  if (diffH < 24) return `il y a ${diffH} h`
-  const diffD = Math.floor(diffH / 24)
-  return `il y a ${diffD} j`
-}
-
-function notificationIcon(type: NotificationType): React.JSX.Element {
-  if (
-    type === "build.succeeded" ||
-    type === "deploy.status_change" ||
-    type === "provider.sync.completed" ||
-    type === "app.deleted" ||
-    type === "app.stopped"
-  ) {
-    return (
-      <RiCheckboxCircleLine className="mt-0.5 size-4 shrink-0 text-emerald-500" />
-    )
-  }
-  if (
-    type === "build.failed" ||
-    type === "build.cancelled" ||
-    type === "provider.sync.failed" ||
-    type === "app.delete.failed" ||
-    type === "app.stop.failed"
-  ) {
-    return <RiCloseCircleLine className="mt-0.5 size-4 shrink-0 text-red-500" />
-  }
-  if (
-    type === "provider.sync.started" ||
-    type === "app.delete.queued" ||
-    type === "app.stop.queued"
-  ) {
-    return <RiRefreshLine className="mt-0.5 size-4 shrink-0 text-blue-500" />
-  }
-  return (
-    <RiInformationLine className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-  )
-}
-
-function NotificationItemContent({
-  item,
-}: {
-  item: NotificationEvent
-}): React.JSX.Element {
-  return (
-    <>
-      {notificationIcon(item.type)}
-      <div className="min-w-0 flex-1">
-        <p className="text-xs leading-5 break-words">{item.message}</p>
-        <p className="text-[10px] text-muted-foreground">
-          {relativeTime(item.t)}
-        </p>
-      </div>
-    </>
-  )
-}
-
-function NotificationItem({
-  item,
-  href,
-  onNavigate,
-}: {
-  item: NotificationEvent
-  href: string | null
-  onNavigate: (href: string) => void
-}): React.JSX.Element {
-  if (!href) {
-    return (
-      <div className="flex items-start gap-2 px-3 py-2">
-        <NotificationItemContent item={item} />
-      </div>
-    )
-  }
-
-  return (
-    <button
-      type="button"
-      onClick={() => onNavigate(href)}
-      className="flex w-full items-start gap-2 px-3 py-2 text-left transition-colors outline-none hover:bg-muted/70 focus-visible:bg-muted/70"
-    >
-      <NotificationItemContent item={item} />
-    </button>
-  )
-}
-
 export function NotificationBell(): React.JSX.Element {
-  const { state, markAllRead, clear } = useNotifications()
-  const navigate = useNavigate()
+  const { t } = useTranslation("settings")
+  const { state, markAllRead } = useNotifications()
   const orgSlug = useCurrentOrganizationSlug()
   const [open, setOpen] = React.useState(false)
   const containerRef = React.useRef<HTMLDivElement>(null)
@@ -126,17 +30,7 @@ export function NotificationBell(): React.JSX.Element {
         ? String(state.unreadCount)
         : null
 
-  const handleToggle = (): void => {
-    setOpen((v) => !v)
-  }
-
-  const handleNavigate = React.useCallback(
-    (href: string): void => {
-      setOpen(false)
-      void navigate({ href })
-    },
-    [navigate]
-  )
+  const close = React.useCallback((): void => setOpen(false), [])
 
   // Mark all read when the popover closes (open: true → false).
   const prevOpenRef = React.useRef(open)
@@ -166,11 +60,15 @@ export function NotificationBell(): React.JSX.Element {
       {/* Bell button */}
       <button
         type="button"
-        onClick={handleToggle}
-        aria-label="Notifications"
+        onClick={() => setOpen((v) => !v)}
+        aria-label={
+          state.unreadCount > 0
+            ? t("notifications.inApp.bellUnread", { count: state.unreadCount })
+            : t("notifications.inApp.title")
+        }
         aria-expanded={open}
         className={cx(
-          "relative flex size-8 items-center justify-center rounded-full transition-colors outline-none hover:bg-sidebar-accent/60",
+          "relative flex size-8 cursor-pointer items-center justify-center rounded-full transition-colors outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring",
           open && "bg-sidebar-accent/60"
         )}
       >
@@ -182,7 +80,10 @@ export function NotificationBell(): React.JSX.Element {
 
         {/* Unread badge */}
         {badgeLabel !== null ? (
-          <span className="absolute -top-0.5 -right-0.5 flex min-w-[16px] items-center justify-center rounded-full bg-red-500 px-0.5 text-[9px] leading-4 font-semibold text-white">
+          <span
+            aria-hidden="true"
+            className="absolute -top-0.5 -right-0.5 flex min-w-[16px] items-center justify-center rounded-full bg-red-500 px-0.5 text-[9px] leading-4 font-semibold text-white"
+          >
             {badgeLabel}
           </span>
         ) : null}
@@ -198,47 +99,52 @@ export function NotificationBell(): React.JSX.Element {
 
       {/* Dropdown */}
       {open ? (
-        <div className="fixed top-14 right-2 left-2 z-50 overflow-hidden rounded-md border border-border bg-popover shadow-md sm:absolute sm:top-full sm:right-0 sm:left-auto sm:mt-2 sm:w-[min(20rem,calc(100vw-2rem))]">
-          {/* Header */}
-          <div className="flex items-center justify-between border-b border-border px-3 py-2">
-            <span className="text-xs font-semibold">Notifications</span>
-            <button
-              type="button"
-              onClick={clear}
-              className="text-xs text-muted-foreground transition-colors hover:text-foreground"
+        <div className="fixed top-14 right-2 left-2 z-50 overflow-hidden rounded-md border border-border bg-popover shadow-md sm:absolute sm:top-full sm:right-0 sm:left-auto sm:mt-2 sm:w-[min(22rem,calc(100vw-2rem))]">
+          <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
+            <span className="text-[13px] font-medium">
+              {t("notifications.inApp.title")}
+            </span>
+            <Link
+              to="/settings/notifications"
+              onClick={close}
+              aria-label={t("notifications.inApp.channels")}
+              title={t("notifications.inApp.channels")}
+              className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
-              Tout effacer
-            </button>
+              <RiSettings3Line aria-hidden="true" className="size-4" />
+            </Link>
           </div>
 
-          {/* List — only unread items. Read items stay in `state.items` so
-              the dedup-by-id check still works against SSE replay, but the
-              dropdown stays focused on what the user hasn't seen yet. */}
+          {/* The 20 latest events. Read ones stay, dimmed: closing the bell
+              marks everything read and must not make the list vanish. */}
           <div className="max-h-[60vh] overflow-y-auto sm:max-h-96">
-            {(() => {
-              const unread = state.items.filter((it) => it.t > state.lastReadAt)
-              if (unread.length === 0) {
-                return (
-                  <p className="px-3 py-6 text-center text-xs text-muted-foreground">
-                    Aucune nouvelle notification
-                  </p>
-                )
-              }
-              return (
-                <ul className="divide-y divide-border">
-                  {unread.map((item) => (
-                    <li key={item.id}>
-                      <NotificationItem
-                        item={item}
-                        href={resolveNotificationHref(item, orgSlug)}
-                        onNavigate={handleNavigate}
-                      />
-                    </li>
-                  ))}
-                </ul>
-              )
-            })()}
+            {state.items.length === 0 ? (
+              <p className="px-3 py-6 text-center text-[13px] text-muted-foreground">
+                {t("notifications.inApp.empty")}
+              </p>
+            ) : (
+              <ul className="divide-y divide-border">
+                {state.items.map((item) => (
+                  <li key={item.id}>
+                    <NotificationRow
+                      item={item}
+                      href={resolveNotificationHref(item, orgSlug)}
+                      read={item.t <= state.lastReadAt}
+                      onNavigate={close}
+                    />
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
+
+          <Link
+            to="/notifications"
+            onClick={close}
+            className="block border-t border-border px-3 py-2 text-center text-[13px] font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:bg-muted/70"
+          >
+            {t("notifications.inApp.viewAll")}
+          </Link>
         </div>
       ) : null}
     </div>

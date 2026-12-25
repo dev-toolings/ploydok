@@ -32,7 +32,7 @@ import { resolveFrameworkPresetConfig } from "../../services/framework-preset"
 import { decryptField } from "../../github/app-credentials"
 import { GitHubProvider } from "../../github/client"
 import { GitHubCache } from "../../github/cache"
-import { getInstallationToken } from "../../github/installation-tokens"
+import { getInstallationAccess } from "../../github/installation-tokens"
 import { assertGitLabProjectSelection } from "../../gitlab/connection"
 import { cloneRepo } from "../git"
 import { detectBuildMethod } from "../detect"
@@ -408,11 +408,13 @@ export async function resolveCloneSourceForApp(
         `App ${app.id} has no explicit GitHub installation; reconnect and reselect the repository`
       )
     }
-    const token = await getInstallationToken(app.github_installation_id)
+    const { token, urls } = await getInstallationAccess(
+      app.github_installation_id
+    )
     const ghProvider = new GitHubProvider(new GitHubCache())
     return {
       installationId: `github:${app.github_installation_id}`,
-      cloneUrl: ghProvider.cloneUrlWithToken(app.repo_full_name, token),
+      cloneUrl: ghProvider.cloneUrlWithToken(app.repo_full_name, token, urls),
     }
   }
 

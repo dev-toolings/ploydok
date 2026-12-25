@@ -93,7 +93,11 @@ Tout champ passe par un primitive de `@workspace/ui` : `Input`, `Textarea`,
 `<input>`/`<select>`/`<textarea>` stylé à la main, et pas de `bg-muted` sur un
 champ en lecture seule (gris sur le gris du panel) : `ReadOnlyValue` ou `Input
 readOnly`. Un champ dense surcharge la taille (`h-auto py-1.5 text-xs
-md:text-xs`), jamais la surface. Exceptions : la barre sombre des logs, Monaco,
+md:text-xs`), jamais la surface. Sous 768px, `globals.css` force 16px dans tout
+champ (sinon iOS zoome au focus) : une taille plus petite ne s'applique qu'à
+partir de `md`. Échelle des contrôles, alignée sur Coolify : bouton, champ,
+`SelectTrigger` et entrée du menu latéral à 32px, texte de bouton et de menu à
+13px ; entrées de menu déroulant à 40px minimum sur écran tactile. Exceptions : la barre sombre des logs, Monaco,
 et `AuthShell` (`authFieldClass`).
 
 ## Couleurs de surface — utiliser les tokens panel

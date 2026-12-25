@@ -23,6 +23,7 @@ import {
   DialogTitle,
 } from "../../../../components/i18n/dialog"
 import { ShellPage, ShellPanel } from "../../../../components/layout/AppShell"
+import { ScrollToTop } from "../../../../components/layout/ScrollToTop"
 import { useCurrentOrganization } from "../../../../lib/organizations"
 import { useInstallService } from "../../../../lib/services"
 import { useDebounce } from "../../../../lib/hooks/use-debounce"
@@ -176,6 +177,8 @@ function MarketplacePage(): React.JSX.Element {
         template={activeTemplate}
         onClose={() => setActiveId(null)}
       />
+
+      <ScrollToTop />
     </ShellPage>
   )
 }

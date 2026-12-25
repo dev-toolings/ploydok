@@ -5,20 +5,15 @@ import { createFileRoute } from "@tanstack/react-router"
 import { useQueryClient } from "@tanstack/react-query"
 import {
   RiAlarmWarningLine,
-  RiCheckboxCircleFill,
-  RiCloseCircleFill,
-  RiCpuLine,
   RiErrorWarningLine,
-  RiFilter3Line,
-  RiPulseLine,
   RiRadarLine,
   RiRefreshLine,
   RiSearchLine,
-  RiServerLine,
 } from "@remixicon/react"
 import { healthClass } from "@ploydok/shared"
 import { cn } from "@workspace/ui/lib/utils"
 import { Input } from "@workspace/ui/components/input"
+import { Badge } from "@workspace/ui/components/badge"
 import { useTranslation } from "react-i18next"
 import { createPageHead } from "../../../../lib/page-metadata"
 import {
@@ -29,9 +24,12 @@ import {
 import { ResourceCard } from "../../../../components/monitoring/ResourceCard"
 import { SystemHealthCard } from "../../../../components/monitoring/SystemHealthCard"
 import { HostHealthCard } from "../../../../components/monitoring/HostHealthCard"
+import { CARD } from "../../../../components/monitoring/surface"
+import { Segmented } from "../../../../components/dashboard/WorkspaceInsights"
 import { ShellPage } from "../../../../components/layout/AppShell"
 import { useCurrentOrganizationSlug } from "../../../../lib/organizations"
-import type { ContainerKind,
+import type {
+  ContainerKind,
   ContainerSnapshot,
   HealthClass,
   MonitoringOverview,
@@ -167,86 +165,115 @@ function OrgMonitoringPage(): React.JSX.Element {
         ? "live"
         : "stale"
 
+  const liveTone = {
+    live: "success",
+    stale: "warning",
+    offline: "destructive",
+  }[liveStatus] as "success" | "warning" | "destructive"
+  const ageLabel =
+    ageSec === null
+      ? t("noSignal")
+      : ageSec < 2
+        ? t("justNow")
+        : t("secondsAgo", { count: ageSec })
+  const healthHint =
+    stats.total === 0
+      ? undefined
+      : stats.down > 0 || stats.warn > 0
+        ? [
+            stats.down > 0 ? t("fleetDownCount", { count: stats.down }) : null,
+            stats.warn > 0
+              ? t("fleetDegradedCount", { count: stats.warn })
+              : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : t("fleetHealthAll")
+
   return (
     <ShellPage
       title={t("title")}
       description={t("orgDescription")}
       eyebrow={t("workspace:eyebrow")}
       actions={
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          onClick={() => void refetch()}
-          loading={isFetching}
-          className="h-8 gap-1.5 rounded-2xl bg-panel px-2.5 hover:bg-muted"
-        >
-          <RiRefreshLine className="size-3.5" />
-          {t("common:refresh")}
-        </Button>
+        <>
+          <Badge variant={liveTone} role="status">
+            {t(liveStatus)} · {ageLabel}
+          </Badge>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => void refetch()}
+            loading={isFetching}
+          >
+            <RiRefreshLine />
+            {t("common:refresh")}
+          </Button>
+        </>
       }
     >
-      <div className="space-y-5">
-        <SystemHealthCard />
-        <HostHealthCard />
-
-        <OpsStrip
-          live={liveStatus}
-          ageSec={ageSec}
-          total={stats.total}
-          healthy={stats.healthy}
-          warn={stats.warn}
-          down={stats.down}
-          cpuSum={stats.cpuSum}
-          memSum={stats.memSum}
-          memLimitSum={stats.memLimitSum}
-          isLoading={isLoading}
+      {data?.error ? (
+        <InlineAlert
+          tone="warning"
+          icon={RiAlarmWarningLine}
+          code={data.error.code}
+          message={data.error.message}
         />
+      ) : null}
 
-        {data?.error ? (
-          <InlineAlert
-            tone="warning"
-            icon={RiAlarmWarningLine}
-            code={data.error.code}
-            message={data.error.message}
-          />
-        ) : null}
+      {error ? (
+        <InlineAlert
+          tone="destructive"
+          icon={RiErrorWarningLine}
+          code="fetch_failed"
+          message={t("loadFailed", { message: error.message })}
+        />
+      ) : null}
 
-        {error ? (
-          <InlineAlert
-            tone="destructive"
-            icon={RiErrorWarningLine}
-            code="fetch_failed"
-            message={t("loadFailed", { message: error.message })}
-          />
-        ) : null}
+      <SystemHealthCard />
+      <HostHealthCard />
 
-        {containers.length > 0 ? (
-          <FilterBar
-            query={query}
-            onQueryChange={setQuery}
-            kind={kindFilter}
-            onKindChange={setKindFilter}
-            health={healthFilter}
-            onHealthChange={setHealthFilter}
-            stats={stats}
-          />
-        ) : null}
+      <section aria-labelledby="runtimes-heading" className="space-y-4">
+        <RuntimesHeader
+          query={query}
+          onQueryChange={setQuery}
+          kind={kindFilter}
+          onKindChange={setKindFilter}
+          health={healthFilter}
+          onHealthChange={setHealthFilter}
+          stats={stats}
+          healthHint={healthHint}
+        />
 
         {isLoading ? (
           <SkeletonGrid />
         ) : containers.length === 0 ? (
-          <EmptyState />
+          <EmptyPanel
+            icon={RiRadarLine}
+            title={t("noResources")}
+            hint={t("noResourcesHint")}
+          />
         ) : filtered.length === 0 ? (
-          <NoResults
-            onReset={() => {
-              setQuery("")
-              setKindFilter("all")
-              setHealthFilter("all")
-            }}
+          <EmptyPanel
+            icon={RiSearchLine}
+            title={t("noMatch")}
+            hint={t("noMatchHint")}
+            action={
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setQuery("")
+                  setKindFilter("all")
+                  setHealthFilter("all")
+                }}
+              >
+                {t("resetFilters")}
+              </Button>
+            }
           />
         ) : (
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {filtered.map((snap) => {
               const rings = ringsRef.current.get(snap.id) ?? {
                 cpu: [],
@@ -274,223 +301,8 @@ function OrgMonitoringPage(): React.JSX.Element {
             })}
           </div>
         )}
-      </div>
+      </section>
     </ShellPage>
-  )
-}
-
-// ---------------------------------------------------------------------------
-// Ops strip — dense horizontal metrics bar with live indicator.
-// ---------------------------------------------------------------------------
-
-interface OpsStripProps {
-  live: "live" | "stale" | "offline"
-  ageSec: number | null
-  total: number
-  healthy: number
-  warn: number
-  down: number
-  cpuSum: number
-  memSum: number
-  memLimitSum: number
-  isLoading: boolean
-}
-
-function OpsStrip({
-  live,
-  ageSec,
-  total,
-  healthy,
-  warn,
-  down,
-  cpuSum,
-  memSum,
-  memLimitSum,
-  isLoading,
-}: OpsStripProps): React.JSX.Element {
-  const { t } = useTranslation("monitoring")
-  if (isLoading) return <OpsStripSkeleton />
-  const liveStyles = {
-    live: {
-      dot: "bg-emerald-500",
-      ring: "bg-emerald-500/60",
-      label: "text-emerald-600 dark:text-emerald-400",
-      textKey: "live" as const,
-      animate: true,
-    },
-    stale: {
-      dot: "bg-amber-500",
-      ring: "bg-amber-500/60",
-      label: "text-amber-600 dark:text-amber-400",
-      textKey: "stale" as const,
-      animate: false,
-    },
-    offline: {
-      dot: "bg-destructive",
-      ring: "bg-destructive/60",
-      label: "text-destructive",
-      textKey: "offline" as const,
-      animate: false,
-    },
-  }[live]
-
-  return (
-    <section
-      aria-label={t("fleet")}
-      className="relative overflow-hidden rounded-2xl bg-panel"
-    >
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,var(--muted)_0%,transparent_55%)] opacity-60"
-      />
-      <div className="relative grid divide-y divide-border md:grid-cols-[auto_1fr] md:divide-x md:divide-y-0">
-        <div className="flex items-center gap-3 px-5 py-4">
-          <span className="relative flex size-2.5 shrink-0 items-center justify-center">
-            {liveStyles.animate ? (
-              <span
-                className={cn(
-                  "absolute inline-flex size-full animate-ping rounded-full",
-                  liveStyles.ring
-                )}
-              />
-            ) : null}
-            <span
-              className={cn(
-                "relative inline-flex size-2.5 rounded-full",
-                liveStyles.dot
-              )}
-            />
-          </span>
-          <div className="space-y-0.5">
-            <p
-              className={cn(
-                "font-sans text-xs",
-                liveStyles.label
-              )}
-            >
-              {t(liveStyles.textKey)}
-            </p>
-            <p className="font-sans text-[11px] text-muted-foreground">
-              {ageSec === null
-                ? t("noSignal")
-                : ageSec < 2
-                  ? t("justNow")
-                  : t("secondsAgo", { count: ageSec })}
-            </p>
-          </div>
-        </div>
-
-        <dl className="grid grid-cols-2 divide-x divide-y divide-border sm:grid-cols-3 lg:grid-cols-5 lg:divide-y-0">
-          <Metric
-            label={t("runtimes")}
-            value={String(total)}
-            icon={RiServerLine}
-          />
-          <Metric
-            label={t("healthy")}
-            value={String(healthy)}
-            icon={RiCheckboxCircleFill}
-            accent={healthy > 0 ? "emerald" : "muted"}
-          />
-          <Metric
-            label={t("degraded")}
-            value={String(warn)}
-            icon={RiAlarmWarningLine}
-            accent={warn > 0 ? "amber" : "muted"}
-          />
-          <Metric
-            label={t("down")}
-            value={String(down)}
-            icon={RiCloseCircleFill}
-            accent={down > 0 ? "destructive" : "muted"}
-          />
-          <Metric
-            label={t("cpu")}
-            value={`${cpuSum.toFixed(1)}%`}
-            sub={t("of", {
-              used: formatBytes(memSum),
-              total: formatBytes(memLimitSum),
-            })}
-            icon={RiCpuLine}
-          />
-        </dl>
-      </div>
-    </section>
-  )
-}
-
-function OpsStripSkeleton(): React.JSX.Element {
-  const { t } = useTranslation("monitoring")
-  return (
-    <section
-      aria-busy="true"
-      aria-label={t("fleet")}
-      className="overflow-hidden rounded-2xl bg-panel"
-    >
-      <div className="grid divide-y divide-border md:grid-cols-[auto_1fr] md:divide-x md:divide-y-0">
-        <div className="flex items-center gap-3 px-5 py-4">
-          <div className="size-2.5 shrink-0 rounded-full skeleton-surface" />
-          <div className="space-y-1.5">
-            <div className="h-2.5 w-16 rounded skeleton-surface" />
-            <div className="h-2.5 w-20 rounded skeleton-surface" />
-          </div>
-        </div>
-        <div className="grid grid-cols-2 divide-x divide-y divide-border sm:grid-cols-3 lg:grid-cols-5 lg:divide-y-0">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <div key={i} className="flex min-w-0 flex-col gap-2 px-5 py-4">
-              <div className="h-2.5 w-16 rounded skeleton-surface" />
-              <div className="h-6 w-8 rounded skeleton-surface" />
-            </div>
-          ))}
-        </div>
-      </div>
-    </section>
-  )
-}
-
-function Metric({
-  label,
-  value,
-  sub,
-  icon: Icon,
-  accent = "muted",
-}: {
-  label: string
-  value: string
-  sub?: string
-  icon: React.ComponentType<{ className?: string }>
-  accent?: "muted" | "emerald" | "amber" | "destructive"
-}): React.JSX.Element {
-  const accentText = {
-    muted: "text-muted-foreground",
-    emerald: "text-emerald-600 dark:text-emerald-400",
-    amber: "text-amber-600 dark:text-amber-400",
-    destructive: "text-destructive",
-  }[accent]
-  return (
-    <div className="flex min-w-0 flex-col gap-1 px-5 py-4">
-      <dt className="flex items-center gap-1.5 font-sans text-xs text-muted-foreground">
-        <Icon className={cn("size-3", accentText)} />
-        {label}
-      </dt>
-      <dd>
-        <span
-          className={cn(
-            "font-heading text-xl font-medium tabular-nums",
-            accentText === "text-muted-foreground"
-              ? "text-foreground"
-              : accentText
-          )}
-        >
-          {value}
-        </span>
-        {sub ? (
-          <span className="ml-1 font-sans text-xs text-muted-foreground">
-            {sub}
-          </span>
-        ) : null}
-      </dd>
-    </div>
   )
 }
 
@@ -498,7 +310,7 @@ function Metric({
 // Filter bar
 // ---------------------------------------------------------------------------
 
-interface FilterBarProps {
+interface RuntimesHeaderProps {
   query: string
   onQueryChange: (v: string) => void
   kind: KindFilter
@@ -510,10 +322,25 @@ interface FilterBarProps {
     healthy: number
     warn: number
     down: number
+    cpuSum: number
+    memSum: number
+    memLimitSum: number
   }
+  healthHint?: string
 }
 
-function FilterBar({
+function withCount(label: string, count: number): React.ReactNode {
+  return (
+    <>
+      {label}
+      <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">
+        {count}
+      </span>
+    </>
+  )
+}
+
+function RuntimesHeader({
   query,
   onQueryChange,
   kind,
@@ -521,74 +348,126 @@ function FilterBar({
   health,
   onHealthChange,
   stats,
-}: FilterBarProps): React.JSX.Element {
+  healthHint,
+}: RuntimesHeaderProps): React.JSX.Element {
+  const { t } = useTranslation("monitoring")
+  const hasRuntimes = stats.total > 0
+  return (
+    <div className={cn(CARD, "gap-3")}>
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <h2
+            id="runtimes-heading"
+            className="text-base font-medium text-foreground"
+          >
+            {t("runtimes")}
+          </h2>
+          {healthHint ? (
+            <Badge
+              variant={
+                stats.down > 0
+                  ? "destructive"
+                  : stats.warn > 0
+                    ? "warning"
+                    : "success"
+              }
+            >
+              {healthHint}
+            </Badge>
+          ) : null}
+        </div>
+        {hasRuntimes ? (
+          <dl className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[13px] leading-[18px] font-medium">
+            <div
+              className="flex items-baseline gap-1.5"
+              title={t("fleetCpuHint")}
+            >
+              <dt className="text-muted-foreground">{t("cpu")}</dt>
+              <dd className="text-foreground tabular-nums">
+                {stats.cpuSum.toFixed(1)}%
+              </dd>
+            </div>
+            <div className="flex items-baseline gap-1.5">
+              <dt className="text-muted-foreground">{t("fleetMemory")}</dt>
+              <dd className="tabular-nums">
+                <span className="text-foreground">
+                  {formatBytes(stats.memSum)}
+                </span>{" "}
+                <span className="text-muted-foreground">
+                  {t("ofLimit", { limit: formatBytes(stats.memLimitSum) })}
+                </span>
+              </dd>
+            </div>
+          </dl>
+        ) : null}
+      </div>
+      {hasRuntimes ? (
+        <RuntimeFilters
+          query={query}
+          onQueryChange={onQueryChange}
+          kind={kind}
+          onKindChange={onKindChange}
+          health={health}
+          onHealthChange={onHealthChange}
+          stats={stats}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+function RuntimeFilters({
+  query,
+  onQueryChange,
+  kind,
+  onKindChange,
+  health,
+  onHealthChange,
+  stats,
+}: Omit<RuntimesHeaderProps, "healthHint">): React.JSX.Element {
   const { t } = useTranslation("monitoring")
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <ChipGroup label={t("kind")} icon={RiFilter3Line}>
-          <Chip
-            active={kind === "all"}
-            onClick={() => onKindChange("all")}
-            count={stats.total}
-          >
-            {t("all")}
-          </Chip>
-          <Chip active={kind === "app"} onClick={() => onKindChange("app")}>
-            {t("app")}
-          </Chip>
-          <Chip
-            active={kind === "database"}
-            onClick={() => onKindChange("database")}
-          >
-            {t("database")}
-          </Chip>
-          <Chip active={kind === "infra"} onClick={() => onKindChange("infra")}>
-            {t("infra")}
-          </Chip>
-          <Chip active={kind === "agent"} onClick={() => onKindChange("agent")}>
-            {t("agent")}
-          </Chip>
-        </ChipGroup>
-
-        <ChipGroup label={t("health")} icon={RiPulseLine}>
-          <Chip active={health === "all"} onClick={() => onHealthChange("all")}>
-            {t("all")}
-          </Chip>
-          <Chip
-            active={health === "healthy"}
-            onClick={() => onHealthChange("healthy")}
-            count={stats.healthy}
-            tone="emerald"
-          >
-            {t("healthy")}
-          </Chip>
-          <Chip
-            active={health === "warn"}
-            onClick={() => onHealthChange("warn")}
-            count={stats.warn}
-            tone="amber"
-          >
-            {t("degraded")}
-          </Chip>
-          <Chip
-            active={health === "down"}
-            onClick={() => onHealthChange("down")}
-            count={stats.down}
-            tone="destructive"
-          >
-            {t("down")}
-          </Chip>
-        </ChipGroup>
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="max-w-full overflow-x-auto">
+        <Segmented<KindFilter>
+          label={t("kind")}
+          value={kind}
+          onChange={onKindChange}
+          options={[
+            { value: "all", label: withCount(t("all"), stats.total) },
+            { value: "app", label: t("app") },
+            { value: "database", label: t("database") },
+            { value: "infra", label: t("infra") },
+            { value: "agent", label: t("agent") },
+          ]}
+        />
       </div>
-
-      <div className="relative max-w-sm flex-1">
-        <RiSearchLine className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+      <div className="max-w-full overflow-x-auto">
+        <Segmented<HealthFilter>
+          label={t("health")}
+          value={health}
+          onChange={onHealthChange}
+          options={[
+            { value: "all", label: t("all") },
+            { value: "healthy", label: withCount(t("healthy"), stats.healthy) },
+            { value: "warn", label: withCount(t("degraded"), stats.warn) },
+            { value: "down", label: withCount(t("down"), stats.down) },
+          ]}
+        />
+      </div>
+      <div className="relative w-full sm:ml-auto sm:w-64">
+        <RiSearchLine
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+        />
         <Input
+          type="search"
+          name="runtime-filter"
+          autoComplete="off"
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
           placeholder={t("filterPlaceholder")}
-          className="h-8 pl-8 text-xs"
+          className="pl-8"
           aria-label={t("filter")}
         />
       </div>
@@ -596,72 +475,8 @@ function FilterBar({
   )
 }
 
-function ChipGroup({
-  label,
-  icon: Icon,
-  children,
-}: {
-  label: string
-  icon: React.ComponentType<{ className?: string }>
-  children: React.ReactNode
-}): React.JSX.Element {
-  return (
-    <div className="flex items-center gap-1.5 rounded-md border border-border bg-muted/40 p-0.5">
-      <span className="flex items-center gap-1 pr-1 pl-2 font-sans text-xs text-muted-foreground">
-        <Icon className="size-3" />
-        {label}
-      </span>
-      {children}
-    </div>
-  )
-}
-
-function Chip({
-  active,
-  onClick,
-  count,
-  tone = "default",
-  children,
-}: {
-  active: boolean
-  onClick: () => void
-  count?: number
-  tone?: "default" | "emerald" | "amber" | "destructive"
-  children: React.ReactNode
-}): React.JSX.Element {
-  const toneCls =
-    active && tone === "emerald"
-      ? "text-emerald-700 dark:text-emerald-300"
-      : active && tone === "amber"
-        ? "text-amber-700 dark:text-amber-300"
-        : active && tone === "destructive"
-          ? "text-destructive"
-          : active
-            ? "text-foreground"
-            : "text-muted-foreground"
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      className={cn(
-        "inline-flex h-6 items-center gap-1 rounded-sm px-2 text-xs font-medium transition-colors",
-        active
-          ? "bg-background shadow-[0_0_0_1px_var(--border)]"
-          : "hover:text-foreground",
-        toneCls
-      )}
-    >
-      {children}
-      {count !== undefined ? (
-        <span className="font-sans text-xs opacity-60">{count}</span>
-      ) : null}
-    </button>
-  )
-}
-
 // ---------------------------------------------------------------------------
-// Inline alert (replaces the old light-bg bordered div)
+// Inline alert
 // ---------------------------------------------------------------------------
 
 function InlineAlert({
@@ -675,24 +490,20 @@ function InlineAlert({
   code: string
   message: string
 }): React.JSX.Element {
-  const cls =
-    tone === "warning"
-      ? "border-amber-500/25 bg-amber-500/5 text-amber-700 dark:text-amber-300"
-      : "border-destructive/30 bg-destructive/5 text-destructive"
   return (
     <div
       role="alert"
       className={cn(
-        "flex items-start gap-2 rounded-lg border px-3 py-2.5 text-sm",
-        cls
+        "flex items-start gap-2 rounded-lg border px-4 py-3 text-sm",
+        tone === "warning"
+          ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+          : "border-destructive/30 bg-destructive/10 text-destructive"
       )}
     >
       <Icon className="mt-0.5 size-4 shrink-0" />
-      <div className="space-y-0.5">
-        <p className="font-sans text-xs opacity-80">
-          {code}
-        </p>
-        <p className="text-xs leading-5">{message}</p>
+      <div className="min-w-0 space-y-0.5">
+        <p className="font-mono text-xs opacity-80">{code}</p>
+        <p className="break-words">{message}</p>
       </div>
     </div>
   )
@@ -704,68 +515,50 @@ function InlineAlert({
 
 function SkeletonGrid(): React.JSX.Element {
   return (
-    <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+    <div aria-busy="true" className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
       {Array.from({ length: 3 }).map((_, i) => (
-        <div
-          key={i}
-          className="rounded-2xl bg-panel p-4"
-        >
-          <div className="mb-3 flex items-center gap-2">
-            <div className="size-8 rounded-md skeleton-surface" />
+        <div key={i} className={cn(CARD, "gap-3")}>
+          <div className="flex items-center gap-2">
             <div className="flex-1 space-y-1.5">
-              <div className="h-3 w-32 rounded skeleton-surface" />
-              <div className="h-2.5 w-24 rounded skeleton-surface" />
+              <div className="h-5 w-24 skeleton-surface rounded" />
+              <div className="h-4 w-40 skeleton-surface rounded" />
             </div>
-            <div className="h-5 w-14 rounded-full skeleton-surface" />
+            <div className="size-8 skeleton-surface rounded-[10px]" />
           </div>
-          <div className="mb-3 h-14 rounded-md skeleton-surface" />
           <div className="grid grid-cols-2 gap-2">
-            <div className="h-14 rounded-md skeleton-surface" />
-            <div className="h-14 rounded-md skeleton-surface" />
+            <div className="h-24 skeleton-surface rounded-[10px]" />
+            <div className="h-24 skeleton-surface rounded-[10px]" />
           </div>
+          <div className="h-4 skeleton-surface rounded" />
         </div>
       ))}
     </div>
   )
 }
 
-function EmptyState(): React.JSX.Element {
-  const { t } = useTranslation("monitoring")
+function EmptyPanel({
+  icon: Icon,
+  title,
+  hint,
+  action,
+}: {
+  icon: React.ComponentType<{ className?: string }>
+  title: string
+  hint: string
+  action?: React.ReactNode
+}): React.JSX.Element {
   return (
-    <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-panel-border bg-panel-inset px-6 py-16 text-center">
-      <div className="flex size-12 items-center justify-center rounded-full bg-muted">
-        <RiRadarLine className="size-6 text-muted-foreground" />
+    <div className={cn(CARD, "items-center gap-3 px-6 py-16 text-center")}>
+      <div className="flex size-12 items-center justify-center rounded-[10px] bg-panel-inset text-muted-foreground shadow-[0_1px_1px_0_#0000000d] dark:shadow-[0_1px_1px_0_#00000024]">
+        <Icon className="size-6" />
       </div>
       <div className="space-y-1">
-        <p className="text-sm font-medium">{t("noResources")}</p>
-        <p className="max-w-sm text-xs text-muted-foreground">
-          {t("noResourcesHint")}
+        <p className="text-sm font-medium text-foreground">{title}</p>
+        <p className="max-w-sm text-[13px] leading-[18px] font-medium text-muted-foreground">
+          {hint}
         </p>
       </div>
-    </div>
-  )
-}
-
-function NoResults({ onReset }: { onReset: () => void }): React.JSX.Element {
-  const { t } = useTranslation("monitoring")
-  return (
-    <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-panel-border bg-panel-inset px-6 py-12 text-center">
-      <div className="flex size-10 items-center justify-center rounded-full bg-muted">
-        <RiSearchLine className="size-5 text-muted-foreground" />
-      </div>
-      <div className="space-y-1">
-        <p className="text-sm font-medium">{t("noMatch")}</p>
-        <p className="max-w-sm text-xs text-muted-foreground">
-          {t("noMatchHint")}
-        </p>
-      </div>
-      <button
-        type="button"
-        onClick={onReset}
-        className="rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium hover:bg-muted"
-      >
-        {t("resetFilters")}
-      </button>
+      {action}
     </div>
   )
 }

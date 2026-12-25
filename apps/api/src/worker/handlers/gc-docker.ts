@@ -8,6 +8,9 @@
 import { eq, inArray } from "drizzle-orm"
 import { builds, createRedis, system_jobs } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
+import { DockerCleanupBodySchema } from "@ploydok/shared"
+import type { DockerCleanupSelection } from "@ploydok/shared"
+import type { DockerCleanupResponse } from "@ploydok/agent-proto"
 import { getSharedAgent } from "../../debug/singletons"
 import { claimQueuedRow } from "../queue-claim"
 import { auditClaimed, auditUnauthorized } from "../queue-audit"
@@ -25,6 +28,44 @@ export async function persistDockerCleanupProgress(
   result: Record<string, unknown>
 ): Promise<void> {
   await db.update(system_jobs).set({ result }).where(eq(system_jobs.id, jobId))
+}
+
+const NOT_SELECTED = { status: "not_selected" }
+
+export async function cleanDocker(
+  selection: DockerCleanupSelection | undefined
+): Promise<Record<string, unknown>> {
+  const agent = getSharedAgent()
+  if (!selection) return summarize(await agent.dockerCleanup({}))
+  const buildCache = selection.caches.includes("docker")
+  if (
+    !buildCache &&
+    selection.containers.length + selection.images.length + selection.networks.length === 0
+  )
+    return NOT_SELECTED
+  const { cleaned, skipped } = await agent.dockerCleanupSelected({
+    containerIds: selection.containers,
+    imageIds: selection.images,
+    networkIds: selection.networks,
+    buildCache,
+  })
+  if (!cleaned) throw new Error("agent returned no cleanup result")
+  return {
+    ...summarize(cleaned),
+    skippedCount: skipped.length,
+    skipped: skipped.slice(0, 100),
+  }
+}
+
+function summarize(docker: DockerCleanupResponse): Record<string, unknown> {
+  return {
+    status: "succeeded",
+    stoppedContainersDeleted: docker.stoppedContainersDeleted,
+    unusedImagesDeleted: docker.unusedImagesDeleted,
+    imagesSpaceReclaimedBytes: docker.imagesSpaceReclaimedBytes,
+    builderCacheSpaceReclaimedBytes: docker.builderCacheSpaceReclaimedBytes,
+    unusedNetworksDeleted: docker.unusedNetworksDeleted,
+  }
 }
 
 interface DockerCleanupPayload {
@@ -93,6 +134,9 @@ export async function handleDockerCleanupJob(
   }
 
   try {
+    const { selection } = DockerCleanupBodySchema.parse(claimed.options)
+    const cleansCache = (cache: "local" | "buildkit") =>
+      !selection || selection.caches.includes(cache)
     const activeBuildRows = await db
       .select({ app_id: builds.app_id })
       .from(builds)
@@ -119,33 +163,33 @@ export async function handleDockerCleanupJob(
       return
     }
     await fence()
-    const docker = await getSharedAgent().dockerCleanup({})
-    result.docker = {
-      status: "succeeded",
-      stoppedContainersDeleted: docker.stoppedContainersDeleted,
-      unusedImagesDeleted: docker.unusedImagesDeleted,
-      imagesSpaceReclaimedBytes: docker.imagesSpaceReclaimedBytes,
-      builderCacheSpaceReclaimedBytes: docker.builderCacheSpaceReclaimedBytes,
-      unusedNetworksDeleted: docker.unusedNetworksDeleted,
+    result.docker = await cleanDocker(selection)
+    await persist()
+    await fence()
+    if (cleansCache("local")) {
+      const local = await cleanupBuildCaches({ activeAppIds })
+      result.localCaches = {
+        status: "succeeded",
+        removedDirs: local.removedDirs,
+        removedBytes: local.removedBytes,
+        skippedActiveApps: local.skippedActiveApps,
+      }
+    } else {
+      result.localCaches = NOT_SELECTED
     }
     await persist()
     await fence()
-    const local = await cleanupBuildCaches({ activeAppIds })
-    result.localCaches = {
-      status: "succeeded",
-      removedDirs: local.removedDirs,
-      removedBytes: local.removedBytes,
-      skippedActiveApps: local.skippedActiveApps,
+    if (cleansCache("buildkit")) {
+      const dedicated = await pruneBuildKitCache()
+      if (!dedicated.ok) {
+        result.dedicatedBuildKit = { status: "failed", error: dedicated.error ?? "unknown" }
+        await persist()
+        throw new Error(dedicated.error ?? "dedicated BuildKit cleanup failed")
+      }
+      result.dedicatedBuildKit = { status: "succeeded", output: (dedicated.output ?? "").slice(0, 10_000) }
+    } else {
+      result.dedicatedBuildKit = NOT_SELECTED
     }
-    await persist()
-    await fence()
-    const dedicated = await pruneBuildKitCache()
-    if (!dedicated.ok) {
-      result.dedicatedBuildKit = { status: "failed", error: dedicated.error ?? "unknown" }
-      await persist()
-      throw new Error(dedicated.error ?? "dedicated BuildKit cleanup failed")
-    }
-    result.dedicatedBuildKit = { status: "succeeded", output: (dedicated.output ?? "").slice(0, 10_000) }
     await db
       .update(system_jobs)
       .set({

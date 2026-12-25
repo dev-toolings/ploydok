@@ -106,6 +106,9 @@
     "notConfiguredHint": "Créez une nouvelle GitHub App, ou reconnectez l'existante après une réinitialisation de la base locale.",
     "redirecting": "Redirection vers GitHub...",
     "createApp": "Créer une app",
+    "enterpriseUrl": "Adresse GitHub Enterprise (facultatif)",
+    "enterpriseUrlHint": "Laissez vide pour github.com.",
+    "enterpriseUrlInvalid": "Saisissez une adresse HTTPS comme https://github.example.com, sans rien après le nom d'hôte.",
     "reconnectExisting": "Reconnecter une app existante",
     "appSlug": "Slug de l'App",
     "appNameShort": "Nom de l'App",
@@ -150,7 +153,7 @@
       "create": "Créer l'App pour cette organisation",
       "redirecting": "Redirection vers GitHub...",
       "open": "Connecter une organisation GitHub",
-      "invalid": "Un identifiant GitHub ne contient que des lettres, des chiffres et des tirets.",
+      "invalid": "Un identifiant GitHub ne contient que des lettres, des chiffres et des tirets, 39 caractères au plus.",
       "checking": "Vérification sur GitHub...",
       "notFound": "Aucune organisation GitHub nommée « {{login}} ».",
       "alreadyConnected": "@{{login}} est déjà connectée.",
@@ -269,6 +272,12 @@
       },
       "image": {
         "auto_updated": "Image auto-mise à jour"
+      },
+      "db": {
+        "rotated": "Mot de passe de la base renouvelé"
+      },
+      "cve": {
+        "detected": "Alerte de sécurité détectée"
       }
     },
     "markReadFailed": "Impossible de marquer comme lu. Réessayez.",
@@ -318,7 +327,40 @@
     "telegramStep2": "Démarrez une conversation avec votre bot (ou ajoutez-le à un groupe/canal et envoyez /start).",
     "telegramStep3": "Récupérez le chat_id via getUpdates, ou écrivez à @userinfobot pour votre chat personnel.",
     "telegramStep4": "Cliquez sur Test après création du canal pour vérifier l'envoi.",
-    "e164": "Format E.164"
+    "e164": "Format E.164",
+    "pageTitle": "Canaux de notification",
+    "pageDescription": "Choisissez où envoyer les alertes de vos builds et déploiements.",
+    "listDescription": "Soyez alerté dans les outils que vous utilisez déjà quand quelque chose se passe.",
+    "emptyHint": "Ajoutez un canal et chaque événement de build et de déploiement arrive dans Discord, Telegram ou votre boîte mail.",
+    "deleteConfirm": "Supprimer « {{name}} » ?",
+    "channelDeleted": "Canal supprimé",
+    "deleteFailed": "Impossible de supprimer le canal",
+    "testSent": "Message de test envoyé",
+    "testFailed": "L'envoi du message de test a échoué",
+    "updateFailed": "Impossible de mettre à jour le canal",
+    "noEvents": "Aucun événement sélectionné",
+    "sendTest": "Envoyer un message de test",
+    "edit": "Modifier",
+    "editNamed": "Modifier {{name}}",
+    "deleteNamed": "Supprimer {{name}}",
+    "enable": "Activer",
+    "disable": "Désactiver",
+    "enableNamed": "Activer {{name}}",
+    "disableNamed": "Désactiver {{name}}",
+    "inApp": {
+      "title": "Notifications",
+      "bellUnread_one": "Notifications, {{count}} non lue",
+      "bellUnread_other": "Notifications, {{count}} non lues",
+      "viewAll": "Voir toutes les notifications",
+      "channels": "Canaux de notification",
+      "empty": "Aucune notification",
+      "emptyHint": "Les builds, déploiements, sauvegardes et alertes de sécurité apparaîtront ici au fil de l’eau.",
+      "historyTitle": "Notifications",
+      "historyDescription": "Tout ce qui s’est passé sur vos applications et bases de données ces 30 derniers jours.",
+      "loadMore": "Charger plus",
+      "loadFailed": "Échec du chargement des notifications : {{message}}",
+      "withName": "{{label}} : {{name}}"
+    }
   },
   "security": {
     "title": "Sécurité",

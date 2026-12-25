@@ -11,6 +11,7 @@ import type {
   DiskJobStatus,
   DiskPruneResult,
   DiskUsageResponse,
+  DockerCleanupSelection,
 } from "@ploydok/shared"
 
 export async function getDiskInsights(): Promise<DiskInsightsResponse> {
@@ -44,8 +45,13 @@ export async function pruneBuildCache(): Promise<DiskPruneResult> {
   return DiskPruneResultSchema.parse(data)
 }
 
-export async function cleanupDocker(): Promise<DiskPruneResult> {
-  const data = await apiFetch<unknown>("/disk/cleanup", { method: "POST" })
+export async function cleanupDocker(
+  selection: DockerCleanupSelection
+): Promise<DiskPruneResult> {
+  const data = await apiFetch<unknown>("/disk/cleanup", {
+    method: "POST",
+    body: { selection },
+  })
   return DiskPruneResultSchema.parse(data)
 }
 

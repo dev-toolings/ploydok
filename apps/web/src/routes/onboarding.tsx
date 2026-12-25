@@ -403,7 +403,7 @@ function GitHubSetupStep({
     <div className="rounded-2xl bg-panel p-5">
       <GitHubAppSetupCard
         isPending={createApp.isPending}
-        onCreate={() => void createApp.start()}
+        onCreate={(baseUrl) => void createApp.start(undefined, baseUrl)}
         onImported={onConfigured}
         error={createApp.error}
       />

@@ -438,7 +438,8 @@ function responseError(
 
 interface ApiRequestInit {
   method?: Method
-  body?: unknown
+  // Serialized by apiFetch: an already stringified body would be encoded twice.
+  body?: object
   headers?: Record<string, string>
 }
 

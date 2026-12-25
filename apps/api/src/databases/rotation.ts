@@ -26,6 +26,7 @@ import {
   apps,
   builds,
   password_history,
+  projects,
 } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { childLogger } from "../logger"
@@ -512,23 +513,24 @@ export async function rotatePassword(
     // 12. Dispatch notification (best-effort)
     try {
       const redis = createRedis(env.REDIS_URL)
-      // Find project owner_id for scope
-      const projRows = await db
-        .select({ owner_id: apps.project_id })
-        .from(databases)
-        .where(eq(databases.id, databaseId))
+      const [project] = await db
+        .select({ owner_id: projects.owner_id })
+        .from(projects)
+        .where(eq(projects.id, dbRow.project_id))
         .limit(1)
       // Dispatch db.rotated — uses appId as a proxy since the shared type expects appId
-      await dispatch(
-        db,
-        redis,
-        "db.rotated",
-        {
-          appId: databaseId,
-          appName: dbRow.name,
-        },
-        { userId: dbRow.project_id } // best-effort scope
-      )
+      if (project) {
+        await dispatch(
+          db,
+          redis,
+          "db.rotated",
+          {
+            appId: databaseId,
+            appName: dbRow.name,
+          },
+          { userId: project.owner_id, projectId: dbRow.project_id }
+        )
+      }
     } catch (notifyErr) {
       rotLog.warn({ notifyErr }, "db.rotated dispatch failed (non-fatal)")
     }

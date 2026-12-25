@@ -35,6 +35,7 @@ import {
   useSessions,
 } from "../../../../lib/sessions"
 import i18n from "../../../../lib/i18n"
+import { useDateFormat } from "../../../../lib/time-zone"
 import type { SessionInfo } from "@ploydok/shared"
 
 export const Route = createFileRoute("/_authed/settings/security/sessions")({
@@ -218,7 +219,8 @@ function SessionRow({
   const revoke = useRevokeSession()
   const { os, browser, icon: Icon } = parseUA(session.user_agent)
   const pending = revoke.isPending && revoke.variables === session.id
-  const lastSeenAbs = new Date(session.last_seen_at).toLocaleString()
+  const format = useDateFormat()
+  const lastSeenAbs = format.dateTime(session.last_seen_at)
 
   return (
     <li

@@ -25,6 +25,17 @@ export function organizationPath(
   return `/orgs/${orgSlug}/${suffix.replace(/^\/+/, "")}`
 }
 
+export function appDeploymentPath(
+  orgSlug: string,
+  appId: string,
+  buildId: string
+): string {
+  return organizationPath(
+    orgSlug,
+    `apps/${appId}/deployments/${encodeURIComponent(buildId)}`
+  )
+}
+
 export function replaceOrganizationInPath(
   pathname: string,
   orgSlug: string

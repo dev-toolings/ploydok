@@ -258,6 +258,8 @@ export interface CreateGitHubAppVariables {
   returnTo?: string
   /** GitHub organization that will own the App; omit for a personal App. */
   organization?: string
+  /** Web address of a GitHub Enterprise instance; omit for github.com. */
+  baseUrl?: string
 }
 
 export function useCreateGitHubApp() {
@@ -272,6 +274,7 @@ export function useCreateGitHubApp() {
         body: {
           return_to: vars?.returnTo ?? null,
           ...(vars?.organization ? { organization: vars.organization } : {}),
+          ...(vars?.baseUrl ? { base_url: vars.baseUrl } : {}),
         },
         headers: { "content-type": "application/json" },
       }),
@@ -313,6 +316,7 @@ const MANIFEST_REDIRECT_HOLD_MS = 500
 export function useCreateGitHubAppFlow(returnTo: string) {
   const createApp = useCreateGitHubApp()
   const organizationRef = useRef<string | undefined>(undefined)
+  const baseUrlRef = useRef<string | undefined>(undefined)
   const { run, pending } = usePendingAction(
     () =>
       createApp.mutateAsync({
@@ -320,6 +324,7 @@ export function useCreateGitHubAppFlow(returnTo: string) {
         ...(organizationRef.current
           ? { organization: organizationRef.current }
           : {}),
+        ...(baseUrlRef.current ? { baseUrl: baseUrlRef.current } : {}),
       }),
     {
       minVisibleMs: MANIFEST_REDIRECT_HOLD_MS,
@@ -327,8 +332,12 @@ export function useCreateGitHubAppFlow(returnTo: string) {
     }
   )
 
-  const start = async (organization?: string): Promise<void> => {
+  const start = async (
+    organization?: string,
+    baseUrl?: string
+  ): Promise<void> => {
     organizationRef.current = organization
+    baseUrlRef.current = baseUrl
     try {
       submitGitHubAppManifest(await run())
     } catch {

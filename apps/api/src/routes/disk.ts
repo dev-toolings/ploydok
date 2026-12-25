@@ -8,6 +8,7 @@ import {
   DiskJobStatusSchema,
   DiskPruneResultSchema,
   DiskUsageResponseSchema,
+  DockerCleanupBodySchema,
 } from "@ploydok/shared"
 import type { AuthUser } from "../auth/middleware"
 import type { DiskUsageResponse } from "@ploydok/shared"
@@ -106,6 +107,7 @@ async function collectDiskUsage(): Promise<DiskUsageResponse> {
     layersSizeBytes: df.layersSizeBytes,
     cleanupReclaimableBytes: df.cleanupReclaimableBytes ?? null,
     topConsumers: df.topConsumers ?? [],
+    cleanupCandidates: df.cleanupInventory?.candidates ?? null,
     host: null,
     refreshedAt: new Date().toISOString(),
     stale: false,
@@ -378,10 +380,32 @@ export function createDiskRouter(
     }
   })
 
-  // POST /disk/cleanup — full fixed Docker cleanup, including tagged unused
-  // images. The agent owns the policy and never receives arbitrary commands.
+  // POST /disk/cleanup: full fixed Docker cleanup, including tagged unused
+  // images, or only the resources listed in `selection`. The agent owns the
+  // policy and checks every id against what is still unused.
   router.post("/cleanup", instanceAdmin, async (c) => {
     const user = getUser(c)
+    // Only an absent body means "everything": a malformed selection must
+    // never widen into a full cleanup.
+    const raw = await c.req.text()
+    let body: unknown = {}
+    try {
+      if (raw) body = JSON.parse(raw)
+    } catch {
+      body = null
+    }
+    const parsed = DockerCleanupBodySchema.safeParse(body)
+    if (!parsed.success) {
+      return c.json(
+        {
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "Invalid cleanup selection",
+          },
+        },
+        400
+      )
+    }
     try {
       const { row } = await enqueueWithDbRow({
         db,
@@ -395,7 +419,7 @@ export function createDiskRouter(
               kind: "gc.docker",
               requested_by_user_id: user.id,
               source: "api",
-              options: {},
+              options: parsed.data,
             })
             .returning()
             .then((r: (typeof system_jobs.$inferSelect)[]) => r[0]!),

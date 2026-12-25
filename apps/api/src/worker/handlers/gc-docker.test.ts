@@ -1,6 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it, mock } from "bun:test"
-import { DOCKER_CLEANUP_GATE_HEARTBEAT_MS, DOCKER_CLEANUP_GATE_TTL_MS, persistDockerCleanupProgress } from "./gc-docker"
+
+const dockerCleanup = mock(async () => ({}))
+const dockerCleanupSelected = mock(async () => ({
+  cleaned: { stoppedContainersDeleted: 1 },
+  skipped: [{ kind: "images", id: "i1", reason: "in use" }],
+}))
+mock.module("../../debug/singletons", () => ({
+  getSharedAgent: () => ({ dockerCleanup, dockerCleanupSelected }),
+  getSharedCaddy: () => ({}),
+}))
+
+const { DOCKER_CLEANUP_GATE_HEARTBEAT_MS, DOCKER_CLEANUP_GATE_TTL_MS, cleanDocker, persistDockerCleanupProgress } =
+  await import("./gc-docker")
+
+describe("Docker cleanup selection", () => {
+  it("removes only the selected resources and reports the skipped ones", async () => {
+    const result = await cleanDocker({ containers: ["c1"], images: ["i1"], networks: [], caches: ["local"] })
+    expect(dockerCleanupSelected).toHaveBeenCalledWith({
+      containerIds: ["c1"], imageIds: ["i1"], networkIds: [], buildCache: false,
+    })
+    expect(dockerCleanup).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ stoppedContainersDeleted: 1, skippedCount: 1 })
+  })
+
+  it("leaves Docker alone when only Ploydok caches are selected", async () => {
+    dockerCleanupSelected.mockClear()
+    const result = await cleanDocker({ containers: [], images: [], networks: [], caches: ["buildkit"] })
+    expect(result).toEqual({ status: "not_selected" })
+    expect(dockerCleanupSelected).not.toHaveBeenCalled()
+    expect(dockerCleanup).not.toHaveBeenCalled()
+  })
+
+  it("keeps the full cleanup when there is no selection", async () => {
+    await cleanDocker(undefined)
+    expect(dockerCleanup).toHaveBeenCalledTimes(1)
+  })
+})
 
 describe("Docker cleanup distributed lock", () => {
   it("renews the writer gate with at least two retry windows before expiry", () => {

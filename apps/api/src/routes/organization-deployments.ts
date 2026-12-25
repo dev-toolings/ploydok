@@ -45,6 +45,7 @@ function serializeBuild(
     errorMessage: build.error_message,
     postDeployError: build.post_deploy_error,
     requestedByUserId: build.requested_by_user_id,
+    requestedByName: row.requestedByName,
     source: build.source,
     startedAt: build.started_at?.getTime(),
     finishedAt: build.finished_at?.getTime(),

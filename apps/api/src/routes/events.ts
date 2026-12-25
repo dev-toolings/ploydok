@@ -17,7 +17,11 @@ import { Hono } from "hono"
 import { streamSSE } from "hono/streaming"
 import { z } from "zod"
 import { createDb } from "@ploydok/db"
-import { getReadState, markNotificationsRead } from "@ploydok/db/queries"
+import {
+  getReadState,
+  listNotifications,
+  markNotificationsRead,
+} from "@ploydok/db/queries"
 import { eventBus } from "../worker/event-bus"
 import { readSyncStatus } from "../worker/provider-sync-status"
 import { env } from "../env"
@@ -114,6 +118,54 @@ eventsRouter.get("/", async (c) => {
         resolve()
       })
     })
+  })
+})
+
+// ---------------------------------------------------------------------------
+// GET /events/history: stored notifications of the caller, newest first.
+// `before` is the `nextBefore` of the previous page.
+// ---------------------------------------------------------------------------
+
+const HistoryQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  before: z.string().datetime().optional(),
+})
+
+eventsRouter.get("/history", async (c) => {
+  const user = c.get("user") as AuthUser | undefined
+  if (!user) {
+    return c.json(
+      { error: { code: "UNAUTHENTICATED", message: "Authentication required" } },
+      401,
+    )
+  }
+  const parsed = HistoryQuery.safeParse(c.req.query())
+  if (!parsed.success) {
+    return c.json(
+      { error: { code: "BAD_REQUEST", message: "invalid 'limit' or 'before'" } },
+      400,
+    )
+  }
+  const { limit, before } = parsed.data
+  // One extra row tells whether another page exists.
+  const rows = await listNotifications(db, user.id, {
+    limit: limit + 1,
+    ...(before ? { before: new Date(before) } : {}),
+  })
+  const page = rows.slice(0, limit)
+  const last = page.at(-1)
+  return c.json({
+    items: page.map((row) => ({
+      id: row.id,
+      type: row.type,
+      message: row.message,
+      t: row.created_at.getTime(),
+      ...(row.app_id ? { appId: row.app_id } : {}),
+      ...(row.build_id ? { buildId: row.build_id } : {}),
+      ...(row.data ? { data: row.data } : {}),
+    })),
+    nextBefore:
+      rows.length > limit && last ? last.created_at.toISOString() : null,
   })
 })
 

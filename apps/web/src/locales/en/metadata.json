@@ -56,7 +56,7 @@
     "description": "Manage authentication and account security."
   },
   "notifications": {
-    "title": "Notifications",
+    "title": "Notification channels",
     "description": "Configure notification preferences and channels."
   },
   "registry": {
@@ -214,5 +214,9 @@
   "apiTokens": {
     "title": "MCP & API tokens",
     "description": "Connect AI agents to Ploydok through MCP."
+  },
+  "notificationHistory": {
+    "title": "Notifications",
+    "description": "History of the events on your apps and databases."
   }
 }

@@ -572,6 +572,24 @@ message ImageDfResponse {
   // Conservative estimate: unused exclusive image layers and non-shared
   // build cache. Volumes are excluded from automatic cleanup.
   optional int64 cleanup_reclaimable_bytes = 4;
+  // Everything DockerCleanupSelected accepts. A message, not a bare list, so
+  // that a missing inventory (older agent) differs from an empty one.
+  CleanupInventory cleanup_inventory = 5;
+}
+
+message CleanupInventory { repeated CleanupCandidate candidates = 1; }
+
+message CleanupCandidate {
+  // "containers" | "images" | "networks" | "build_cache"
+  string kind = 1;
+  // Docker id. Fixed to "docker" for the build cache, reclaimed as a whole.
+  string id = 2;
+  string name = 3;
+  int64 size_bytes = 4;
+  // Stopped containers which must be removed before this image can be.
+  repeated string blocked_by = 5;
+  // Image a stopped container was created from; empty for other kinds.
+  string image = 6;
 }
 
 message DiskUsageConsumer {
@@ -629,6 +647,26 @@ message DockerCleanupResponse {
   int64 images_space_reclaimed_bytes = 3;
   int64 builder_cache_space_reclaimed_bytes = 4;
   int32 unused_networks_deleted = 5;
+}
+
+// Removes only the listed resources, never by force and never a volume. Ids
+// are matched against a fresh inventory: one which is no longer unused is
+// reported in `skipped`. Separate from DockerCleanup because an older agent
+// would ignore an unknown selection field there and clean everything.
+message DockerCleanupSelectedRequest {
+  repeated string container_ids = 1;
+  repeated string image_ids = 2;
+  repeated string network_ids = 3;
+  bool build_cache = 4;
+}
+message DockerCleanupSelectedResponse {
+  DockerCleanupResponse cleaned = 1;
+  repeated CleanupSkipped skipped = 2;
+}
+message CleanupSkipped {
+  string kind = 1;
+  string id = 2;
+  string reason = 3;
 }
 
 message RegistryGarbageCollectRequest {
@@ -897,6 +935,7 @@ service Agent {
   rpc ImageRemove     (ImageRemoveRequest)      returns (ImageRemoveResponse);
   rpc BuildCachePrune (BuildCachePruneRequest)  returns (BuildCachePruneResponse);
   rpc DockerCleanup  (DockerCleanupRequest)     returns (DockerCleanupResponse);
+  rpc DockerCleanupSelected (DockerCleanupSelectedRequest) returns (DockerCleanupSelectedResponse);
   rpc RegistryGarbageCollect (RegistryGarbageCollectRequest) returns (RegistryGarbageCollectResponse);
 
   // Registry image digest (auto-update watch)

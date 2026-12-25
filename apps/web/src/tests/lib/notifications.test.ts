@@ -2,7 +2,10 @@
 import { describe, expect, it } from "bun:test"
 import { resolveNotificationHref } from "../../lib/notification-destinations"
 import { notificationsReducer } from "../../lib/notifications"
-import type { NotificationEvent, NotificationsState } from "../../lib/notifications"
+import type {
+  NotificationEvent,
+  NotificationsState,
+} from "../../lib/notifications"
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -58,7 +61,10 @@ describe("notificationsReducer", () => {
 
   it("push increments unreadCount even when disconnected (always-increment policy)", () => {
     const ev = makeEvent("b")
-    const next = notificationsReducer(disconnected, { type: "push", payload: ev })
+    const next = notificationsReducer(disconnected, {
+      type: "push",
+      payload: ev,
+    })
     expect(next.items[0]).toEqual(ev)
     expect(next.unreadCount).toBe(1)
   })
@@ -113,7 +119,10 @@ describe("notificationsReducer", () => {
 
   it("push dedups by id (SSE replay scenario)", () => {
     const ev = makeEvent("replay-1")
-    const after1 = notificationsReducer(connected, { type: "push", payload: ev })
+    const after1 = notificationsReducer(connected, {
+      type: "push",
+      payload: ev,
+    })
     const after2 = notificationsReducer(after1, { type: "push", payload: ev })
     expect(after2).toBe(after1)
     expect(after2.items).toHaveLength(1)
@@ -180,21 +189,32 @@ describe("notificationsReducer", () => {
     })
     expect(state.unreadCount).toBe(2)
 
-    const next = notificationsReducer(state, { type: "markAllRead", at: Date.now() })
+    const next = notificationsReducer(state, {
+      type: "markAllRead",
+      at: Date.now(),
+    })
     expect(next.unreadCount).toBe(0)
     expect(next.items.length).toBe(2) // items untouched
   })
 
-  it("clear empties items and resets unreadCount", () => {
-    let state = connected
+  it("seed merges stored history, read or not, without duplicating live items", () => {
+    let state = notificationsReducer(connected, {
+      type: "hydrate",
+      lastReadAt: 150,
+    })
     state = notificationsReducer(state, {
       type: "push",
-      payload: makeEvent("z"),
+      payload: { ...makeEvent("live"), t: 200 },
     })
-    const next = notificationsReducer(state, { type: "clear" })
-    expect(next.items).toEqual([])
-    expect(next.unreadCount).toBe(0)
-    expect(next.connected).toBe(true) // connected flag untouched
+    const next = notificationsReducer(state, {
+      type: "seed",
+      items: [
+        { ...makeEvent("live"), t: 200 },
+        { ...makeEvent("old"), t: 100 },
+      ],
+    })
+    expect(next.items.map((it) => it.id)).toEqual(["live", "old"])
+    expect(next.unreadCount).toBe(1) // "old" is before the read cursor
   })
 })
 
@@ -206,10 +226,12 @@ describe("resolveNotificationHref", () => {
         appId: "app_123",
         buildId: "build/with space",
       },
-      "acme",
+      "acme"
     )
 
-    expect(href).toBe("/orgs/acme/apps/app_123/deployments?build=build%2Fwith%20space")
+    expect(href).toBe(
+      "/orgs/acme/apps/app_123/deployments/build%2Fwith%20space"
+    )
   })
 
   it("links build notifications without a build id to deployments", () => {
@@ -218,7 +240,7 @@ describe("resolveNotificationHref", () => {
         ...makeEvent("build-list"),
         appId: "app_123",
       },
-      "acme",
+      "acme"
     )
 
     expect(href).toBe("/orgs/acme/apps/app_123/deployments")
@@ -231,7 +253,7 @@ describe("resolveNotificationHref", () => {
         type: "container.health",
         appId: "app_123",
       },
-      "acme",
+      "acme"
     )
 
     expect(href).toBe("/orgs/acme/apps/app_123/overview")
@@ -243,7 +265,7 @@ describe("resolveNotificationHref", () => {
         ...makeEvent("provider-link"),
         type: "provider.sync.failed",
       },
-      null,
+      null
     )
 
     expect(href).toBe("/settings/git-providers")
@@ -256,7 +278,7 @@ describe("resolveNotificationHref", () => {
         type: "app.delete.queued",
         appId: "app_123",
       },
-      "acme",
+      "acme"
     )
 
     expect(href).toBe("/orgs/acme/apps/app_123/settings")
@@ -269,7 +291,7 @@ describe("resolveNotificationHref", () => {
         type: "app.stop.queued",
         appId: "app_123",
       },
-      "acme",
+      "acme"
     )
 
     expect(href).toBe("/orgs/acme/apps/app_123/settings")
@@ -282,7 +304,7 @@ describe("resolveNotificationHref", () => {
         type: "app.deleted",
         appId: "app_123",
       },
-      "acme",
+      "acme"
     )
 
     expect(href).toBeNull()
@@ -296,8 +318,8 @@ describe("resolveNotificationHref", () => {
           ...makeEvent("missing-org"),
           appId: "app_123",
         },
-        null,
-      ),
+        null
+      )
     ).toBeNull()
   })
 })

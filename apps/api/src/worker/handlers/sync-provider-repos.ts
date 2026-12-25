@@ -523,6 +523,7 @@ async function syncGitHubInstallation(
         description: string | null
         defaultBranch: string
         private: boolean
+        cloneUrl: string
       }[]
       hasMore: boolean
     }
@@ -567,7 +568,8 @@ async function syncGitHubInstallation(
         description: repo.description ?? null,
         default_branch: repo.defaultBranch ?? null,
         private: repo.private,
-        html_url: `https://github.com/${repo.fullName}`,
+        // GitHub's own clone URL carries the right host, Enterprise included.
+        html_url: repo.cloneUrl.replace(/\.git$/, ""),
         pushed_at: null,
         updated_at: null,
         last_synced_at: now,

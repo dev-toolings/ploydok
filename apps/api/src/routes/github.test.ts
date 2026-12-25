@@ -79,7 +79,7 @@ const revokedInstallations: number[] = []
 let revokeFailure: Error | null = null
 let fakeInstanceAdmin = true
 let fakeOrganizationOwnerExists = true
-let recentDelivery: { id: string; decision: string } | null = null
+const receipts = new Map<string, string>()
 const deliveryInserts: Array<{
   row: Record<string, unknown>
   rawBodyBuffer?: Buffer
@@ -203,6 +203,10 @@ mock.module("../github/installation-tokens", () => ({
     return apps
   },
   getInstallationToken: async () => "test-installation-token",
+  getInstallationAccess: async () => ({
+    token: "test-installation-token",
+    urls: { web: "https://github.com", api: "https://api.github.com" },
+  }),
   evictInstallationToken: () => undefined,
   evictAllInstallationTokens: () => {
     evictAllTokenCalls += 1
@@ -235,7 +239,6 @@ mock.module("../github/app-credentials", () => ({
   },
 }))
 mock.module("../webhooks/deliveries", () => ({
-  findRecentByPayloadHash: async () => recentDelivery,
   insertDelivery: async (
     _db: unknown,
     row: Record<string, unknown>,
@@ -273,6 +276,21 @@ mock.module("@ploydok/db/queries", () => ({
     storedGitHubApps().find((app) => app.app_id === appId) ?? null,
   getGitHubAppConfigForInstallation: async () => storedGitHubAppConfig(),
   listGitHubAppConfigs: async () => storedGitHubApps(),
+  claimWebhookReceipt: async (
+    _db: unknown,
+    input: { deliveryId: string }
+  ) => {
+    const status = receipts.get(input.deliveryId)
+    if (status && status !== "failed") return false
+    receipts.set(input.deliveryId, "received")
+    return true
+  },
+  markWebhookReceipt: async (
+    _db: unknown,
+    input: { deliveryId: string; status: string }
+  ) => {
+    receipts.set(input.deliveryId, input.status)
+  },
   saveGitHubAppConfig: async (_db: unknown, cfg: Record<string, unknown>) => {
     importedConfigs.push(cfg)
     return "singleton"
@@ -465,7 +483,7 @@ beforeEach(() => {
   revokeFailure = null
   fakeInstanceAdmin = true
   fakeOrganizationOwnerExists = true
-  recentDelivery = null
+  receipts.clear()
   deliveryInserts.length = 0
 })
 
@@ -560,6 +578,49 @@ describe("POST /github/webhook", () => {
     expect(res.status).toBe(401)
     expect(await res.json()).toEqual({ error: "invalid signature" })
     expect(deliveryInserts).toHaveLength(0)
+    expect(receipts.size).toBe(0)
+  })
+
+  const signedDelivery = (event: string, body: string, deliveryId: string) => {
+    mockGitHubAppConfig = {
+      webhook_secret_enc: Buffer.from("enc:webhook-secret"),
+      webhook_secret_nonce: Buffer.from("nonce"),
+    }
+    return buildApp().request("/github/webhook", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Hub-Signature-256":
+          "sha256=" +
+          createHmac("sha256", "webhook-secret").update(body).digest("hex"),
+        "X-GitHub-Event": event,
+        "X-GitHub-Delivery": deliveryId,
+      },
+      body,
+    })
+  }
+
+  it("handles a delivery once, then answers dedup for the same id", async () => {
+    const body = JSON.stringify({ zen: "ok" })
+    const first = await signedDelivery("ping", body, "delivery-twice")
+    expect(await first.json()).toEqual({ ok: true })
+    expect(receipts.get("delivery-twice")).toBe("processed")
+
+    const second = await signedDelivery("ping", body, "delivery-twice")
+    expect(second.status).toBe(200)
+    expect(await second.json()).toEqual({ ok: true, dedup: true })
+  })
+
+  it("answers 500 when the handler fails and lets GitHub redeliver it", async () => {
+    // A push without a repository makes the handler throw.
+    const failed = await signedDelivery("push", "{}", "delivery-retry")
+    expect(failed.status).toBe(500)
+    expect(await failed.json()).toEqual({ error: "handler_failed" })
+    expect(receipts.get("delivery-retry")).toBe("failed")
+
+    const retried = await signedDelivery("ping", "{}", "delivery-retry")
+    expect(await retried.json()).toEqual({ ok: true })
+    expect(receipts.get("delivery-retry")).toBe("processed")
   })
 
   it("accepts a delivery signed by a second GitHub App", async () => {
@@ -677,6 +738,71 @@ describe("POST /github/app/manifest", () => {
 
     expect(res.status).toBe(400)
     expect(await res.json()).toEqual({ error: "invalid_github_organization" })
+  })
+
+  it("rejects a GitHub Enterprise address the server must not call", async () => {
+    for (const base_url of ["http://ghe.example.com", "https://10.0.0.5"]) {
+      const res = await buildApp(FAKE_USER).request("/github/app/manifest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ base_url }),
+      })
+      expect(res.status).toBe(400)
+      expect(await res.json()).toEqual({ error: "invalid_github_base_url" })
+    }
+  })
+
+  it("registers the App on a GitHub Enterprise instance and stores its address", async () => {
+    const app = buildApp(FAKE_USER)
+    const start = await app.request("/github/app/manifest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ base_url: "https://ghe.example.com" }),
+    })
+    const { post_url, state } = (await start.json()) as {
+      post_url: string
+      state: string
+    }
+    expect(post_url).toBe(
+      `https://ghe.example.com/settings/apps/new?state=${state}`
+    )
+
+    const fetched: string[] = []
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (url: string) => {
+      fetched.push(String(url))
+      return new Response(
+        JSON.stringify({
+          id: 77,
+          slug: "ploydok-ghe",
+          name: "Ploydok GHE",
+          client_id: "Iv1.ghe",
+          client_secret: "secret",
+          pem: "pem",
+          webhook_secret: "hook",
+          owner: { login: "acme", type: "Organization" },
+        }),
+        { status: 201 }
+      )
+    }) as unknown as typeof fetch
+    try {
+      const cookie = start.headers.get("set-cookie")!.split(";")[0]!
+      const callback = await app.request(
+        `/github/app/callback?code=manifest-code&state=${state}`,
+        { headers: { Cookie: cookie } }
+      )
+      expect(callback.status).toBe(302)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+
+    expect(fetched).toEqual([
+      "https://ghe.example.com/api/v3/app-manifests/manifest-code/conversions",
+    ])
+    expect(importedConfigs.at(-1)).toMatchObject({
+      app_id: "77",
+      base_url: "https://ghe.example.com",
+    })
   })
 })
 

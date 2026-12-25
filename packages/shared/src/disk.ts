@@ -30,6 +30,38 @@ export const DiskHostUsageSchema = z.object({
 })
 export type DiskHostUsage = z.infer<typeof DiskHostUsageSchema>
 
+export const CleanupCandidateSchema = z.object({
+  kind: z.enum(["containers", "images", "networks", "build_cache"]),
+  id: z.string(),
+  name: z.string(),
+  sizeBytes: z.number().nonnegative(),
+  // Stopped containers which must be removed before this image can be.
+  blockedBy: z.array(z.string()).default([]),
+  // Image a stopped container was created from; empty for other kinds.
+  image: z.string().default(""),
+})
+export type CleanupCandidate = z.infer<typeof CleanupCandidateSchema>
+
+const CleanupIdsSchema = z.array(z.string().min(1).max(256)).max(5_000)
+
+export const DockerCleanupSelectionSchema = z
+  .strictObject({
+    containers: CleanupIdsSchema,
+    images: CleanupIdsSchema,
+    networks: CleanupIdsSchema,
+    caches: z.array(z.enum(["docker", "local", "buildkit"])).max(3),
+  })
+  .refine((selection) => Object.values(selection).some((ids) => ids.length > 0))
+export type DockerCleanupSelection = z.infer<
+  typeof DockerCleanupSelectionSchema
+>
+
+// Without `selection`, the cleanup covers every unused resource.
+export const DockerCleanupBodySchema = z.strictObject({
+  selection: DockerCleanupSelectionSchema.optional(),
+})
+export type DockerCleanupBody = z.infer<typeof DockerCleanupBodySchema>
+
 export const DiskUsageResponseSchema = z.object({
   categories: z.array(DiskUsageCategorySchema),
   layersSizeBytes: z.number().nonnegative(),
@@ -41,6 +73,8 @@ export const DiskUsageResponseSchema = z.object({
   stale: z.boolean(),
   refreshFailed: z.boolean().default(false),
   cleanupReclaimableBytes: z.number().nonnegative().nullable().default(null),
+  // Null when the agent is too old to report what a cleanup would remove.
+  cleanupCandidates: z.array(CleanupCandidateSchema).nullable().default(null),
   topConsumers: z
     .array(
       z.object({

@@ -23,7 +23,6 @@ import {
 } from "@workspace/ui/components/select"
 import { useTranslation } from "react-i18next"
 import { createPageHead } from "../../../../lib/page-metadata"
-import { BuildLogDrawer } from "../../../../components/apps/BuildLogDrawer"
 import {
   
   
@@ -31,7 +30,10 @@ import {
 } from "../../../../components/apps/DeploymentsTable"
 import { ShellPage } from "../../../../components/layout/AppShell"
 import { useApps } from "../../../../lib/apps"
-import { useCurrentOrganization } from "../../../../lib/organizations"
+import {
+  appDeploymentPath,
+  useCurrentOrganization,
+} from "../../../../lib/organizations"
 import {
   
   
@@ -45,28 +47,11 @@ import type { Build, BuildStatus } from "@ploydok/shared"
 
 const ALL = "all"
 
-interface DeploymentsSearch extends WorkspaceDeploymentFilters {
-  buildId?: string
-  logAppId?: string
-}
-
-function optionalString(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined
-}
-
-function validateDeploymentsSearch(
-  search: Record<string, unknown>
-): DeploymentsSearch {
-  return {
-    ...normalizeWorkspaceDeploymentFilters(search),
-    buildId: optionalString(search["buildId"]),
-    logAppId: optionalString(search["logAppId"]),
-  }
-}
+type DeploymentsSearch = WorkspaceDeploymentFilters
 
 export const Route = createFileRoute("/_authed/orgs/$orgSlug/deployments")({
   head: createPageHead("deployments"),
-  validateSearch: validateDeploymentsSearch,
+  validateSearch: normalizeWorkspaceDeploymentFilters,
   component: DeploymentsPage,
 })
 
@@ -94,12 +79,6 @@ function DeploymentsPage(): React.JSX.Element {
   const deployments = deploymentsQuery.data?.deployments ?? []
   const pagination = deploymentsQuery.data?.pagination
 
-  const selectedDeployment = React.useMemo(
-    () => deployments.find((deployment) => deployment.id === search.buildId),
-    [deployments, search.buildId]
-  )
-  const selectedAppId = selectedDeployment?.app.id ?? search.logAppId
-
   const updateSearch = React.useCallback(
     (
       changes: Partial<DeploymentsSearch>,
@@ -121,23 +100,13 @@ function DeploymentsPage(): React.JSX.Element {
   const handleSelectBuild = React.useCallback(
     (buildId: string) => {
       const deployment = deployments.find((item) => item.id === buildId)
-      updateSearch(
-        {
-          buildId,
-          logAppId: deployment?.app.id,
-        },
-        { resetPage: false }
-      )
+      if (!deployment) return
+      void navigate({
+        href: appDeploymentPath(orgSlug, deployment.app.id, buildId),
+      })
     },
-    [deployments, updateSearch]
+    [deployments, navigate, orgSlug]
   )
-
-  const handleCloseDrawer = React.useCallback(() => {
-    updateSearch(
-      { buildId: undefined, logAppId: undefined },
-      { resetPage: false }
-    )
-  }, [updateSearch])
 
   const handleRollback = React.useCallback(
     (build: Build) => {
@@ -254,16 +223,6 @@ function DeploymentsPage(): React.JSX.Element {
           </>
         )}
       </section>
-
-      {selectedAppId ? (
-        <BuildLogDrawer
-          appId={selectedAppId}
-          buildId={search.buildId}
-          build={selectedDeployment}
-          appName={selectedDeployment?.app.name}
-          onClose={handleCloseDrawer}
-        />
-      ) : null}
     </ShellPage>
   )
 }
