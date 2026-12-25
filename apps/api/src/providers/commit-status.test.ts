@@ -27,6 +27,8 @@ let fetchStatus = 201
 const origFetch = globalThis.fetch
 beforeEach(() => {
   fetchCalls = []
+  checkRunAccepted = false
+  checkRunCalls = []
   redisSetCalls = []
   redisSetReturn = "OK"
   redisMock.set.mockClear()
@@ -49,6 +51,22 @@ afterAll(() => {
 
 mock.module("../github/installation-tokens", () => ({
   getInstallationToken: mock(async (_id: string) => "gh-token-xyz"),
+  getInstallationAccess: mock(async (_id: string) => ({
+    token: "gh-token-xyz",
+    urls: { web: "https://github.com", api: "https://api.github.com" },
+  })),
+}))
+
+// False = the installation may not write checks, so the status is the fallback.
+let checkRunAccepted = false
+let checkRunCalls: Array<Record<string, unknown>> = []
+mock.module("../github/check-runs", () => ({
+  syncGitHubCheckRun: mock(
+    async (_access: unknown, input: Record<string, unknown>) => {
+      checkRunCalls.push(input)
+      return checkRunAccepted
+    }
+  ),
 }))
 
 mock.module("../github/app-credentials", () => ({
@@ -177,6 +195,43 @@ describe("postCommitStatusForApp", () => {
       ...overrides,
     }
   }
+
+  it("sends a check run for a build and no commit status", async () => {
+    checkRunAccepted = true
+    const { postCommitStatusForApp } = await import("./commit-status")
+    await postCommitStatusForApp(
+      dbMock,
+      redisMock as unknown as import("@ploydok/db").Redis,
+      makeGitHubApp(),
+      { sha: shaFixture, state: "success", buildId: "build-9" }
+    )
+
+    expect(checkRunCalls).toEqual([
+      expect.objectContaining({
+        repoFullName: "myorg/myrepo",
+        sha: shaFixture,
+        name: "ploydok/build",
+        externalId: "build-9",
+        state: "success",
+      }),
+    ])
+    expect(fetchCalls.some((c) => c.url.includes("/statuses/"))).toBe(false)
+  })
+
+  it("falls back to the commit status when checks are refused", async () => {
+    const { postCommitStatusForApp } = await import("./commit-status")
+    await postCommitStatusForApp(
+      dbMock,
+      redisMock as unknown as import("@ploydok/db").Redis,
+      makeGitHubApp(),
+      { sha: shaFixture, state: "failure", buildId: "build-9" }
+    )
+
+    expect(checkRunCalls).toHaveLength(1)
+    expect(
+      fetchCalls.find((c) => c.url.includes("/statuses/"))?.body
+    ).toMatchObject({ state: "failure", context: "ploydok/build" })
+  })
 
   it("posts pending status to GitHub", async () => {
     const { postCommitStatusForApp } = await import("./commit-status")

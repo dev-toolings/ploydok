@@ -30,7 +30,9 @@ import {
   ChartTooltip,
   ChartTooltipContent,
 } from "@workspace/ui/components/chart"
+import { Badge } from "@workspace/ui/components/badge"
 import { cn } from "@workspace/ui/lib/utils"
+import { healthClass } from "@ploydok/shared"
 import { useTranslation } from "react-i18next"
 import {
   Dialog,
@@ -40,6 +42,7 @@ import {
   DialogTitle,
 } from "../i18n/dialog"
 import i18n from "../../lib/i18n"
+import { CARD } from "./surface"
 import type { ChartConfig } from "@workspace/ui/components/chart"
 
 import type { ContainerSnapshot } from "@ploydok/shared"
@@ -57,42 +60,39 @@ interface MetricDetailDialogProps {
 type Severity = "ok" | "warn" | "danger"
 
 const METRIC_STYLES = {
-  cpu: {
-    icon: RiCpuLine,
-    titleKey: "cpuUsage",
-    unit: " %",
-    decimals: 2,
-    color: "#3b82f6",
-    accentText: "text-blue-700 dark:text-blue-400",
-    accentBg: "bg-blue-500/10",
-    accentRail: "bg-blue-500",
-    accentRing: "ring-blue-500/30",
-    gradientId: "fill-cpu-detail",
-  },
+  cpu: { icon: RiCpuLine, titleKey: "cpuUsage", unit: " %", decimals: 2 },
   mem: {
     icon: RiDatabase2Line,
     titleKey: "memoryUsage",
     unit: " MB",
     decimals: 1,
-    color: "#8b5cf6",
-    accentText: "text-violet-700 dark:text-violet-400",
-    accentBg: "bg-violet-500/10",
-    accentRail: "bg-violet-500",
-    accentRing: "ring-violet-500/30",
-    gradientId: "fill-mem-detail",
   },
 } as const
 
+// One series, one colour: the dashboard's chart blue reads on both themes.
+const LINE_COLOR = "var(--chart-1)"
+const GRADIENT_ID = "fill-metric-detail"
+const AXIS_TICK = {
+  fontFamily: "var(--font-sans)",
+  fontSize: 11,
+  fill: "var(--muted-foreground)",
+}
+
 const SEVERITY_TEXT: Record<Severity, string> = {
-  ok: "",
+  ok: "text-foreground",
   warn: "text-amber-600 dark:text-amber-400",
-  danger: "text-red-600 dark:text-red-400",
+  danger: "text-destructive",
 }
 const SEVERITY_BAR: Record<Severity, string> = {
-  ok: "bg-emerald-500",
-  warn: "bg-amber-500",
-  danger: "bg-red-500",
+  ok: "bg-viz-400",
+  warn: "bg-warn-600",
+  danger: "bg-neg-600",
 }
+const HEALTH_BADGE = {
+  healthy: "success",
+  warn: "warning",
+  down: "destructive",
+} as const
 
 export function MetricDetailDialog({
   open,
@@ -113,20 +113,20 @@ export function MetricDetailDialog({
     : 0
 
   const { current, min, max, avg, trimmed, data } = React.useMemo(() => {
-    const t = points.slice(-60)
-    if (t.length === 0) {
-      return { current: 0, min: 0, max: 0, avg: 0, trimmed: t, data: [] }
+    const recent = points.slice(-60)
+    if (recent.length === 0) {
+      return { current: 0, min: 0, max: 0, avg: 0, trimmed: recent, data: [] }
     }
-    const last = t[t.length - 1] ?? 0
-    const m = Math.max(...t)
-    const lo = Math.min(...t)
-    const a = t.reduce((acc, v) => acc + v, 0) / t.length
-    const n = t.length
-    const d = t.map((v, i) => ({
+    const last = recent[recent.length - 1] ?? 0
+    const m = Math.max(...recent)
+    const lo = Math.min(...recent)
+    const a = recent.reduce((acc, v) => acc + v, 0) / recent.length
+    const n = recent.length
+    const d = recent.map((v, i) => ({
       t: -(n - 1 - i) * stepSeconds,
       value: v,
     }))
-    return { current: last, min: lo, max: m, avg: a, trimmed: t, data: d }
+    return { current: last, min: lo, max: m, avg: a, trimmed: recent, data: d }
   }, [points, stepSeconds])
 
   const formatValue = React.useCallback(
@@ -164,9 +164,15 @@ export function MetricDetailDialog({
   const chartConfig: ChartConfig = {
     value: {
       label: title,
-      color: style.color,
+      color: LINE_COLOR,
     },
   }
+
+  // Y scale: round ticks over a band at least 20% of the value wide. Tighter
+  // than that and 0.1 MB of noise draws as a mountain range; a 0-based scale
+  // flattens every reading into a filled rectangle.
+  const yScale = React.useMemo(() => niceScale(min, max), [min, max])
+  const xTicks = computeXTicks(trimmed.length, stepSeconds)
 
   // Live freshness — pulsing dot in header.
   const liveness = React.useMemo(() => {
@@ -182,97 +188,89 @@ export function MetricDetailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="overflow-hidden border-border/60 p-0 shadow-2xl backdrop-blur-sm sm:max-w-2xl">
-        {/* Rail vertical coloré gauche — anchor visuel du metric */}
-        <span
-          aria-hidden
-          className={cn("absolute inset-y-0 left-0 w-[3px]", style.accentRail)}
-        />
-
-        <div className="px-6 pt-6 pb-5">
-          {/* Header — metric tag + container name + live pill */}
-          <DialogHeader className="space-y-2.5">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-1.5 text-muted-foreground">
-                <Icon className={cn("size-3.5", style.accentText)} />
-                <span className="text-xs font-semibold">
-                  {title}
-                </span>
-              </div>
-              <LivePill tone={liveness.tone} ageSec={liveness.ageSec} />
-            </div>
-            <DialogTitle className="font-heading text-xl leading-tight">
-              {snapshot.name}
-            </DialogTitle>
-            <DialogDescription className="font-sans text-xs tabular-nums">
-              {snapshot.image}
+      <DialogContent className="gap-4 p-5 sm:max-w-2xl">
+        <DialogHeader className="min-w-0 gap-1.5 pr-8 text-left">
+          <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+            <Icon aria-hidden="true" className="size-4 shrink-0" />
+            {title}
+            <LiveBadge tone={liveness.tone} ageSec={liveness.ageSec} />
+          </div>
+          <DialogTitle
+            className="truncate text-base leading-6 font-medium"
+            title={snapshot.name}
+          >
+            {snapshot.name}
+          </DialogTitle>
+          <DialogDescription asChild>
+            <div className="flex min-w-0 items-center gap-1.5">
               {snapshot.kind ? (
-                <>
-                  <span className="mx-1.5 text-muted-foreground/50">·</span>
-                  <span className="">
-                    {snapshot.kind}
-                  </span>
-                </>
+                <Badge variant="secondary" className="capitalize">
+                  {snapshot.kind}
+                </Badge>
               ) : null}
-              <span className="mx-1.5 text-muted-foreground/50">·</span>
-              <span className="">
+              <Badge
+                variant={HEALTH_BADGE[healthClass(snapshot)]}
+                className="capitalize"
+              >
                 {snapshot.status}
+              </Badge>
+              <span
+                className="min-w-0 truncate font-mono text-[11px] leading-4 text-muted-foreground"
+                title={snapshot.image}
+              >
+                {snapshot.image}
               </span>
-            </DialogDescription>
-          </DialogHeader>
+            </div>
+          </DialogDescription>
+        </DialogHeader>
 
-          {/* Hero stats: Current dominant + trend, then Min/Avg/Max */}
-          <div className="mt-6 grid gap-3 sm:grid-cols-[1.25fr_1fr_1fr_1fr]">
-            <HeroStatCurrent
-              label={t("current")}
-              value={formatValue(current)}
-              valueClass={cn(
-                "font-sans text-[28px] leading-none font-semibold tabular-nums",
-                severity === "ok" ? style.accentText : SEVERITY_TEXT[severity]
-              )}
-              trend={trend}
-              formatDelta={(d) =>
-                `${d > 0 ? "+" : ""}${d.toFixed(style.decimals)}${style.unit}`
-              }
-              accentRing={style.accentRing}
-            />
-            <HeroStat
-              label={t("min")}
-              value={formatValue(min)}
-              valueClass="font-sans text-[16px] font-semibold leading-none tabular-nums text-foreground"
-            />
-            <HeroStat
-              label={t("avg")}
-              value={formatValue(avg)}
-              valueClass="font-sans text-[16px] font-semibold leading-none tabular-nums text-foreground"
-            />
-            <HeroStat
-              label={t("max")}
-              value={formatValue(max)}
-              valueClass="font-sans text-[16px] font-semibold leading-none tabular-nums text-foreground"
-            />
+        <section className={cn(CARD, "gap-4")}>
+          <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-sm font-medium text-muted-foreground">
+                {t("current")}
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={cn(
+                    "text-4xl leading-10 font-medium whitespace-nowrap tabular-nums",
+                    SEVERITY_TEXT[severity]
+                  )}
+                >
+                  {formatValue(current)}
+                </span>
+                <TrendBadge
+                  trend={trend}
+                  formatDelta={(d) =>
+                    `${d > 0 ? "+" : ""}${d.toFixed(style.decimals)}${style.unit}`
+                  }
+                />
+              </div>
+            </div>
+            <dl className="grid grid-cols-3 gap-x-6">
+              <RangeStat label={t("min")} value={formatValue(min)} />
+              <RangeStat label={t("avg")} value={formatValue(avg)} dashed />
+              <RangeStat label={t("max")} value={formatValue(max)} />
+            </dl>
           </div>
 
-          {/* Memory: progress bar of limit */}
-          {metric === "mem" && memUsagePercent !== null ? (
-            <div className="mt-4 rounded-md border border-border bg-muted/30 px-3.5 py-3">
-              <div className="flex items-baseline justify-between gap-3">
-                <span className="text-xs font-semibold text-muted-foreground">
-                  {t("limitUsage")}
-                </span>
-                <span className="font-sans text-[12px] text-foreground tabular-nums">
-                  {memUsagePercent.toFixed(1)}%
-                  <span className="ml-1 text-muted-foreground">
-                    {t("ofLimit", {
-                      limit: formatBytes(snapshot.mem_limit_bytes),
-                    })}
-                  </span>
+          {memUsagePercent !== null ? (
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-baseline justify-between gap-3 text-[13px] leading-[18px] font-medium text-muted-foreground">
+                <span>{t("limitUsage")}</span>
+                <span className="tabular-nums">
+                  <span className="text-foreground">
+                    {memUsagePercent.toFixed(1)}%
+                  </span>{" "}
+                  {t("ofLimit", {
+                    limit: formatBytes(snapshot.mem_limit_bytes),
+                  })}
                 </span>
               </div>
-              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-border/70">
+              <div className="h-1.5 overflow-hidden rounded-full bg-[#ebebeb] dark:bg-neutral-800">
                 <div
                   className={cn(
-                    "h-full transition-[width] duration-500",
+                    "h-full rounded-full transition-[width] duration-500 motion-reduce:transition-none",
                     SEVERITY_BAR[severity]
                   )}
                   style={{
@@ -282,174 +280,135 @@ export function MetricDetailDialog({
               </div>
             </div>
           ) : null}
+        </section>
 
-          {/* Chart */}
-          <div className="mt-6">
-            {empty ? (
-              <EmptyChart height={260} />
-            ) : (
-              <ChartContainer
-                config={chartConfig}
-                className="aspect-auto h-[260px] w-full"
+        <section className={cn(CARD, "p-3")}>
+          {empty ? (
+            <EmptyChart height={240} />
+          ) : (
+            <ChartContainer
+              config={chartConfig}
+              className="aspect-auto h-[240px] w-full"
+            >
+              <AreaChart
+                accessibilityLayer
+                data={data}
+                margin={{ top: 12, right: 12, left: 0, bottom: 0 }}
               >
-                <AreaChart
-                  accessibilityLayer
-                  data={data}
-                  margin={{ top: 12, right: 12, left: 0, bottom: 0 }}
-                >
-                  <defs>
-                    <linearGradient
-                      id={style.gradientId}
-                      x1="0"
-                      y1="0"
-                      x2="0"
-                      y2="1"
-                    >
-                      <stop
-                        offset="5%"
-                        stopColor={style.color}
-                        stopOpacity={0.45}
-                      />
-                      <stop
-                        offset="95%"
-                        stopColor={style.color}
-                        stopOpacity={0}
-                      />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid
-                    vertical={false}
-                    strokeDasharray="3 3"
-                    stroke="currentColor"
-                    opacity={0.18}
-                  />
-                  <XAxis
-                    dataKey="t"
-                    type="number"
-                    domain={["dataMin", 0]}
-                    ticks={computeXTicks(trimmed.length, stepSeconds)}
-                    tickFormatter={formatXTick}
-                    axisLine={false}
-                    tickLine={false}
-                    tick={{
-                      fontFamily: "var(--font-sans)",
-                      fontSize: 10,
-                      fill: "rgba(100, 116, 139, 0.8)",
-                    }}
-                    interval="preserveStartEnd"
-                  />
-                  <YAxis
-                    domain={[0, "auto"]}
-                    tickFormatter={(v: number) =>
-                      v.toFixed(style.decimals === 1 ? 0 : 1)
-                    }
-                    axisLine={false}
-                    tickLine={false}
-                    width={40}
-                    tick={{
-                      fontFamily: "var(--font-sans)",
-                      fontSize: 10,
-                      fill: "rgba(100, 116, 139, 0.8)",
-                    }}
-                  />
-                  <ReferenceLine
-                    y={avg}
-                    stroke={style.color}
-                    strokeDasharray="4 4"
-                    strokeOpacity={0.5}
-                    label={{
-                      value: "avg",
-                      position: "insideRight",
-                      fill: style.color,
-                      fontSize: 9,
-                      fontFamily: "var(--font-sans)",
-                    }}
-                  />
-                  <ChartTooltip
-                    cursor={{
-                      stroke: style.color,
-                      strokeWidth: 1,
-                      strokeDasharray: "3 3",
-                      strokeOpacity: 0.6,
-                    }}
-                    content={
-                      <ChartTooltipContent
-                        indicator="line"
-                        labelFormatter={(_l, items) => {
-                          const t = items[0]?.payload?.t as number | undefined
-                          if (typeof t !== "number") return ""
-                          if (t === 0) return i18n.t("monitoring:now")
-                          const s = Math.abs(t)
-                          if (s < 60)
-                            return i18n.t("monitoring:secondsAgoChart", {
-                              count: s,
-                            })
-                          const m = Math.round(s / 60)
-                          return i18n.t("monitoring:minutesAgoChart", {
-                            count: m,
-                          })
-                        }}
-                        formatter={(value) => {
-                          const num =
-                            typeof value === "number" ? value : Number(value)
-                          return formatValue(num)
-                        }}
-                      />
-                    }
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="value"
-                    stroke={style.color}
-                    strokeWidth={2}
-                    fill={`url(#${style.gradientId})`}
-                    isAnimationActive
-                    animationDuration={700}
-                    animationEasing="ease-out"
-                  />
-                  {/* Dot pulsé sur le dernier point — anchor "now" */}
-                  <ReferenceDot
-                    x={0}
-                    y={current}
-                    r={4}
-                    fill={style.color}
-                    stroke="white"
-                    strokeWidth={2}
-                  />
-                </AreaChart>
-              </ChartContainer>
-            )}
-          </div>
+                <defs>
+                  <linearGradient id={GRADIENT_ID} x1="0" y1="0" x2="0" y2="1">
+                    <stop
+                      offset="0%"
+                      stopColor={LINE_COLOR}
+                      stopOpacity={0.2}
+                    />
+                    <stop
+                      offset="100%"
+                      stopColor={LINE_COLOR}
+                      stopOpacity={0}
+                    />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid
+                  vertical={false}
+                  stroke="var(--panel-border)"
+                  strokeOpacity={0.5}
+                />
+                <XAxis
+                  dataKey="t"
+                  type="number"
+                  domain={["dataMin", 0]}
+                  ticks={xTicks}
+                  tickFormatter={formatXTick}
+                  axisLine={false}
+                  tickLine={false}
+                  tickMargin={8}
+                  tick={AXIS_TICK}
+                />
+                <YAxis
+                  domain={yScale.domain}
+                  ticks={yScale.ticks}
+                  tickFormatter={(v: number) => v.toFixed(yScale.decimals)}
+                  axisLine={false}
+                  tickLine={false}
+                  width={44}
+                  tick={AXIS_TICK}
+                />
+                <ReferenceLine
+                  y={avg}
+                  stroke="var(--muted-foreground)"
+                  strokeDasharray="4 4"
+                  strokeOpacity={0.7}
+                />
+                <ChartTooltip
+                  cursor={{
+                    stroke: "var(--muted-foreground)",
+                    strokeWidth: 1,
+                    strokeOpacity: 0.4,
+                  }}
+                  content={
+                    <ChartTooltipContent
+                      hideLabel
+                      hideIndicator
+                      formatter={(value, _name, item) => (
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-muted-foreground">
+                            {formatAgo((item.payload as { t: number }).t)}
+                          </span>
+                          <span className="text-sm font-medium text-foreground tabular-nums">
+                            {formatValue(
+                              typeof value === "number" ? value : Number(value)
+                            )}
+                          </span>
+                        </div>
+                      )}
+                    />
+                  }
+                />
+                <Area
+                  type="linear"
+                  dataKey="value"
+                  stroke={LINE_COLOR}
+                  strokeWidth={1.5}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  fill={`url(#${GRADIENT_ID})`}
+                  baseValue="dataMin"
+                  isAnimationActive={false}
+                  activeDot={{ r: 4, stroke: "var(--panel)", strokeWidth: 2 }}
+                />
+                <ReferenceDot
+                  x={0}
+                  y={current}
+                  r={3.5}
+                  fill={LINE_COLOR}
+                  stroke="var(--panel)"
+                  strokeWidth={2}
+                />
+              </AreaChart>
+            </ChartContainer>
+          )}
+        </section>
 
-          {/* Footer — container metadata + ESC hint */}
-          <div className="mt-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border/60 pt-3 font-sans text-xs text-muted-foreground/80 tabular-nums">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-              <FooterStat
-                icon={<RiTimeLine className="size-3" />}
-                label={t("up")}
-                value={formatUptime(snapshot.uptime_s)}
-              />
-              <FooterStat
-                icon={<RiRestartLine className="size-3" />}
-                label={t("restarts")}
-                value={String(snapshot.restart_count)}
-                emphasize={snapshot.restart_count > 0}
-              />
-              <FooterStat
-                icon={<RiPulseLine className="size-3" />}
-                label={t("samples")}
-                value={`${trimmed.length}/60`}
-              />
-              <FooterStat
-                label={t("interval")}
-                value={`${stepSeconds}s`}
-              />
-            </div>
-            <kbd className="rounded border border-border bg-muted/40 px-1.5 py-0.5 text-xs font-medium tracking-normal text-muted-foreground/80 normal-case">
-              ESC
-            </kbd>
-          </div>
-        </div>
+        <dl className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground tabular-nums">
+          <FooterStat
+            icon={<RiTimeLine aria-hidden="true" className="size-3.5" />}
+            label={t("up")}
+            value={formatUptime(snapshot.uptime_s)}
+          />
+          <FooterStat
+            icon={<RiRestartLine aria-hidden="true" className="size-3.5" />}
+            label={t("restarts")}
+            value={String(snapshot.restart_count)}
+            emphasize={snapshot.restart_count > 0}
+          />
+          <FooterStat
+            icon={<RiPulseLine aria-hidden="true" className="size-3.5" />}
+            label={t("samples")}
+            value={`${trimmed.length}/60`}
+          />
+          <FooterStat label={t("interval")} value={`${stepSeconds}s`} />
+        </dl>
       </DialogContent>
     </Dialog>
   )
@@ -459,87 +418,63 @@ export function MetricDetailDialog({
 // Sous-composants locaux
 // ---------------------------------------------------------------------------
 
-function HeroStatCurrent({
-  label,
-  value,
-  valueClass,
+function TrendBadge({
   trend,
   formatDelta,
-  accentRing,
 }: {
-  label: string
-  value: string
-  valueClass: string
   trend: { dir: "up" | "down" | "flat"; delta: number } | null
   formatDelta: (d: number) => string
-  accentRing: string
-}): React.JSX.Element {
+}): React.JSX.Element | null {
   const { t } = useTranslation("monitoring")
+  if (!trend) return null
   const TrendIcon =
-    trend?.dir === "up"
+    trend.dir === "up"
       ? RiArrowUpLine
-      : trend?.dir === "down"
+      : trend.dir === "down"
         ? RiArrowDownLine
-        : trend?.dir === "flat"
-          ? RiArrowRightLine
-          : null
-  const trendColor =
-    trend?.dir === "up"
-      ? "text-amber-600 dark:text-amber-400"
-      : trend?.dir === "down"
-        ? "text-emerald-600 dark:text-emerald-400"
-        : "text-muted-foreground"
-
+        : RiArrowRightLine
   return (
-    <div
-      className={cn(
-        "flex flex-col gap-2 rounded-md border border-border bg-muted/40 px-3.5 py-3 ring-1 ring-transparent transition-shadow ring-inset",
-        accentRing && "hover:ring-current"
-      )}
+    <Badge
+      variant={trend.dir === "up" ? "warning" : "secondary"}
+      className="tabular-nums"
+      title={
+        trend.dir === "flat"
+          ? t("stable")
+          : trend.dir === "up"
+            ? t("aboveAverage")
+            : t("belowAverage")
+      }
     >
-      <span className="text-xs font-semibold text-muted-foreground">
-        {label}
-      </span>
-      <div className="flex items-baseline gap-2">
-        <span className={valueClass}>{value}</span>
-        {trend && TrendIcon ? (
-          <span
-            className={cn(
-              "inline-flex items-center gap-0.5 font-sans text-xs font-medium tabular-nums",
-              trendColor
-            )}
-            title={
-              trend.dir === "flat"
-                ? t("stable")
-                : trend.dir === "up"
-                  ? t("aboveAverage")
-                  : t("belowAverage")
-            }
-          >
-            <TrendIcon className="size-3" />
-            {trend.dir !== "flat" ? formatDelta(trend.delta) : t("stable")}
-          </span>
-        ) : null}
-      </div>
-    </div>
+      <TrendIcon aria-hidden="true" />
+      {trend.dir === "flat" ? t("stable") : formatDelta(trend.delta)}
+    </Badge>
   )
 }
 
-function HeroStat({
+function RangeStat({
   label,
   value,
-  valueClass,
+  dashed = false,
 }: {
   label: string
   value: string
-  valueClass: string
+  /** Legend key for the dashed average line of the chart. */
+  dashed?: boolean
 }): React.JSX.Element {
   return (
-    <div className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/30 px-3.5 py-3">
-      <span className="text-xs font-semibold text-muted-foreground">
+    <div className="flex flex-col gap-0.5">
+      <dt className="flex items-center gap-1.5 text-[13px] leading-[18px] font-medium text-muted-foreground capitalize">
+        {dashed ? (
+          <span
+            aria-hidden="true"
+            className="w-3 border-t border-dashed border-muted-foreground"
+          />
+        ) : null}
         {label}
-      </span>
-      <span className={valueClass}>{value}</span>
+      </dt>
+      <dd className="text-sm font-medium whitespace-nowrap text-foreground tabular-nums">
+        {value}
+      </dd>
     </div>
   )
 }
@@ -558,39 +493,29 @@ function FooterStat({
   return (
     <div className="flex items-center gap-1.5">
       {icon}
-      <span className="text-muted-foreground/60">{label}</span>
-      <span
+      <dt>{label}</dt>
+      <dd
         className={cn(
-          "text-foreground",
+          "font-medium text-foreground",
           emphasize && "text-amber-600 dark:text-amber-400"
         )}
       >
         {value}
-      </span>
+      </dd>
     </div>
   )
 }
 
-function LivePill({
+function LiveBadge({
   tone,
   ageSec,
 }: {
   tone: "ok" | "warn" | "down"
   ageSec: number
 }): React.JSX.Element {
-  const dotColor =
-    tone === "ok"
-      ? "bg-emerald-500"
-      : tone === "warn"
-        ? "bg-amber-500"
-        : "bg-red-500"
-  const textColor =
-    tone === "ok"
-      ? "text-emerald-700 dark:text-emerald-300"
-      : tone === "warn"
-        ? "text-amber-700 dark:text-amber-300"
-        : "text-red-600 dark:text-red-400"
   const { t } = useTranslation("monitoring")
+  const variant =
+    tone === "ok" ? "success" : tone === "warn" ? "warning" : "destructive"
   const label =
     tone === "ok"
       ? t("liveLabel")
@@ -599,28 +524,16 @@ function LivePill({
         : t("offlineLabel")
 
   return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1.5 rounded-sm border border-border/70 bg-background/80 px-2 py-0.5 font-sans text-xs",
-        textColor
-      )}
-      title={t("lastSeen", { count: ageSec })}
+    <Badge
+      variant={variant}
+      className="capitalize"
+      title={
+        Number.isFinite(ageSec) ? t("lastSeen", { count: ageSec }) : undefined
+      }
     >
-      <span className="relative flex size-1.5">
-        {tone === "ok" ? (
-          <span
-            className={cn(
-              "absolute inline-flex h-full w-full animate-ping rounded-full opacity-75",
-              dotColor
-            )}
-          />
-        ) : null}
-        <span
-          className={cn("relative inline-flex size-1.5 rounded-full", dotColor)}
-        />
-      </span>
+      <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
       {label}
-    </span>
+    </Badge>
   )
 }
 
@@ -628,12 +541,18 @@ function EmptyChart({ height }: { height: number }): React.JSX.Element {
   const { t } = useTranslation("monitoring")
   return (
     <div
-      className="flex flex-col items-center justify-center gap-1.5 rounded-md border border-dashed border-panel-border bg-panel-inset text-muted-foreground"
+      role="status"
+      className="flex flex-col items-center justify-center gap-1 text-center"
       style={{ height }}
     >
-      <RiPulseLine className="size-5 opacity-50" />
-      <span className="text-xs">{t("collecting")}</span>
-      <span className="text-[10px] text-muted-foreground/70">
+      <RiPulseLine
+        aria-hidden="true"
+        className="mb-1 size-6 text-muted-foreground"
+      />
+      <span className="text-sm font-medium text-foreground">
+        {t("collecting")}
+      </span>
+      <span className="text-[13px] leading-[18px] font-medium text-muted-foreground">
         {t("collectingHint")}
       </span>
     </div>
@@ -644,23 +563,51 @@ function EmptyChart({ height }: { height: number }): React.JSX.Element {
 // Helpers
 // ---------------------------------------------------------------------------
 
+const X_STEPS = [5, 10, 15, 30, 60, 120, 300]
+
+/** Round time ticks (multiples of 5s, 10s, 30s, 1m...), at most five. */
 function computeXTicks(n: number, step: number): Array<number> {
-  if (n < 2) return [0]
-  const minT = -(n - 1) * step
-  // 5 ticks evenly spaced including endpoints.
+  const span = Math.max(0, (n - 1) * step)
+  const tickStep = X_STEPS.find((s) => span / s <= 4) ?? 300
   const ticks: Array<number> = []
-  for (let i = 0; i < 5; i++) {
-    ticks.push(Math.round((minT * (4 - i)) / 4))
-  }
+  for (let v = 0; v <= span; v += tickStep) ticks.unshift(-v)
   return ticks
 }
 
 function formatXTick(v: number): string {
   if (v === 0) return i18n.t("monitoring:now")
   const s = Math.abs(v)
-  if (s < 60) return `-${s}s`
-  const m = Math.round(s / 60)
-  return `-${m}m`
+  return s % 60 === 0 ? `-${s / 60}m` : `-${s}s`
+}
+
+function formatAgo(v: number): string {
+  if (v === 0) return i18n.t("monitoring:now")
+  const s = Math.abs(v)
+  return s < 60
+    ? i18n.t("monitoring:secondsAgoChart", { count: s })
+    : i18n.t("monitoring:minutesAgoChart", { count: Math.round(s / 60) })
+}
+
+/** 1-2-5 axis: round ticks covering [min, max] with breathing room. */
+function niceScale(
+  min: number,
+  max: number
+): { domain: [number, number]; ticks: Array<number>; decimals: number } {
+  const span = Math.max(max - min, max * 0.2, 1)
+  const mid = (min + max) / 2
+  const lo = Math.max(0, mid - span / 2)
+  const rough = span / 4
+  const pow = 10 ** Math.floor(Math.log10(rough))
+  const step = ([1, 2, 5, 10].find((m) => m * pow >= rough) ?? 10) * pow
+  const start = Math.floor(lo / step) * step
+  const end = Math.ceil((lo + span) / step) * step
+  const ticks: Array<number> = []
+  for (let v = start; v <= end + step / 2; v += step) ticks.push(v)
+  return {
+    domain: [start, end],
+    ticks,
+    decimals: step >= 1 ? 0 : step >= 0.1 ? 1 : 2,
+  }
 }
 
 function formatBytes(bytes: number): string {

@@ -680,6 +680,20 @@
       "when": 1792420000000,
       "tag": "0097_api_token_mcp",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1792430000000,
+      "tag": "0098_notifications_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1792440000000,
+      "tag": "0099_github_openship_model",
+      "breakpoints": true
     }
   ]
 }

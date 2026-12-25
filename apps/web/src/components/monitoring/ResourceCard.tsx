@@ -6,6 +6,7 @@ import { healthClass, memRatio } from "@ploydok/shared"
 import {
   RiBox3Line,
   RiCpuLine,
+  RiDatabase2Line,
   RiHistoryLine,
   RiPulseLine,
   RiRestartLine,
@@ -14,10 +15,12 @@ import {
   RiWifiLine,
 } from "@remixicon/react"
 
+import { Badge } from "@workspace/ui/components/badge"
 import { cn } from "@workspace/ui/lib/utils"
 import { useTranslation } from "react-i18next"
 import { MetricCardButton } from "./MetricCardButton"
 import { MetricDetailDialog } from "./MetricDetailDialog"
+import { CARD } from "./surface"
 import type { ContainerSnapshot } from "@ploydok/shared"
 
 // ---------------------------------------------------------------------------
@@ -44,115 +47,19 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`
 }
 
-// ---------------------------------------------------------------------------
-// Kind badge — small coloured pill at card corner
-// ---------------------------------------------------------------------------
+const KIND_STYLES = {
+  app: { icon: RiBox3Line, labelKey: "app" },
+  infra: { icon: RiServerLine, labelKey: "infra" },
+  database: { icon: RiDatabase2Line, labelKey: "database" },
+  agent: { icon: RiSettings3Line, labelKey: "agent" },
+  unknown: { icon: RiBox3Line, labelKey: "unknown" },
+} as const
 
-function KindBadge({
-  kind,
-}: {
-  kind: ContainerSnapshot["kind"]
-}): React.JSX.Element {
-  const k = kind ?? "unknown"
-  const style = {
-    app: {
-      icon: RiBox3Line,
-      label: "APP",
-      cls: "bg-brand-100 dark:bg-[#162456]/60 text-brand-700 dark:text-[#51a2ff] border-sky-500/20",
-    },
-    infra: {
-      icon: RiServerLine,
-      label: "INFRA",
-      cls: "bg-violet-100 dark:bg-[#2f0d68]/60 text-violet-700 dark:text-[#a684ff] border-violet-500/20",
-    },
-    database: {
-      icon: RiServerLine,
-      label: "DB",
-      cls: "bg-cyan-500/10 text-cyan-700 border-cyan-500/20 dark:text-cyan-300",
-    },
-    agent: {
-      icon: RiSettings3Line,
-      label: "AGENT",
-      cls: "bg-warn-100 dark:bg-[#432004]/60 text-warn-700 dark:text-[#fdc700] border-amber-500/20",
-    },
-    unknown: {
-      icon: RiBox3Line,
-      label: "UNKNOWN",
-      cls: "bg-muted text-muted-foreground border-border",
-    },
-  }[k]
-  const Icon = style.icon
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-sans text-[9px] tracking-wide",
-        style.cls
-      )}
-    >
-      <Icon className="size-3" />
-      {style.label}
-    </span>
-  )
-}
-
-// ---------------------------------------------------------------------------
-// Status chip (replaces StatusDot+label combo)
-// ---------------------------------------------------------------------------
-
-function StatusChip({
-  snapshot,
-}: {
-  snapshot: ContainerSnapshot
-}): React.JSX.Element {
-  const cls = healthClass(snapshot)
-  const tone = {
-    healthy: {
-      dot: "bg-emerald-500",
-      ring: "bg-emerald-500/60",
-      text: "text-emerald-700 dark:text-emerald-300",
-      bg: "bg-emerald-500/10",
-      animate: true,
-    },
-    warn: {
-      dot: "bg-amber-500",
-      ring: "bg-amber-500/60",
-      text: "text-amber-700 dark:text-amber-300",
-      bg: "bg-amber-500/10",
-      animate: false,
-    },
-    down: {
-      dot: "bg-destructive",
-      ring: "bg-destructive/60",
-      text: "text-destructive",
-      bg: "bg-destructive/10",
-      animate: false,
-    },
-  }[cls]
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[10px] font-medium capitalize",
-        tone.bg,
-        tone.text
-      )}
-    >
-      <span className="relative flex size-1.5">
-        {tone.animate ? (
-          <span
-            className={cn(
-              "absolute inline-flex size-full animate-ping rounded-full",
-              tone.ring
-            )}
-          />
-        ) : null}
-        <span
-          className={cn("relative inline-flex size-1.5 rounded-full", tone.dot)}
-        />
-      </span>
-      {snapshot.status}
-    </span>
-  )
-}
+const HEALTH_BADGE = {
+  healthy: "success",
+  warn: "warning",
+  down: "destructive",
+} as const
 
 // ---------------------------------------------------------------------------
 // ResourceCard
@@ -182,42 +89,41 @@ export function ResourceCard({
     [memHistory]
   )
 
-  const [openMetric, setOpenMetric] = React.useState<null | "cpu" | "mem">(
-    null
-  )
+  const [openMetric, setOpenMetric] = React.useState<null | "cpu" | "mem">(null)
 
   const cpuLast = cpuHistory.at(-1) ?? 0
   const memLastMB = memHistoryMB.at(-1) ?? 0
 
   const barColor =
-    ratio > 0.85
-      ? "bg-destructive"
-      : ratio > 0.65
-        ? "bg-amber-500"
-        : "bg-emerald-500"
+    ratio > 0.85 ? "bg-neg-600" : ratio > 0.65 ? "bg-warn-600" : "bg-viz-400"
+  const kind = KIND_STYLES[snapshot.kind ?? "unknown"]
+  const KindIcon = kind.icon
 
   return (
-    <div
-      className={cn(
-        "group/card relative flex flex-col gap-3 overflow-hidden rounded-2xl bg-panel p-4",
-        "transition-colors hover:border-border/80"
-      )}
-    >
+    <div className={cn(CARD, "gap-3")}>
       {/* Header */}
       <header className="flex items-start gap-2">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex items-center gap-1.5">
-            <KindBadge kind={snapshot.kind} />
-            <StatusChip snapshot={snapshot} />
+            <Badge variant="secondary">
+              <KindIcon aria-hidden="true" />
+              {t(kind.labelKey)}
+            </Badge>
+            <Badge
+              variant={HEALTH_BADGE[healthClass(snapshot)]}
+              className="capitalize"
+            >
+              {snapshot.status}
+            </Badge>
           </div>
           <p
-            className="truncate text-sm font-semibold text-foreground"
+            className="truncate text-sm font-medium text-foreground"
             title={snapshot.name}
           >
             {snapshot.name}
           </p>
           <p
-            className="truncate font-mono text-[10px] text-muted-foreground"
+            className="truncate font-mono text-[11px] leading-4 text-muted-foreground"
             title={snapshot.image}
           >
             {snapshot.image}
@@ -228,14 +134,14 @@ export function ResourceCard({
           <Button
             type="button"
             variant="outline"
-            size="icon-xs"
+            size="icon"
             onClick={onPing}
             loading={pinging}
-            className="size-7 shrink-0 rounded-md text-muted-foreground hover:text-foreground"
+            className="shrink-0"
             aria-label={t("pingContainer")}
             title={t("pingTitle")}
           >
-            <RiWifiLine className="size-3.5" />
+            <RiWifiLine />
           </Button>
         ) : null}
       </header>
@@ -259,17 +165,19 @@ export function ResourceCard({
       </div>
 
       {/* Memory usage meter */}
-      <div className="space-y-1">
-        <div className="flex items-baseline justify-between font-sans text-xs text-muted-foreground">
-          <span className="">{t("memoryBudget")}</span>
+      <div className="space-y-1.5">
+        <div className="flex items-baseline justify-between gap-2 text-[13px] leading-[18px] font-medium text-muted-foreground">
+          <span>{t("memoryBudget")}</span>
           <span className="tabular-nums">
-            <span className="text-foreground">{formatBytes(snapshot.mem_bytes)}</span>
+            <span className="text-foreground">
+              {formatBytes(snapshot.mem_bytes)}
+            </span>
             <span className="opacity-50"> / </span>
             <span>{formatBytes(snapshot.mem_limit_bytes)}</span>
             <span className="ml-1.5 opacity-50">{ratioPercent}%</span>
           </span>
         </div>
-        <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#ebebeb] dark:bg-neutral-800">
           <div
             className={cn("h-full rounded-full transition-all", barColor)}
             style={{ width: `${Math.max(ratioPercent, 1.5)}%` }}
@@ -278,9 +186,13 @@ export function ResourceCard({
       </div>
 
       {/* Footer metadata — small row */}
-      <footer className="flex items-center justify-between gap-2 border-t border-border pt-3 font-sans text-[10px] text-muted-foreground">
+      <footer className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
         <div className="flex items-center gap-3">
-          <FootStat icon={RiHistoryLine} label={t("up")} value={formatUptime(snapshot.uptime_s)} />
+          <FootStat
+            icon={RiHistoryLine}
+            label={t("up")}
+            value={formatUptime(snapshot.uptime_s)}
+          />
           <FootStat
             icon={RiRestartLine}
             label={t("restarts")}
@@ -294,18 +206,14 @@ export function ResourceCard({
           />
         </div>
         {snapshot.last_ping_ms !== undefined ? (
-          <span
-            className={cn(
-              "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5",
-              snapshot.last_ping_ok
-                ? "bg-pos-100 dark:bg-[#192e03]/60 text-pos-700 dark:text-[#9ae600]"
-                : "bg-neg-100 dark:bg-[#4d0218]/60 text-neg-700 dark:text-[#ff637e]"
-            )}
+          <Badge
+            variant={snapshot.last_ping_ok ? "success" : "destructive"}
+            className="tabular-nums"
             title={snapshot.last_ping_ok ? t("pingOk") : t("pingFailed")}
           >
-            <RiPulseLine className="size-3" />
+            <RiPulseLine aria-hidden="true" />
             {snapshot.last_ping_ms}ms
-          </span>
+          </Badge>
         ) : null}
       </footer>
 
@@ -335,9 +243,16 @@ function FootStat({
 }): React.JSX.Element {
   return (
     <span className="inline-flex items-center gap-1">
-      <Icon className={cn("size-3", alert ? "text-amber-500" : "opacity-60")} />
+      <Icon
+        className={cn("size-3.5", alert ? "text-amber-500" : "opacity-60")}
+      />
       <span className="opacity-60">{label}</span>
-      <span className={cn("text-foreground/80 tabular-nums", alert && "text-amber-600 dark:text-amber-400")}>
+      <span
+        className={cn(
+          "text-foreground/80 tabular-nums",
+          alert && "text-amber-600 dark:text-amber-400"
+        )}
+      >
         {value}
       </span>
     </span>

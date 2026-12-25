@@ -12,6 +12,7 @@ import {
   useCheckoutSession,
   useCurrentPlan,
 } from "../../../../../lib/billing"
+import { LocalDateTime } from "../../../../../lib/time-zone"
 
 export const Route = createFileRoute("/_authed/orgs/$orgSlug/settings/billing")(
   {
@@ -127,9 +128,10 @@ function BillingContent({
                 <div className="flex justify-between text-sm">
                   <span>{t("billing.renewsOn")}</span>
                   <span>
-                    {new Date(
-                      data.subscription.current_period_end
-                    ).toLocaleDateString()}
+                    <LocalDateTime
+                      value={data.subscription.current_period_end}
+                      mode="date"
+                    />
                   </span>
                 </div>
               )}

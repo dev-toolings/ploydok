@@ -455,9 +455,10 @@ describe.skipIf(skipIntegration)("handleDeploy — log archiving", () => {
     spyOn(installTokensMod, "listAppInstallations").mockResolvedValue([
       { id: 42, accountLogin: "owner" },
     ] as any)
-    spyOn(installTokensMod, "getInstallationToken").mockResolvedValue(
-      "fake-token"
-    )
+    spyOn(installTokensMod, "getInstallationAccess").mockResolvedValue({
+      token: "fake-token",
+      urls: { web: "https://github.com", api: "https://api.github.com" },
+    })
     spyOn(repositoryTargetsMod, "resolveRepositoryRoot").mockResolvedValue(null)
     spyOn(gitMod, "cloneRepo").mockResolvedValue({
       workspacePath: path.join(env.PLOYDOK_BUILD_DIR, "ws-test"),
@@ -573,9 +574,10 @@ describe.skipIf(skipIntegration)("handleDeploy — log archiving", () => {
     spyOn(installTokensMod, "listAppInstallations").mockResolvedValue([
       { id: 42, accountLogin: "owner" },
     ] as any)
-    spyOn(installTokensMod, "getInstallationToken").mockResolvedValue(
-      "fake-token"
-    )
+    spyOn(installTokensMod, "getInstallationAccess").mockResolvedValue({
+      token: "fake-token",
+      urls: { web: "https://github.com", api: "https://api.github.com" },
+    })
     spyOn(gitMod, "cloneRepo").mockRejectedValue(
       new Error("git clone failed: timeout")
     )
@@ -671,9 +673,10 @@ describe.skipIf(skipIntegration)("handleDeploy — blue-green", () => {
     spyOn(installTokensMod, "listAppInstallations").mockResolvedValue([
       { id: 42, accountLogin: "owner" },
     ] as any)
-    spyOn(installTokensMod, "getInstallationToken").mockResolvedValue(
-      "fake-token"
-    )
+    spyOn(installTokensMod, "getInstallationAccess").mockResolvedValue({
+      token: "fake-token",
+      urls: { web: "https://github.com", api: "https://api.github.com" },
+    })
     spyOn(repositoryTargetsMod, "resolveRepositoryRoot").mockResolvedValue(null)
     spyOn(gitMod, "cloneRepo").mockResolvedValue({
       workspacePath: path.join(env.PLOYDOK_BUILD_DIR, "ws-bg"),

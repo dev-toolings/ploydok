@@ -12,6 +12,8 @@ import { getSharedCaddy, getSharedAgent } from "./debug/singletons.js"
 import { isAlreadyExists } from "./agent/index.js"
 import { childLogger } from "./logger"
 import { startWorker } from "./worker"
+import { eventBus } from "./worker/event-bus"
+import { createInAppStore } from "./notify/in-app-store"
 import { createDb, type Db } from "@ploydok/db"
 import { reconcileIngressOnce } from "./services/ingress-reconcile.js"
 import { bootstrapSetupToken } from "./auth/setup-token"
@@ -276,6 +278,7 @@ if (import.meta.main) {
     `api listening on :${env.PORT}`
   )
 
+  eventBus.setSink(createInAppStore(workerDb))
   const worker = startWorker(workerDb)
   log.info("worker started (polling jobs every 2s)")
 

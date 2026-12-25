@@ -33,6 +33,7 @@ import {
 } from "../../../../../../lib/app-volumes"
 import { useTargetBackupNow } from "../../../../../../lib/backups"
 import i18n from "../../../../../../lib/i18n"
+import { LocalDateTime } from "../../../../../../lib/time-zone"
 import type { AppVolume } from "../../../../../../lib/app-volumes"
 
 export const Route = createFileRoute(
@@ -461,7 +462,9 @@ function VolumePanel({
             <p className="text-xs font-medium text-muted-foreground">
               Created
             </p>
-            <p>{new Date(volume.createdAt).toLocaleString()}</p>
+            <p>
+              <LocalDateTime value={volume.createdAt} />
+            </p>
           </div>
           <div>
             <p className="text-xs font-medium text-muted-foreground">

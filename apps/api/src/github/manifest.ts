@@ -68,11 +68,15 @@ export function buildManifest(opts: ManifestOptions) {
     setup_on_update: true,
     public: false,
     default_permissions: {
+      // Check runs on built commits. Installations that have not accepted it
+      // yet fall back to commit statuses.
+      checks: "write",
       contents: "read",
       deployments: "write",
       members: "read",
       metadata: "read",
-      pull_requests: "read",
+      // Write: the preview comment on a pull request.
+      pull_requests: "write",
       // Required for posting commit-status checks (✓/✗) on push SHAs.
       // Existing installations must re-consent to inherit this scope —
       // without it, POST /repos/:owner/:repo/statuses/:sha returns 403.

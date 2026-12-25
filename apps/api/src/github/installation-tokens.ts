@@ -2,6 +2,7 @@
 import { signAppJwt } from "./jwt";
 import { decryptAppPrivateKey } from "./app-credentials";
 import { getGitHubAppConfigFingerprint } from "./config-fingerprint";
+import { githubUrls, type GitHubUrls } from "./urls";
 import {
   getGitHubAppConfigForInstallation,
   listGitHubAppConfigs,
@@ -22,6 +23,12 @@ interface CachedToken {
   token: string;
   expiresAt: number; // epoch ms
   configFingerprint: string;
+}
+
+export interface InstallationAccess {
+  token: string;
+  /** Addresses of the GitHub instance the owning App is registered on. */
+  urls: GitHubUrls;
 }
 
 // ---------------------------------------------------------------------------
@@ -47,6 +54,13 @@ const db = createDb(env.DATABASE_URL);
  * Tokens are cached in-process for 50 minutes; GitHub grants 1 hour.
  */
 export async function getInstallationToken(installationId: string): Promise<string> {
+  return (await getInstallationAccess(installationId)).token;
+}
+
+/** Same as `getInstallationToken`, with the addresses to call it against. */
+export async function getInstallationAccess(
+  installationId: string,
+): Promise<InstallationAccess> {
   // Always validate the current DB config before consulting the process-local
   // cache. This is the cross-process revocation fence after a local App reset.
   const config = await getGitHubAppConfigForInstallation(db, installationId);
@@ -55,6 +69,7 @@ export async function getInstallationToken(installationId: string): Promise<stri
     throw new Error("No GitHub App owns this installation: run the App manifest flow first");
   }
   const configFingerprint = getGitHubAppConfigFingerprint(config);
+  const urls = githubUrls(config.base_url);
 
   const cached = TOKEN_CACHE.get(installationId);
   if (
@@ -62,7 +77,7 @@ export async function getInstallationToken(installationId: string): Promise<stri
     cached.configFingerprint === configFingerprint &&
     Date.now() < cached.expiresAt
   ) {
-    return cached.token;
+    return { token: cached.token, urls };
   }
   TOKEN_CACHE.delete(installationId);
 
@@ -74,7 +89,7 @@ export async function getInstallationToken(installationId: string): Promise<stri
 
   // Exchange for an installation access token
   const res = await fetch(
-    `https://api.github.com/app/installations/${installationId}/access_tokens`,
+    `${urls.api}/app/installations/${installationId}/access_tokens`,
     {
       method: "POST",
       headers: {
@@ -114,7 +129,7 @@ export async function getInstallationToken(installationId: string): Promise<stri
     configFingerprint,
   });
 
-  return token;
+  return { token, urls };
 }
 
 /**
@@ -157,7 +172,7 @@ export async function fillMissingGitHubAppOwners(
     configs.map(async (config) => {
       if (config.owner_login) return config;
       try {
-        const res = await fetch("https://api.github.com/app", {
+        const res = await fetch(`${githubUrls(config.base_url).api}/app`, {
           headers: {
             Accept: "application/vnd.github+json",
             Authorization: `Bearer ${await appJwt(config)}`,
@@ -205,28 +220,35 @@ async function listInstallationsForApp(
   config: GitHubAppRow,
 ): Promise<AppInstallation[]> {
   const jwt = await appJwt(config);
+  const api = githubUrls(config.base_url).api;
 
-  const res = await fetch("https://api.github.com/app/installations?per_page=100", {
-    headers: {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${jwt}`,
-      "User-Agent": "ploydok",
-      "X-GitHub-Api-Version": "2022-11-28",
-    },
-  });
-
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`GitHub /app/installations returned ${res.status}: ${body}`);
-  }
-
-  const data = (await res.json()) as Array<{
+  type RawInstallation = {
     id: number;
     account: { login?: string; type?: string; html_url?: string; avatar_url?: string } | null;
     repository_selection?: "all" | "selected";
     suspended_at?: string | null;
     html_url?: string;
-  }>;
+  };
+  const data: RawInstallation[] = [];
+  for (let page = 1; ; page++) {
+    const res = await fetch(`${api}/app/installations?per_page=100&page=${page}`, {
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${jwt}`,
+        "User-Agent": "ploydok",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      throw new Error(`GitHub /app/installations returned ${res.status}: ${body}`);
+    }
+
+    const batch = (await res.json()) as RawInstallation[];
+    data.push(...batch);
+    if (batch.length < 100) break;
+  }
 
   return data.map((i) => ({
     id: i.id,
@@ -257,7 +279,7 @@ export async function revokeAppInstallation(
 
   const jwt = await appJwt(owner);
 
-  const res = await fetch(`https://api.github.com/app/installations/${installationId}`, {
+  const res = await fetch(`${githubUrls(owner.base_url).api}/app/installations/${installationId}`, {
     method: "DELETE",
     headers: {
       Accept: "application/vnd.github+json",

@@ -12,6 +12,7 @@ import { Button } from "@workspace/ui/components/button"
 import { Badge } from "@workspace/ui/components/badge"
 import { Switch } from "@workspace/ui/components/switch"
 import { Skeleton } from "@workspace/ui/components/skeleton"
+import { useTranslation } from "react-i18next"
 import {
   EVENT_LABELS,
   FUNCTIONAL_KINDS,
@@ -30,6 +31,7 @@ interface ChannelListProps {
 }
 
 function KindBadge({ kind }: { kind: NotificationChannel["kind"] }) {
+  const { t } = useTranslation("settings")
   if (FUNCTIONAL_KINDS.has(kind)) {
     return (
       <Badge
@@ -40,7 +42,11 @@ function KindBadge({ kind }: { kind: NotificationChannel["kind"] }) {
       </Badge>
     )
   }
-  return <Badge variant="secondary">{KIND_LABELS[kind]} · Coming soon</Badge>
+  return (
+    <Badge variant="secondary">
+      {KIND_LABELS[kind]} · {t("notifications.comingSoon")}
+    </Badge>
+  )
 }
 
 interface ChannelRowProps {
@@ -50,17 +56,19 @@ interface ChannelRowProps {
 }
 
 function ChannelRow({ channel, appId, onEdit }: ChannelRowProps) {
+  const { t } = useTranslation("settings")
   const deleteChannel = useDeleteChannel(appId)
   const testChannel = useTestChannel()
   const toggleChannel = useToggleChannel(appId)
 
   async function handleDelete() {
-    if (!confirm(`Delete "${channel.name}"?`)) return
+    if (!confirm(t("notifications.deleteConfirm", { name: channel.name })))
+      return
     try {
       await deleteChannel.mutateAsync(channel.id)
-      toast.success("Channel deleted")
+      toast.success(t("notifications.channelDeleted"))
     } catch {
-      toast.error("Could not delete the channel")
+      toast.error(t("notifications.deleteFailed"))
     }
   }
 
@@ -68,13 +76,13 @@ function ChannelRow({ channel, appId, onEdit }: ChannelRowProps) {
     try {
       const result = await testChannel.mutateAsync(channel.id)
       if (result.success) {
-        toast.success("Test message sent")
+        toast.success(t("notifications.testSent"))
       } else {
-        toast.error(result.message ?? "The test message failed to send")
+        toast.error(result.message ?? t("notifications.testFailed"))
       }
     } catch (err) {
       const message =
-        err instanceof Error ? err.message : "The test message failed to send"
+        err instanceof Error ? err.message : t("notifications.testFailed")
       toast.error(message)
     }
   }
@@ -83,12 +91,12 @@ function ChannelRow({ channel, appId, onEdit }: ChannelRowProps) {
     try {
       await toggleChannel.mutateAsync({ id: channel.id, enabled })
     } catch {
-      toast.error("Could not update the channel")
+      toast.error(t("notifications.updateFailed"))
     }
   }
 
   return (
-    <div className="flex flex-col gap-3 rounded-lg bg-panel-inset p-4 sm:flex-row sm:items-center sm:justify-between shadow-[0_1px_1px_0_#0000000d] dark:shadow-[0_1px_1px_0_#00000024]">
+    <div className="flex flex-col gap-3 rounded-lg bg-panel-inset p-4 shadow-[0_1px_1px_0_#0000000d] sm:flex-row sm:items-center sm:justify-between dark:shadow-[0_1px_1px_0_#00000024]">
       <div className="flex min-w-0 flex-col gap-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="truncate text-sm font-medium">{channel.name}</span>
@@ -96,7 +104,7 @@ function ChannelRow({ channel, appId, onEdit }: ChannelRowProps) {
         </div>
         <p className="text-xs text-muted-foreground">
           {channel.events.length === 0
-            ? "No events selected"
+            ? t("notifications.noEvents")
             : channel.events.map((e) => EVENT_LABELS[e]).join(", ")}
         </p>
       </div>
@@ -109,10 +117,12 @@ function ChannelRow({ channel, appId, onEdit }: ChannelRowProps) {
             size="sm"
             onClick={() => void handleTest()}
             loading={testChannel.isPending}
-            title="Send a test message"
+            title={t("notifications.sendTest")}
           >
             <RiFlashlightLine className="size-4" />
-            <span className="sr-only sm:not-sr-only">Test</span>
+            <span className="sr-only sm:not-sr-only">
+              {t("notifications.test")}
+            </span>
           </Button>
         )}
         <Button
@@ -120,10 +130,12 @@ function ChannelRow({ channel, appId, onEdit }: ChannelRowProps) {
           variant="ghost"
           size="sm"
           onClick={() => onEdit(channel)}
-          title="Edit"
+          title={t("notifications.edit")}
         >
           <RiEditLine className="size-4" />
-          <span className="sr-only">Edit {channel.name}</span>
+          <span className="sr-only">
+            {t("notifications.editNamed", { name: channel.name })}
+          </span>
         </Button>
         <Button
           type="button"
@@ -132,18 +144,27 @@ function ChannelRow({ channel, appId, onEdit }: ChannelRowProps) {
           onClick={() => void handleDelete()}
           loading={deleteChannel.isPending}
           className="text-destructive hover:text-destructive"
-          title="Delete"
+          title={t("notifications.delete")}
         >
           <RiDeleteBinLine className="size-4" />
-          <span className="sr-only">Delete {channel.name}</span>
+          <span className="sr-only">
+            {t("notifications.deleteNamed", { name: channel.name })}
+          </span>
         </Button>
         <Switch
           checked={channel.enabled}
           onCheckedChange={(v) => void handleToggle(v)}
           disabled={toggleChannel.isPending}
           size="sm"
-          aria-label={`${channel.enabled ? "Disable" : "Enable"} ${channel.name}`}
-          title={channel.enabled ? "Disable" : "Enable"}
+          aria-label={t(
+            channel.enabled
+              ? "notifications.disableNamed"
+              : "notifications.enableNamed",
+            { name: channel.name }
+          )}
+          title={t(
+            channel.enabled ? "notifications.disable" : "notifications.enable"
+          )}
         />
       </div>
     </div>
@@ -154,6 +175,7 @@ export function ChannelList({
   appId,
   showHeader = true,
 }: ChannelListProps): React.JSX.Element {
+  const { t } = useTranslation("settings")
   const { data: channels, isLoading } = useChannels(appId)
   const [dialogOpen, setDialogOpen] = React.useState(false)
   const [editingChannel, setEditingChannel] = React.useState<
@@ -178,16 +200,16 @@ export function ChannelList({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="font-heading text-base font-medium">
-              Notification channels
+              {t("notifications.pageTitle")}
             </h2>
             <p className="text-sm text-muted-foreground">
-              Get alerted on the tools you already use when something happens.
+              {t("notifications.listDescription")}
             </p>
           </div>
           {isEmpty ? null : (
             <Button type="button" size="sm" onClick={openCreate}>
               <RiAddLine className="size-4" />
-              Add channel
+              {t("notifications.addChannel")}
             </Button>
           )}
         </div>
@@ -195,7 +217,7 @@ export function ChannelList({
         <div className="flex justify-end">
           <Button type="button" size="sm" onClick={openCreate}>
             <RiAddLine className="size-4" />
-            Add channel
+            {t("notifications.addChannel")}
           </Button>
         </div>
       )}
@@ -223,14 +245,13 @@ export function ChannelList({
             className="mb-3 size-7 text-muted-foreground/50"
             aria-hidden="true"
           />
-          <p className="text-sm font-medium">No channels yet</p>
+          <p className="text-sm font-medium">{t("notifications.empty")}</p>
           <p className="mt-1 mb-4 max-w-xs text-xs text-muted-foreground">
-            Add a channel and every build and deployment event lands in
-            Discord, Telegram, or your inbox.
+            {t("notifications.emptyHint")}
           </p>
           <Button type="button" size="sm" onClick={openCreate}>
             <RiAddLine className="size-4" />
-            Add channel
+            {t("notifications.addChannel")}
           </Button>
         </div>
       )}

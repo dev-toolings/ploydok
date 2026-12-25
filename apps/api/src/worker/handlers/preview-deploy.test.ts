@@ -95,12 +95,22 @@ mock.module("../../services/framework-env", () => ({
   })),
 }))
 mock.module("../../github/installation-tokens", () => ({
-  getInstallationToken: mock(async () => "ghs_preview"),
+  getInstallationAccess: mock(async () => ({
+    token: "ghs_preview",
+    urls: { web: "https://github.com", api: "https://api.github.com" },
+  })),
   listAppInstallations: mock(async () => []),
 }))
 mock.module("../../github/installation-tokens.ts", () => ({
-  getInstallationToken: mock(async () => "ghs_preview"),
+  getInstallationAccess: mock(async () => ({
+    token: "ghs_preview",
+    urls: { web: "https://github.com", api: "https://api.github.com" },
+  })),
   listAppInstallations: mock(async () => []),
+}))
+const reportPreview = mock(async (..._args: unknown[]) => {})
+mock.module("../preview-comment", () => ({
+  reportPreviewOnPullRequest: reportPreview,
 }))
 mock.module("../../services/projects", () => ({
   ensureProjectNetwork: mock(async () => "ploydok-proj-proj-1"),
@@ -199,6 +209,7 @@ describe("handlePreviewDeploy", () => {
     }
   })
   beforeEach(() => {
+    reportPreview.mockClear()
     queryMocks.getPreviewDeployment.mockClear()
     queryMocks.getLastSucceededBuild.mockClear()
     queryMocks.updatePreviewDeployment.mockClear()
@@ -272,6 +283,15 @@ describe("handlePreviewDeploy", () => {
         expect.objectContaining({ containerId: "old-preview-container" })
       )
       expect(queryMocks.updatePreviewDeploymentStatus).not.toHaveBeenCalled()
+      expect(reportPreview.mock.calls.map((call) => call[1])).toEqual([
+        { appId: "app-1", prNumber: 42, state: "building" },
+        {
+          appId: "app-1",
+          prNumber: 42,
+          state: "running",
+          domain: "pr-42.preview.example.com",
+        },
+      ])
     } finally {
       Bun.spawn = originalSpawn
     }

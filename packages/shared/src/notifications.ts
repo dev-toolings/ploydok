@@ -19,6 +19,38 @@ export const NotificationEventEnum = z.enum([
 ])
 export type NotificationEvent = z.infer<typeof NotificationEventEnum>
 
+// Events the in-app bell and its history carry: the ones only the app
+// publishes, plus every event that can be sent to a notification channel.
+export const IN_APP_EVENT_TYPES = [
+  "build.started",
+  "build.succeeded",
+  "build.failed",
+  "build.cancelled",
+  "deploy.status_change",
+  "container.health",
+  "provider.sync.started",
+  "provider.sync.completed",
+  "provider.sync.failed",
+  "app.delete.queued",
+  "app.deleted",
+  "app.delete.failed",
+  "app.stop.queued",
+  "app.stopped",
+  "app.stop.failed",
+  "deploy.succeeded",
+  "deploy.failed",
+  "webhook.rotated",
+  "db.rotated",
+  "backup.succeeded",
+  "backup.failed",
+  "backup.stale",
+  "cve.detected",
+  "app.autohealed",
+  "app.autoheal_failed",
+  "image.auto_updated",
+] as const satisfies ReadonlyArray<NotificationEvent | `${string}.${string}`>
+export type InAppEventType = (typeof IN_APP_EVENT_TYPES)[number]
+
 // ── Per-kind config schemas ──────────────────────────────────────────────────
 
 export const DiscordConfigSchema = z.object({

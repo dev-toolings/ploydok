@@ -408,7 +408,7 @@ export function GitHubPanel(): React.JSX.Element {
           <GitHubAppSetupCard
             compact
             isPending={createApp.isPending}
-            onCreate={() => void createApp.start()}
+            onCreate={(baseUrl) => void createApp.start(undefined, baseUrl)}
             onImported={() => setAppSuccess(true)}
             error={createApp.error}
           />

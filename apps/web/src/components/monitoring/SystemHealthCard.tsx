@@ -8,8 +8,9 @@ import {
 } from "@remixicon/react"
 import { cn } from "@workspace/ui/lib/utils"
 import { useTranslation } from "react-i18next"
-import {  useSystemHealth } from "../../lib/system-health"
-import type {ComponentStatus} from "../../lib/system-health";
+import { useSystemHealth } from "../../lib/system-health"
+import { ALERT, CARD } from "./surface"
+import type { ComponentStatus } from "../../lib/system-health"
 
 const STATUS_STYLES: Record<
   ComponentStatus,
@@ -47,65 +48,45 @@ export function SystemHealthCard(): React.JSX.Element {
 
   if (isLoading) {
     return (
-      <div className="rounded-2xl bg-panel p-4">
-        <div className="h-4 w-24 rounded skeleton-surface" />
-        <div className="mt-3 grid grid-cols-3 gap-3">
-          {Array.from({ length: 3 }).map((_, i) => (
-            <div key={i} className="h-12 rounded skeleton-surface" />
-          ))}
-        </div>
+      <div aria-busy="true" className={CARD}>
+        <div className="h-6 w-64 max-w-full skeleton-surface rounded" />
       </div>
     )
   }
 
   if (error || !data) {
     return (
-      <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
-        <p className="font-sans text-xs opacity-80">
+      <div role="alert" className={ALERT}>
+        <p className="font-mono text-xs opacity-80">
           system_health_unreachable
         </p>
-        <p className="mt-1 text-xs">
-          {error?.message ?? t("system.noData")}
-        </p>
+        <p className="mt-1">{error?.message ?? t("system.noData")}</p>
       </div>
     )
   }
 
+  const overall = STATUS_STYLES[data.ok ? "ok" : "degraded"]
+
   return (
     <section
       aria-label={t("system.title")}
-      className="rounded-2xl bg-panel"
+      className={cn(
+        CARD,
+        "flex-row flex-wrap items-center justify-between gap-x-6 gap-y-3"
+      )}
     >
-      <header className="flex items-center justify-between border-b border-border px-4 py-3">
-        <div className="space-y-0.5">
-          <p className="font-sans text-xs text-muted-foreground">
-            {t("system.label")}
-          </p>
-          <p className="text-sm font-medium">
-            {data.ok ? t("system.operational") : t("system.degraded")}{" "}
-            <span className="ml-1 font-sans text-[10px] text-muted-foreground">
-              v{data.version}
-            </span>
-          </p>
-        </div>
-        <span
-          className={cn(
-            "inline-flex h-6 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium",
-            data.ok
-              ? "bg-pos-100 dark:bg-[#192e03]/60 text-pos-700 dark:text-[#9ae600]"
-              : "bg-warn-100 dark:bg-[#432004]/60 text-warn-700 dark:text-[#fdc700]"
-          )}
-        >
-          <span
-            className={cn(
-              "size-1.5 rounded-full",
-              data.ok ? "bg-emerald-500" : "bg-amber-500"
-            )}
-          />
-          {data.ok ? t("system.operationalBadge") : t("system.degradedBadge")}
+      <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium text-foreground">
+        <overall.icon
+          aria-hidden="true"
+          className={cn("size-4 shrink-0", overall.cls)}
+        />
+        <span className="text-muted-foreground">{t("system.label")}</span>
+        {data.ok ? t("system.operational") : t("system.degraded")}
+        <span className="font-mono text-xs font-normal text-muted-foreground">
+          v{data.version}
         </span>
-      </header>
-      <dl className="grid grid-cols-1 divide-y divide-border sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+      </p>
+      <dl className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2">
         <ComponentCell
           label={t("system.database")}
           status={data.components.db.status}
@@ -118,14 +99,12 @@ export function SystemHealthCard(): React.JSX.Element {
         <ComponentCell
           label={t("system.agent")}
           status={data.components.agent.status}
-          detail={data.components.agent.socket ?? data.components.agent.error}
+          detail={data.components.agent.error}
         />
         <ComponentCell
           label={t("system.caddy")}
           status={data.components.caddy.status}
-          detail={
-            data.components.caddy.admin_url ?? data.components.caddy.error
-          }
+          detail={data.components.caddy.error}
         />
       </dl>
     </section>
@@ -144,22 +123,17 @@ function ComponentCell({
   const { t } = useTranslation("monitoring")
   const s = STATUS_STYLES[status]
   return (
-    <div className="flex flex-col gap-1 px-4 py-3">
-      <dt className="font-sans text-xs text-muted-foreground">
-        {label}
-      </dt>
-      <dd className="flex items-center gap-1.5">
-        <s.icon className={cn("size-4", s.cls)} />
-        <span className={cn("text-sm font-medium", s.cls)}>{t(s.textKey)}</span>
+    <div className="flex min-w-0 items-center gap-1.5 text-[13px] leading-[18px] font-medium">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="flex min-w-0 items-center gap-1">
+        <s.icon aria-hidden="true" className={cn("size-4 shrink-0", s.cls)} />
+        <span className={s.cls}>{t(s.textKey)}</span>
+        {detail ? (
+          <span className="min-w-0 font-mono text-[11px] leading-4 font-normal break-words text-muted-foreground">
+            {detail}
+          </span>
+        ) : null}
       </dd>
-      {detail ? (
-        <p
-          className="truncate font-mono text-[10px] text-muted-foreground"
-          title={detail}
-        >
-          {detail}
-        </p>
-      ) : null}
     </div>
   )
 }

@@ -27,7 +27,8 @@ import type { GitHubAppSummary, ImportGitHubAppPayload } from "../../../lib/gith
 
 interface GitHubAppSetupCardProps {
   isPending?: boolean
-  onCreate?: () => void
+  /** Receives the GitHub Enterprise address when one was entered. */
+  onCreate?: (baseUrl?: string) => void
   onImported: () => void
   error?: string | null
   mode?: "setup" | "reconnect"
@@ -52,6 +53,18 @@ export function GitHubAppSetupCard({
   const importApp = useImportGitHubApp()
   const importFormId = React.useId()
   const appSelectId = React.useId()
+  const enterpriseErrorId = React.useId()
+  const [enterpriseUrl, setEnterpriseUrl] = React.useState("")
+  const [enterpriseUrlInvalid, setEnterpriseUrlInvalid] = React.useState(false)
+  const handleCreate = (): void => {
+    const baseUrl = enterpriseUrl.trim()
+    // The API holds the full rule; this only catches the obvious typo early.
+    if (baseUrl && !/^https:\/\/[^/\s]+\.[^/\s]+\/?$/.test(baseUrl)) {
+      setEnterpriseUrlInvalid(true)
+      return
+    }
+    onCreate?.(baseUrl || undefined)
+  }
   const [selectedAppId, setSelectedAppId] = React.useState("")
   const registeredApp =
     registeredApps?.length === 1
@@ -155,7 +168,7 @@ export function GitHubAppSetupCard({
             </Button>
             <Button
               type="button"
-              onClick={onCreate}
+              onClick={handleCreate}
               size="sm"
               variant="outline"
               loading={isPending}
@@ -172,6 +185,39 @@ export function GitHubAppSetupCard({
           webOrigin={reconnectUrls.webOrigin}
         />
       </div>
+      {mode === "setup" && (
+        <label className="flex w-full max-w-md flex-col gap-1.5 text-xs font-medium">
+          {t("github.enterpriseUrl")}
+          <Input
+            type="url"
+            name="github-enterprise-url"
+            autoComplete="off"
+            inputMode="url"
+            placeholder="https://github.example.com"
+            value={enterpriseUrl}
+            onChange={(event) => {
+              setEnterpriseUrl(event.target.value)
+              setEnterpriseUrlInvalid(false)
+            }}
+            disabled={isPending || importApp.isPending}
+            aria-invalid={enterpriseUrlInvalid}
+            aria-describedby={enterpriseErrorId}
+          />
+          <span
+            id={enterpriseErrorId}
+            role={enterpriseUrlInvalid ? "alert" : undefined}
+            className={
+              enterpriseUrlInvalid
+                ? "font-normal text-destructive"
+                : "font-normal text-muted-foreground"
+            }
+          >
+            {enterpriseUrlInvalid
+              ? t("github.enterpriseUrlInvalid")
+              : t("github.enterpriseUrlHint")}
+          </span>
+        </label>
+      )}
       {showImport && (
         <form
           id={importFormId}

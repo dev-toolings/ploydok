@@ -55,6 +55,8 @@ export interface CommitStatusInput {
   targetUrl?: string
   description?: string
   token: string
+  /** REST API root of a self-hosted instance; the provider default otherwise. */
+  apiBaseUrl?: string
 }
 
 export interface GitProvider {

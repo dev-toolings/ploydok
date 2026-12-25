@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from "bun:test"
 import {
-
   extractAppId,
   extractAppName,
-  resolveTopbarBreadcrumb
+  resolveTopbarBreadcrumb,
 } from "../../../components/layout/topbar-breadcrumb"
-import type {MatchWithLoader} from "../../../components/layout/topbar-breadcrumb";
+import type { MatchWithLoader } from "../../../components/layout/topbar-breadcrumb"
 
 describe("extractAppId", () => {
   it("reads the app id from the app layout loader data", () => {
@@ -249,5 +248,15 @@ describe("resolveTopbarBreadcrumb", () => {
 
   it("returns no breadcrumb for routes outside the supported topbar map", () => {
     expect(resolveTopbarBreadcrumb("/login", null)).toEqual([])
+  })
+})
+
+describe("resolveTopbarBreadcrumb", () => {
+  it("names the organization storage page", () => {
+    expect(
+      resolveTopbarBreadcrumb("/orgs/dev/storage", null).map(
+        (item) => item.label
+      )
+    ).toHaveLength(2)
   })
 })

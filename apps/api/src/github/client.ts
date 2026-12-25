@@ -9,14 +9,14 @@ import type {
   WebhookVerifyInput,
 } from "@ploydok/shared";
 import type { GitHubCache } from "./cache";
-import { getInstallationToken } from "./installation-tokens";
+import { getInstallationAccess } from "./installation-tokens";
+import { GITHUB_DOT_COM, githubCloneUrl, type GitHubUrls } from "./urls";
 import { verifySignature, type PushPayload } from "./webhook";
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
-const GH_API = "https://api.github.com";
 const GH_ACCEPT = "application/vnd.github+json";
 const GH_API_VERSION = "2022-11-28";
 const USER_AGENT = "ploydok";
@@ -72,8 +72,8 @@ export async function fetchGitHub(
   path: string,
   cache?: GitHubCache,
 ): Promise<{ status: number; data: unknown }> {
-  const token = await getInstallationToken(installationId);
-  const url = path.startsWith("http") ? path : `${GH_API}${path}`;
+  const { token, urls } = await getInstallationAccess(installationId);
+  const url = path.startsWith("http") ? path : `${urls.api}${path}`;
 
   if (cache) {
     return cache.fetch(url, { headers: ghHeaders(token) });
@@ -154,17 +154,22 @@ export class GitHubProvider implements GitProvider {
   }
 
   async listBranches(installationId: string, fullName: string): Promise<GitBranch[]> {
-    const { status, data } = await fetchGitHub(
-      installationId,
-      `/repos/${fullName}/branches?per_page=100`,
-      this.cache,
-    );
+    const branches: GitBranch[] = [];
+    for (let page = 1; ; page++) {
+      const { status, data } = await fetchGitHub(
+        installationId,
+        `/repos/${fullName}/branches?per_page=100&page=${page}`,
+        this.cache,
+      );
 
-    if (status !== 200) {
-      throw new Error(`GitHub /repos/${fullName}/branches returned ${status}`);
+      if (status !== 200) {
+        throw new Error(`GitHub /repos/${fullName}/branches returned ${status}`);
+      }
+
+      const batch = data as Record<string, unknown>[];
+      branches.push(...batch.map(mapBranch));
+      if (batch.length < 100) return branches;
     }
-
-    return (data as Record<string, unknown>[]).map(mapBranch);
   }
 
   async fileExists(
@@ -235,8 +240,12 @@ export class GitHubProvider implements GitProvider {
       .map((entry) => entry.path)
   }
 
-  cloneUrlWithToken(fullName: string, token: string): string {
-    return `https://x-access-token:${token}@github.com/${fullName}.git`;
+  cloneUrlWithToken(
+    fullName: string,
+    token: string,
+    urls: GitHubUrls = GITHUB_DOT_COM,
+  ): string {
+    return githubCloneUrl(urls, fullName, token);
   }
 
   verifyWebhookSignature(input: WebhookVerifyInput): boolean {
@@ -263,7 +272,7 @@ export class GitHubProvider implements GitProvider {
 
   async postCommitStatus(input: CommitStatusInput): Promise<void> {
     const { owner, repo, sha, state, context, targetUrl, description, token } = input;
-    const url = `${GH_API}/repos/${owner}/${repo}/statuses/${sha}`;
+    const url = `${input.apiBaseUrl ?? GITHUB_DOT_COM.api}/repos/${owner}/${repo}/statuses/${sha}`;
     const body: Record<string, string> = { state, context };
     if (targetUrl) body["target_url"] = targetUrl;
     if (description) body["description"] = description;

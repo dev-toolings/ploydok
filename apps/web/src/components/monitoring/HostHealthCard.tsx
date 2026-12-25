@@ -6,9 +6,11 @@ import {
   RiPulseLine,
   RiServerLine,
 } from "@remixicon/react"
+import { Badge } from "@workspace/ui/components/badge"
 import { cn } from "@workspace/ui/lib/utils"
 import { useTranslation } from "react-i18next"
 import { useHostStats } from "../../lib/host-stats"
+import { CARD, TILE } from "./surface"
 import type { HostStats } from "../../lib/host-stats"
 
 function formatBytes(b: number): string {
@@ -38,9 +40,9 @@ function pctClass(pct: number): string {
 }
 
 function fillClass(pct: number): string {
-  if (pct >= PCT_CRIT) return "bg-destructive"
-  if (pct >= PCT_WARN) return "bg-amber-500"
-  return "bg-emerald-500"
+  if (pct >= PCT_CRIT) return "bg-neg-600"
+  if (pct >= PCT_WARN) return "bg-warn-600"
+  return "bg-viz-400"
 }
 
 export function HostHealthCard(): React.JSX.Element {
@@ -49,11 +51,11 @@ export function HostHealthCard(): React.JSX.Element {
 
   if (isLoading) {
     return (
-      <div className="rounded-2xl bg-panel p-4">
-        <div className="h-4 w-32 rounded skeleton-surface" />
-        <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div aria-busy="true" className={cn(CARD, "gap-3")}>
+        <div className="h-5 w-32 skeleton-surface rounded" />
+        <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
           {Array.from({ length: 4 }).map((_, i) => (
-            <div key={i} className="h-16 rounded skeleton-surface" />
+            <div key={i} className="h-28 skeleton-surface rounded-[10px]" />
           ))}
         </div>
       </div>
@@ -62,11 +64,11 @@ export function HostHealthCard(): React.JSX.Element {
 
   if (error || !data) {
     return (
-      <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 text-sm">
-        <p className="font-sans text-xs text-amber-600 dark:text-amber-400">
+      <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm">
+        <p className="font-mono text-xs text-amber-700 dark:text-amber-300">
           host_stats_unavailable
         </p>
-        <p className="mt-1 text-xs text-muted-foreground">
+        <p className="mt-1 text-muted-foreground">
           {error?.message ?? t("host.unavailable")}
         </p>
       </div>
@@ -109,36 +111,27 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
   const hasAlerts = data.alerts.length > 0
 
   return (
-    <section
-      aria-label={t("host.section")}
-      className="rounded-2xl bg-panel"
-    >
-      <header className="flex items-center justify-between border-b border-border px-4 py-3">
-        <div className="space-y-0.5">
-          <p className="font-sans text-xs text-muted-foreground">
+    <section aria-label={t("host.section")} className={cn(CARD, "gap-3")}>
+      <header className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <span className="text-sm font-medium text-muted-foreground">
             {t("host.vps")}
-          </p>
-          <p className="text-sm font-medium">
-            {t("host.serverHealth")}{" "}
-            <span className="ml-1 font-sans text-xs text-muted-foreground">
+          </span>
+          <p className="text-base font-medium text-foreground">
+            {t("host.serverHealth")}
+            <span className="ml-2 text-[13px] font-medium text-muted-foreground">
               {t("host.uptime", { value: formatUptime(data.uptime_seconds) })}
             </span>
           </p>
         </div>
-        {hasAlerts ? (
-          <span className="inline-flex h-6 items-center gap-1.5 rounded-md bg-neg-100 dark:bg-[#4d0218]/60 px-2 text-xs font-medium text-neg-700 dark:text-[#ff637e]">
-            <span className="size-1.5 rounded-full bg-destructive" />
-            {t("host.alerts", { count: data.alerts.length })}
-          </span>
-        ) : (
-          <span className="inline-flex h-6 items-center gap-1.5 rounded-md bg-pos-100 dark:bg-[#192e03]/60 px-2 text-xs font-medium text-pos-700 dark:text-[#9ae600]">
-            <span className="size-1.5 rounded-full bg-emerald-500" />
-            {t("healthy")}
-          </span>
-        )}
+        <Badge variant={hasAlerts ? "destructive" : "success"}>
+          {hasAlerts
+            ? t("host.alerts", { count: data.alerts.length })
+            : t("healthy")}
+        </Badge>
       </header>
 
-      <dl className="grid grid-cols-2 divide-x divide-y divide-border sm:grid-cols-4 sm:divide-y-0">
+      <dl className="grid grid-cols-2 gap-2 lg:grid-cols-4">
         <Cell
           icon={RiCpuLine}
           label={t("host.cpu")}
@@ -186,10 +179,10 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
           }
           fillClassName={
             loadPerCpu > thresholds.load_warn_per_cpu
-              ? "bg-destructive"
+              ? "bg-neg-600"
               : loadPerCpu > thresholds.load_warn_per_cpu * 0.66
-                ? "bg-amber-500"
-                : "bg-emerald-500"
+                ? "bg-warn-600"
+                : "bg-viz-400"
           }
         />
         {data.gpu_count > 0 ? (
@@ -205,15 +198,18 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
       </dl>
 
       {hasAlerts ? (
-        <div className="border-t border-border bg-destructive/5 px-4 py-2 font-sans text-[11px] text-destructive">
+        <p
+          role="status"
+          className="rounded-[10px] bg-neg-100 px-3 py-2 font-mono text-xs text-neg-700 dark:bg-[#4d0218]/60 dark:text-[#ff637e]"
+        >
           {data.alerts.join(" · ")}
-        </div>
+        </p>
       ) : null}
 
       {data.error ? (
-        <div className="border-t border-border bg-amber-500/5 px-4 py-2 font-sans text-[10px] text-amber-600 dark:text-amber-400">
+        <p className="rounded-[10px] bg-warn-100 px-3 py-2 text-xs text-warn-700 dark:bg-[#432004]/60 dark:text-[#fdc700]">
           {t("host.partial", { error: data.error })}
-        </div>
+        </p>
       ) : null}
     </section>
   )
@@ -243,27 +239,34 @@ function Cell({
   const clamped =
     fill === undefined ? undefined : Math.min(100, Math.max(0, fill))
   return (
-    <div title={title} className="flex flex-col gap-1 px-4 py-3">
-      <dt className="flex items-center gap-1.5 font-sans text-xs text-muted-foreground">
-        <Icon className="size-3" />
+    <div title={title} className={cn(TILE, "gap-0.5")}>
+      <dt className="flex items-center gap-1.5 text-[13px] leading-[18px] font-medium text-muted-foreground">
+        <Icon className="size-4 shrink-0" />
         {label}
       </dt>
-      <dd className={cn("text-xl font-medium tabular-nums", accent)}>
+      <dd
+        className={cn(
+          "text-2xl leading-[34px] font-medium text-foreground tabular-nums",
+          accent
+        )}
+      >
         {value}
       </dd>
       {sub ? (
-        <p className="font-sans text-[10px] text-muted-foreground">{sub}</p>
+        <p className="text-[13px] leading-[18px] font-medium text-muted-foreground">
+          {sub}
+        </p>
       ) : null}
       {note ? (
         <p
           title={title}
-          className="font-sans text-[10px] text-muted-foreground"
+          className="text-[11px] leading-4 text-muted-foreground"
         >
           {note}
         </p>
       ) : null}
       {clamped !== undefined ? (
-        <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-muted">
+        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#ebebeb] dark:bg-neutral-800">
           <div
             className={cn(
               "h-full rounded-full transition-[width] duration-500 ease-out motion-reduce:transition-none",

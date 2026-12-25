@@ -41,6 +41,7 @@
   "comingSoon": "Coming soon",
   "planned": "Planned",
   "unavailable": "Unavailable",
+  "scrollToTop": "Back to top",
   "learnMore": "Learn more",
   "download": "Download",
   "upload": "Upload",
@@ -115,7 +116,7 @@
     "tagsTooltip": "Planned — cross-resource tagging is not generally available.",
     "gitProviders": "Git providers",
     "registry": "Registry",
-    "notifications": "Notifications",
+    "notifications": "Notification channels",
     "apiTokens": "API tokens",
     "guide": "Guide",
     "changelog": "Changelog",
@@ -130,7 +131,8 @@
     "openWorkspaceSwitcher": "Open workspace switcher",
     "selectWorkspacePlaceholder": "Select workspace",
     "myOrganization": "My Organization",
-    "workspaceOwner": "Workspace Owner"
+    "workspaceOwner": "Workspace Owner",
+    "notificationHistory": "Notifications"
   },
   "commandPalette": {
     "title": "Command palette",

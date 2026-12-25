@@ -24,7 +24,8 @@ import {
 } from "@ploydok/shared"
 import type { ManifestContents, StackClassification } from "@ploydok/shared"
 import {
-  getInstallationToken,
+  getInstallationAccess,
+  type InstallationAccess,
   listAppInstallations,
 } from "../../github/installation-tokens"
 import {
@@ -44,6 +45,8 @@ import {
   promoteSha,
 } from "./build-static"
 import { getSharedAgent, getSharedCaddy } from "../../debug/singletons"
+import { githubCloneUrl } from "../../github/urls"
+import { reportPreviewOnPullRequest } from "../preview-comment"
 import { env } from "../../env"
 import { resolveFrameworkPresetConfig } from "../../services/framework-preset"
 import { detectDockerfilePort } from "../detect-port"
@@ -136,10 +139,6 @@ function previewImageRepoForApp(appId: string): string {
   return `preview-${imageRepoForApp(appId)}`
 }
 
-function previewCloneUrl(repoFullName: string, token: string): string {
-  return `https://x-access-token:${token}@github.com/${repoFullName}.git`
-}
-
 function stripScheme(url: string): string {
   return url.replace(/^https?:\/\//, "")
 }
@@ -190,15 +189,15 @@ async function getAppForPreview(db: Db, appId: string): Promise<AppForPreview> {
   return row
 }
 
-async function resolveInstallationTokenForPreview(
+async function resolveInstallationAccessForPreview(
   app: AppForPreview
-): Promise<string> {
+): Promise<InstallationAccess> {
   if (!app.repo_full_name) {
     throw new Error(`App ${app.id} has no repo_full_name`)
   }
 
   if (app.github_installation_id) {
-    return getInstallationToken(app.github_installation_id)
+    return getInstallationAccess(app.github_installation_id)
   }
 
   const ownerLogin = app.repo_full_name.split("/")[0]?.toLowerCase() ?? ""
@@ -211,7 +210,7 @@ async function resolveInstallationTokenForPreview(
       `No GitHub App installation grants access to ${app.repo_full_name}`
     )
   }
-  return getInstallationToken(String(match.id))
+  return getInstallationAccess(String(match.id))
 }
 
 async function checkoutPreviewHead(
@@ -570,9 +569,10 @@ export async function handlePreviewDeploy(
       status: "building",
     })
 
-    const token = await resolveInstallationTokenForPreview(app)
+    await reportPreviewOnPullRequest(db, { appId, prNumber, state: "building" })
+    const { token, urls } = await resolveInstallationAccessForPreview(app)
     const cloneResult = await cloneRepo({
-      repoCloneUrl: previewCloneUrl(app.repo_full_name, token),
+      repoCloneUrl: githubCloneUrl(urls, app.repo_full_name, token),
       buildDir: env.PLOYDOK_BUILD_DIR,
       appId,
       buildId: workspaceBuildId,
@@ -765,6 +765,12 @@ export async function handlePreviewDeploy(
         { appId, prNumber, headSha: resolvedHeadSha },
         "preview static deploy complete"
       )
+      await reportPreviewOnPullRequest(db, {
+        appId,
+        prNumber,
+        state: "running",
+        domain: previewDomain,
+      })
       return
     }
 
@@ -918,9 +924,16 @@ export async function handlePreviewDeploy(
       },
       "preview deploy complete"
     )
+    await reportPreviewOnPullRequest(db, {
+      appId,
+      prNumber,
+      state: "running",
+      domain: previewDomain,
+    })
   } catch (error) {
     log.error({ appId, prNumber, error }, "preview deploy failed")
     await updatePreviewDeploymentStatus(db, previewId, "failed")
+    await reportPreviewOnPullRequest(db, { appId, prNumber, state: "failed" })
     if (newContainerRef) {
       await stopPreviewContainer(newContainerRef)
     }

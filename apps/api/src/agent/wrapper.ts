@@ -58,6 +58,8 @@ import type {
   BuildCachePruneResponse,
   DockerCleanupRequest,
   DockerCleanupResponse,
+  DockerCleanupSelectedRequest,
+  DockerCleanupSelectedResponse,
   RegistryGarbageCollectRequest,
   RegistryGarbageCollectResponse,
   RegistryImageDigestRequest,
@@ -453,6 +455,18 @@ export class Agent {
   ): Promise<DockerCleanupResponse> {
     return callUnary(
       (r, m, opts, cb) => this.client.dockerCleanup(r, m, opts, cb),
+      req,
+      timeoutMs
+    )
+  }
+
+  // Removes one resource at a time, so a long selection outlasts the default.
+  dockerCleanupSelected(
+    req: DockerCleanupSelectedRequest,
+    timeoutMs = 10 * 60_000
+  ): Promise<DockerCleanupSelectedResponse> {
+    return callUnary(
+      (r, m, opts, cb) => this.client.dockerCleanupSelected(r, m, opts, cb),
       req,
       timeoutMs
     )

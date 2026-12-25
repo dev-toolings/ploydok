@@ -19,6 +19,10 @@ const agent = {
 }
 
 mock.module("@ploydok/db/queries", () => queryMocks)
+const reportPreview = mock(async (..._args: unknown[]) => {})
+mock.module("../preview-comment", () => ({
+  reportPreviewOnPullRequest: reportPreview,
+}))
 mock.module("../../debug/singletons", () => ({
   getSharedCaddy: mock(() => caddy),
   getSharedAgent: mock(() => agent),
@@ -41,6 +45,11 @@ describe("handlePreviewTeardown", () => {
     })
 
     expect(caddy.removeRoute).toHaveBeenCalledWith("preview-app-1-app-1-pr-7")
+    expect(reportPreview).toHaveBeenLastCalledWith(expect.anything(), {
+      appId: "app-1",
+      prNumber: 7,
+      state: "removed",
+    })
     expect(agent.containerStop).toHaveBeenCalledWith(
       expect.objectContaining({ containerId: "preview-container-7" })
     )

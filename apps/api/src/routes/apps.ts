@@ -823,6 +823,7 @@ type BuildRow = {
   finished_at: Date | null
   created_at: Date | null
   requested_by_user_id: string | null
+  requested_by_name?: string | null
   source: string
 }
 
@@ -840,6 +841,7 @@ function serializeBuild(row: BuildRow) {
     errorMessage: row.error_message ?? null,
     postDeployError: row.post_deploy_error ?? null,
     requestedByUserId: row.requested_by_user_id ?? null,
+    requestedByName: row.requested_by_name ?? null,
     source: row.source,
     startedAt:
       row.started_at instanceof Date

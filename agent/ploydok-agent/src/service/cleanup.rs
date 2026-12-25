@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Inventory of unused Docker resources, and removal of a chosen subset.
+
+use std::collections::{HashMap, HashSet};
+
+use bollard::container::{ListContainersOptions, RemoveContainerOptions};
+use bollard::errors::Error as DockerError;
+use bollard::image::RemoveImageOptions;
+use bollard::models::{ImageSummary, Network, SystemDataUsageResponse};
+use bollard::network::ListNetworksOptions;
+use ploydok_proto::agent::{
+    CleanupCandidate, CleanupSkipped, DockerCleanupResponse, DockerCleanupSelectedRequest,
+    DockerCleanupSelectedResponse,
+};
+use tonic::Status;
+
+use super::{audit, bollard_err, prune_docker_build_cache};
+
+const NOT_UNUSED: &str = "in use or already removed";
+
+/// Docker's `dangling` network filter leaves out the predefined networks and
+/// every network with a container or a service attached.
+pub async fn unused_networks(docker: &bollard::Docker) -> Result<Vec<Network>, Status> {
+    docker
+        .list_networks(Some(ListNetworksOptions {
+            filters: HashMap::from([("dangling".to_string(), vec!["true".to_string()])]),
+        }))
+        .await
+        .map_err(|e| bollard_err("list_networks", e))
+}
+
+/// Same scope as the full cleanup: containers that do not run, images no
+/// running container uses, unused networks and the build cache. No volumes.
+pub fn candidates(df: &SystemDataUsageResponse, networks: &[Network]) -> Vec<CleanupCandidate> {
+    let mut found = Vec::new();
+    // Image id -> (containers using it, whether one of them is not stopped).
+    let mut image_users: HashMap<&str, (Vec<String>, bool)> = HashMap::new();
+
+    for container in df.containers.iter().flatten() {
+        let id = container.id.clone().unwrap_or_default();
+        let stopped = matches!(
+            container.state.as_deref(),
+            Some("created" | "exited" | "dead")
+        );
+        if let Some(image_id) = container.image_id.as_deref() {
+            let users = image_users.entry(image_id).or_default();
+            users.0.push(id.clone());
+            users.1 |= !stopped;
+        }
+        if stopped && !id.is_empty() {
+            found.push(CleanupCandidate {
+                kind: "containers".to_string(),
+                name: container
+                    .names
+                    .as_ref()
+                    .and_then(|names| names.first())
+                    .map(|name| name.trim_start_matches('/').to_string())
+                    .unwrap_or_else(|| id.clone()),
+                id,
+                size_bytes: container.size_rw.unwrap_or(0).max(0),
+                blocked_by: Vec::new(),
+                image: container.image.clone().unwrap_or_default(),
+            });
+        }
+    }
+
+    for image in df.images.iter().flatten() {
+        let (blocked_by, in_use) = image_users.remove(image.id.as_str()).unwrap_or_default();
+        if in_use {
+            continue;
+        }
+        found.push(CleanupCandidate {
+            kind: "images".to_string(),
+            id: image.id.clone(),
+            name: image_references(image)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| image.id.clone()),
+            size_bytes: if image.shared_size >= 0 {
+                image.size.saturating_sub(image.shared_size).max(0)
+            } else {
+                0
+            },
+            blocked_by,
+            image: String::new(),
+        });
+    }
+
+    for network in networks {
+        if let Some(id) = network.id.clone() {
+            found.push(CleanupCandidate {
+                kind: "networks".to_string(),
+                name: network.name.clone().unwrap_or_else(|| id.clone()),
+                id,
+                ..Default::default()
+            });
+        }
+    }
+
+    let mut unused_cache = df
+        .build_cache
+        .iter()
+        .flatten()
+        .filter(|cache| cache.in_use == Some(false))
+        .peekable();
+    if unused_cache.peek().is_some() {
+        found.push(CleanupCandidate {
+            kind: "build_cache".to_string(),
+            id: "docker".to_string(),
+            name: "docker".to_string(),
+            size_bytes: unused_cache
+                .filter(|cache| cache.shared == Some(false))
+                .filter_map(|cache| cache.size)
+                .map(|size| size.max(0))
+                .sum(),
+            ..Default::default()
+        });
+    }
+
+    found.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    found
+}
+
+fn image_references(image: &ImageSummary) -> Vec<String> {
+    image
+        .repo_tags
+        .iter()
+        .chain(&image.repo_digests)
+        .filter(|reference| !reference.contains("<none>"))
+        .cloned()
+        .collect()
+}
+
+fn already_gone(error: &DockerError) -> bool {
+    matches!(
+        error,
+        DockerError::DockerResponseServerError {
+            status_code: 404,
+            ..
+        }
+    )
+}
+
+/// Docker refuses to remove by id an image with several references, so each
+/// reference goes first. Never forced: Docker keeps an image in use.
+async fn remove_image(docker: &bollard::Docker, image: &ImageSummary) -> Result<(), DockerError> {
+    let mut targets = image_references(image);
+    targets.push(image.id.clone());
+    for target in targets {
+        let options = RemoveImageOptions {
+            force: false,
+            noprune: false,
+        };
+        match docker.remove_image(&target, Some(options), None).await {
+            Err(error) if !already_gone(&error) => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// One resource failing never stops the others: it is reported as skipped.
+pub async fn clean_selected(
+    docker: &bollard::Docker,
+    request: DockerCleanupSelectedRequest,
+) -> Result<DockerCleanupSelectedResponse, Status> {
+    let df = docker.df().await.map_err(|e| bollard_err("df", e))?;
+    let networks = unused_networks(docker).await?;
+    let allowed: HashMap<(String, String), i64> = candidates(&df, &networks)
+        .into_iter()
+        .map(|item| ((item.kind, item.id), item.size_bytes))
+        .collect();
+    let allowed_size =
+        |kind: &str, id: &str| allowed.get(&(kind.to_string(), id.to_string())).copied();
+
+    let mut cleaned = DockerCleanupResponse::default();
+    let mut skipped = Vec::new();
+    let mut skip = |kind: &str, id: String, reason: String| {
+        skipped.push(CleanupSkipped {
+            kind: kind.to_string(),
+            id,
+            reason,
+        })
+    };
+
+    for id in request.container_ids {
+        if allowed_size("containers", &id).is_none() {
+            skip("containers", id, NOT_UNUSED.to_string());
+            continue;
+        }
+        let options = RemoveContainerOptions {
+            v: false,
+            force: false,
+            link: false,
+        };
+        match docker.remove_container(&id, Some(options)).await {
+            Ok(()) => cleaned.stopped_containers_deleted += 1,
+            Err(error) => skip("containers", id, error.to_string()),
+        }
+    }
+
+    if !request.image_ids.is_empty() {
+        // Untagging succeeds on an image a container still uses, so usage is
+        // read again once the selected containers are gone.
+        let used: HashSet<String> = docker
+            .list_containers(Some(ListContainersOptions::<String> {
+                all: true,
+                ..Default::default()
+            }))
+            .await
+            .map_err(|e| bollard_err("list_containers", e))?
+            .into_iter()
+            .filter_map(|container| container.image_id)
+            .collect();
+        for id in request.image_ids {
+            let image = df.images.iter().flatten().find(|image| image.id == id);
+            let (Some(size), Some(image), false) =
+                (allowed_size("images", &id), image, used.contains(&id))
+            else {
+                skip("images", id, NOT_UNUSED.to_string());
+                continue;
+            };
+            match remove_image(docker, image).await {
+                Ok(()) => {
+                    cleaned.unused_images_deleted += 1;
+                    cleaned.images_space_reclaimed_bytes += size;
+                }
+                Err(error) => skip("images", id, error.to_string()),
+            }
+        }
+    }
+
+    for id in request.network_ids {
+        if allowed_size("networks", &id).is_none() {
+            skip("networks", id, NOT_UNUSED.to_string());
+            continue;
+        }
+        match docker.remove_network(&id).await {
+            Ok(()) => cleaned.unused_networks_deleted += 1,
+            Err(error) => skip("networks", id, error.to_string()),
+        }
+    }
+
+    if request.build_cache {
+        match prune_docker_build_cache().await {
+            Ok(bytes) => cleaned.builder_cache_space_reclaimed_bytes = bytes,
+            Err(status) => skip(
+                "build_cache",
+                "docker".to_string(),
+                status.message().to_string(),
+            ),
+        }
+    }
+
+    audit(
+        "docker_cleanup_selected",
+        &format!(
+            "containers={},images={},networks={},skipped={}:no-volumes",
+            cleaned.stopped_containers_deleted,
+            cleaned.unused_images_deleted,
+            cleaned.unused_networks_deleted,
+            skipped.len()
+        ),
+        Ok(()),
+    );
+    Ok(DockerCleanupSelectedResponse {
+        cleaned: Some(cleaned),
+        skipped,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn lists_only_unused_resources_and_what_holds_them() {
+        let image = |id: &str, tags: &[&str], size: i64, shared: i64| {
+            json!({
+                "Id": id, "ParentId": "", "RepoTags": tags, "RepoDigests": [],
+                "Created": 0, "Size": size, "SharedSize": shared, "Labels": {}, "Containers": 0
+            })
+        };
+        let df: SystemDataUsageResponse = serde_json::from_value(json!({
+            "Images": [
+                image("sha256:live", &["live:1"], 900, 0),
+                image("sha256:held", &["held:1"], 500, 100),
+                image("sha256:free", &["<none>:<none>"], 300, 0),
+            ],
+            "Containers": [
+                { "Id": "run", "Names": ["/run"], "ImageID": "sha256:live", "State": "running" },
+                { "Id": "old", "Names": ["/old"], "ImageID": "sha256:live", "State": "exited" },
+                { "Id": "idle", "Names": ["/idle"], "ImageID": "sha256:held", "State": "created", "SizeRw": 7 },
+                { "Id": "wait", "Names": ["/wait"], "State": "paused" },
+            ],
+            "Volumes": [{
+                "Name": "data", "Driver": "local", "Mountpoint": "/x", "Labels": {},
+                "Scope": "local", "Options": {}, "UsageData": { "Size": 9000, "RefCount": 0 }
+            }],
+            "BuildCache": [
+                { "ID": "a", "InUse": false, "Shared": false, "Size": 40 },
+                { "ID": "b", "InUse": true, "Shared": false, "Size": 80 },
+            ],
+        }))
+        .unwrap();
+        let networks = vec![Network {
+            id: Some("net".to_string()),
+            name: Some("old_default".to_string()),
+            ..Default::default()
+        }];
+
+        let found = candidates(&df, &networks);
+        let summary: Vec<(&str, &str, i64)> = found
+            .iter()
+            .map(|item| (item.kind.as_str(), item.name.as_str(), item.size_bytes))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("images", "held:1", 400),
+                ("images", "sha256:free", 300),
+                ("build_cache", "docker", 40),
+                ("containers", "idle", 7),
+                ("containers", "old", 0),
+                ("networks", "old_default", 0),
+            ]
+        );
+        assert_eq!(found[0].blocked_by, ["idle"]);
+        assert!(found[1].blocked_by.is_empty());
+    }
+}

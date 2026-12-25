@@ -27,6 +27,8 @@ export interface GitHubAppConfig {
   name: string;
   owner_login?: string | null;
   owner_type?: string | null;
+  /** GitHub Enterprise web origin; null for github.com. */
+  base_url?: string | null;
   client_secret_enc: Buffer;
   client_secret_nonce: Buffer;
   pem_enc: Buffer;
@@ -166,6 +168,7 @@ export async function saveGitHubAppConfig(
     name: cfg.name,
     ...(cfg.owner_login !== undefined ? { owner_login: cfg.owner_login } : {}),
     ...(cfg.owner_type !== undefined ? { owner_type: cfg.owner_type } : {}),
+    ...(cfg.base_url !== undefined ? { base_url: cfg.base_url } : {}),
     client_secret_enc: cfg.client_secret_enc,
     client_secret_nonce: cfg.client_secret_nonce,
     pem_enc: cfg.pem_enc,
@@ -180,6 +183,7 @@ export async function saveGitHubAppConfig(
       app_id: cfg.app_id,
       owner_login: cfg.owner_login ?? null,
       owner_type: cfg.owner_type ?? null,
+      base_url: cfg.base_url ?? null,
       ...set,
     })
     .onConflictDoUpdate({ target: github_app.app_id, set })

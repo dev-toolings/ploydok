@@ -18,6 +18,7 @@ import {
   RiStopCircleLine,
 } from "@remixicon/react"
 import { cn } from "@workspace/ui/lib/utils"
+import { useNavigate } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 import { useBuilds } from "../../lib/apps"
 import {
@@ -26,6 +27,11 @@ import {
   useRollbackApp,
   useStopApp,
 } from "../../lib/apps-mutations"
+import { usePendingAction } from "../../lib/hooks/use-pending-action"
+import {
+  appDeploymentPath,
+  useCurrentOrganizationSlug,
+} from "../../lib/organizations"
 import type { AppDetail } from "../../lib/apps"
 import type { AppStatus } from "@ploydok/shared"
 
@@ -93,6 +99,14 @@ export function AppHeaderActions({
   useScrollbarInset(barRef)
 
   const deploy = useDeployApp(app.id)
+  const navigate = useNavigate()
+  const orgSlug = useCurrentOrganizationSlug()
+  const deployAndOpen = usePendingAction(async () => {
+    const { buildId } = await deploy.mutateAsync()
+    if (orgSlug) {
+      await navigate({ href: appDeploymentPath(orgSlug, app.id, buildId) })
+    }
+  })
   const restart = useRestartApp(app.id)
   const rollback = useRollbackApp(app.id)
   const stop = useStopApp(app.id)
@@ -118,8 +132,8 @@ export function AppHeaderActions({
           <Button
             size="sm"
             variant="default"
-            onClick={() => deploy.mutate()}
-            loading={deploy.isPending}
+            onClick={() => void deployAndOpen.run().catch(() => undefined)}
+            loading={deployAndOpen.pending}
             disabled={inFlight}
             title={t("actions.deployHint")}
             className="h-11 gap-1.5 px-3"

@@ -635,7 +635,31 @@ export interface ImageDfResponse {
    * Conservative estimate: unused exclusive image layers and non-shared
    * build cache. Volumes are excluded from automatic cleanup.
    */
-  cleanupReclaimableBytes?: number | undefined;
+  cleanupReclaimableBytes?:
+    | number
+    | undefined;
+  /**
+   * Everything DockerCleanupSelected accepts. A message, not a bare list, so
+   * that a missing inventory (older agent) differs from an empty one.
+   */
+  cleanupInventory: CleanupInventory | undefined;
+}
+
+export interface CleanupInventory {
+  candidates: CleanupCandidate[];
+}
+
+export interface CleanupCandidate {
+  /** "containers" | "images" | "networks" | "build_cache" */
+  kind: string;
+  /** Docker id. Fixed to "docker" for the build cache, reclaimed as a whole. */
+  id: string;
+  name: string;
+  sizeBytes: number;
+  /** Stopped containers which must be removed before this image can be. */
+  blockedBy: string[];
+  /** Image a stopped container was created from; empty for other kinds. */
+  image: string;
 }
 
 export interface DiskUsageConsumer {
@@ -711,6 +735,30 @@ export interface DockerCleanupResponse {
   imagesSpaceReclaimedBytes: number;
   builderCacheSpaceReclaimedBytes: number;
   unusedNetworksDeleted: number;
+}
+
+/**
+ * Removes only the listed resources, never by force and never a volume. Ids
+ * are matched against a fresh inventory: one which is no longer unused is
+ * reported in `skipped`. Separate from DockerCleanup because an older agent
+ * would ignore an unknown selection field there and clean everything.
+ */
+export interface DockerCleanupSelectedRequest {
+  containerIds: string[];
+  imageIds: string[];
+  networkIds: string[];
+  buildCache: boolean;
+}
+
+export interface DockerCleanupSelectedResponse {
+  cleaned: DockerCleanupResponse | undefined;
+  skipped: CleanupSkipped[];
+}
+
+export interface CleanupSkipped {
+  kind: string;
+  id: string;
+  reason: string;
 }
 
 export interface RegistryGarbageCollectRequest {
@@ -7369,7 +7417,13 @@ export const DiskUsageCategory: MessageFns<DiskUsageCategory> = {
 };
 
 function createBaseImageDfResponse(): ImageDfResponse {
-  return { categories: [], layersSizeBytes: 0, topConsumers: [], cleanupReclaimableBytes: undefined };
+  return {
+    categories: [],
+    layersSizeBytes: 0,
+    topConsumers: [],
+    cleanupReclaimableBytes: undefined,
+    cleanupInventory: undefined,
+  };
 }
 
 export const ImageDfResponse: MessageFns<ImageDfResponse> = {
@@ -7385,6 +7439,9 @@ export const ImageDfResponse: MessageFns<ImageDfResponse> = {
     }
     if (message.cleanupReclaimableBytes !== undefined) {
       writer.uint32(32).int64(message.cleanupReclaimableBytes);
+    }
+    if (message.cleanupInventory !== undefined) {
+      CleanupInventory.encode(message.cleanupInventory, writer.uint32(42).fork()).join();
     }
     return writer;
   },
@@ -7428,6 +7485,14 @@ export const ImageDfResponse: MessageFns<ImageDfResponse> = {
           message.cleanupReclaimableBytes = longToNumber(reader.int64());
           continue;
         }
+        case 5: {
+          if (tag !== 42) {
+            break;
+          }
+
+          message.cleanupInventory = CleanupInventory.decode(reader, reader.uint32());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -7457,6 +7522,11 @@ export const ImageDfResponse: MessageFns<ImageDfResponse> = {
         : isSet(object.cleanup_reclaimable_bytes)
         ? globalThis.Number(object.cleanup_reclaimable_bytes)
         : undefined,
+      cleanupInventory: isSet(object.cleanupInventory)
+        ? CleanupInventory.fromJSON(object.cleanupInventory)
+        : isSet(object.cleanup_inventory)
+        ? CleanupInventory.fromJSON(object.cleanup_inventory)
+        : undefined,
     };
   },
 
@@ -7474,6 +7544,9 @@ export const ImageDfResponse: MessageFns<ImageDfResponse> = {
     if (message.cleanupReclaimableBytes !== undefined) {
       obj.cleanupReclaimableBytes = Math.round(message.cleanupReclaimableBytes);
     }
+    if (message.cleanupInventory !== undefined) {
+      obj.cleanupInventory = CleanupInventory.toJSON(message.cleanupInventory);
+    }
     return obj;
   },
 
@@ -7486,6 +7559,219 @@ export const ImageDfResponse: MessageFns<ImageDfResponse> = {
     message.layersSizeBytes = object.layersSizeBytes ?? 0;
     message.topConsumers = object.topConsumers?.map((e) => DiskUsageConsumer.fromPartial(e)) || [];
     message.cleanupReclaimableBytes = object.cleanupReclaimableBytes ?? undefined;
+    message.cleanupInventory = (object.cleanupInventory !== undefined && object.cleanupInventory !== null)
+      ? CleanupInventory.fromPartial(object.cleanupInventory)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseCleanupInventory(): CleanupInventory {
+  return { candidates: [] };
+}
+
+export const CleanupInventory: MessageFns<CleanupInventory> = {
+  encode(message: CleanupInventory, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.candidates) {
+      CleanupCandidate.encode(v!, writer.uint32(10).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): CleanupInventory {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseCleanupInventory();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.candidates.push(CleanupCandidate.decode(reader, reader.uint32()));
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): CleanupInventory {
+    return {
+      candidates: globalThis.Array.isArray(object?.candidates)
+        ? object.candidates.map((e: any) => CleanupCandidate.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: CleanupInventory): unknown {
+    const obj: any = {};
+    if (message.candidates?.length) {
+      obj.candidates = message.candidates.map((e) => CleanupCandidate.toJSON(e));
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<CleanupInventory>): CleanupInventory {
+    return CleanupInventory.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<CleanupInventory>): CleanupInventory {
+    const message = createBaseCleanupInventory();
+    message.candidates = object.candidates?.map((e) => CleanupCandidate.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseCleanupCandidate(): CleanupCandidate {
+  return { kind: "", id: "", name: "", sizeBytes: 0, blockedBy: [], image: "" };
+}
+
+export const CleanupCandidate: MessageFns<CleanupCandidate> = {
+  encode(message: CleanupCandidate, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.kind !== "") {
+      writer.uint32(10).string(message.kind);
+    }
+    if (message.id !== "") {
+      writer.uint32(18).string(message.id);
+    }
+    if (message.name !== "") {
+      writer.uint32(26).string(message.name);
+    }
+    if (message.sizeBytes !== 0) {
+      writer.uint32(32).int64(message.sizeBytes);
+    }
+    for (const v of message.blockedBy) {
+      writer.uint32(42).string(v!);
+    }
+    if (message.image !== "") {
+      writer.uint32(50).string(message.image);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): CleanupCandidate {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseCleanupCandidate();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.kind = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.id = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.name = reader.string();
+          continue;
+        }
+        case 4: {
+          if (tag !== 32) {
+            break;
+          }
+
+          message.sizeBytes = longToNumber(reader.int64());
+          continue;
+        }
+        case 5: {
+          if (tag !== 42) {
+            break;
+          }
+
+          message.blockedBy.push(reader.string());
+          continue;
+        }
+        case 6: {
+          if (tag !== 50) {
+            break;
+          }
+
+          message.image = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): CleanupCandidate {
+    return {
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      sizeBytes: isSet(object.sizeBytes)
+        ? globalThis.Number(object.sizeBytes)
+        : isSet(object.size_bytes)
+        ? globalThis.Number(object.size_bytes)
+        : 0,
+      blockedBy: globalThis.Array.isArray(object?.blockedBy)
+        ? object.blockedBy.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.blocked_by)
+        ? object.blocked_by.map((e: any) => globalThis.String(e))
+        : [],
+      image: isSet(object.image) ? globalThis.String(object.image) : "",
+    };
+  },
+
+  toJSON(message: CleanupCandidate): unknown {
+    const obj: any = {};
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.sizeBytes !== 0) {
+      obj.sizeBytes = Math.round(message.sizeBytes);
+    }
+    if (message.blockedBy?.length) {
+      obj.blockedBy = message.blockedBy;
+    }
+    if (message.image !== "") {
+      obj.image = message.image;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<CleanupCandidate>): CleanupCandidate {
+    return CleanupCandidate.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<CleanupCandidate>): CleanupCandidate {
+    const message = createBaseCleanupCandidate();
+    message.kind = object.kind ?? "";
+    message.id = object.id ?? "";
+    message.name = object.name ?? "";
+    message.sizeBytes = object.sizeBytes ?? 0;
+    message.blockedBy = object.blockedBy?.map((e) => e) || [];
+    message.image = object.image ?? "";
     return message;
   },
 };
@@ -8385,6 +8671,302 @@ export const DockerCleanupResponse: MessageFns<DockerCleanupResponse> = {
     message.imagesSpaceReclaimedBytes = object.imagesSpaceReclaimedBytes ?? 0;
     message.builderCacheSpaceReclaimedBytes = object.builderCacheSpaceReclaimedBytes ?? 0;
     message.unusedNetworksDeleted = object.unusedNetworksDeleted ?? 0;
+    return message;
+  },
+};
+
+function createBaseDockerCleanupSelectedRequest(): DockerCleanupSelectedRequest {
+  return { containerIds: [], imageIds: [], networkIds: [], buildCache: false };
+}
+
+export const DockerCleanupSelectedRequest: MessageFns<DockerCleanupSelectedRequest> = {
+  encode(message: DockerCleanupSelectedRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.containerIds) {
+      writer.uint32(10).string(v!);
+    }
+    for (const v of message.imageIds) {
+      writer.uint32(18).string(v!);
+    }
+    for (const v of message.networkIds) {
+      writer.uint32(26).string(v!);
+    }
+    if (message.buildCache !== false) {
+      writer.uint32(32).bool(message.buildCache);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DockerCleanupSelectedRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseDockerCleanupSelectedRequest();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.containerIds.push(reader.string());
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.imageIds.push(reader.string());
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.networkIds.push(reader.string());
+          continue;
+        }
+        case 4: {
+          if (tag !== 32) {
+            break;
+          }
+
+          message.buildCache = reader.bool();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): DockerCleanupSelectedRequest {
+    return {
+      containerIds: globalThis.Array.isArray(object?.containerIds)
+        ? object.containerIds.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.container_ids)
+        ? object.container_ids.map((e: any) => globalThis.String(e))
+        : [],
+      imageIds: globalThis.Array.isArray(object?.imageIds)
+        ? object.imageIds.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.image_ids)
+        ? object.image_ids.map((e: any) => globalThis.String(e))
+        : [],
+      networkIds: globalThis.Array.isArray(object?.networkIds)
+        ? object.networkIds.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.network_ids)
+        ? object.network_ids.map((e: any) => globalThis.String(e))
+        : [],
+      buildCache: isSet(object.buildCache)
+        ? globalThis.Boolean(object.buildCache)
+        : isSet(object.build_cache)
+        ? globalThis.Boolean(object.build_cache)
+        : false,
+    };
+  },
+
+  toJSON(message: DockerCleanupSelectedRequest): unknown {
+    const obj: any = {};
+    if (message.containerIds?.length) {
+      obj.containerIds = message.containerIds;
+    }
+    if (message.imageIds?.length) {
+      obj.imageIds = message.imageIds;
+    }
+    if (message.networkIds?.length) {
+      obj.networkIds = message.networkIds;
+    }
+    if (message.buildCache !== false) {
+      obj.buildCache = message.buildCache;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<DockerCleanupSelectedRequest>): DockerCleanupSelectedRequest {
+    return DockerCleanupSelectedRequest.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<DockerCleanupSelectedRequest>): DockerCleanupSelectedRequest {
+    const message = createBaseDockerCleanupSelectedRequest();
+    message.containerIds = object.containerIds?.map((e) => e) || [];
+    message.imageIds = object.imageIds?.map((e) => e) || [];
+    message.networkIds = object.networkIds?.map((e) => e) || [];
+    message.buildCache = object.buildCache ?? false;
+    return message;
+  },
+};
+
+function createBaseDockerCleanupSelectedResponse(): DockerCleanupSelectedResponse {
+  return { cleaned: undefined, skipped: [] };
+}
+
+export const DockerCleanupSelectedResponse: MessageFns<DockerCleanupSelectedResponse> = {
+  encode(message: DockerCleanupSelectedResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.cleaned !== undefined) {
+      DockerCleanupResponse.encode(message.cleaned, writer.uint32(10).fork()).join();
+    }
+    for (const v of message.skipped) {
+      CleanupSkipped.encode(v!, writer.uint32(18).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DockerCleanupSelectedResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseDockerCleanupSelectedResponse();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.cleaned = DockerCleanupResponse.decode(reader, reader.uint32());
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.skipped.push(CleanupSkipped.decode(reader, reader.uint32()));
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): DockerCleanupSelectedResponse {
+    return {
+      cleaned: isSet(object.cleaned) ? DockerCleanupResponse.fromJSON(object.cleaned) : undefined,
+      skipped: globalThis.Array.isArray(object?.skipped)
+        ? object.skipped.map((e: any) => CleanupSkipped.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: DockerCleanupSelectedResponse): unknown {
+    const obj: any = {};
+    if (message.cleaned !== undefined) {
+      obj.cleaned = DockerCleanupResponse.toJSON(message.cleaned);
+    }
+    if (message.skipped?.length) {
+      obj.skipped = message.skipped.map((e) => CleanupSkipped.toJSON(e));
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<DockerCleanupSelectedResponse>): DockerCleanupSelectedResponse {
+    return DockerCleanupSelectedResponse.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<DockerCleanupSelectedResponse>): DockerCleanupSelectedResponse {
+    const message = createBaseDockerCleanupSelectedResponse();
+    message.cleaned = (object.cleaned !== undefined && object.cleaned !== null)
+      ? DockerCleanupResponse.fromPartial(object.cleaned)
+      : undefined;
+    message.skipped = object.skipped?.map((e) => CleanupSkipped.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseCleanupSkipped(): CleanupSkipped {
+  return { kind: "", id: "", reason: "" };
+}
+
+export const CleanupSkipped: MessageFns<CleanupSkipped> = {
+  encode(message: CleanupSkipped, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.kind !== "") {
+      writer.uint32(10).string(message.kind);
+    }
+    if (message.id !== "") {
+      writer.uint32(18).string(message.id);
+    }
+    if (message.reason !== "") {
+      writer.uint32(26).string(message.reason);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): CleanupSkipped {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseCleanupSkipped();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.kind = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.id = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.reason = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): CleanupSkipped {
+    return {
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      reason: isSet(object.reason) ? globalThis.String(object.reason) : "",
+    };
+  },
+
+  toJSON(message: CleanupSkipped): unknown {
+    const obj: any = {};
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.reason !== "") {
+      obj.reason = message.reason;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<CleanupSkipped>): CleanupSkipped {
+    return CleanupSkipped.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<CleanupSkipped>): CleanupSkipped {
+    const message = createBaseCleanupSkipped();
+    message.kind = object.kind ?? "";
+    message.id = object.id ?? "";
+    message.reason = object.reason ?? "";
     return message;
   },
 };
@@ -12104,6 +12686,17 @@ export const AgentService = {
       Buffer.from(DockerCleanupResponse.encode(value).finish()),
     responseDeserialize: (value: Buffer): DockerCleanupResponse => DockerCleanupResponse.decode(value),
   },
+  dockerCleanupSelected: {
+    path: "/ploydok.agent.v1.Agent/DockerCleanupSelected" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: DockerCleanupSelectedRequest): Buffer =>
+      Buffer.from(DockerCleanupSelectedRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): DockerCleanupSelectedRequest => DockerCleanupSelectedRequest.decode(value),
+    responseSerialize: (value: DockerCleanupSelectedResponse): Buffer =>
+      Buffer.from(DockerCleanupSelectedResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): DockerCleanupSelectedResponse => DockerCleanupSelectedResponse.decode(value),
+  },
   registryGarbageCollect: {
     path: "/ploydok.agent.v1.Agent/RegistryGarbageCollect" as const,
     requestStream: false as const,
@@ -12276,6 +12869,7 @@ export interface AgentServer extends UntypedServiceImplementation {
   imageRemove: handleUnaryCall<ImageRemoveRequest, ImageRemoveResponse>;
   buildCachePrune: handleUnaryCall<BuildCachePruneRequest, BuildCachePruneResponse>;
   dockerCleanup: handleUnaryCall<DockerCleanupRequest, DockerCleanupResponse>;
+  dockerCleanupSelected: handleUnaryCall<DockerCleanupSelectedRequest, DockerCleanupSelectedResponse>;
   registryGarbageCollect: handleUnaryCall<RegistryGarbageCollectRequest, RegistryGarbageCollectResponse>;
   /** Registry image digest (auto-update watch) */
   registryImageDigest: handleUnaryCall<RegistryImageDigestRequest, RegistryImageDigestResponse>;
@@ -12667,6 +13261,21 @@ export interface AgentClient extends Client {
     metadata: Metadata,
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: DockerCleanupResponse) => void,
+  ): ClientUnaryCall;
+  dockerCleanupSelected(
+    request: DockerCleanupSelectedRequest,
+    callback: (error: ServiceError | null, response: DockerCleanupSelectedResponse) => void,
+  ): ClientUnaryCall;
+  dockerCleanupSelected(
+    request: DockerCleanupSelectedRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: DockerCleanupSelectedResponse) => void,
+  ): ClientUnaryCall;
+  dockerCleanupSelected(
+    request: DockerCleanupSelectedRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: DockerCleanupSelectedResponse) => void,
   ): ClientUnaryCall;
   registryGarbageCollect(
     request: RegistryGarbageCollectRequest,

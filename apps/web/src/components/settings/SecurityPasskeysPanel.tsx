@@ -36,6 +36,7 @@ import {
   useRemovePasskey,
 } from "../../lib/passkeys"
 import i18n from "../../lib/i18n"
+import { useDateFormat } from "../../lib/time-zone"
 import type { PasskeyInfo } from "@ploydok/shared"
 
 export function SecurityPasskeysPanel(): React.JSX.Element {
@@ -253,8 +254,9 @@ function PasskeyRow({
   const [removeError, setRemoveError] = React.useState<string | null>(null)
   const { icon: Icon, tagKey } = inferDevice(passkey.device_name)
   const displayName = passkey.device_name ?? t("passkeys.unnamed")
-  const createdAbs = new Date(passkey.created_at).toLocaleString()
-  const lastUsedAbs = new Date(passkey.last_used_at).toLocaleString()
+  const format = useDateFormat()
+  const createdAbs = format.dateTime(passkey.created_at)
+  const lastUsedAbs = format.dateTime(passkey.last_used_at)
 
   const handleRemove = async (): Promise<void> => {
     setRemoveError(null)

@@ -36,6 +36,7 @@ import { useMe } from "../../../../lib/auth"
 import { useGitHubAppConfig } from "../../../../lib/github"
 import { useOrgMonitoring } from "../../../../lib/org-monitoring"
 import {
+  appDeploymentPath,
   organizationPath,
   useCurrentOrganization,
 } from "../../../../lib/organizations"
@@ -194,7 +195,7 @@ function DashboardPage(): React.JSX.Element {
   const openBuild = React.useCallback(
     (buildId: string, appId: string) => {
       void router.navigate({
-        href: `${organizationPath(orgSlug, "deployments")}?buildId=${encodeURIComponent(buildId)}&logAppId=${encodeURIComponent(appId)}`,
+        href: appDeploymentPath(orgSlug, appId, buildId),
       })
     },
     [orgSlug, router]

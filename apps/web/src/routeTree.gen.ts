@@ -17,6 +17,7 @@ import { Route as AuthedChangelogRouteImport } from './routes/_authed/changelog'
 import { Route as AuthedDashboardRouteImport } from './routes/_authed/dashboard'
 import { Route as AuthedGuideRouteImport } from './routes/_authed/guide'
 import { Route as AuthedMonitoringRouteImport } from './routes/_authed/monitoring'
+import { Route as AuthedNotificationsRouteImport } from './routes/_authed/notifications'
 import { Route as PublicIndexRouteImport } from './routes/_public/index'
 import { Route as PublicLoginRouteImport } from './routes/_public/login'
 import { Route as PublicSetupRouteImport } from './routes/_public/setup'
@@ -76,6 +77,7 @@ import { Route as AuthedOrgsOrgSlugAppsIdSecurityRouteImport } from './routes/_a
 import { Route as AuthedOrgsOrgSlugAppsIdSettingsRouteImport } from './routes/_authed/orgs/$orgSlug/apps/$id/settings'
 import { Route as AuthedOrgsOrgSlugAppsIdShellRouteImport } from './routes/_authed/orgs/$orgSlug/apps/$id/shell'
 import { Route as AuthedOrgsOrgSlugAppsIdStorageRouteImport } from './routes/_authed/orgs/$orgSlug/apps/$id/storage'
+import { Route as AuthedOrgsOrgSlugAppsIdDeploymentsBuildIdRouteImport } from './routes/_authed/orgs/$orgSlug/apps/$id/deployments_.$buildId'
 
 const AuthedRoute = AuthedRouteImport.update({
   id: '/_authed',
@@ -113,6 +115,11 @@ const AuthedGuideRoute = AuthedGuideRouteImport.update({
 const AuthedMonitoringRoute = AuthedMonitoringRouteImport.update({
   id: '/monitoring',
   path: '/monitoring',
+  getParentRoute: () => AuthedRoute,
+} as any)
+const AuthedNotificationsRoute = AuthedNotificationsRouteImport.update({
+  id: '/notifications',
+  path: '/notifications',
   getParentRoute: () => AuthedRoute,
 } as any)
 const PublicIndexRoute = PublicIndexRouteImport.update({
@@ -452,6 +459,12 @@ const AuthedOrgsOrgSlugAppsIdStorageRoute =
     path: '/storage',
     getParentRoute: () => AuthedOrgsOrgSlugAppsIdRoute,
   } as any)
+const AuthedOrgsOrgSlugAppsIdDeploymentsBuildIdRoute =
+  AuthedOrgsOrgSlugAppsIdDeploymentsBuildIdRouteImport.update({
+    id: '/deployments_/$buildId',
+    path: '/deployments/$buildId',
+    getParentRoute: () => AuthedOrgsOrgSlugAppsIdRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof PublicIndexRoute
@@ -461,6 +474,7 @@ export interface FileRoutesByFullPath {
   '/dashboard': typeof AuthedDashboardRoute
   '/guide': typeof AuthedGuideRoute
   '/monitoring': typeof AuthedMonitoringRoute
+  '/notifications': typeof AuthedNotificationsRoute
   '/login': typeof PublicLoginRoute
   '/setup': typeof PublicSetupRoute
   '/admin/disk': typeof AuthedAdminDiskRoute
@@ -519,6 +533,7 @@ export interface FileRoutesByFullPath {
   '/orgs/$orgSlug/apps/$id/shell': typeof AuthedOrgsOrgSlugAppsIdShellRoute
   '/orgs/$orgSlug/apps/$id/storage': typeof AuthedOrgsOrgSlugAppsIdStorageRoute
   '/orgs/$orgSlug/apps/$id/': typeof AuthedOrgsOrgSlugAppsIdIndexRoute
+  '/orgs/$orgSlug/apps/$id/deployments/$buildId': typeof AuthedOrgsOrgSlugAppsIdDeploymentsBuildIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof PublicIndexRoute
@@ -528,6 +543,7 @@ export interface FileRoutesByTo {
   '/dashboard': typeof AuthedDashboardRoute
   '/guide': typeof AuthedGuideRoute
   '/monitoring': typeof AuthedMonitoringRoute
+  '/notifications': typeof AuthedNotificationsRoute
   '/login': typeof PublicLoginRoute
   '/setup': typeof PublicSetupRoute
   '/admin/disk': typeof AuthedAdminDiskRoute
@@ -582,6 +598,7 @@ export interface FileRoutesByTo {
   '/orgs/$orgSlug/apps/$id/shell': typeof AuthedOrgsOrgSlugAppsIdShellRoute
   '/orgs/$orgSlug/apps/$id/storage': typeof AuthedOrgsOrgSlugAppsIdStorageRoute
   '/orgs/$orgSlug/apps/$id': typeof AuthedOrgsOrgSlugAppsIdIndexRoute
+  '/orgs/$orgSlug/apps/$id/deployments/$buildId': typeof AuthedOrgsOrgSlugAppsIdDeploymentsBuildIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -593,6 +610,7 @@ export interface FileRoutesById {
   '/_authed/dashboard': typeof AuthedDashboardRoute
   '/_authed/guide': typeof AuthedGuideRoute
   '/_authed/monitoring': typeof AuthedMonitoringRoute
+  '/_authed/notifications': typeof AuthedNotificationsRoute
   '/_public/login': typeof PublicLoginRoute
   '/_public/setup': typeof PublicSetupRoute
   '/_public/': typeof PublicIndexRoute
@@ -652,6 +670,7 @@ export interface FileRoutesById {
   '/_authed/orgs/$orgSlug/apps/$id/shell': typeof AuthedOrgsOrgSlugAppsIdShellRoute
   '/_authed/orgs/$orgSlug/apps/$id/storage': typeof AuthedOrgsOrgSlugAppsIdStorageRoute
   '/_authed/orgs/$orgSlug/apps/$id/': typeof AuthedOrgsOrgSlugAppsIdIndexRoute
+  '/_authed/orgs/$orgSlug/apps/$id/deployments_/$buildId': typeof AuthedOrgsOrgSlugAppsIdDeploymentsBuildIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -663,6 +682,7 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/guide'
     | '/monitoring'
+    | '/notifications'
     | '/login'
     | '/setup'
     | '/admin/disk'
@@ -721,6 +741,7 @@ export interface FileRouteTypes {
     | '/orgs/$orgSlug/apps/$id/shell'
     | '/orgs/$orgSlug/apps/$id/storage'
     | '/orgs/$orgSlug/apps/$id/'
+    | '/orgs/$orgSlug/apps/$id/deployments/$buildId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -730,6 +751,7 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/guide'
     | '/monitoring'
+    | '/notifications'
     | '/login'
     | '/setup'
     | '/admin/disk'
@@ -784,6 +806,7 @@ export interface FileRouteTypes {
     | '/orgs/$orgSlug/apps/$id/shell'
     | '/orgs/$orgSlug/apps/$id/storage'
     | '/orgs/$orgSlug/apps/$id'
+    | '/orgs/$orgSlug/apps/$id/deployments/$buildId'
   id:
     | '__root__'
     | '/_authed'
@@ -794,6 +817,7 @@ export interface FileRouteTypes {
     | '/_authed/dashboard'
     | '/_authed/guide'
     | '/_authed/monitoring'
+    | '/_authed/notifications'
     | '/_public/login'
     | '/_public/setup'
     | '/_public/'
@@ -853,6 +877,7 @@ export interface FileRouteTypes {
     | '/_authed/orgs/$orgSlug/apps/$id/shell'
     | '/_authed/orgs/$orgSlug/apps/$id/storage'
     | '/_authed/orgs/$orgSlug/apps/$id/'
+    | '/_authed/orgs/$orgSlug/apps/$id/deployments_/$buildId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -918,6 +943,13 @@ declare module '@tanstack/react-router' {
       path: '/monitoring'
       fullPath: '/monitoring'
       preLoaderRoute: typeof AuthedMonitoringRouteImport
+      parentRoute: typeof AuthedRoute
+    }
+    '/_authed/notifications': {
+      id: '/_authed/notifications'
+      path: '/notifications'
+      fullPath: '/notifications'
+      preLoaderRoute: typeof AuthedNotificationsRouteImport
       parentRoute: typeof AuthedRoute
     }
     '/_public/': {
@@ -1333,6 +1365,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedOrgsOrgSlugAppsIdStorageRouteImport
       parentRoute: typeof AuthedOrgsOrgSlugAppsIdRoute
     }
+    '/_authed/orgs/$orgSlug/apps/$id/deployments_/$buildId': {
+      id: '/_authed/orgs/$orgSlug/apps/$id/deployments_/$buildId'
+      path: '/deployments/$buildId'
+      fullPath: '/orgs/$orgSlug/apps/$id/deployments/$buildId'
+      preLoaderRoute: typeof AuthedOrgsOrgSlugAppsIdDeploymentsBuildIdRouteImport
+      parentRoute: typeof AuthedOrgsOrgSlugAppsIdRoute
+    }
   }
 }
 
@@ -1372,6 +1411,7 @@ interface AuthedOrgsOrgSlugAppsIdRouteChildren {
   AuthedOrgsOrgSlugAppsIdShellRoute: typeof AuthedOrgsOrgSlugAppsIdShellRoute
   AuthedOrgsOrgSlugAppsIdStorageRoute: typeof AuthedOrgsOrgSlugAppsIdStorageRoute
   AuthedOrgsOrgSlugAppsIdIndexRoute: typeof AuthedOrgsOrgSlugAppsIdIndexRoute
+  AuthedOrgsOrgSlugAppsIdDeploymentsBuildIdRoute: typeof AuthedOrgsOrgSlugAppsIdDeploymentsBuildIdRoute
 }
 
 const AuthedOrgsOrgSlugAppsIdRouteChildren: AuthedOrgsOrgSlugAppsIdRouteChildren =
@@ -1388,6 +1428,8 @@ const AuthedOrgsOrgSlugAppsIdRouteChildren: AuthedOrgsOrgSlugAppsIdRouteChildren
     AuthedOrgsOrgSlugAppsIdShellRoute: AuthedOrgsOrgSlugAppsIdShellRoute,
     AuthedOrgsOrgSlugAppsIdStorageRoute: AuthedOrgsOrgSlugAppsIdStorageRoute,
     AuthedOrgsOrgSlugAppsIdIndexRoute: AuthedOrgsOrgSlugAppsIdIndexRoute,
+    AuthedOrgsOrgSlugAppsIdDeploymentsBuildIdRoute:
+      AuthedOrgsOrgSlugAppsIdDeploymentsBuildIdRoute,
   }
 
 const AuthedOrgsOrgSlugAppsIdRouteWithChildren =
@@ -1475,6 +1517,7 @@ interface AuthedRouteChildren {
   AuthedDashboardRoute: typeof AuthedDashboardRoute
   AuthedGuideRoute: typeof AuthedGuideRoute
   AuthedMonitoringRoute: typeof AuthedMonitoringRoute
+  AuthedNotificationsRoute: typeof AuthedNotificationsRoute
   AuthedAdminDiskRoute: typeof AuthedAdminDiskRoute
   AuthedAppsSplatRoute: typeof AuthedAppsSplatRoute
   AuthedDatabasesSplatRoute: typeof AuthedDatabasesSplatRoute
@@ -1494,6 +1537,7 @@ const AuthedRouteChildren: AuthedRouteChildren = {
   AuthedDashboardRoute: AuthedDashboardRoute,
   AuthedGuideRoute: AuthedGuideRoute,
   AuthedMonitoringRoute: AuthedMonitoringRoute,
+  AuthedNotificationsRoute: AuthedNotificationsRoute,
   AuthedAdminDiskRoute: AuthedAdminDiskRoute,
   AuthedAppsSplatRoute: AuthedAppsSplatRoute,
   AuthedDatabasesSplatRoute: AuthedDatabasesSplatRoute,

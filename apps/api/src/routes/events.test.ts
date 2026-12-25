@@ -207,3 +207,111 @@ describe.skipIf(skip)("GET /events", () => {
     expect(evt.message).toBe("Deployed")
   })
 })
+
+// ---------------------------------------------------------------------------
+// GET /events/history: durable notification history
+// ---------------------------------------------------------------------------
+
+describe.skipIf(skip)("GET /events/history", () => {
+  let db: TestDb
+
+  beforeEach(async () => {
+    db = await makeTestDb()
+  })
+
+  function buildHistoryApp() {
+    const honoApp = new Hono()
+    honoApp.use("/events/*", requireAuth(db))
+    honoApp.route("/events", eventsRouter)
+    return honoApp
+  }
+
+  type HistoryBody = {
+    items: Array<{ id: string; type: string; t: number; appId?: string }>
+    nextBefore: string | null
+  }
+
+  test("stores what the bus publishes and returns only the caller's events, newest first, by page", async () => {
+    const { createInAppStore } = await import("../notify/in-app-store")
+    const { listNotifications } = await import("@ploydok/db/queries")
+    const owner = await createTestUser(db)
+    const other = await createTestUser(db)
+    const cookie = await makeAuthCookie(db, owner.id, owner.email)
+
+    eventBus.setSink(createInAppStore(db))
+    try {
+      const base = Date.now() - 10_000
+      for (let i = 0; i < 3; i++) {
+        eventBus.publish(`user:${owner.id}`, {
+          type: "backup.failed",
+          appId: "app1",
+          message: `m${i}`,
+          t: base + i * 1000,
+        })
+      }
+      const duplicateId = nanoid()
+      for (let i = 0; i < 2; i++) {
+        eventBus.publish(`user:${other.id}`, {
+          id: duplicateId,
+          type: "build.failed",
+          message: "theirs",
+        })
+      }
+      // Telemetry travels on the bus but is not a notification.
+      eventBus.publish(`user:${owner.id}`, {
+        type: "provider.sync.progress",
+        message: "page 2",
+      })
+    } finally {
+      eventBus.setSink(null)
+    }
+
+    // The store writes without blocking the publisher.
+    const deadline = Date.now() + 2_000
+    while (Date.now() < deadline) {
+      const stored = await listNotifications(db, owner.id, { limit: 10 })
+      const theirs = await listNotifications(db, other.id, { limit: 10 })
+      if (stored.length === 3 && theirs.length === 1) break
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    expect(await listNotifications(db, other.id, { limit: 10 })).toHaveLength(1)
+
+    const app = buildHistoryApp()
+    const first = await app.request("/events/history?limit=2", {
+      headers: { cookie },
+    })
+    expect(first.status).toBe(200)
+    const page1 = (await first.json()) as HistoryBody
+    expect(page1.items.map((it) => it.type)).toEqual([
+      "backup.failed",
+      "backup.failed",
+    ])
+    expect(page1.items[0]!.t).toBeGreaterThan(page1.items[1]!.t)
+    expect(page1.items[0]!.appId).toBe("app1")
+    expect(page1.nextBefore).not.toBeNull()
+
+    const second = await app.request(
+      `/events/history?limit=2&before=${encodeURIComponent(page1.nextBefore!)}`,
+      { headers: { cookie } },
+    )
+    const page2 = (await second.json()) as HistoryBody
+    expect(page2.items).toHaveLength(1)
+    expect(page2.nextBefore).toBeNull()
+  })
+
+  test("rejects a malformed query with 400 and an anonymous caller with 401", async () => {
+    const { id, email } = await createTestUser(db)
+    const cookie = await makeAuthCookie(db, id, email)
+    const app = buildHistoryApp()
+
+    const bad = await app.request("/events/history?limit=0", {
+      headers: { cookie },
+    })
+    expect(bad.status).toBe(400)
+    const badCursor = await app.request("/events/history?before=yesterday", {
+      headers: { cookie },
+    })
+    expect(badCursor.status).toBe(400)
+    expect((await app.request("/events/history")).status).toBe(401)
+  })
+})

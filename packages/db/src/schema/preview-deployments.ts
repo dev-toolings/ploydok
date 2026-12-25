@@ -25,6 +25,7 @@ export const preview_deployments = pgTable(
     domain: text("domain").notNull(),
     container_id: text("container_id"),
     queue_job_id: text("queue_job_id"),
+    pr_comment_id: text("pr_comment_id"),
     status: text("status", {
       enum: ["pending", "building", "running", "tearing_down", "torn_down", "failed"],
     })

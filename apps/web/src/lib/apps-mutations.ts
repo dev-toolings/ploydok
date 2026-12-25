@@ -231,9 +231,13 @@ export interface DeployOptions {
 
 export function useDeployApp(appId: string) {
   const qc = useQueryClient()
-  return useMutation<{ jobId: string }, ApiError, DeployOptions | void>({
+  return useMutation<
+    { jobId: string; buildId: string },
+    ApiError,
+    DeployOptions | void
+  >({
     mutationFn: (opts) =>
-      apiFetch<{ jobId: string }>(`/apps/${appId}/deploy`, {
+      apiFetch<{ jobId: string; buildId: string }>(`/apps/${appId}/deploy`, {
         method: "POST",
         body: opts && (opts.rebuild || opts.noCache) ? opts : undefined,
       }),

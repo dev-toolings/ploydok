@@ -42,9 +42,13 @@ function makeResponse(
   });
 }
 
-// Mock getInstallationToken to return a predictable token without DB/keyring
+// Mock getInstallationAccess to return a predictable token without DB/keyring
 const FAKE_INSTALL_ID = "12345";
 const FAKE_TOKEN = "ghs_fakeinstallationtoken";
+const FAKE_ACCESS = {
+  token: FAKE_TOKEN,
+  urls: { web: "https://github.com", api: "https://api.github.com" },
+};
 
 // ---------------------------------------------------------------------------
 // GitHubProvider.listRepos()
@@ -57,8 +61,8 @@ describe("GitHubProvider.listRepos()", () => {
   beforeEach(() => {
     cache = new GitHubCache();
     provider = new GitHubProvider(cache);
-    // Stub getInstallationToken so tests don't hit DB/GitHub
-    spyOn(installationTokens, "getInstallationToken").mockResolvedValue(FAKE_TOKEN);
+    // Stub getInstallationAccess so tests don't hit DB/GitHub
+    spyOn(installationTokens, "getInstallationAccess").mockResolvedValue(FAKE_ACCESS);
   });
 
   it("returns mapped repos from /installation/repositories", async () => {
@@ -149,13 +153,35 @@ describe("GitHubProvider.listRepos()", () => {
 // ---------------------------------------------------------------------------
 
 describe("GitHubProvider.listBranches()", () => {
+  it("follows pages until the last one", async () => {
+    spyOn(installationTokens, "getInstallationAccess").mockResolvedValue(FAKE_ACCESS);
+    const pages: string[] = [];
+    using _fetch = spyOn(globalThis, "fetch").mockImplementation(
+      makeFetch(async (url) => {
+        const page = Number(new URL(String(url)).searchParams.get("page"));
+        pages.push(String(page));
+        const count = page === 1 ? 100 : 50;
+        return makeResponse(
+          Array.from({ length: count }, (_, i) => ({
+            name: `branch-${page}-${i}`,
+            commit: { sha: "abc" },
+          })),
+        );
+      }),
+    );
+    const provider = new GitHubProvider(new GitHubCache());
+    const result = await provider.listBranches(FAKE_INSTALL_ID, "owner/big-repo");
+    expect(result).toHaveLength(150);
+    expect(pages).toEqual(["1", "2"]);
+  });
+
   let cache: GitHubCache;
   let provider: GitHubProvider;
 
   beforeEach(() => {
     cache = new GitHubCache();
     provider = new GitHubProvider(cache);
-    spyOn(installationTokens, "getInstallationToken").mockResolvedValue(FAKE_TOKEN);
+    spyOn(installationTokens, "getInstallationAccess").mockResolvedValue(FAKE_ACCESS);
   });
 
   it("returns mapped branches", async () => {
@@ -185,7 +211,7 @@ describe("GitHubProvider.getRepo()", () => {
   beforeEach(() => {
     cache = new GitHubCache();
     provider = new GitHubProvider(cache);
-    spyOn(installationTokens, "getInstallationToken").mockResolvedValue(FAKE_TOKEN);
+    spyOn(installationTokens, "getInstallationAccess").mockResolvedValue(FAKE_ACCESS);
   });
 
   it("returns the repo on 200", async () => {
@@ -235,8 +261,8 @@ describe("GitHub repository discovery", () => {
   it("encodes refs and rejects truncated trees rather than selecting from partial results", async () => {
     using _token = spyOn(
       installationTokens,
-      "getInstallationToken"
-    ).mockResolvedValue(FAKE_TOKEN)
+      "getInstallationAccess"
+    ).mockResolvedValue(FAKE_ACCESS)
     const provider = new GitHubProvider(new GitHubCache())
     using _fetch = spyOn(globalThis, "fetch").mockImplementation(
       makeFetch(async (url) => {
@@ -255,8 +281,8 @@ describe("GitHub repository discovery", () => {
   it("returns files only, excluding symlinks and submodules", async () => {
     using _token = spyOn(
       installationTokens,
-      "getInstallationToken"
-    ).mockResolvedValue(FAKE_TOKEN)
+      "getInstallationAccess"
+    ).mockResolvedValue(FAKE_ACCESS)
     using _fetch = spyOn(globalThis, "fetch").mockImplementation(
       makeFetch(async () =>
         makeResponse({
@@ -280,8 +306,8 @@ describe("GitHub repository discovery", () => {
   it("reports a >64 KiB file as too large before checking the encoding", async () => {
     using _token = spyOn(
       installationTokens,
-      "getInstallationToken"
-    ).mockResolvedValue(FAKE_TOKEN)
+      "getInstallationAccess"
+    ).mockResolvedValue(FAKE_ACCESS)
     using _fetch = spyOn(globalThis, "fetch").mockImplementation(
       makeFetch(async () =>
         makeResponse({ type: "file", encoding: "none", content: "", size: 2_000_000 })

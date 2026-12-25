@@ -233,6 +233,7 @@ export const BuildSchema = z.object({
   commitSha: z.string().optional(),
   commitMessage: z.string().nullable().optional(),
   requestedByUserId: z.string().nullable().optional(),
+  requestedByName: z.string().nullable().optional(),
   source: z.string().nullable().optional(),
   errorMessage: z.string().nullable().optional(),
   // Set when post-deploy hook fails (status = succeeded_with_warning)

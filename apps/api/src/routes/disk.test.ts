@@ -173,6 +173,41 @@ describe("POST /disk/cleanup", () => {
     expect(await res.json()).toEqual({ jobId: "cleanup-job-1" })
     expect(mockEnqueue).toHaveBeenCalledTimes(1)
   })
+
+  async function storedOptions(): Promise<unknown> {
+    const [{ insertRow }] = mockEnqueue.mock.calls[0] as unknown as [
+      { insertRow: (tx: unknown) => Promise<unknown> },
+    ]
+    const values = mock((_row: { options: unknown }) => ({
+      returning: async () => [{ id: "cleanup-job-1" }],
+    }))
+    await insertRow({ insert: () => ({ values }) })
+    return values.mock.calls[0]![0].options
+  }
+
+  it("stores no selection when the body is omitted", async () => {
+    await buildTestApp(fakeUser()).request("/disk/cleanup", { method: "POST" })
+    expect(await storedOptions()).toEqual({})
+  })
+
+  it("stores the selected resources for the worker", async () => {
+    const selection = { containers: ["c1"], images: [], networks: [], caches: ["docker"] }
+    const res = await buildTestApp(fakeUser()).request("/disk/cleanup", {
+      method: "POST",
+      body: JSON.stringify({ selection }),
+    })
+    expect(res.status).toBe(200)
+    expect(await storedOptions()).toEqual({ selection })
+  })
+
+  it("never turns an invalid selection into a full cleanup", async () => {
+    const empty = { containers: [], images: [], networks: [], caches: [] }
+    for (const body of ["{", "null", '{"selected":{}}', JSON.stringify({ selection: empty })]) {
+      const res = await buildTestApp(fakeUser()).request("/disk/cleanup", { method: "POST", body })
+      expect(res.status).toBe(400)
+    }
+    expect(mockEnqueue).not.toHaveBeenCalled()
+  })
 })
 
 describe("GET /disk/jobs/:jobId", () => {
@@ -347,6 +382,21 @@ describe("GET /disk/usage", () => {
       cleanupReclaimableBytes: 100,
       topConsumers: [{ kind: "volumes", name: "database-data", sizeBytes: 500 }],
     })
+  })
+
+  it("returns the cleanup inventory, and null from an agent that has none", async () => {
+    const app = buildTestApp(fakeUser())
+    await warmUsage(app)
+    expect(await (await app.request("/disk/usage")).json()).toMatchObject({ cleanupCandidates: null })
+
+    resetDiskUsageCache()
+    persistedUsage = null
+    const candidate = { kind: "images", id: "sha256:a", name: "a:1", sizeBytes: 5, blockedBy: ["c1"], image: "" }
+    mockImageDf.mockImplementationOnce(async () => ({
+      categories: [], layersSizeBytes: 0, cleanupInventory: { candidates: [candidate] },
+    }))
+    await warmUsage(app)
+    expect(await (await app.request("/disk/usage")).json()).toMatchObject({ cleanupCandidates: [candidate] })
   })
 
   it("answers ?refresh=1 from cache without waiting, and re-walks behind it", async () => {

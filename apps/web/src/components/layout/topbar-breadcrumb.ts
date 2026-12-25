@@ -98,6 +98,10 @@ export function resolveTopbarBreadcrumb(
     return [navItem("changelog")]
   }
 
+  if (normalized === "/notifications") {
+    return [navItem("notificationHistory")]
+  }
+
   if (normalized === "/monitoring") {
     return [workspace, navItem("monitoring")]
   }
@@ -187,6 +191,10 @@ export function resolveTopbarBreadcrumb(
     return [workspace, navItem("databases")]
   }
 
+  if (normalized === "/storage") {
+    return [platform, navItem("storage")]
+  }
+
   if (normalized === "/members") {
     return [platform, navItem("members")]
   }
@@ -196,7 +204,7 @@ export function resolveTopbarBreadcrumb(
   }
 
   if (normalized === "/disk") {
-    return [navItem("instance"), navItem("disk")]
+    return [platform, navItem("disk")]
   }
 
   if (normalized === "/shared-env") {

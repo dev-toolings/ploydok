@@ -236,6 +236,15 @@
   body {
     @apply bg-background font-sans text-foreground antialiased;
   }
+  /* iOS zooms the page when a focused field is under 16px. Important, so a
+     dense field's size override cannot bring the zoom back on a phone. */
+  @media (max-width: 767px) {
+    input,
+    textarea,
+    select {
+      font-size: 16px !important;
+    }
+  }
 }
 
 @keyframes skeleton-shimmer {

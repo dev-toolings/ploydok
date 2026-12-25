@@ -14,29 +14,18 @@
 //   unsub();
 
 import { nanoid } from "nanoid"
+import type { InAppEventType } from "@ploydok/shared"
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
+// `host.stats` and `provider.sync.progress` are live telemetry: they travel on
+// the bus but are not notifications, so the bell and its history ignore them.
 export type NotificationType =
+  | InAppEventType
   | "host.stats"
-  | "build.started"
-  | "build.succeeded"
-  | "build.failed"
-  | "build.cancelled"
-  | "deploy.status_change"
-  | "container.health"
-  | "provider.sync.started"
   | "provider.sync.progress"
-  | "provider.sync.completed"
-  | "provider.sync.failed"
-  | "app.delete.queued"
-  | "app.deleted"
-  | "app.delete.failed"
-  | "app.stop.queued"
-  | "app.stopped"
-  | "app.stop.failed"
 
 export interface NotificationEvent {
   id: string
@@ -51,6 +40,9 @@ export interface NotificationEvent {
 }
 
 type Subscriber = (event: NotificationEvent) => void
+
+/** Receives every event stored in a replay ring, for durable history. */
+export type EventSink = (channel: string, event: NotificationEvent) => void
 
 // ---------------------------------------------------------------------------
 // RingBuffer — fixed-capacity FIFO, overwrites oldest entry when full.
@@ -99,6 +91,12 @@ const RING_CAPACITY = 50
 export class EventBus {
   private readonly rings = new Map<string, RingBuffer>()
   private readonly subs = new Map<string, Set<Subscriber>>()
+  private sink: EventSink | null = null
+
+  /** Register the durable store. Ephemeral events never reach it. */
+  setSink(sink: EventSink | null): void {
+    this.sink = sink
+  }
 
   /**
    * Publish a notification event to the given channel.
@@ -145,6 +143,11 @@ export class EventBus {
         this.rings.set(channel, ring)
       }
       ring.push(full)
+      try {
+        this.sink?.(channel, full)
+      } catch {
+        // A failing store must not stop live delivery.
+      }
     }
 
     // Notify all current subscribers.
