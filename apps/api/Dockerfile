@@ -28,7 +28,7 @@ RUN bun install --frozen-lockfile --production --filter '@ploydok/*' \
  && rm -rf /root/.bun/install/cache /app/apps/web /app/packages/ui \
  && test -z "$(find /app/node_modules -type f -name esbuild -print -quit)"
 
-FROM moby/buildkit:v0.29.0-rootless AS buildkit
+FROM moby/buildkit:v0.35.2-rootless AS buildkit
 
 FROM debian:bookworm-slim AS nixpacks
 ARG TARGETARCH

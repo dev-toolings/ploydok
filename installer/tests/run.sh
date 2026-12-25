@@ -70,7 +70,7 @@ assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "PLOYDOK_AGENT_ADDR: 
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "postgres-data:/var/lib/postgresql/data"
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "redis-data:/data"
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "registry-data:/var/lib/registry"
-assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "moby/buildkit:v0.29.0-rootless"
+assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "moby/buildkit:v0.35.2-rootless"
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "buildkit-cache:/home/user/.local/share/buildkit"
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "/var/run/docker.sock:/var/run/docker.sock"
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "/storage:/var/lib/ploydok/storage"
@@ -369,13 +369,13 @@ assert_file "$TMP/swarm-root/usr/local/lib/ploydok/stop-stack.sh"
 assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "published: 80"
 assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "published: 443"
 assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "/var/lib/ploydok/keys:/var/lib/ploydok/keys"
-assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "moby/buildkit:v0.29.0"
+assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "moby/buildkit:v0.35.2"
 # Swarm silently drops the service-level tmpfs key; /tmp must be a tmpfs mount.
 ! grep -qE '^    tmpfs:' "$TMP/swarm-root/opt/ploydok/docker-stack.yml" || { echo "docker-stack.yml must not use the service-level tmpfs key" >&2; exit 1; }
 assert_text_contains "$(sed -n '/^  api:/,/^  web:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "type: tmpfs"
 assert_text_contains "$(sed -n '/^  web:/,/^  agent:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "type: tmpfs"
 assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "buildkit-rootless-cache:/home/user/.local/share/buildkit"
-assert_text_contains "$(sed -n '/^  buildkitd:/,/^  prometheus:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "moby/buildkit:v0.29.0-rootless@sha256:"
+assert_text_contains "$(sed -n '/^  buildkitd:/,/^  prometheus:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "moby/buildkit:v0.35.2-rootless@sha256:"
 assert_text_contains "$(sed -n '/^  buildkitd:/,/^  prometheus:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "--oci-worker-no-process-sandbox"
 assert_text_not_contains "$(cat "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" ":/var/lib/buildkit"
 assert_contains "$TMP/swarm-root/opt/ploydok/Caddyfile" "admin unix//run/caddy-admin/admin.sock|0660"
@@ -485,7 +485,7 @@ legacy_upgrade_output="$(
 assert_text_contains "$legacy_upgrade_output" "migrate legacy stack descriptor constructs in $TMP/swarm-root/opt/ploydok/docker-stack.yml"
 # Root BuildKit cannot run under Swarm; the upgrade asks for the installer.
 cp "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "$TMP/swarm-stack.yml"
-sed -i 's#moby/buildkit:v0.29.0-rootless@#moby/buildkit:v0.29.0@#' "$TMP/swarm-root/opt/ploydok/docker-stack.yml"
+sed -i 's#moby/buildkit:v0.35.2-rootless@#moby/buildkit:v0.35.2@#' "$TMP/swarm-root/opt/ploydok/docker-stack.yml"
 if root_buildkit_output="$(PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_INSTALL_ROOT="$TMP/swarm-root" PLOYDOK_INSTALL_SKIP_COSIGN=1 \
   bash "$ROOT/installer/ploydok-cli" upgrade --data-dir=/var/lib/ploydok --version=test2 2>&1)"; then
   echo "upgrade must refuse a root BuildKit descriptor" >&2

@@ -471,7 +471,7 @@ five, requiring six retained tasks. BuildKit uses a 3 GB GC target, a 512 MB
 cache reserve and a 2 GB free space target. Unused unshared cache older than
 seven days is reclaimed above 512 MB.
 These are periodic GC targets, not a hard quota for active builds. The keys
-follow the [BuildKit v0.29 configuration](https://github.com/moby/buildkit/blob/v0.29.0/docs/buildkitd.toml.md).
+follow the [BuildKit v0.35 configuration](https://github.com/moby/buildkit/blob/v0.35.2/docs/buildkitd.toml.md).
 
 The CLI upgrader updates images but does not re-render `buildkitd.toml`.
 For an existing Swarm host, apply the following from a reviewed checkout of
