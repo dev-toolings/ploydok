@@ -68,6 +68,7 @@ Environment for tests:
   PLOYDOK_INSTALL_ROOT=/tmp/root
   PLOYDOK_INSTALL_OWNER=debian
   PLOYDOK_INSTALL_SKIP_COSIGN=1
+  PLOYDOK_INSTALL_PRELOADED_IMAGES=1  (with SKIP_COSIGN: use images already loaded on the host, never pull)
 USAGE
 }
 
@@ -821,7 +822,15 @@ verify_or_pull_images() {
     image="$IMAGE_REGISTRY/ploydok-${component}:$VERSION"
     if [[ "$DRY_RUN" == "1" || "${PLOYDOK_INSTALL_SKIP_COSIGN:-0}" == "1" ]]; then
       warn "image signature verification skipped for $image (PLOYDOK_INSTALL_SKIP_COSIGN=1 or dry-run)"
-      run docker pull "$image"
+      if [[ "${PLOYDOK_INSTALL_PRELOADED_IMAGES:-0}" == "1" ]]; then
+        # A blank host has no registry yet: a staging install loads its
+        # unsigned images into the Docker store first.
+        [[ "$DRY_RUN" == "1" ]] || docker image inspect "$image" >/dev/null 2>&1 ||
+          die "PLOYDOK_INSTALL_PRELOADED_IMAGES=1 but $image is not in the local Docker store" 5
+        log "using the preloaded image $image"
+      else
+        run docker pull "$image"
+      fi
       resolved="$image"
     elif command -v cosign >/dev/null 2>&1; then
       run docker pull "$image"
