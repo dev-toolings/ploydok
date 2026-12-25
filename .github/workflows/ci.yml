@@ -134,6 +134,7 @@ jobs:
             apps/api/src/security/invitations-rate-limit.test.ts
             apps/api/src/worker/outbox-dispatcher.test.ts
             apps/api/src/worker/queue-outbox.e2e.test.ts
+            apps/api/src/worker/build-cleanup-gate.redis.test.ts
             apps/api/src/worker/queue-trust.e2e.test.ts
           )
           : >/tmp/ploydok-api-pg-tests.log

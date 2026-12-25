@@ -75,7 +75,11 @@ async function collectSuites(dir: string, out: string[]): Promise<void> {
       continue
     }
     if (!entry.name.endsWith(".test.ts")) continue
-    if ((await readFile(path, "utf8")).includes(MARKER)) out.push(path)
+    const source = await readFile(path, "utf8")
+    // Redis-only suites skip the same silent way without their variable.
+    if (source.includes(MARKER) || source.includes("PLOYDOK_TEST_REDIS_URL")) {
+      out.push(path)
+    }
   }
 }
 

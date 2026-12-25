@@ -4,11 +4,16 @@ import { createRedis } from "@ploydok/db"
 import { acquireGate } from "./build-cleanup-gate"
 
 const key = `ploydok:test:build-cleanup-gate:${crypto.randomUUID()}`
-const redis = createRedis("redis://127.0.0.1:6379")
-beforeAll(async () => { await redis.del(key) })
-afterAll(async () => { await redis.del(key); await redis.quit() })
+const TEST_REDIS_URL = Bun.env["PLOYDOK_TEST_REDIS_URL"]
+if (!TEST_REDIS_URL) {
+  console.warn("[build-cleanup-gate.redis] PLOYDOK_TEST_REDIS_URL not set: skipping")
+}
+// Lazy: without a server the client would retry and time the hooks out.
+const redis = TEST_REDIS_URL ? createRedis(TEST_REDIS_URL) : null!
+beforeAll(async () => { await redis?.del(key) })
+afterAll(async () => { await redis?.del(key); await redis?.quit() })
 
-describe("build/cleanup gate Redis", () => {
+describe.skipIf(!TEST_REDIS_URL)("build/cleanup gate Redis", () => {
   it("enforces interleavings, expiry, renewal and owner fencing", async () => {
     const writer = await acquireGate(redis, "writer", "writer", { key, ttlMs: 100 })
     expect(writer).not.toBeNull()
