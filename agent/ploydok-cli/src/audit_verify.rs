@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use anyhow::{anyhow, bail, Context, Result};
 use base64ct::{Base64UrlUnpadded, Encoding};
-use chrono::{DateTime, Utc};
 use ed25519_zebra::VerificationKey;
+use jiff::Timestamp;
 use postgres::Client;
 use sha2::{Digest, Sha256};
 
@@ -14,7 +14,7 @@ struct AuditEntry {
     target_type: String,
     target_id: String,
     metadata: String,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     prev_hash: Option<String>,
     hash: Option<String>,
     signature: Option<String>,
@@ -32,13 +32,19 @@ struct AuditAnchor {
     #[allow(dead_code)]
     key_id: String,
     #[allow(dead_code)]
-    signed_at: DateTime<Utc>,
+    signed_at: Timestamp,
 }
 
 pub struct Config {
     pub db_url: String,
     pub pubkey_bytes: Option<Vec<u8>>,
     pub pubkey_file: Option<String>,
+}
+
+// The signed payload carries the timestamp exactly as JavaScript's
+// `toISOString()` writes it: UTC, three fractional digits, `Z` suffix.
+fn iso_millis(ts: Timestamp) -> String {
+    format!("{ts:.3}")
 }
 
 #[allow(dead_code)]
@@ -50,9 +56,7 @@ fn build_canonical_payload(entry: &AuditEntry) -> Vec<u8> {
     let prev_hash_str = entry.prev_hash.as_deref().unwrap_or("->");
     let hash_str = entry.hash.as_deref().unwrap_or("->");
 
-    let iso_str = entry
-        .created_at
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let iso_str = iso_millis(entry.created_at);
 
     let lines = [
         "v1",
@@ -158,9 +162,9 @@ pub fn run(config: Config) -> Result<u8> {
     let mut entries = Vec::new();
     for row in rows {
         let created_at_str: String = row.get(6);
-        let created_at = DateTime::parse_from_rfc3339(&created_at_str)
-            .context("parsing created_at timestamp")?
-            .with_timezone(&Utc);
+        let created_at: Timestamp = created_at_str
+            .parse()
+            .context("parsing created_at timestamp")?;
 
         entries.push(AuditEntry {
             id: row.get(0),
@@ -189,9 +193,9 @@ pub fn run(config: Config) -> Result<u8> {
     let mut anchors = Vec::new();
     for row in anchor_rows {
         let signed_at_str: String = row.get(5);
-        let signed_at = DateTime::parse_from_rfc3339(&signed_at_str)
-            .context("parsing signed_at timestamp")?
-            .with_timezone(&Utc);
+        let signed_at: Timestamp = signed_at_str
+            .parse()
+            .context("parsing signed_at timestamp")?;
 
         anchors.push(AuditAnchor {
             id: row.get(0),
@@ -224,9 +228,7 @@ pub fn run(config: Config) -> Result<u8> {
             let user_id_str = entry.user_id.as_deref().unwrap_or("->");
             let prev_hash_str = entry.prev_hash.as_deref().unwrap_or("->");
 
-            let iso_str = entry
-                .created_at
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let iso_str = iso_millis(entry.created_at);
 
             let lines = [
                 "v1",
@@ -353,4 +355,37 @@ pub fn run(config: Config) -> Result<u8> {
 
     println!("✓ Audit log integrity verified");
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roundtrip(input: &str) -> String {
+        let ts: Timestamp = input.parse().expect("valid timestamp");
+        iso_millis(ts)
+    }
+
+    #[test]
+    fn iso_millis_matches_javascript_to_iso_string() {
+        assert_eq!(
+            roundtrip("2026-01-02T03:04:05.678Z"),
+            "2026-01-02T03:04:05.678Z"
+        );
+        // Whole seconds still carry three digits.
+        assert_eq!(
+            roundtrip("2026-01-02T03:04:05Z"),
+            "2026-01-02T03:04:05.000Z"
+        );
+        // An offset is normalised to UTC.
+        assert_eq!(
+            roundtrip("2026-01-02T05:04:05.100+02:00"),
+            "2026-01-02T03:04:05.100Z"
+        );
+        // Sub-millisecond digits are dropped, never rounded up.
+        assert_eq!(
+            roundtrip("2026-12-31T23:59:59.999999Z"),
+            "2026-12-31T23:59:59.999Z"
+        );
+    }
 }
