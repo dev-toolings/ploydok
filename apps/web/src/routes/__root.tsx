@@ -83,7 +83,7 @@ function RootErrorComponent({
       <ApiErrorState
         code={code}
         status={status}
-        message={error.message}
+        message={error instanceof Error ? error.message : String(error)}
         onRetry={reset}
       />
     </div>

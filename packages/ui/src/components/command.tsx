@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import * as React from "react"
 import { Command as CommandPrimitive } from "cmdk"
 import { RiCheckLine, RiSearchLine } from "@remixicon/react"
 
@@ -11,6 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@workspace/ui/components/dialog"
+import type * as React from "react"
 
 function Command({
   className,

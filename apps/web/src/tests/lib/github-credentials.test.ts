@@ -130,17 +130,14 @@ describe("useGitHubAppCredentialsStatus", () => {
       "/github/app/config/local?confirm=forget-local-github-app"
     )
     expect(requests.at(-1)?.method).toBe("DELETE")
-    expect(
-      queryClient.getQueryData<GitHubAppConfig>(["github", "app", "config"])
-    ).toEqual({ configured: false })
-    expect(
-      queryClient.getQueryData<GitHubAppCredentialsStatus>([
-        "github",
-        "app",
-        "credentials",
-        "status",
-      ])
-    ).toEqual({ status: "not_configured" })
+    // Several Apps can be registered: forgetting one says nothing about the
+    // others, so every GitHub cache is refetched instead of being guessed.
+    for (const key of [
+      ["github", "app", "config"],
+      ["github", "app", "credentials", "status"],
+    ]) {
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true)
+    }
     expect(
       queryClient.getQueryState(["github", "installations"])?.isInvalidated
     ).toBe(true)

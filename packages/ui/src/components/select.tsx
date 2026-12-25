@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import * as React from "react"
 import {
   RiArrowDownSLine,
   RiArrowUpSLine,
@@ -8,6 +7,7 @@ import {
 import { Select as SelectPrimitive } from "radix-ui"
 
 import { cn } from "@workspace/ui/lib/utils"
+import type * as React from "react"
 
 function Select(
   props: React.ComponentProps<typeof SelectPrimitive.Root>,
