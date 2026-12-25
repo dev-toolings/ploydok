@@ -6,7 +6,7 @@
     "host": "192.168.1.235",
     "user": "ops",
     "port": 22,
-    "host_key": "SHA256:De+Gdpe7UC2dEmn3p0mpaGWY+BDT2EITXWOsNvtMQVc",
+    "host_key": "SHA256:LRMuFAa2rjFxVY3ciFtzMjVmRCIy26jfF17rMn9i0f0",
     "identity_file": "~/.ssh/id_ed25519_lab",
     "sudo": true
   },
