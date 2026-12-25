@@ -21,6 +21,7 @@
     "invalid_private_key": "The private key must be a valid RSA PEM key.",
     "github_app_credentials_invalid": "GitHub rejected the App ID or private key. Your existing configuration was preserved.",
     "github_app_mismatch": "Use the App ID and Client ID of the currently configured GitHub App.",
+    "github_app_id_conflict": "A GitHub App with this App ID is already connected from another GitHub instance. Remove it before connecting this one.",
     "github_app_verification_failed": "GitHub could not be reached or returned an invalid response. Your existing configuration was preserved. Try again.",
     "github_app_sync_failed": "The credentials were saved, but repository synchronization could not start. Retry the reconnection.",
     "SESSION_EXPIRED": "Session expired, please sign in again",

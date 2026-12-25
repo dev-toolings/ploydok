@@ -149,7 +149,7 @@ describe("handleSyncProviderRepos — GitHub fan-out", () => {
     upsertInstallationSpy = spyOn(
       providerReposQueries,
       "upsertInstallation"
-    ).mockResolvedValue(undefined)
+    ).mockResolvedValue(true)
 
     // We spy on providerReposSyncQueue.add to capture enqueue calls
     spyOn(queues.providerReposSyncQueue, "add").mockImplementation(
@@ -340,7 +340,7 @@ describe("handleSyncProviderRepos — GitHub per-installation", () => {
     bindAppSpy = spyOn(
       providerReposQueries,
       "bindGitHubInstallationApp"
-    ).mockResolvedValue(undefined)
+    ).mockResolvedValue(true)
   })
 
   afterEach(() => {
@@ -519,7 +519,7 @@ describe("handleSyncProviderRepos — GitLab per-user", () => {
     const upsertInstSpy = spyOn(
       providerReposQueries,
       "upsertInstallation"
-    ).mockResolvedValue(undefined)
+    ).mockResolvedValue(true)
 
     // Mock the atomic installation + repository cache publication.
     const replaceSpy = spyOn(
@@ -614,7 +614,7 @@ describe("handleSyncProviderRepos — GitLab per-user", () => {
     const upsertInstSpy = spyOn(
       providerReposQueries,
       "upsertInstallation"
-    ).mockResolvedValue(undefined)
+    ).mockResolvedValue(true)
     const replaceSpy = spyOn(
       providerReposQueries,
       "replaceInstallationSnapshot"

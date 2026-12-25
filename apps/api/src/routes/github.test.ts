@@ -276,6 +276,9 @@ mock.module("@ploydok/db/queries", () => ({
     storedGitHubApps().find((app) => app.app_id === appId) ?? null,
   getGitHubAppConfigForInstallation: async () => storedGitHubAppConfig(),
   listGitHubAppConfigs: async () => storedGitHubApps(),
+  // The fake transaction returns no row, which the real helper reports as a
+  // write refused for another GitHub instance.
+  upsertInstallation: async () => true,
   claimWebhookReceipt: async (
     _db: unknown,
     input: { deliveryId: string }
@@ -412,7 +415,8 @@ function signInstallState(
   userId = FAKE_USER.id,
   returnTo?: string,
   organizationId?: string,
-  claimInstallationId?: string
+  claimInstallationId?: string,
+  githubAppId?: string
 ): string {
   const payload = Buffer.from(
     JSON.stringify({
@@ -421,6 +425,7 @@ function signInstallState(
       ...(returnTo === undefined ? {} : { returnTo }),
       ...(organizationId ? { organizationId, issuedAt: Date.now() } : {}),
       ...(claimInstallationId ? { claimInstallationId } : {}),
+      ...(githubAppId ? { githubAppId } : {}),
     })
   ).toString("base64url")
   const mac = createHmac("sha256", env.SESSION_SECRET)
@@ -670,7 +675,10 @@ describe("GET /github/app/organization-lookup", () => {
           { status: 200, headers: { "content-type": "application/json" } }
         )
       }
-      if (url.toLowerCase() === "https://api.github.com/orgs/dev-toolings") {
+      if (
+        url.toLowerCase() === "https://api.github.com/orgs/dev-toolings" ||
+        url === "https://ghe.example.com/api/v3/orgs/dev-toolings"
+      ) {
         return new Response(JSON.stringify({ login: "dev-toolings" }), {
           status: 200,
           headers: { "content-type": "application/json" },
@@ -693,6 +701,14 @@ describe("GET /github/app/organization-lookup", () => {
         "/github/app/organization-lookup?login=DEV-toolings"
       )
       expect(((await taken.json()) as { hasApp: boolean }).hasApp).toBe(true)
+
+      const otherInstance = await buildApp(FAKE_USER).request(
+        "/github/app/organization-lookup?login=dev-toolings&base_url=https%3A%2F%2Fghe.example.com"
+      )
+      expect(await otherInstance.json()).toMatchObject({
+        login: "dev-toolings",
+        hasApp: false,
+      })
 
       const missing = await buildApp(FAKE_USER).request(
         "/github/app/organization-lookup?login=nobody-here"
@@ -803,6 +819,38 @@ describe("POST /github/app/manifest", () => {
       app_id: "77",
       base_url: "https://ghe.example.com",
     })
+  })
+
+  it("refuses an App whose id is already stored for another GitHub instance", async () => {
+    mockGitHubAppConfig = { app_id: "77", pem_enc: Buffer.from("github.com") }
+    const app = buildApp(FAKE_USER)
+    const start = await app.request("/github/app/manifest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ base_url: "https://ghe.example.com" }),
+    })
+    const { state } = (await start.json()) as { state: string }
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async () =>
+      Response.json(
+        { id: 77, slug: "ploydok-ghe", name: "Ploydok GHE", client_id: "Iv1" },
+        { status: 201 }
+      )) as unknown as typeof fetch
+    try {
+      const callback = await app.request(
+        `/github/app/callback?code=manifest-code&state=${state}`,
+        { headers: { Cookie: start.headers.get("set-cookie")!.split(";")[0]! } }
+      )
+      expect(callback.status).toBe(302)
+      expect(
+        new URL(callback.headers.get("location")!).searchParams.get(
+          "install_error"
+        )
+      ).toBe("github_app_id_conflict")
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    expect(importedConfigs).toHaveLength(0)
   })
 })
 
@@ -1231,11 +1279,14 @@ describe("POST /github/app/import", () => {
   })
   let verificationStatus = 200
   let verifiedClientId = "Iv1.client"
+  let verificationUrls: string[] = []
   beforeEach(() => {
     verificationStatus = 200
     verifiedClientId = "Iv1.client"
-    globalThis.fetch = (async () =>
-      Response.json(
+    verificationUrls = []
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      verificationUrls.push(String(input))
+      return Response.json(
         {
           id: 12345,
           client_id: verifiedClientId,
@@ -1243,11 +1294,68 @@ describe("POST /github/app/import", () => {
           name: "Ploydok Local",
         },
         { status: verificationStatus }
-      )) as unknown as typeof fetch
+      )
+    }) as unknown as typeof fetch
   })
   afterEach(() => {
     globalThis.fetch = realFetch
   })
+  const importBody = (extra: Record<string, unknown> = {}): string =>
+    JSON.stringify({
+      appId: "12345",
+      clientId: "Iv1.client",
+      clientSecret: "secret",
+      privateKey,
+      slug: "ploydok-local",
+      name: "Ploydok Local",
+      ...extra,
+    })
+
+  it("keeps the stored GitHub instance when baseUrl is omitted", async () => {
+    mockGitHubAppConfig = {
+      app_id: "12345",
+      base_url: "https://ghe.example.com",
+    }
+    const res = await buildApp(FAKE_USER).request("/github/app/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: importBody(),
+    })
+
+    expect(res.status).toBe(200)
+    expect(verificationUrls).toEqual(["https://ghe.example.com/api/v3/app"])
+    expect(importedConfigs).toHaveLength(1)
+    expect(importedConfigs[0]?.base_url).toBe("https://ghe.example.com")
+  })
+
+  it.each([
+    { stored: "https://ghe.example.com", given: "https://github.com" },
+    { stored: "https://ghe.example.com", given: "https://other.example.com" },
+    { stored: null, given: "https://ghe.example.com" },
+  ])(
+    "refuses to overwrite an App stored for $stored with one from $given",
+    async ({ stored, given }) => {
+      mockGitHubAppConfig = {
+        app_id: "12345",
+        base_url: stored,
+        pem_enc: Buffer.from("original"),
+      }
+      const res = await buildApp(FAKE_USER).request("/github/app/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: importBody({ baseUrl: given }),
+      })
+
+      expect(res.status).toBe(409)
+      expect(await res.json()).toMatchObject({
+        error: "github_app_id_conflict",
+      })
+      expect(verificationUrls).toHaveLength(0)
+      expect(importedConfigs).toHaveLength(0)
+      expect(evictAllTokenCalls).toBe(0)
+    }
+  )
+
   it("rejects non-instance admins", async () => {
     fakeInstanceAdmin = false
     const app = buildApp(FAKE_USER)
@@ -2373,6 +2481,90 @@ describe("GET /github/app/setup", () => {
           "install_error"
         )
       ).toBe("github_members_permission_required")
+      expect(organizationGrants).toHaveLength(0)
+      expect(installationAudits).toHaveLength(0)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+
+  it("refuses an installation id already owned by an App of another GitHub instance", async () => {
+    const realFetch = globalThis.fetch
+    // The stored owner of installation 42 is the Enterprise App.
+    mockGitHubAppConfig = { base_url: "https://ghe.example.com" }
+    extraGitHubApps = [
+      {
+        id: "ghapp_dotcom",
+        client_id: "Iv1.dotcom",
+        client_secret_enc: Buffer.from("enc:secret"),
+        client_secret_nonce: Buffer.from("nonce"),
+      },
+    ]
+    const json = (body: unknown): Response =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url === "https://github.com/login/oauth/access_token") {
+        return json({ access_token: "short-lived" })
+      }
+      if (url === "https://api.github.com/user") {
+        return json({ login: "octocat" })
+      }
+      if (url.startsWith("https://api.github.com/user/installations")) {
+        return json({
+          installations: [
+            {
+              id: 42,
+              account: { login: "octocat", type: "User" },
+              repository_selection: "selected",
+            },
+          ],
+        })
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    }) as unknown as typeof fetch
+
+    try {
+      const state = "installation-conflict"
+      const setup = await buildApp().request(
+        `/github/app/setup?installation_id=42&setup_action=install&state=${state}`,
+        {
+          headers: {
+            cookie: `gh_install_state=${encodeURIComponent(
+              signInstallState(
+                state,
+                FAKE_USER.id,
+                "/onboarding",
+                "org-1",
+                undefined,
+                "ghapp_dotcom"
+              )
+            )}`,
+          },
+        }
+      )
+      const oauthUrl = new URL(setup.headers.get("location")!)
+      expect(oauthUrl.searchParams.get("client_id")).toBe("Iv1.dotcom")
+      const callback = await buildApp().request(
+        `/github/app/callback?code=oauth-code&state=${oauthUrl.searchParams.get(
+          "state"
+        )}`,
+        {
+          headers: {
+            cookie: extractCookie(setup.headers, "gh_install_oauth_state"),
+          },
+        }
+      )
+
+      expect(callback.status).toBe(302)
+      expect(
+        new URL(callback.headers.get("location")!).searchParams.get(
+          "install_error"
+        )
+      ).toBe("github_installation_conflict")
       expect(organizationGrants).toHaveLength(0)
       expect(installationAudits).toHaveLength(0)
     } finally {

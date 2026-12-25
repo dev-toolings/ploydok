@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHmac } from "node:crypto";
-import { describe, expect, it, mock } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, mock } from "bun:test";
+import { eq, inArray } from "drizzle-orm";
+import { nanoid } from "nanoid";
+import { github_app, provider_installations } from "@ploydok/db";
+import { bindGitHubInstallationApp } from "@ploydok/db/queries";
+import { makeTestDb, TEST_PG_URL } from "../test/db-helpers";
 import { verifySignature, handleWebhook } from "./webhook";
 import type { Db } from "@ploydok/db";
 import type { WebhookDeps } from "./webhook";
@@ -124,6 +129,17 @@ describe("handleWebhook — installation.created", () => {
   });
 });
 
+describe("handleWebhook: installation.created refused by the write path", () => {
+  it("acknowledges the delivery without enqueueing a sync", async () => {
+    const { enqueue, upsertInstallation, deps } = makeDeps();
+    upsertInstallation.mockImplementation(async () => false);
+    const payload = { action: "created", installation: baseInstallation };
+    await handleWebhook(db, "installation", payload, "del-refused", undefined, deps);
+    expect(upsertInstallation).toHaveBeenCalledTimes(1);
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+});
+
 describe("handleWebhook — installation.deleted", () => {
   it("atomically deletes installation and every user association", async () => {
     const { enqueue, deleteGitHubInstallationAndUsers, deps } = makeDeps();
@@ -235,3 +251,118 @@ describe("handleWebhook — installation_repositories unknown action", () => {
     expect(deleteRepos).not.toHaveBeenCalled();
   });
 });
+
+// ---------------------------------------------------------------------------
+// installation events against Postgres: the shared write path owns the
+// GitHub instance check, so this runs the real queries.
+// ---------------------------------------------------------------------------
+
+describe.skipIf(!TEST_PG_URL)(
+  "handleWebhook: installation id reused by another GitHub instance",
+  () => {
+    const suffix = nanoid().toLowerCase();
+    const installationNumber = Math.floor(Math.random() * 1e9) + 1e9;
+    const installationId = `github:${installationNumber}`;
+    const appIds = {
+      dotcom: `ghapp_dotcom_${suffix}`,
+      dotcomOther: `ghapp_dotcom_other_${suffix}`,
+      enterprise: `ghapp_ghe_${suffix}`,
+    };
+    let pg: Db;
+
+    const created = (login: string) => ({
+      action: "created",
+      installation: {
+        ...baseInstallation,
+        id: installationNumber,
+        account: { ...baseInstallation.account, login },
+      },
+    });
+    const storedRow = async () =>
+      (
+        await pg
+          .select()
+          .from(provider_installations)
+          .where(eq(provider_installations.id, installationId))
+      )[0];
+
+    beforeAll(async () => {
+      pg = (await makeTestDb()).db;
+      const blob = Buffer.from("x");
+      await pg.insert(github_app).values(
+        [
+          { id: appIds.dotcom, base_url: null },
+          { id: appIds.dotcomOther, base_url: null },
+          { id: appIds.enterprise, base_url: "https://ghe.example.com" },
+        ].map((app) => ({
+          ...app,
+          app_id: app.id,
+          client_id: app.id,
+          slug: app.id,
+          name: app.id,
+          client_secret_enc: blob,
+          client_secret_nonce: blob,
+          pem_enc: blob,
+          pem_nonce: blob,
+          webhook_secret_enc: blob,
+          webhook_secret_nonce: blob,
+        })),
+      );
+    });
+
+    afterAll(async () => {
+      await pg
+        .delete(provider_installations)
+        .where(eq(provider_installations.id, installationId));
+      await pg
+        .delete(github_app)
+        .where(inArray(github_app.id, Object.values(appIds)));
+    });
+
+    it("leaves the stored owner untouched and does not throw", async () => {
+      const enqueue = mock(async () => {});
+      await handleWebhook(
+        pg,
+        "installation",
+        created("dotcom-owner"),
+        "del-origin-1",
+        { githubAppId: appIds.dotcom },
+        { enqueue },
+      );
+      expect(enqueue).toHaveBeenCalledTimes(1);
+
+      await handleWebhook(
+        pg,
+        "installation",
+        created("enterprise-intruder"),
+        "del-origin-2",
+        { githubAppId: appIds.enterprise },
+        { enqueue },
+      );
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(await storedRow()).toMatchObject({
+        github_app_id: appIds.dotcom,
+        account_login: "dotcom-owner",
+      });
+      expect(
+        await bindGitHubInstallationApp(pg, {
+          ...(await storedRow())!,
+          github_app_id: appIds.enterprise,
+        }),
+      ).toBe(false);
+      expect((await storedRow())?.github_app_id).toBe(appIds.dotcom);
+
+      // Another App of the same instance may still take the installation.
+      await handleWebhook(
+        pg,
+        "installation",
+        created("dotcom-owner"),
+        "del-origin-3",
+        { githubAppId: appIds.dotcomOther },
+        { enqueue },
+      );
+      expect(enqueue).toHaveBeenCalledTimes(2);
+      expect((await storedRow())?.github_app_id).toBe(appIds.dotcomOther);
+    });
+  },
+);

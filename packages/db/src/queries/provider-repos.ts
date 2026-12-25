@@ -12,7 +12,7 @@ import {
   or,
   sql,
 } from "drizzle-orm"
-import { provider_installations, provider_repos } from "../schema"
+import { github_app, provider_installations, provider_repos } from "../schema"
 import type { Db } from "../client"
 import type { InferSelectModel } from "drizzle-orm"
 
@@ -81,11 +81,24 @@ export async function listRepos(
 // Installations
 // ---------------------------------------------------------------------------
 
+/**
+ * Installation ids are unique per GitHub instance only, while rows are keyed
+ * by the bare id. A row owned by an App of one instance is never rebound to an
+ * App of another: the write is skipped whole and the row stays as it was.
+ * A null base_url is github.com.
+ */
+function sameInstanceAsStoredApp(githubAppId: string) {
+  const origin = (id: unknown) =>
+    sql`coalesce((select ${github_app.base_url} from ${github_app} where ${github_app.id} = ${id}), 'https://github.com')`
+  return sql`${provider_installations.github_app_id} is null or ${provider_installations.github_app_id} = ${githubAppId} or ${origin(provider_installations.github_app_id)} = ${origin(githubAppId)}`
+}
+
+/** Returns false when the write was refused, see sameInstanceAsStoredApp. */
 export async function upsertInstallation(
   db: Db,
   row: ProviderInstallationInput
-): Promise<void> {
-  await db
+): Promise<boolean> {
+  const written = await db
     .insert(provider_installations)
     .values(row)
     .onConflictDoUpdate({
@@ -109,19 +122,25 @@ export async function upsertInstallation(
           : {}),
         last_synced_at: sql`now()`,
       },
+      ...(row.github_app_id
+        ? { setWhere: sameInstanceAsStoredApp(row.github_app_id) }
+        : {}),
     })
+    .returning({ id: provider_installations.id })
+  return written.length > 0
 }
 
 /**
  * Records which GitHub App owns an installation without publishing sync
  * freshness: a new row starts never-synced, an existing row keeps its
  * snapshot. Token issuance needs this link before the first repo page.
+ * Returns false when the write was refused, see sameInstanceAsStoredApp.
  */
 export async function bindGitHubInstallationApp(
   db: Db,
   row: ProviderInstallationInput & { github_app_id: string }
-): Promise<void> {
-  await db
+): Promise<boolean> {
+  const written = await db
     .insert(provider_installations)
     .values({ ...row, last_synced_at: new Date(0) })
     .onConflictDoUpdate({
@@ -130,7 +149,10 @@ export async function bindGitHubInstallationApp(
         provider_installations.external_id,
       ],
       set: { github_app_id: row.github_app_id },
+      setWhere: sameInstanceAsStoredApp(row.github_app_id),
     })
+    .returning({ id: provider_installations.id })
+  return written.length > 0
 }
 
 export async function deleteInstallation(db: Db, id: string): Promise<void> {
@@ -330,7 +352,10 @@ export async function replaceInstallationSnapshot(
 ): Promise<void> {
   await db.transaction(async (tx) => {
     const transactionDb = tx as unknown as Db
-    await upsertInstallation(transactionDb, installation)
+    // A refused installation keeps its stored repositories too.
+    if ((await upsertInstallation(transactionDb, installation)) === false) {
+      return
+    }
     await replaceInstallationReposInTransaction(
       transactionDb,
       installation.id,

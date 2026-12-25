@@ -505,10 +505,19 @@ async function syncGitHubInstallation(
   }
   // An installation completed without a webhook (unreachable instance, admin
   // install) has no owning App yet; tokens cannot be issued without it.
-  await bindGitHubInstallationApp(db, {
+  const bound = await bindGitHubInstallationApp(db, {
     ...buildLiveGitHubInstallationRow(liveInstallation),
     github_app_id: liveInstallation.githubAppId,
   })
+  if (bound === false) {
+    workerLog.warn(
+      {
+        installationId: externalInstallationId,
+        githubAppId: liveInstallation.githubAppId,
+      },
+      "github sync: installation id already owned by an App of another GitHub instance, owner left unchanged"
+    )
+  }
 
   const allRepos: ProviderRepoRow[] = []
   const MAX_PAGES = 50

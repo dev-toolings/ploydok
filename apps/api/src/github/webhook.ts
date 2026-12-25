@@ -181,9 +181,19 @@ async function handleInstallationEvent(
 
   log.info({ event: "installation", action, deliveryId, installationId }, "installation event");
 
+  // The stored row belongs to an App of another GitHub instance and was left
+  // untouched. Returning normally acknowledges the delivery: a retry would be
+  // refused again.
+  const warnForeignInstallation = (): void => {
+    log.warn(
+      { event: "installation", action, deliveryId, installationId, githubAppId },
+      "installation id already owned by an App of another GitHub instance; event ignored",
+    );
+  };
+
   switch (action) {
     case "created": {
-      await queries.upsertInstallation(db, {
+      const written = await queries.upsertInstallation(db, {
         id: installationId,
         github_app_id: githubAppId,
         provider: "github",
@@ -198,6 +208,10 @@ async function handleInstallationEvent(
         last_synced_at: now,
         created_at: now,
       });
+      if (written === false) {
+        warnForeignInstallation();
+        break;
+      }
       await enqueue({ provider: "github", installationId: externalInstallationId });
       break;
     }
@@ -208,7 +222,7 @@ async function handleInstallationEvent(
     }
 
     case "suspend": {
-      await queries.upsertInstallation(db, {
+      const written = await queries.upsertInstallation(db, {
         id: installationId,
         github_app_id: githubAppId,
         provider: "github",
@@ -223,11 +237,12 @@ async function handleInstallationEvent(
         last_synced_at: now,
         created_at: now,
       });
+      if (written === false) warnForeignInstallation();
       break;
     }
 
     case "unsuspend": {
-      await queries.upsertInstallation(db, {
+      const written = await queries.upsertInstallation(db, {
         id: installationId,
         github_app_id: githubAppId,
         provider: "github",
@@ -242,6 +257,7 @@ async function handleInstallationEvent(
         last_synced_at: now,
         created_at: now,
       });
+      if (written === false) warnForeignInstallation();
       break;
     }
 

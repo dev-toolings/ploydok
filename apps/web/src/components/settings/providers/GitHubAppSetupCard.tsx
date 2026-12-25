@@ -119,6 +119,9 @@ export function GitHubAppSetupCard({
         clientSecret: form.clientSecret.trim(),
         privateKey: form.privateKey.trim(),
         webhookSecret: form.webhookSecret?.trim() ?? "",
+        ...(mode === "setup" && enterpriseUrl.trim()
+          ? { baseUrl: enterpriseUrl.trim() }
+          : {}),
       })
       onImported()
     } catch {
