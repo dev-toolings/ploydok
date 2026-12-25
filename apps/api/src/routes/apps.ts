@@ -7,7 +7,7 @@ import { Hono } from "hono"
 import type { MiddlewareHandler } from "hono"
 import type { Queue } from "bullmq"
 import { z } from "zod"
-import { and, desc, eq, gt, inArray, isNotNull } from "drizzle-orm"
+import { and, desc, eq, gt, inArray, isNotNull, ne, or, sql } from "drizzle-orm"
 import { nanoid } from "nanoid"
 import { createDb } from "@ploydok/db"
 import {
@@ -21,6 +21,8 @@ import {
   app_delete_jobs,
   system_jobs,
   app_deploy_leases,
+  domains,
+  preview_deployments,
 } from "@ploydok/db"
 import {
   BuildMethodSchema,
@@ -85,8 +87,16 @@ import {
   ReplayPayloadMissingError,
 } from "../webhooks/deliveries"
 import { env } from "../env"
-import { deployQueue, appDeleteQueue, gcQueue } from "../worker/queues"
+import {
+  deployQueue,
+  appDeleteQueue,
+  gcQueue,
+  previewTeardown,
+} from "../worker/queues"
 import { enqueueWithDbRow } from "../worker/queue-enqueue"
+import { enqueuePreviewIntent } from "../worker/preview-intents"
+import { previewBuildMethodRefusal } from "../worker/preview-build-methods"
+import { previewDomainBase } from "../webhook-handlers/pull-request"
 import { eventBus } from "../worker/event-bus"
 import { childLogger } from "../logger"
 import type { Db } from "@ploydok/db"
@@ -112,6 +122,7 @@ import { ensureDefaultOrganizationForUser } from "../services/organizations"
 import {
   frameworkPresetCreateFields,
   frameworkPresetPatchFields,
+  resolveFrameworkPresetConfig,
 } from "../services/framework-preset"
 import { ensureFrameworkEnvVars } from "../services/framework-env"
 import { encryptSecret } from "../secrets/crypto"
@@ -397,6 +408,20 @@ const PatchAppBody = CreateAppBodyBase.omit({
     post_commit_status: z.boolean().optional(),
     coalesce_pushes: z.boolean().optional(),
     deploy_on_tag: z.boolean().optional(),
+    // Pull request previews. The wildcard is the parent domain previews are
+    // served under (pr-<n>.<wildcard>); null falls back to preview.<slug>.
+    preview_enabled: z.boolean().optional(),
+    preview_wildcard: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .regex(
+        /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/,
+        "preview_wildcard must be a host name without a leading '*.'"
+      )
+      .nullable()
+      .optional(),
+    preview_ttl_days: z.number().int().min(1).max(30).optional(),
     // Deploy hooks (Wave 5)
     hooksPreDeploy: z.string().nullable().optional(),
     hooksPostDeploy: z.string().nullable().optional(),
@@ -533,6 +558,81 @@ function getUser(c: { get: (key: string) => unknown }): AuthUser {
 // ---------------------------------------------------------------------------
 // Serializers
 // ---------------------------------------------------------------------------
+
+class PreviewDomainCollisionError extends Error {}
+
+/**
+ * Two apps sharing a preview domain publish the same pr-<n> host, and the
+ * later Caddy route shadows the first. `base` is the effective preview domain
+ * (see previewDomainBase). It is taken when another app previews under it, or
+ * already serves it, one of its pr-<n> hosts or its wildcard.
+ */
+async function isPreviewDomainTaken(
+  db: Db,
+  base: string,
+  appId: string
+): Promise<boolean> {
+  const suffix = `.${base}`
+  const servedUnderBase = (column: typeof apps.domain | typeof domains.hostname) =>
+    sql`(lower(${column}) = ${base} or right(lower(${column}), ${suffix.length}::int) = ${suffix})`
+  const [previewRows, appRows, domainRows] = await Promise.all([
+    // An app that never turned previews on holds no claim on its default.
+    db
+      .select({ slug: apps.slug, preview_wildcard: apps.preview_wildcard })
+      .from(apps)
+      .where(
+        and(
+          ne(apps.id, appId),
+          or(eq(apps.preview_enabled, true), isNotNull(apps.preview_wildcard))
+        )
+      ),
+    db
+      .select({ hostname: apps.domain })
+      .from(apps)
+      .where(and(ne(apps.id, appId), servedUnderBase(apps.domain))),
+    db
+      .select({ hostname: domains.hostname })
+      .from(domains)
+      .where(and(ne(domains.app_id, appId), servedUnderBase(domains.hostname))),
+  ])
+  if (previewRows.some((row) => previewDomainBase(row) === base)) return true
+  return [...appRows, ...domainRows].some(({ hostname }) => {
+    const host = hostname?.toLowerCase()
+    if (!host) return false
+    if (host === base) return true
+    const label = host.slice(0, -suffix.length)
+    return label === "*" || /^pr-\d+$/.test(label)
+  })
+}
+
+/**
+ * Same path as a closed pull request: one teardown intent per preview. The
+ * intent also supersedes a deploy still queued for that preview.
+ */
+async function teardownAppPreviews(
+  db: Db,
+  appId: string,
+  userId: string
+): Promise<void> {
+  const live = await db
+    .select({ prNumber: preview_deployments.pr_number })
+    .from(preview_deployments)
+    .where(
+      and(
+        eq(preview_deployments.app_id, appId),
+        ne(preview_deployments.status, "torn_down")
+      )
+    )
+  for (const { prNumber } of live) {
+    await enqueuePreviewIntent(db, previewTeardown, {
+      action: "teardown",
+      appId,
+      prNumber,
+      source: "api:previews-disabled",
+      requestedByUserId: userId,
+    })
+  }
+}
 
 function nullToUndefined<T>(value: T | null): T | undefined {
   return value ?? undefined
@@ -714,6 +814,9 @@ function serializeApp(
     coalescePushes: row.coalesce_pushes,
     deployOnTag: row.deploy_on_tag,
     tagPattern: nullToUndefined(row.tag_pattern),
+    previewEnabled: row.preview_enabled,
+    previewWildcard: nullToUndefined(row.preview_wildcard),
+    previewTtlDays: row.preview_ttl_days,
     healthcheck: {
       path: row.healthcheck_path,
       port: row.healthcheck_port,
@@ -2012,6 +2115,22 @@ export function createAppsRouter(db: Db): Hono {
       )
     }
     if (
+      body.preview_enabled &&
+      (body.gitProvider ?? existing.git_provider) !== "github"
+    ) {
+      // The preview worker only builds GitHub sources: refusing here beats a
+      // setting that silently never produces a preview.
+      return c.json(
+        {
+          error: {
+            code: "PREVIEWS_REQUIRE_GITHUB",
+            message: "Pull request previews need a GitHub source",
+          },
+        },
+        400
+      )
+    }
+    if (
       body.trackLatest &&
       (body.gitProvider ?? existing.git_provider) !== "image"
     ) {
@@ -2207,6 +2326,12 @@ export function createAppsRouter(db: Db): Hono {
     if (body.deploy_on_tag !== undefined)
       patch.deploy_on_tag = body.deploy_on_tag
     if (body.tag_pattern !== undefined) patch.tag_pattern = body.tag_pattern
+    if (body.preview_enabled !== undefined)
+      patch.preview_enabled = body.preview_enabled
+    if (body.preview_wildcard !== undefined)
+      patch.preview_wildcard = body.preview_wildcard
+    if (body.preview_ttl_days !== undefined)
+      patch.preview_ttl_days = body.preview_ttl_days
 
     // Deploy hooks (Wave 5)
     if ("hooksPreDeploy" in body && body.hooksPreDeploy !== undefined)
@@ -2218,19 +2343,80 @@ export function createAppsRouter(db: Db): Hono {
 
     Object.assign(patch, frameworkPresetPatchFields(existing, body))
 
+    // Judged on the build method this patch leaves behind, resolved the way
+    // the preview worker does (an `auto` method follows the framework preset),
+    // not on the stored one.
+    const previewBuildRefusal = body.preview_enabled
+      ? previewBuildMethodRefusal(
+          resolveFrameworkPresetConfig({
+            ...existing,
+            ...(patch as Partial<AppRow>),
+          }).build_method
+        )
+      : null
+    if (previewBuildRefusal) {
+      return c.json(
+        {
+          error: {
+            code: "PREVIEWS_UNSUPPORTED_BUILD_METHOD",
+            message: previewBuildRefusal,
+          },
+        },
+        400
+      )
+    }
+
+    // The effective preview domain is unchanged by any other field, so only a
+    // patch that turns previews on or moves the domain (back to the default
+    // included) has to prove it is free.
+    const nextPreviewWildcard =
+      body.preview_wildcard !== undefined
+        ? body.preview_wildcard
+        : existing.preview_wildcard
+    const previewDomainClaim =
+      body.preview_enabled === true ||
+      nextPreviewWildcard !== existing.preview_wildcard
+        ? previewDomainBase({
+            preview_wildcard: nextPreviewWildcard,
+            slug: existing.slug,
+          })
+        : null
+
     let updated: AppRow | null
     try {
-      updated = domainChange
-        ? await db.transaction(async (tx) => {
-            const txDb = tx as unknown as Db
-            await lockDomain(txDb, domainChange!)
-            await assertDomainAvailable(txDb, domainChange!, {
-              excludeAppId: appId,
+      updated =
+        domainChange || previewDomainClaim
+          ? await db.transaction(async (tx) => {
+              const txDb = tx as unknown as Db
+              if (domainChange) {
+                await lockDomain(txDb, domainChange)
+                await assertDomainAvailable(txDb, domainChange, {
+                  excludeAppId: appId,
+                })
+              }
+              if (previewDomainClaim) {
+                await lockDomain(txDb, previewDomainClaim)
+                // Shared with a domain change to pr-<n>.<claim> elsewhere.
+                await lockDomain(txDb, `*.${previewDomainClaim}`)
+                if (await isPreviewDomainTaken(txDb, previewDomainClaim, appId)) {
+                  throw new PreviewDomainCollisionError()
+                }
+              }
+              return updateApp(txDb, appId, patch)
             })
-            return updateApp(txDb, appId, patch)
-          })
-        : await updateApp(db, appId, patch)
+          : await updateApp(db, appId, patch)
     } catch (err) {
+      if (err instanceof PreviewDomainCollisionError) {
+        return c.json(
+          {
+            error: {
+              code: "PREVIEW_DOMAIN_CONFLICT",
+              message: "Preview domain is already used by another app",
+            },
+          },
+          409
+        )
+      }
       if (err instanceof DomainCollisionError || isUniqueDomainConstraintError(err)) {
         return c.json(
           {
@@ -2243,6 +2429,12 @@ export function createAppsRouter(db: Db): Hono {
         )
       }
       throw err
+    }
+
+    // Not gated on the previous value: a retry of a disable whose teardown
+    // enqueue failed halfway must be able to finish it.
+    if (body.preview_enabled === false) {
+      await teardownAppPreviews(db, appId, user.id)
     }
 
     // Docker only applies restart policy at container creation time.

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as React from "react"
 import { createFileRoute } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 import {
@@ -8,11 +9,16 @@ import {
   CardTitle,
 } from "@workspace/ui/components/card"
 import { Badge } from "@workspace/ui/components/badge"
+import { Input } from "@workspace/ui/components/input"
+import { Label } from "@workspace/ui/components/label"
+import { Switch } from "@workspace/ui/components/switch"
+import { toast } from "sonner"
 import { Button } from "@workspace/ui/components/button"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { createPageHead } from "../../../../../../lib/page-metadata"
 import { apiFetch } from "../../../../../../lib/api/client"
+import { useApp } from "../../../../../../lib/apps"
 import { ApiError } from "../../../../../../lib/api/errors"
 import { useDateFormat } from "../../../../../../lib/time-zone"
 
@@ -37,6 +43,8 @@ interface PreviewDeployment {
 function PreviewsPage() {
   const { t } = useTranslation("apps")
   const { id: appId } = Route.useParams()
+  const { data: app } = useApp(appId)
+  const previewsOn = app?.previewEnabled === true
 
   const {
     data: previews = [],
@@ -79,6 +87,21 @@ function PreviewsPage() {
           {t("previews.description")}
         </p>
       </div>
+
+      {app && (
+        <PreviewSettings
+          key={`${app.previewEnabled}-${app.previewWildcard ?? ""}-${app.previewTtlDays}`}
+          appId={appId}
+          isGitHub={app.gitProvider === "github"}
+          buildUnsupported={PREVIEW_UNSUPPORTED_BUILD_METHODS.has(
+            app.buildMethod ?? ""
+          )}
+          enabled={previewsOn}
+          wildcard={app.previewWildcard ?? ""}
+          ttlDays={app.previewTtlDays ?? 7}
+          fallbackDomain={`preview.${app.slug}`}
+        />
+      )}
 
       {isLoading && (
         <Card>
@@ -123,10 +146,14 @@ function PreviewsPage() {
             <div className="inline-flex items-center gap-2 rounded-md border border-border bg-background px-3 py-1 text-xs">
               <span
                 aria-hidden="true"
-                className="h-1.5 w-1.5 rounded-full bg-amber-500"
+                className={
+                  previewsOn
+                    ? "h-1.5 w-1.5 rounded-full bg-emerald-500"
+                    : "h-1.5 w-1.5 rounded-full bg-amber-500"
+                }
               />
               <span className="text-muted-foreground">
-                {t("previews.offByDefault")}
+                {previewsOn ? t("previews.on") : t("previews.offByDefault")}
               </span>
             </div>
           </div>
@@ -155,6 +182,198 @@ function PreviewsPage() {
         </div>
       )}
     </div>
+  )
+}
+
+const PREVIEW_DOMAIN_PATTERN =
+  /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/
+
+// Mirror of apps/api/src/worker/preview-build-methods.ts. The API stays the
+// authority: it answers PREVIEWS_UNSUPPORTED_BUILD_METHOD for anything else.
+const PREVIEW_UNSUPPORTED_BUILD_METHODS = new Set(["compose", "railpack"])
+
+const PREVIEW_ERROR_KEYS = {
+  PREVIEW_DOMAIN_CONFLICT: "previews.settings.domainTaken",
+  PREVIEWS_UNSUPPORTED_BUILD_METHOD: "previews.settings.buildUnsupported",
+} as const
+
+function PreviewSettings({
+  appId,
+  isGitHub,
+  buildUnsupported,
+  enabled,
+  wildcard,
+  ttlDays,
+  fallbackDomain,
+}: {
+  appId: string
+  isGitHub: boolean
+  buildUnsupported: boolean
+  enabled: boolean
+  wildcard: string
+  ttlDays: number
+  fallbackDomain: string
+}) {
+  const { t } = useTranslation("apps")
+  const queryClient = useQueryClient()
+  const ids = React.useId()
+  const [on, setOn] = React.useState(enabled)
+  const [domain, setDomain] = React.useState(wildcard)
+  const [days, setDays] = React.useState(String(ttlDays))
+
+  const trimmedDomain = domain.trim().toLowerCase()
+  const domainInvalid =
+    trimmedDomain !== "" && !PREVIEW_DOMAIN_PATTERN.test(trimmedDomain)
+  const parsedDays = Number(days)
+  const daysInvalid =
+    !Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 30
+  const dirty =
+    on !== enabled || trimmedDomain !== wildcard || parsedDays !== ttlDays
+
+  const save = useMutation({
+    mutationFn: () =>
+      apiFetch(`/apps/${appId}`, {
+        method: "PATCH",
+        // Only what this form changed: a field left alone must not overwrite
+        // a newer value saved from another session.
+        body: {
+          ...(on !== enabled ? { preview_enabled: on } : {}),
+          ...(trimmedDomain !== wildcard
+            ? { preview_wildcard: trimmedDomain || null }
+            : {}),
+          ...(parsedDays !== ttlDays ? { preview_ttl_days: parsedDays } : {}),
+        },
+      }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["apps", appId] })
+      toast.success(t("previews.settings.saved"))
+    },
+    onError: (err) => {
+      if (!(err instanceof ApiError)) {
+        toast.error(t("previews.settings.failed"))
+        return
+      }
+      const key =
+        err.code in PREVIEW_ERROR_KEYS
+          ? PREVIEW_ERROR_KEYS[err.code as keyof typeof PREVIEW_ERROR_KEYS]
+          : null
+      toast.error(key ? t(key) : err.message)
+    },
+  })
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">
+          {t("previews.settings.title")}
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <form
+          className="space-y-4"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (!domainInvalid && !daysInvalid && dirty) save.mutate()
+          }}
+        >
+          <div className="flex items-start justify-between gap-4">
+            <div className="space-y-1">
+              <Label htmlFor={`${ids}-on`}>{t("previews.settings.enable")}</Label>
+              <p
+                id={`${ids}-on-hint`}
+                className="text-xs text-muted-foreground"
+              >
+                {!isGitHub
+                  ? t("previews.settings.githubOnly")
+                  : buildUnsupported
+                    ? t("previews.settings.buildUnsupported")
+                    : t("previews.settings.enableHint")}
+              </p>
+            </div>
+            <Switch
+              id={`${ids}-on`}
+              checked={on}
+              onCheckedChange={setOn}
+              // Still lets an app that became unsupported switch previews off.
+              disabled={
+                !isGitHub || (buildUnsupported && !on) || save.isPending
+              }
+              aria-describedby={`${ids}-on-hint`}
+            />
+          </div>
+          <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_10rem]">
+            <div className="space-y-1.5">
+              <Label htmlFor={`${ids}-domain`}>
+                {t("previews.settings.domain")}
+              </Label>
+              <Input
+                id={`${ids}-domain`}
+                name="preview-domain"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={fallbackDomain}
+                value={domain}
+                onChange={(event) => setDomain(event.target.value)}
+                disabled={!isGitHub || save.isPending}
+                aria-invalid={domainInvalid}
+                aria-describedby={`${ids}-domain-hint`}
+              />
+              <p
+                id={`${ids}-domain-hint`}
+                role={domainInvalid ? "alert" : undefined}
+                className={
+                  domainInvalid
+                    ? "text-xs text-destructive"
+                    : "text-xs text-muted-foreground"
+                }
+              >
+                {domainInvalid
+                  ? t("previews.settings.domainInvalid")
+                  : t("previews.settings.domainHint", {
+                      domain: trimmedDomain || fallbackDomain,
+                    })}
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${ids}-days`}>{t("previews.settings.ttl")}</Label>
+              <Input
+                id={`${ids}-days`}
+                name="preview-ttl-days"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={30}
+                value={days}
+                onChange={(event) => setDays(event.target.value)}
+                disabled={!isGitHub || save.isPending}
+                aria-invalid={daysInvalid}
+                aria-describedby={`${ids}-days-hint`}
+              />
+              <p
+                id={`${ids}-days-hint`}
+                role={daysInvalid ? "alert" : undefined}
+                className={
+                  daysInvalid
+                    ? "text-xs text-destructive"
+                    : "text-xs text-muted-foreground"
+                }
+              >
+                {t("previews.settings.ttlHint")}
+              </p>
+            </div>
+          </div>
+          <Button
+            type="submit"
+            size="sm"
+            loading={save.isPending}
+            disabled={!isGitHub || !dirty || domainInvalid || daysInvalid}
+          >
+            {t("previews.settings.save")}
+          </Button>
+        </form>
+      </CardContent>
+    </Card>
   )
 }
 

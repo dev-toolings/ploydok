@@ -240,6 +240,26 @@ describe("handlePreviewDeploy", () => {
     caddyInstance.removeRoute.mockClear()
   })
 
+  it("tears the preview down instead of failing when previews were disabled", async () => {
+    const { handlePreviewDeploy } = await import("./preview-deploy")
+    await handlePreviewDeploy(makeDb({ preview_enabled: false }) as never, {
+      appId: "app-1",
+      prNumber: 42,
+      headSha: "abcdef1234567890abcdef1234567890abcdef12",
+    })
+
+    expect(gitMocks.cloneRepo).not.toHaveBeenCalled()
+    expect(caddyInstance.removeRoute).toHaveBeenCalled()
+    expect(agentInstance.containerRemove).toHaveBeenCalledWith(
+      expect.objectContaining({ containerId: "old-preview-container" })
+    )
+    expect(queryMocks.updatePreviewDeployment).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "app-1:pr-42",
+      { status: "torn_down", container_id: null }
+    )
+  })
+
   it("provisions a runtime preview and swaps the old container after success", async () => {
     const checkoutSpawn = mock(() => ({
       stdout: new ReadableStream(),
@@ -292,6 +312,52 @@ describe("handlePreviewDeploy", () => {
           domain: "pr-42.preview.example.com",
         },
       ])
+    } finally {
+      Bun.spawn = originalSpawn
+    }
+  })
+
+  it("does not republish a preview torn down while it was building", async () => {
+    const row = await queryMocks.getPreviewDeployment()
+    queryMocks.getPreviewDeployment
+      .mockImplementationOnce(async () => ({ ...row, queue_job_id: "deploy-job" }))
+      // Re-read before the route switch: a teardown ran during the build.
+      .mockImplementationOnce(async () => ({
+        ...row,
+        status: "torn_down",
+        queue_job_id: "teardown-job",
+      }))
+    queryMocks.getPreviewDeployment.mockClear()
+    const originalSpawn = Bun.spawn
+    Bun.spawn = ((args: string[]) => ({
+      stdout: args.includes("rev-parse")
+        ? new Blob(["abcdef1234567890abcdef1234567890abcdef12"]).stream()
+        : new ReadableStream(),
+      stderr: new ReadableStream(),
+      exited: Promise.resolve(0),
+    })) as typeof Bun.spawn
+
+    try {
+      const { handlePreviewDeploy } = await import("./preview-deploy")
+      await handlePreviewDeploy(makeDb() as never, {
+        appId: "app-1",
+        prNumber: 42,
+        headSha: "abcdef1234567890abcdef1234567890abcdef12",
+      })
+
+      expect(buildkitMocks.buildImage).toHaveBeenCalledTimes(1)
+      expect(queryMocks.getPreviewDeployment).toHaveBeenCalledTimes(2)
+      expect(caddyInstance.upsertRoute).not.toHaveBeenCalled()
+      expect(agentInstance.containerRemove).toHaveBeenCalledTimes(1)
+      expect(agentInstance.containerRemove).not.toHaveBeenCalledWith(
+        expect.objectContaining({ containerId: "old-preview-container" })
+      )
+      expect(queryMocks.updatePreviewDeployment).not.toHaveBeenCalledWith(
+        expect.anything(),
+        "app-1:pr-42",
+        expect.objectContaining({ status: "running" })
+      )
+      expect(queryMocks.updatePreviewDeploymentStatus).not.toHaveBeenCalled()
     } finally {
       Bun.spawn = originalSpawn
     }

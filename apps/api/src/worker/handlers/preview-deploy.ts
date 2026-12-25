@@ -61,9 +61,14 @@ import { isNotFound, toAgentError } from "../../agent"
 import { isSymfonyFlexWorkspace } from "./symfony-detect"
 import { FatalDeployError } from "../errors"
 import { healthcheckTest } from "../healthcheck-shell"
+import { previewBuildMethodRefusal } from "../preview-build-methods"
+import { handlePreviewTeardown } from "./preview-teardown"
 
 const log = workerLog.child({ subsystem: "preview-deploy" })
 const STOP_TIMEOUT_S = 10
+
+/** Raised when a teardown or a newer deploy took the preview over mid-build. */
+class PreviewSupersededError extends Error {}
 
 const PreviewDeployPayloadSchema = z.object({
   appId: z.string(),
@@ -528,7 +533,12 @@ export async function handlePreviewDeploy(
     throw new Error(`Preview deployment not found: ${previewId}`)
   }
   if (!app.preview_enabled) {
-    throw new Error(`Preview deployments are disabled for app ${appId}`)
+    // Previews were switched off after this deploy was queued. Retrying cannot
+    // succeed, and a row left `pending` is invisible to the list and to the
+    // TTL cleanup: remove what the previous deploy left and end `torn_down`.
+    log.info({ appId, prNumber }, "previews disabled: tearing down instead")
+    await handlePreviewTeardown(db, { appId, prNumber })
+    return
   }
   if (!preview.domain) {
     throw new Error(`Preview deployment ${previewId} has no domain`)
@@ -542,8 +552,10 @@ export async function handlePreviewDeploy(
   if (!app.repo_full_name || !app.branch) {
     throw new Error(`App ${appId} is missing repo_full_name or branch`)
   }
-  if (app.build_method === "compose") {
-    throw new Error("Preview deployments do not support compose apps yet")
+  // Railpack is refused inside the try below so the preview ends `failed`.
+  const buildMethodRefusal = previewBuildMethodRefusal(app.build_method)
+  if (buildMethodRefusal && app.build_method !== "railpack") {
+    throw new Error(buildMethodRefusal)
   }
 
   const resourceId = previewResourceId(appId, prNumber)
@@ -557,12 +569,27 @@ export async function handlePreviewDeploy(
     log.debug({ previewId }, line)
   }
 
-  try {
-    if (app.build_method === "railpack") {
-      throw new Error(
-        "Railpack previews are planned but not available in agent-only production"
-      )
+  // A build takes minutes. Previews can be disabled, the pull request closed
+  // or a newer commit queued meanwhile: publishing then would bring back a
+  // preview that was just torn down. Checked right before the route switch.
+  const assertStillWanted = async (): Promise<void> => {
+    const [currentApp, current] = await Promise.all([
+      getAppForPreview(db, appId),
+      getPreviewDeployment(db, previewId),
+    ])
+    if (
+      !currentApp.preview_enabled ||
+      !current ||
+      current.status === "tearing_down" ||
+      current.status === "torn_down" ||
+      current.queue_job_id !== preview.queue_job_id
+    ) {
+      throw new PreviewSupersededError()
     }
+  }
+
+  try {
+    if (buildMethodRefusal) throw new Error(buildMethodRefusal)
     log.info({ appId, prNumber, headSha }, "starting preview deploy")
     await updatePreviewDeployment(db, previewId, {
       head_sha: headSha,
@@ -727,6 +754,7 @@ export async function handlePreviewDeploy(
           buildCommand,
           env: buildEnv,
           onLog,
+          beforePublish: assertStillWanted,
         }
       )
 
@@ -885,6 +913,7 @@ export async function handlePreviewDeploy(
       throw new Error("Preview container did not become healthy")
     }
 
+    await assertStillWanted()
     await getSharedCaddy().upsertRoute({
       appId: resourceId,
       host: previewDomain,
@@ -931,6 +960,15 @@ export async function handlePreviewDeploy(
       domain: previewDomain,
     })
   } catch (error) {
+    if (error instanceof PreviewSupersededError) {
+      // The row now belongs to the teardown or the newer deploy: leave its
+      // status alone and only remove what this deploy started.
+      log.info({ appId, prNumber }, "preview deploy superseded: not publishing")
+      if (newContainerRef) {
+        await stopPreviewContainer(newContainerRef)
+      }
+      return
+    }
     log.error({ appId, prNumber, error }, "preview deploy failed")
     await updatePreviewDeploymentStatus(db, previewId, "failed")
     await reportPreviewOnPullRequest(db, { appId, prNumber, state: "failed" })

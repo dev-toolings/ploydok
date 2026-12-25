@@ -80,6 +80,9 @@ export interface AppDetail extends AppListItem {
   coalescePushes?: boolean
   deployOnTag?: boolean
   tagPattern?: string | null
+  previewEnabled?: boolean
+  previewWildcard?: string | null
+  previewTtlDays?: number
   webhookSecret?: boolean
   // Deploy hooks (Wave 5)
   hooksPreDeploy?: string | null

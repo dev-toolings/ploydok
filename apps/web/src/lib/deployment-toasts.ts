@@ -13,6 +13,7 @@ import { toast } from "sonner"
 import { useQueryClient } from "@tanstack/react-query"
 import { useEventsSubscription } from "./events-provider"
 import { invalidateGetCache } from "./api"
+import i18n from "./i18n"
 import { toastDeleteOutcome } from "./delete-outcome"
 import {
   markAppDeletingInListCaches,
@@ -20,6 +21,20 @@ import {
   removeAppFromListCaches,
 } from "./apps-mutations"
 import type { NotificationEvent } from "./notifications"
+
+// The server writes these three messages in French, whatever the user's
+// language. They carry nothing beyond the event type, so the catalog says it.
+// A failure keeps the server text: it holds the cause.
+const SERVER_DEFAULTS: Record<string, string> = {
+  "Build démarré": "apps:deployments.buildStarted",
+  "Build réussi": "apps:deployments.buildSucceeded",
+  "Build annulé": "apps:deployments.buildCancelled",
+}
+
+function buildMessage(evt: NotificationEvent): string {
+  const key = SERVER_DEFAULTS[evt.message]
+  return key ? i18n.t(key) : evt.message
+}
 
 function toastIdForBuild(evt: NotificationEvent): string | undefined {
   return evt.buildId ? `deploy:${evt.buildId}` : undefined
@@ -32,7 +47,7 @@ export function useDeploymentToasts(): void {
   const onStarted = React.useCallback((evt: NotificationEvent) => {
     if (evt.t < mountedAt.current) return
     if (!evt.buildId) return
-    toast.loading(evt.message, { id: toastIdForBuild(evt) })
+    toast.loading(buildMessage(evt), { id: toastIdForBuild(evt) })
   }, [])
 
   const onDeployStatusChange = React.useCallback((evt: NotificationEvent) => {
@@ -43,7 +58,7 @@ export function useDeploymentToasts(): void {
 
   const onSucceeded = React.useCallback((evt: NotificationEvent) => {
     if (evt.t < mountedAt.current) return
-    toast.success(evt.message, { id: toastIdForBuild(evt) })
+    toast.success(buildMessage(evt), { id: toastIdForBuild(evt) })
   }, [])
 
   const onFailed = React.useCallback((evt: NotificationEvent) => {
@@ -53,7 +68,7 @@ export function useDeploymentToasts(): void {
 
   const onCancelled = React.useCallback((evt: NotificationEvent) => {
     if (evt.t < mountedAt.current) return
-    toast.error(evt.message, { id: toastIdForBuild(evt) })
+    toast.error(buildMessage(evt), { id: toastIdForBuild(evt) })
   }, [])
 
   // App delete cascade is async: DELETE /apps/:id returns 202 and the worker

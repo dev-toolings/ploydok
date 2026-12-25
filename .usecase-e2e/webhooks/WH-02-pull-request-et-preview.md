@@ -2,7 +2,7 @@
 
 **Objectif** : une pull request du dépôt reçoit une preview et un commentaire unique ; une pull request venue d'un fork n'obtient rien.
 
-**Prérequis** : ceux de WH-01, plus les previews activées pour l'app. Tant que l'interface ne permet pas de les activer (voir PV-01), ce cas est « non joué ».
+**Prérequis** : ceux de WH-01, plus les previews activées pour l'app (PV-02), un domaine générique `*.<domaine>` pointé vers l'instance, et la permission `pull_requests: write` acceptée sur la GitHub App.
 
 ## Étapes
 

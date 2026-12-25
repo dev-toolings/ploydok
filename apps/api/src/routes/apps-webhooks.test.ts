@@ -64,6 +64,24 @@ mock.module("../auth/middleware", () => ({
   ),
 }))
 
+// Keep the real preview intents (rows, outbox) but never publish to Redis: the
+// dev worker must not receive a teardown for a test app.
+const realPreviewIntents = { ...(await import("../worker/preview-intents")) }
+const offlineQueue = (name: string) => ({
+  name,
+  add: async (_job: string, _data: unknown, options?: { jobId?: string }) => ({
+    id: options?.jobId ?? null,
+  }),
+})
+mock.module("../worker/preview-intents", () => ({
+  ...realPreviewIntents,
+  enqueuePreviewIntent: (
+    db: Db,
+    queue: { name: string },
+    input: Parameters<typeof realPreviewIntents.enqueuePreviewIntent>[2]
+  ) => realPreviewIntents.enqueuePreviewIntent(db, offlineQueue(queue.name), input),
+}))
+
 // ---------------------------------------------------------------------------
 // Skip if no test DB
 // ---------------------------------------------------------------------------
@@ -200,6 +218,12 @@ function buildTestApp(db: TestDb, authedUser?: AuthUser): Hono {
   const router = createAppsRouter(db)
   honoApp.route("/apps", router)
   return honoApp
+}
+
+// The test database keeps rows between runs and a preview domain is unique
+// across apps, so every test claims its own.
+function uniqueHost(label: string): string {
+  return `${label}-${crypto.randomUUID().slice(0, 8)}.example.test`
 }
 
 function fakeUser(id: string): AuthUser {
@@ -382,6 +406,340 @@ describe.skipIf(skip)("PATCH /apps/:id — webhook toggles", () => {
     expect(row.coalesce_pushes).toBe(false)
     expect(row.deploy_on_tag).toBe(true)
     expect(row.tag_pattern).toBe("^v\\d+\\.\\d+\\.\\d+$")
+  })
+
+  it("stores the pull request preview settings", async () => {
+    const honoApp = buildTestApp(db, fakeUser(userId))
+    const host = uniqueHost("preview")
+    const res = await honoApp.request(`/apps/${appId}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        preview_enabled: true,
+        preview_wildcard: host.toUpperCase(),
+        preview_ttl_days: 3,
+      }),
+    })
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      app: { previewEnabled: boolean; previewWildcard: string; previewTtlDays: number }
+    }
+    expect(body.app).toMatchObject({
+      previewEnabled: true,
+      previewWildcard: host,
+      previewTtlDays: 3,
+    })
+
+    const { eq } = await import("drizzle-orm")
+    const { apps: appsTable } = await import("@ploydok/db")
+    const [row] = await db
+      .select()
+      .from(appsTable)
+      .where(eq(appsTable.id, appId))
+      .limit(1)
+    expect(row).toMatchObject({
+      preview_enabled: true,
+      preview_wildcard: host,
+      preview_ttl_days: 3,
+    })
+  })
+
+  it("refuses a preview domain another app already uses", async () => {
+    const { eq } = await import("drizzle-orm")
+    const { domains } = await import("@ploydok/db")
+    const [owner] = await db.select().from(apps).where(eq(apps.id, appId))
+    const other = await createTestApp(db, owner!.project_id)
+    const shared = uniqueHost("shared")
+    const served = uniqueHost("served")
+    const custom = uniqueHost("custom")
+    const free = uniqueHost("free")
+    await db
+      .update(apps)
+      .set({ preview_wildcard: shared, domain: served })
+      .where(eq(apps.id, other.id))
+    await db.insert(domains).values({
+      id: nanoid(),
+      app_id: other.id,
+      hostname: custom,
+    })
+
+    const honoApp = buildTestApp(db, fakeUser(userId))
+    const patch = (preview_wildcard: string) =>
+      honoApp.request(`/apps/${appId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ preview_wildcard }),
+      })
+
+    for (const taken of [
+      shared,
+      served.toUpperCase(),
+      custom,
+    ]) {
+      const res = await patch(taken)
+      expect(res.status).toBe(409)
+      const body = (await res.json()) as { error: { code: string } }
+      expect(body.error.code).toBe("PREVIEW_DOMAIN_CONFLICT")
+    }
+    const [unchanged] = await db.select().from(apps).where(eq(apps.id, appId))
+    expect(unchanged!.preview_wildcard).toBeNull()
+
+    expect((await patch(free)).status).toBe(200)
+    // Saving the value the app already holds is not a collision with itself.
+    expect((await patch(free)).status).toBe(200)
+  })
+
+  it("refuses a host name that another app's previews publish", async () => {
+    const { eq } = await import("drizzle-orm")
+    const { findDomainCollisions } = await import("../domains/availability")
+    const [owner] = await db.select().from(apps).where(eq(apps.id, appId))
+    const other = await createTestApp(db, owner!.project_id)
+    const claimed = uniqueHost("claimed")
+    await db
+      .update(apps)
+      .set({ preview_enabled: true, preview_wildcard: claimed })
+      .where(eq(apps.id, other.id))
+
+    for (const host of [claimed, `pr-7.${claimed}`, `*.${claimed}`]) {
+      const collisions = await findDomainCollisions(db, host, {
+        excludeAppId: appId,
+      })
+      expect(collisions.map((c) => c.resourceId)).toContain(other.id)
+    }
+    // The owner of the claim and unrelated hosts under it stay free.
+    expect(
+      await findDomainCollisions(db, `pr-7.${claimed}`, {
+        excludeAppId: other.id,
+      })
+    ).toEqual([])
+    expect(
+      await findDomainCollisions(db, `www.${claimed}`, { excludeAppId: appId })
+    ).toEqual([])
+
+    await db
+      .update(apps)
+      .set({ preview_enabled: false })
+      .where(eq(apps.id, other.id))
+    expect(
+      await findDomainCollisions(db, `pr-7.${claimed}`, { excludeAppId: appId })
+    ).toEqual([])
+  })
+
+  it("refuses a default preview domain another app's previews already use", async () => {
+    const { eq } = await import("drizzle-orm")
+    // Two apps with the same slug in two projects share preview.<slug>.
+    const slug = `docs-${crypto.randomUUID().slice(0, 8)}`
+    const otherProject = await createTestProject(db, userId)
+    const other = await createTestApp(db, otherProject.id)
+    await db.update(apps).set({ slug }).where(eq(apps.id, appId))
+    await db
+      .update(apps)
+      .set({ slug, preview_enabled: true })
+      .where(eq(apps.id, other.id))
+
+    const honoApp = buildTestApp(db, fakeUser(userId))
+    const patch = (body: Record<string, unknown>) =>
+      honoApp.request(`/apps/${appId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      })
+
+    const enable = await patch({ preview_enabled: true })
+    expect(enable.status).toBe(409)
+    expect(
+      ((await enable.json()) as { error: { code: string } }).error.code
+    ).toBe("PREVIEW_DOMAIN_CONFLICT")
+
+    // Its own domain is free, but going back to the default is not.
+    expect(
+      (await patch({ preview_enabled: true, preview_wildcard: uniqueHost("own") }))
+        .status
+    ).toBe(200)
+    expect((await patch({ preview_wildcard: null })).status).toBe(409)
+    const [row] = await db.select().from(apps).where(eq(apps.id, appId))
+    expect(row!.preview_wildcard).not.toBeNull()
+  })
+
+  it("refuses a preview domain whose pr hosts or wildcard another app serves", async () => {
+    const { eq } = await import("drizzle-orm")
+    const { domains } = await import("@ploydok/db")
+    const [owner] = await db.select().from(apps).where(eq(apps.id, appId))
+    const other = await createTestApp(db, owner!.project_id)
+    const prBase = uniqueHost("pr-host")
+    const wildcardBase = uniqueHost("wildcard")
+    const siblingBase = uniqueHost("sibling")
+    await db
+      .update(apps)
+      .set({ domain: `PR-42.${prBase}` })
+      .where(eq(apps.id, other.id))
+    await db.insert(domains).values([
+      { id: nanoid(), app_id: other.id, hostname: `*.${wildcardBase}` },
+      // Neither a pr-<n> host nor the wildcard: it cannot be shadowed.
+      { id: nanoid(), app_id: other.id, hostname: `www.${siblingBase}` },
+    ])
+
+    const honoApp = buildTestApp(db, fakeUser(userId))
+    const patch = (preview_wildcard: string) =>
+      honoApp.request(`/apps/${appId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ preview_wildcard }),
+      })
+
+    expect((await patch(prBase)).status).toBe(409)
+    expect((await patch(wildcardBase)).status).toBe(409)
+    expect((await patch(siblingBase)).status).toBe(200)
+  })
+
+  it("tears down the app's previews when previews are switched off", async () => {
+    const { eq } = await import("drizzle-orm")
+    const { preview_deployments, preview_queue_jobs } = await import(
+      "@ploydok/db"
+    )
+    await db
+      .update(apps)
+      .set({ preview_enabled: true })
+      .where(eq(apps.id, appId))
+    // PR 7: a redeploy is queued over a live container. PR 8: already gone.
+    const pending = await realPreviewIntents.enqueuePreviewIntent(
+      db,
+      offlineQueue("preview.deploy"),
+      {
+        action: "deploy",
+        appId,
+        prNumber: 7,
+        headSha: "a".repeat(40),
+        domain: "pr-7.preview.example.test",
+        expiresAt: new Date(Date.now() + 86_400_000),
+        source: "webhook:pull_request",
+      }
+    )
+    await db
+      .update(preview_deployments)
+      .set({ container_id: "live-container" })
+      .where(eq(preview_deployments.id, `${appId}:pr-7`))
+    await db.insert(preview_deployments).values({
+      id: `${appId}:pr-8`,
+      app_id: appId,
+      pr_number: 8,
+      head_sha: "b".repeat(40),
+      domain: "pr-8.preview.example.test",
+      status: "torn_down",
+    })
+
+    const honoApp = buildTestApp(db, fakeUser(userId))
+    const res = await honoApp.request(`/apps/${appId}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ preview_enabled: false }),
+    })
+    expect(res.status).toBe(200)
+
+    const [live] = await db
+      .select()
+      .from(preview_deployments)
+      .where(eq(preview_deployments.id, `${appId}:pr-7`))
+    expect(live!.status).toBe("tearing_down")
+    expect(live!.container_id).toBe("live-container")
+    const [teardownJob] = await db
+      .select()
+      .from(preview_queue_jobs)
+      .where(eq(preview_queue_jobs.id, live!.queue_job_id!))
+    expect(teardownJob).toMatchObject({ action: "teardown", pr_number: 7 })
+    // The queued deploy is superseded: the worker drops it instead of failing.
+    expect(
+      await realPreviewIntents.loadPreviewIntentPayload(
+        db,
+        { previewJobId: pending.jobId },
+        "deploy"
+      )
+    ).toBeNull()
+
+    const [gone] = await db
+      .select()
+      .from(preview_deployments)
+      .where(eq(preview_deployments.id, `${appId}:pr-8`))
+    expect(gone).toMatchObject({ status: "torn_down", queue_job_id: null })
+  })
+
+  it("refuses enabling previews for a build method the preview worker rejects", async () => {
+    const { eq } = await import("drizzle-orm")
+    await db
+      .update(apps)
+      .set({ build_method: "compose" })
+      .where(eq(apps.id, appId))
+
+    const honoApp = buildTestApp(db, fakeUser(userId))
+    const res = await honoApp.request(`/apps/${appId}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ preview_enabled: true }),
+    })
+    expect(res.status).toBe(400)
+    const body = (await res.json()) as { error: { code: string } }
+    expect(body.error.code).toBe("PREVIEWS_UNSUPPORTED_BUILD_METHOD")
+    const [row] = await db.select().from(apps).where(eq(apps.id, appId))
+    expect(row!.preview_enabled).toBe(false)
+  })
+
+  it("judges preview support on the build method the patch results in", async () => {
+    const { eq } = await import("drizzle-orm")
+    const honoApp = buildTestApp(db, fakeUser(userId))
+    const patch = (body: Record<string, unknown>) =>
+      honoApp.request(`/apps/${appId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      })
+    const stored = async () =>
+      (await db.select().from(apps).where(eq(apps.id, appId)))[0]!
+
+    expect((await patch({ frameworkPreset: "dockerfile" })).status).toBe(200)
+
+    // Dockerfile to Compose while enabling: the result cannot be previewed.
+    const toCompose = await patch({
+      preview_enabled: true,
+      frameworkPreset: "compose",
+    })
+    expect(toCompose.status).toBe(400)
+    expect(
+      ((await toCompose.json()) as { error: { code: string } }).error.code
+    ).toBe("PREVIEWS_UNSUPPORTED_BUILD_METHOD")
+    expect(await stored()).toMatchObject({
+      preview_enabled: false,
+      framework_preset: "dockerfile",
+    })
+
+    // Compose to Dockerfile while enabling: the result can.
+    expect((await patch({ frameworkPreset: "compose" })).status).toBe(200)
+    expect((await stored()).framework_preset).toBe("compose")
+    expect(
+      (await patch({ preview_enabled: true, frameworkPreset: "dockerfile" }))
+        .status
+    ).toBe(200)
+    expect((await stored()).preview_enabled).toBe(true)
+
+    // An explicit build method in the body wins over the stored one too.
+    expect(
+      (await patch({ preview_enabled: true, buildMethod: "auto" })).status
+    ).toBe(200)
+  })
+
+  it("rejects a preview wildcard that is not a bare host name, and a zero lifetime", async () => {
+    const honoApp = buildTestApp(db, fakeUser(userId))
+    for (const body of [
+      { preview_wildcard: "*.preview.example.test" },
+      { preview_wildcard: "https://preview.example.test" },
+      { preview_ttl_days: 0 },
+    ]) {
+      const res = await honoApp.request(`/apps/${appId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      })
+      expect(res.status).toBe(400)
+    }
   })
 
   it("rejects invalid tag_pattern (not a valid regex)", async () => {
