@@ -67,7 +67,7 @@ ploydok-proto = { path = "../crates/ploydok-proto" }
 libc = "0.2"
 
 # Ed25519 signing for audit logs
-ed25519-dalek = { version = "2", features = ["rand_core", "zeroize"] }
+ed25519-dalek = { version = "3", features = ["zeroize"] }
 rand_core = { version = "0.6", features = ["std"] }
 zeroize = "1"
 

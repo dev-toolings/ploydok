@@ -7,7 +7,7 @@
 
 use anyhow::{Context, Result};
 use ed25519_dalek::{Signature, Signer, SigningKey};
-use rand_core::OsRng;
+use rand_core::{OsRng, RngCore};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -35,7 +35,10 @@ impl AuditSigner {
 
     /// Generate a new Ed25519 key and persist it to disk.
     fn generate_and_persist(path: &Path) -> Result<Arc<Self>> {
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let mut seed = [0u8; 32];
+        OsRng.fill_bytes(&mut seed);
+        let signing_key = SigningKey::from_bytes(&seed);
+        seed.zeroize();
         let key_id = format!("kid-{}", rand_short_id());
 
         // Build file content: 32 raw secret bytes + trailer
@@ -112,7 +115,6 @@ impl AuditSigner {
 
 /// Generate a short random hex id for kid.
 fn rand_short_id() -> String {
-    use rand_core::RngCore;
     let mut buf = [0u8; 4];
     OsRng.fill_bytes(&mut buf);
     format!("{:08x}", u32::from_le_bytes(buf))
