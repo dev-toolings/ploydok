@@ -6,7 +6,10 @@ loopback registry, then calls Ploydok's upgrader with a digest-pinned manifest.
 No GitHub Actions publication is used for these deployments.
 
 The configuration is `deploy/shuttle-staging.json`. Its ED25519 key was verified
-on 2026-10-15 using `pvecli vm agent exec 235` and matches the existing SSH target.
+on 2026-12-25 using `pvecli vm agent exec 235`, after the VM was recreated; it
+connects with the lab key that `pvecli` puts on its VMs.
+Shuttle only upgrades a host that already runs Ploydok: a blank VM is first
+installed with the playbook, see "Staging host with no published image" below.
 No VPS credentials or application secrets are stored locally by this workflow.
 
 Use the `shuttle` on your PATH, installed with `make install` from a Shuttle
@@ -126,3 +129,52 @@ Environment variables with the same names override the file. With the
 optional keys, the script looks the app up by its name `ploydok-smoke` in the
 organization and creates it (steps 1 and 2) when it is missing, so deleting
 the smoke app from the UI no longer fails the next deploy.
+
+## Fresh host install with Ansible
+
+`deploy/ansible/install.yml` installs Ploydok on a blank apt-based host. It
+runs the repository's installer (`installer/bootstrap.sh`) and adds only what
+the installer does not bring: its packages, an optional registry credential
+for private images, and a check of the public URL from the workstation.
+
+Development host on a private network, with the mutable `edge` images and
+HTTP on port 8080:
+
+```bash
+ansible-playbook -i '192.0.2.10,' -u ops deploy/ansible/install.yml \
+  -e ploydok_allow_edge=true -e ploydok_mode=bootstrap-http
+```
+
+A release takes the commit recorded by the release workflow and its image tag:
+
+```bash
+ansible-playbook -i 'ploydok.example.com,' -u root deploy/ansible/install.yml \
+  -e ploydok_ref=REPLACE_WITH_THE_40_CHARACTER_WORKFLOW_COMMIT \
+  -e ploydok_version=1.2.3
+```
+
+### Staging host with no published image
+
+When no image is published, or the host must not pull from GitHub, the
+playbook builds the five images from this checkout, scans them with the
+same Trivy gate as Shuttle, loads them into the host's Docker store and runs this checkout's installer on them:
+
+```bash
+ansible-playbook -i '192.168.1.235,' -u ops --private-key ~/.ssh/id_ed25519_lab \
+  deploy/ansible/install.yml -e ploydok_local_images=true \
+  -e ploydok_mode=takeover -e ploydok_public_host=192-168-1-235.sslip.io \
+  -e ploydok_public_url=http://192-168-1-235.sslip.io \
+  -e '{"ploydok_extra_args":["--public-scheme=http"]}'
+```
+
+These images are unsigned (`PLOYDOK_INSTALL_SKIP_COSIGN=1` with
+`PLOYDOK_INSTALL_PRELOADED_IMAGES=1`): staging only. The playbook also
+installs the Shuttle upgrader, so every later deployment is
+`bash scripts/deploy-shuttle.sh`. That upgrader refuses any host not named
+`ploydok-staging-01`.
+
+Private images need `-e ploydok_registry_user=<user>` and
+`-e ploydok_registry_token=<token>`, a token limited to `read:packages`. Pass
+it from a vault or the environment, never from an inventory file.
+
+A second run on a host whose control plane is up skips the installer.

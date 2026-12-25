@@ -1,0 +1,301 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Installs Ploydok on a fresh apt-based host by running the repository's own
+# installer (installer/bootstrap.sh, then installer/install.sh). The installer
+# stays the single source of truth: this playbook only brings what it does not
+# install itself, hands it the options, then checks the result from outside.
+#
+# Release (signed images, pinned commit):
+#   ansible-playbook -i 'ploydok.example.com,' -u root deploy/ansible/install.yml \
+#     -e ploydok_ref=<40-char-commit> -e ploydok_version=1.2.3
+#
+# Development host on a private network (mutable edge images, HTTP on 8080):
+#   ansible-playbook -i '192.0.2.10,' -u ops deploy/ansible/install.yml \
+#     -e ploydok_allow_edge=true -e ploydok_mode=bootstrap-http
+#
+# Staging host with no published image (unsigned images built from this
+# checkout, loaded on the host, then upgraded with scripts/deploy-shuttle.sh):
+#   ansible-playbook -i '192.0.2.10,' -u ops deploy/ansible/install.yml \
+#     -e ploydok_local_images=true -e ploydok_mode=bootstrap-http
+#
+- name: Install Ploydok on a fresh host
+  hosts: all
+  become: true
+  gather_facts: false
+
+  vars:
+    # Git ref the installer is fetched at. A release takes the 40-character
+    # commit recorded by the release workflow, with its image tag.
+    ploydok_ref: main
+    ploydok_version: ""
+    # Development only: follows the mutable edge images built from main.
+    ploydok_allow_edge: false
+    ploydok_image_registry: ghcr.io/dev-toolings
+    # Staging only: build the five images from this checkout, load them on
+    # the host and install with this checkout's installer. Nothing is pulled
+    # from a registry and no signature is checked.
+    ploydok_local_images: false
+    ploydok_local_registry: 127.0.0.1:5000
+    ploydok_local_platform: linux/amd64
+    ploydok_repo_root: "{{ playbook_dir }}/../.."
+    # Trivy database and reports of the scan each local image must pass.
+    ploydok_local_scan_dir: "{{ lookup('env', 'HOME') }}/.cache/ploydok/ansible-scan"
+    # Installs the upgrader that scripts/deploy-shuttle.sh calls on the host.
+    ploydok_shuttle_adapter: "{{ ploydok_local_images }}"
+    ploydok_local_builds:
+      - { name: api, context: ".", dockerfile: apps/api/Dockerfile, versioned: true }
+      - { name: web, context: ".", dockerfile: apps/web/Dockerfile, versioned: true }
+      - { name: agent, context: ".", dockerfile: agent/Dockerfile.prod, versioned: true }
+      - { name: caddy, context: infra/caddy, dockerfile: infra/caddy/Dockerfile, versioned: false }
+      - { name: adminer, context: infra/adminer, dockerfile: infra/adminer/Dockerfile, versioned: false }
+    # takeover (Ploydok owns 80/443), coexist, or bootstrap-http.
+    ploydok_mode: takeover
+    ploydok_public_host: "{{ ansible_host | default(inventory_hostname) }}"
+    ploydok_public_url: >-
+      {{ 'http://' ~ ploydok_public_host ~ ':8080'
+         if ploydok_mode == 'bootstrap-http'
+         else 'https://' ~ ploydok_public_host }}
+    ploydok_extra_args: []
+    # Only for private images: a token limited to read:packages, passed from a
+    # vault or the environment, never written in an inventory.
+    ploydok_registry_user: ""
+    ploydok_registry_token: ""
+
+  tasks:
+    - name: Refuse an install that names no release
+      ansible.builtin.assert:
+        that: ploydok_allow_edge | bool or ploydok_local_images | bool or
+          (ploydok_version | length > 0 and ploydok_ref is match('^[0-9a-f]{40}$'))
+        fail_msg: >-
+          Set ploydok_ref to the 40-character release commit and
+          ploydok_version to its image tag, pass ploydok_allow_edge=true on a
+          development host, or ploydok_local_images=true on a staging host.
+
+    - name: Install what the installer expects to find
+      ansible.builtin.apt:
+        name: [ca-certificates, curl, git, gettext-base, openssl, iptables]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Store the registry credential for private images
+      when: ploydok_registry_token | length > 0
+      no_log: true
+      block:
+        - name: Create the Docker client directory of root
+          ansible.builtin.file:
+            path: /root/.docker
+            state: directory
+            mode: "0700"
+        - name: Write the registry credential
+          ansible.builtin.copy:
+            dest: /root/.docker/config.json
+            mode: "0600"
+            content: >-
+              {{ {'auths': {ploydok_image_registry.split('/')[0]:
+              {'auth': (ploydok_registry_user ~ ':' ~ ploydok_registry_token) | b64encode}}}
+              | to_json }}
+
+    - name: Look for a running control plane
+      ansible.builtin.command: docker service inspect ploydok_api
+      register: ploydok_running
+      changed_when: false
+      failed_when: false
+
+    - name: Install from images built on this machine
+      when: ploydok_local_images | bool and ploydok_running.rc != 0
+      block:
+        - name: Read the commit of this checkout
+          become: false
+          delegate_to: localhost
+          ansible.builtin.command: git -C {{ ploydok_repo_root | quote }} rev-parse --short=12 HEAD
+          register: ploydok_local_commit
+          changed_when: false
+
+        - name: Name the local release
+          ansible.builtin.set_fact:
+            ploydok_local_version: "0.0.0-local.{{ ploydok_local_commit.stdout }}"
+
+        - name: Name its images
+          ansible.builtin.set_fact:
+            ploydok_local_tags: >-
+              {{ ploydok_local_builds | map(attribute='name')
+                 | map('regex_replace', '^', ploydok_local_registry ~ '/ploydok-')
+                 | map('regex_replace', '$', ':' ~ ploydok_local_version)
+                 | list }}
+
+        - name: Create the scan folders
+          become: false
+          delegate_to: localhost
+          ansible.builtin.file:
+            path: "{{ ploydok_local_scan_dir }}/{{ item }}"
+            state: directory
+            mode: "0755"
+          loop: [cache, reports]
+
+        - name: Build the images
+          become: false
+          delegate_to: localhost
+          ansible.builtin.command:
+            chdir: "{{ ploydok_repo_root }}"
+            argv: >-
+              {{ ['docker', 'buildx', 'build', '--builder', 'default',
+                  '--platform', ploydok_local_platform, '--load',
+                  '--tag', ploydok_local_registry ~ '/ploydok-' ~ item.name ~ ':' ~ ploydok_local_version,
+                  '--file', item.dockerfile]
+                 + (['--build-arg', 'PLOYDOK_BUILD_VERSION=' ~ ploydok_local_version]
+                    if item.versioned else [])
+                 + [item.context] }}
+          loop: "{{ ploydok_local_builds }}"
+          loop_control:
+            label: "{{ item.name }}"
+          changed_when: true
+
+        - name: Refuse an image with a fixable critical vulnerability
+          become: false
+          delegate_to: localhost
+          ansible.builtin.command:
+            chdir: "{{ ploydok_repo_root }}"
+            argv: [bash, scripts/deploy-shuttle/verify-image.sh, "{{ item }}"]
+          environment:
+            PLOYDOK_SHUTTLE_SCAN_CACHE: "{{ ploydok_local_scan_dir }}/cache"
+            PLOYDOK_SHUTTLE_SCAN_REPORTS: "{{ ploydok_local_scan_dir }}/reports"
+          loop: "{{ ploydok_local_tags }}"
+          changed_when: false
+
+        - name: Reserve a local folder for the image archive
+          become: false
+          delegate_to: localhost
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: ploydok-images.
+          register: ploydok_local_archive_dir
+
+        - name: Transfer the images
+          block:
+            - name: Write the image archive
+              become: false
+              delegate_to: localhost
+              ansible.builtin.command:
+                argv: >-
+                  {{ ['docker', 'save', '--output',
+                      ploydok_local_archive_dir.path ~ '/images.tar'] + ploydok_local_tags }}
+              changed_when: true
+
+            - name: Install Docker the way the installer does
+              ansible.builtin.shell: curl -fsSL https://get.docker.com | sh
+              args:
+                creates: /usr/bin/docker
+
+            - name: Copy the image archive to the host
+              ansible.builtin.copy:
+                src: "{{ ploydok_local_archive_dir.path }}/images.tar"
+                dest: /var/tmp/ploydok-images.tar
+                mode: "0600"
+
+            - name: Load the images into the host's Docker store
+              ansible.builtin.command: docker load --input /var/tmp/ploydok-images.tar
+              changed_when: true
+          always:
+            - name: Remove the archive from the host
+              ansible.builtin.file:
+                path: /var/tmp/ploydok-images.tar
+                state: absent
+            - name: Remove the local archive
+              become: false
+              delegate_to: localhost
+              ansible.builtin.file:
+                path: "{{ ploydok_local_archive_dir.path }}"
+                state: absent
+            - name: Remove the local image tags
+              become: false
+              delegate_to: localhost
+              ansible.builtin.command:
+                argv: "{{ ['docker', 'image', 'rm'] + ploydok_local_tags }}"
+              changed_when: true
+              failed_when: false
+
+        - name: Copy the installer of this checkout
+          ansible.builtin.copy:
+            src: "{{ ploydok_repo_root }}/installer/"
+            dest: /opt/ploydok-installer-local/installer/
+            mode: preserve
+
+        - name: Run the installer on the loaded images
+          ansible.builtin.command:
+            argv: >-
+              {{ ['bash', '/opt/ploydok-installer-local/installer/install.sh',
+                  '--mode=' ~ ploydok_mode,
+                  '--public-host=' ~ ploydok_public_host,
+                  '--image-registry=' ~ ploydok_local_registry,
+                  '--version=' ~ ploydok_local_version,
+                  '--yes']
+                 + ploydok_extra_args }}
+          environment:
+            HOME: /root
+            PLOYDOK_INSTALL_SKIP_COSIGN: "1"
+            PLOYDOK_INSTALL_PRELOADED_IMAGES: "1"
+          changed_when: true
+
+        - name: Publish the images to the registry the install started
+          ansible.builtin.command: docker push {{ item }}
+          loop: "{{ ploydok_local_tags }}"
+          register: ploydok_local_push
+          retries: 12
+          delay: 5
+          until: ploydok_local_push.rc == 0
+          changed_when: true
+
+    - name: Install the Shuttle upgrader
+      when: ploydok_shuttle_adapter | bool
+      ansible.builtin.copy:
+        src: "{{ ploydok_repo_root }}/{{ item.src }}"
+        dest: "{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - { src: scripts/deploy-shuttle/upgrade-host.sh, dest: /usr/local/bin/ploydok-shuttle-upgrade }
+        - { src: installer/verify-release-images, dest: /usr/local/lib/ploydok/verify-release-images }
+
+    - name: Copy the bootstrap script of this checkout
+      when: not ploydok_local_images | bool
+      ansible.builtin.copy:
+        src: ../../installer/bootstrap.sh
+        dest: /root/ploydok-bootstrap.sh
+        mode: "0700"
+
+    - name: Run the installer
+      when: ploydok_running.rc != 0 and not ploydok_local_images | bool
+      ansible.builtin.command:
+        argv: >-
+          {{ ['bash', '/root/ploydok-bootstrap.sh',
+              '--mode=' ~ ploydok_mode,
+              '--public-host=' ~ ploydok_public_host,
+              '--image-registry=' ~ ploydok_image_registry,
+              '--yes']
+             + (['--allow-edge'] if ploydok_allow_edge | bool
+                else ['--version=' ~ ploydok_version])
+             + ploydok_extra_args }}
+      environment:
+        HOME: /root
+        PLOYDOK_REF: "{{ ploydok_ref }}"
+        PLOYDOK_ALLOW_EDGE: "{{ '1' if ploydok_allow_edge | bool else '0' }}"
+        PLOYDOK_VERSION: "{{ 'edge' if ploydok_allow_edge | bool else ploydok_version }}"
+      register: ploydok_install
+      changed_when: true
+
+    - name: Check the web app answers on its public URL
+      become: false
+      delegate_to: localhost
+      ansible.builtin.uri:
+        url: "{{ ploydok_public_url }}/login"
+        status_code: 200
+      register: ploydok_login
+      retries: 12
+      delay: 5
+      until: ploydok_login.status == 200
+
+    - name: Say where the first admin is created
+      ansible.builtin.debug:
+        msg: "Ploydok answers at {{ ploydok_public_url }}. Create the first admin at {{ ploydok_public_url }}/setup."

@@ -612,6 +612,12 @@ unsigned_output="$(PATH="$TMP/cosign-bin:$PATH" PLOYDOK_INSTALL_DRY_RUN=1 \
 assert_text_contains "$unsigned_output" "image signature verification explicitly skipped"
 assert_text_not_contains "$unsigned_output" "--certificate-oidc-issuer"
 assert_text_contains "$(bash "$ROOT/installer/install.sh" --help)" "PLOYDOK_COSIGN_IDENTITY_REGEXP"
+preloaded_output="$(PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_INSTALL_SKIP_COSIGN=1 \
+  PLOYDOK_INSTALL_PRELOADED_IMAGES=1 PLOYDOK_INSTALL_ROOT="$TMP/preloaded-root" \
+  PLOYDOK_PUBLIC_HOST="ploydok.test" bash "$ROOT/installer/install.sh" \
+  --mode=bootstrap-http --image-registry=127.0.0.1:5000 --version=test-preloaded --yes 2>&1)"
+assert_text_contains "$preloaded_output" "using the preloaded image 127.0.0.1:5000/ploydok-api:test-preloaded"
+assert_text_not_contains "$preloaded_output" "docker pull"
 assert_contains "$TMP/swarm-root/usr/local/lib/ploydok/update-stack.sh" 'PLOYDOK_COSIGN_IDENTITY_REGEXP:-$IDENTITY_REGEX'
 
 bash "$ROOT/installer/tests/migrate-stack-descriptor.sh"
