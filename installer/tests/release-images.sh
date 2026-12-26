@@ -93,6 +93,39 @@ source <(sed -n '/^verify_or_pull_images() {$/,/^}$/p' "$ROOT/installer/install.
 run() { "$@"; }
 die() { echo "$1" >&2; exit "${2:-1}"; }
 warn() { echo "$*" >&2; }
+
+# Writing the history limit immediately after init can collide with Swarm's
+# own first manager update. Existing managers need a write only on drift.
+(
+  source <(sed -n '/^ensure_swarm() {$/,/^}$/p' "$ROOT/installer/install.sh")
+  log() { :; }
+  hostname() { echo 192.0.2.1; }
+  docker() {
+    case "$*" in
+      "info --format "*LocalNodeState*) echo "$node_state" ;;
+      "info --format "*TaskHistoryRetentionLimit*) echo "$history_limit" ;;
+      "node ls "*) echo one ;;
+      "swarm init "*) echo "$*" >>"$TMP/swarm-calls"; echo join-output ;;
+      "swarm update "*)
+        if [[ "$history_limit" == 2 ]]; then
+          echo "update out of sequence" >&2
+          return 1
+        fi
+        echo "$*" >>"$TMP/swarm-calls" ;;
+      *) return 2 ;;
+    esac
+  }
+  RUNTIME=swarm DRY_RUN=0 node_state=inactive history_limit=2
+  ensure_swarm >"$TMP/init-output"
+  [[ ! -s "$TMP/init-output" ]]
+  grep -q '^swarm init .*--task-history-limit 2' "$TMP/swarm-calls"
+  node_state=active
+  ensure_swarm
+  history_limit=5
+  ensure_swarm
+  [[ "$(grep -cx 'swarm update --task-history-limit 2' "$TMP/swarm-calls")" == 1 ]]
+)
+
 cat >"$TMP/bin/docker" <<'SH'
 #!/usr/bin/env bash
 set -Eeuo pipefail

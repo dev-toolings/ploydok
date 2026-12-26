@@ -49,7 +49,12 @@ cat > "$root/bin/docker" <<'SH'
 set -eu
 grep -q ':old$' "$TEST_ACTIVE_STACK" || { echo early-promotion >> "$events"; exit 1; }
 case "$1 $2" in
-  'info --format') echo "${TEST_NODES:-1}" ;;
+  'info --format')
+    if [[ "$3" == *TaskHistoryRetentionLimit* ]]; then
+      echo 2
+    else
+      echo "${TEST_NODES:-1}"
+    fi ;;
   'pull '*) echo pull >> "$events"; [[ "$FAIL" != pull-failed ]] ;;
   'image inspect') echo "${!#}" ;;
   'stack config')
@@ -64,7 +69,8 @@ case "$1 $2" in
     [[ "$*" == *'--network ploydok_ploydok '*' bun run /app/packages/db/src/migrate.ts' ]]
     echo migrate >> "$events"
     [[ "$FAIL" != migrate ]] ;;
-  'swarm update'|'service ps') ;;
+  'swarm update') echo "unexpected write to configured swarm" >&2; exit 1 ;;
+  'service ps') ;;
   'service update')
     if [[ "${!#}" == ploydok_agent ]]; then
       [[ "$*" == *'--detach=false'* && "$*" == *"--image 127.0.0.1:5000/ploydok-agent@$digest"* ]]

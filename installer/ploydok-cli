@@ -825,7 +825,9 @@ EOF
 
     if [[ "$runtime" == "swarm" ]]; then
       # Keep the current task and one previous task per slot for diagnosis.
-      run docker swarm update --task-history-limit 2
+      if [[ "$DRY_RUN" == "1" || "$(docker info --format '{{.Swarm.Cluster.Spec.Orchestration.TaskHistoryRetentionLimit}}')" != 2 ]]; then
+        run docker swarm update --task-history-limit 2
+      fi
       run bash "$(real_path /usr/local/lib/ploydok/stop-stack.sh)" wait
       rollout_started=1
       if [[ "$STAGED_UPGRADE" == 1 && "$DRY_RUN" != 1 ]]; then

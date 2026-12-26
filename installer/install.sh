@@ -772,20 +772,24 @@ ensure_swarm() {
     [[ "$node_count" -eq 1 ]] ||
       die "Ploydok currently supports exactly one Swarm node; detected ${node_count:-an unverifiable topology}" 3
     log "Docker Swarm already active with the supported single-node topology"
+    if [[ "$DRY_RUN" == "1" || "$(docker info --format '{{.Swarm.Cluster.Spec.Orchestration.TaskHistoryRetentionLimit}}')" != 2 ]]; then
+      run docker swarm update --task-history-limit 2
+    fi
   elif [[ "$DRY_RUN" == "1" ]]; then
-    log "dry-run: docker swarm init"
+    log "dry-run: docker swarm init --task-history-limit 2"
   else
+    # Set the limit at creation to avoid racing the first manager update.
+    # Suppress the join token printed by swarm init.
     local advertise
     advertise="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
     if [[ -n "$advertise" ]]; then
       log "Initialising Docker Swarm (single-node, advertise-addr=$advertise)"
-      run docker swarm init --advertise-addr "$advertise"
+      run docker swarm init --task-history-limit 2 --advertise-addr "$advertise" >/dev/null
     else
       log "Initialising Docker Swarm (single-node)"
-      run docker swarm init
+      run docker swarm init --task-history-limit 2 >/dev/null
     fi
   fi
-  run docker swarm update --task-history-limit 2
 }
 
 install_cli() {

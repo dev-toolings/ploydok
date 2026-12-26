@@ -353,7 +353,7 @@ bash "$ROOT/installer/install.sh" \
   --yes \
   --version=test 2>&1)"
 
-assert_text_contains "$swarm_install_output" "docker swarm update --task-history-limit 2"
+grep -Eq 'docker swarm (init|update) --task-history-limit 2' <<< "$swarm_install_output"
 assert_file "$TMP/swarm-root/opt/ploydok/docker-stack.yml"
 assert_file "$TMP/swarm-root/opt/ploydok/CaddyAdminProxyfile"
 assert_file "$TMP/swarm-root/usr/local/lib/ploydok/port-isolation.sh"
@@ -500,7 +500,7 @@ reinstall_output="$(PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_INSTALL_ROOT="$TMP/swarm-r
   --mode=takeover --skip-docker-install --yes --version=test2 2>&1)"
 assert_text_contains "$reinstall_output" "systemctl reload-or-restart ploydok-port-isolation.service"
 assert_text_contains "$reinstall_output" "systemctl reload-or-restart ploydok.service"
-assert_text_contains "$reinstall_output" "docker swarm update --task-history-limit 2"
+grep -Eq 'docker swarm (init|update) --task-history-limit 2' <<< "$reinstall_output"
 assert_text_not_contains "$reinstall_output" "systemctl restart ploydok.service"
 assert_text_not_contains "$reinstall_output" "systemctl stop ploydok.service"
 assert_text_not_contains "$reinstall_output" "docker stack rm"

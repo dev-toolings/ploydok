@@ -61,8 +61,6 @@ EOF
   sudo systemd-run --unit=ploydok-release-ssh --property=Type=notify \
     /usr/sbin/sshd -D -e -f "$state/sshd_config"
   printf '%s' "$CI_REGISTRY_TOKEN" | sudo docker login ghcr.io -u 'github-actions[bot]' --password-stdin
-  # Swarm prints a join token on initialization. It must not reach Actions logs.
-  sudo docker swarm init --advertise-addr "$(hostname -I | awk '{print $1}')" >/dev/null
 }
 
 start_fresh() {
