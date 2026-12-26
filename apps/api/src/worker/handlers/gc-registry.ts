@@ -21,8 +21,10 @@ import {
   runtimeGarbageCollect,
 } from "../registry"
 import type { Db } from "@ploydok/db"
+import type { Agent } from "../../agent"
 import { imageRepoForApp } from "../../services/runtime-containers"
 import {
+  createRunningBuildLookup,
   runningBuildMatch,
   type RuntimeIdentity,
 } from "../../services/runtime-build"
@@ -53,6 +55,7 @@ export interface RegistryClient {
 export interface GcOptions {
   /** Injected registry client (defaults to the real client from registry.ts). */
   registryClient?: RegistryClient
+  agent?: Pick<Agent, "listContainers">
   /** Keep at most N images per app repo. Default: 3. */
   keepPerRepo?: number
   /** DB instance. */
@@ -145,6 +148,7 @@ export async function runRegistryGc(opts: GcOptions): Promise<GcResult> {
 
   let reposScanned = 0
   let tagsDeleted = 0
+  const runningBuild = createRunningBuildLookup(db, opts.agent)
 
   for (const app of appRows) {
     const { id: appId, keep_per_repo } = app
@@ -158,12 +162,10 @@ export async function runRegistryGc(opts: GcOptions): Promise<GcResult> {
     // requests zero retained images. Protected runtime/rollback tags still win.
     const effectiveKeep = keepPerRepo === 0 ? 0 : (keep_per_repo ?? keepPerRepo)
 
-    // Compute protected tags: latest succeeded build tied to the running
-    // container, plus any build flagged by container_id. Always keep at least
-    // these even if `effectiveKeep === 0`. Permanent deletion uses deleteRepository.
-    const protectedTags = await loadProtectedTags(db, appId, app)
-
     if (effectiveKeep > 0 && tags.length <= effectiveKeep) continue
+    // Never prune a service whose active image cannot be identified.
+    const protectedTags = await loadProtectedTags(db, app, runningBuild)
+    if (!protectedTags) continue
 
     // 2. Join with builds table to get creation dates.
     const buildRows = await db
@@ -266,21 +268,24 @@ export async function runRegistryGc(opts: GcOptions): Promise<GcResult> {
 
 /**
  * Identify tags that must never be deleted by GC for a given app:
- *   - the build tag tied to the currently-running container_id
+ *   - the build tag tied to the running container or Swarm task
  *   - the latest succeeded build (so a rollback always has a fallback)
  *
- * The function is defensive: if `container_id` is unset or no succeeded build
- * exists, it returns an empty set rather than throwing.
+ * A null result defers the repo when the Swarm revision is ambiguous.
  */
 async function loadProtectedTags(
   db: Db,
-  appId: string,
-  runtime: RuntimeIdentity
-): Promise<Set<string>> {
+  runtime: RuntimeIdentity,
+  runningBuild: ReturnType<typeof createRunningBuildLookup>
+): Promise<Set<string> | null> {
+  const appId = runtime.id
   const tags = new Set<string>()
-  // Build tied to the running container (or Swarm service).
   const running = runningBuildMatch(runtime)
-  if (running) {
+  if (runtime.runtime_mode === "swarm" && runtime.swarm_service_name) {
+    const build = await runningBuild(runtime)
+    if (!build?.image_tag) return null
+    tags.add(build.image_tag.split("@")[0]!.split(":").at(-1)!)
+  } else if (running) {
     const rows = await db
       .select({ image_tag: builds.image_tag })
       .from(builds)

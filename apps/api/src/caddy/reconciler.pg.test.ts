@@ -2,9 +2,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test"
 import { eq } from "drizzle-orm"
 import { nanoid } from "nanoid"
+import { ContainerSnapshot } from "@ploydok/agent-proto"
 import { apps, builds, projects, users } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
+import { imageRepoForApp } from "../services/runtime-containers"
 import { makeTestDb, TEST_PG_URL } from "../test/db-helpers"
+import { runRegistryGc } from "../worker/handlers/gc-registry"
 import { fetchRunningAppsForCaddy } from "./reconciler"
 
 const skip = !TEST_PG_URL
@@ -82,4 +85,104 @@ describe.skipIf(skip)("fetchRunningAppsForCaddy (Postgres)", () => {
       expect(row?.current_build_id).toBe(buildId)
     }
   )
+
+  describe("in-place Swarm updates", () => {
+    const id = `${appId}-rollback`
+    const name = `${service}-rollback`
+    const image = (tag: string) => `registry:5000/${imageRepoForApp(id)}:${tag}`
+    const task = (tag: string, status = "running") =>
+      ContainerSnapshot.fromPartial({
+        appId: id,
+        kind: "app",
+        name: `${name}.1.${tag}`,
+        status,
+        image: image(tag),
+      })
+    const agent = (...containers: ContainerSnapshot[]) => ({
+      listContainers: async () => ({ containers }),
+    })
+
+    beforeAll(async () => {
+      await db.insert(apps).values({
+        id,
+        project_id: projectId,
+        name,
+        slug: id,
+        status: "running",
+        domain: `${id}.demo.localhost`,
+        runtime_mode: "swarm",
+        swarm_service_name: name,
+        created_at: new Date(),
+        updated_at: new Date(),
+      })
+      for (const [index, tag] of ["old", "a", "b", "c"].entries()) {
+        await db.insert(builds).values({
+          id: `${id}-${tag}`,
+          app_id: id,
+          status: tag === "c" ? "failed" : "succeeded",
+          runtime_ref: name,
+          image_tag: image(tag),
+          created_at: new Date(Date.now() - (4 - index) * 1000),
+        })
+      }
+    })
+
+    it.each(["b", "a", "old"])(
+      "uses the serving image %s, including after rollback",
+      async (tag) => {
+        const live = task(tag)
+        live.image += `@sha256:${"f".repeat(64)}`
+        const rows = await fetchRunningAppsForCaddy(
+          db,
+          agent(
+            task("c", "unhealthy"),
+            task("b", "stopped"),
+            { ...task("b"), appId: "another-app" },
+            live,
+            task(tag)
+          )
+        )
+        expect(rows.find((app) => app.id === id)?.current_build_id).toBe(
+          `${id}-${tag}`
+        )
+      }
+    )
+
+    it("does not attribute a route to an unknown or mixed revision", async () => {
+      for (const source of [
+        agent(),
+        agent(task("a"), task("b")),
+        agent(task("c")),
+      ]) {
+        const rows = await fetchRunningAppsForCaddy(db, source)
+        expect(rows.find((app) => app.id === id)?.current_build_id).toBeNull()
+      }
+    })
+
+    it("retains both the restored image and latest success during cleanup", async () => {
+      const deleted: string[] = []
+      const options = {
+        db,
+        appFilter: id,
+        keepPerRepo: 0,
+        skipBlobReclaim: true,
+        registryClient: {
+          listTags: async () => ["old", "a", "b", "c"],
+          getManifest: async (_repo: string, tag: string) => ({
+            digest: `sha256:${tag}`,
+          }),
+          deleteDigest: async (_repo: string, digest: string) => {
+            deleted.push(digest)
+          },
+          diskUsagePct: async () => 0,
+          garbageCollect: async () => ({ ok: true, output: "" }),
+        },
+      }
+      await runRegistryGc({ ...options, agent: agent(task("a")) })
+      expect(deleted.sort()).toEqual(["sha256:c", "sha256:old"])
+      deleted.length = 0
+      await runRegistryGc({ ...options, agent: agent() })
+      expect(deleted).toEqual([])
+    })
+  })
 })

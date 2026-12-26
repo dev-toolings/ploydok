@@ -51,7 +51,7 @@ export async function reconcileIngressOnce(opts: {
   const { db, caddy, agent, logger } = opts
 
   const [apps, services, databases] = await Promise.all([
-    fetchRunningAppsForCaddy(db),
+    fetchRunningAppsForCaddy(db, agent),
     fetchRunningServicesForCaddy(db),
     fetchPublicDatabaseProxiesForCaddy(db),
   ])
