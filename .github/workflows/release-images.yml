@@ -535,6 +535,13 @@ jobs:
               exit 4
             fi
             docker buildx imagetools create --tag "$target" "$tested_ref"
+            published="$(docker buildx imagetools inspect "$target" |
+              awk '$1 == "Digest:" && !seen++ { print $2 }')"
+            [[ "$published" == "$digest" ]] || {
+              echo "published digest mismatch for $target" >&2
+              exit 5
+            }
+            echo "Verified $target@$published"
           done
 
   bootstrap-assets:
