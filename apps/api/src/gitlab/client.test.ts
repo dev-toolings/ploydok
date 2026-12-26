@@ -153,12 +153,47 @@ describe("GitLab repository discovery", () => {
   afterEach(() => {
     globalThis.fetch = originalFetch
   })
+
+  it("limits a marker lookup to the requested directory and branch", async () => {
+    const calls: URL[] = []
+    globalThis.fetch = mock(async (input: string | URL) => {
+      calls.push(new URL(String(input)))
+      return Response.json([{ path: "apps/api/go.mod", type: "blob" }])
+    }) as unknown as FetchFn
+    const provider = new GitLabProvider("https://gitlab.com")
+    await provider.listFiles("tok", "group/project", "feature/a", "")
+    await provider.listFiles("tok", "group/project", "feature/a", "apps/api")
+    expect(calls.map((url) => url.searchParams.get("path"))).toEqual([
+      null,
+      "apps/api",
+    ])
+    for (const url of calls) {
+      expect(url.searchParams.get("ref")).toBe("feature/a")
+      expect(url.searchParams.get("recursive")).toBe("false")
+    }
+  })
+
+  it("treats only missing probe directories as empty", async () => {
+    const provider = new GitLabProvider("https://gitlab.com")
+    let status = 404
+    globalThis.fetch = mock(
+      async () => new Response(null, { status })
+    ) as unknown as FetchFn
+    const list = (path?: string) =>
+      provider.listFiles("tok", "acme/repo", "main", path)
+    expect(await list("absent")).toEqual([])
+    await expect(list()).rejects.toThrow("404")
+    status = 429
+    await expect(list("apps")).rejects.toThrow("429")
+  })
+
   it("reads every tree page and excludes symlinks", async () => {
     let page = 0
     globalThis.fetch = mock(async (input: string | URL) => {
       page++
       const url = new URL(String(input))
       expect(url.pathname).toContain("acme%2Frepo/repository/tree")
+      expect(url.searchParams.get("recursive")).toBe("true")
       expect(url.searchParams.get("ref")).toBe("feature/new")
       expect(url.searchParams.get("page")).toBe(String(page))
       return new Response(

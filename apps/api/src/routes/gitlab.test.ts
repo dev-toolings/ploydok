@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test"
+import { ALL_PROBE_KEYS, MANIFEST_FILE_PROBE_KEYS } from "@ploydok/shared"
 import { Hono } from "hono"
 import type { Context, Next } from "hono"
 import { env } from "../env"
@@ -99,14 +100,16 @@ mock.module("../github/app-credentials", () => ({
   decryptField: async (enc: Buffer) => enc.toString().replace(/^enc:/, ""),
 }))
 
+const listFiles = mock(async () => ["custom/service/go.mod"])
+const fileExists = mock(async () => false)
 mock.module("../gitlab/connection", () => ({
   resolveGitLabConnection: async () => ({
     accessToken: "access-token",
     installationId: "gitlab:user:user-test-1",
     provider: {
       listBranches: async () => [],
-      listFiles: async () => ["custom/service/go.mod"],
-      fileExists: async () => false,
+      listFiles,
+      fileExists,
       readFile: async () => "",
     },
   }),
@@ -183,6 +186,8 @@ beforeEach(() => {
   lastListReposOptions = null
   deliveryInserts.length = 0
   enqueueGitLabSync.mockClear()
+  listFiles.mockClear()
+  fileExists.mockClear()
   oauthNonceValues.clear()
   fakeRedis.set.mockClear()
   fakeRedis.eval.mockClear()
@@ -600,6 +605,36 @@ describe("GitLab OAuth round-trip", () => {
 })
 
 describe("GitLab application directory discovery", () => {
+  it("checks a classifier batch without one GitLab request per marker", async () => {
+    const query = new URLSearchParams({ ref: "feature/new" })
+    for (const key of [...ALL_PROBE_KEYS, ...MANIFEST_FILE_PROBE_KEYS]) {
+      query.append("path", `custom/service/${key}`)
+    }
+    const response = await buildApp(FAKE_USER).request(
+      `/gitlab/repos/acme%2Frepo/files-exist?${query}`
+    )
+    expect(response.status).toBe(200)
+    expect(fileExists.mock.calls.length + listFiles.mock.calls.length).toBe(2)
+    expect(listFiles).toHaveBeenCalledWith(
+      expect.any(String),
+      "acme/repo",
+      "feature/new",
+      "custom/service"
+    )
+    expect(fileExists).toHaveBeenCalledWith(
+      expect.any(String),
+      "acme/repo",
+      "custom/service/bin/console",
+      "feature/new"
+    )
+    const { files } = (await response.json()) as {
+      files: Record<string, boolean>
+    }
+    expect(files["custom/service/go.mod"]).toBe(true)
+    expect(files["custom/service/Dockerfile"]).toBe(false)
+    expect(files["custom/service/bin/console"]).toBe(false)
+  })
+
   it("requires authentication and discovers the selected repository", async () => {
     expect(
       (
