@@ -40,7 +40,7 @@ export function LanguageSwitcher({
               "rounded-[5px] px-2 py-1 font-sans text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
               selected
                 ? "bg-background text-foreground shadow-sm"
-                : "text-foreground/65 hover:text-foreground"
+                : "text-muted-foreground hover:text-foreground"
             )}
           >
             {compact ? locale : t(`language.${locale}`)}
