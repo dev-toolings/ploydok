@@ -468,8 +468,7 @@ app.use("/github/installations", requireAuth(db))
 app.use("/github/installations/*", requireAuth(db))
 app.route("/github", githubRouter)
 
-// GitLab provider routes — auth enforced per-endpoint.
-// /gitlab/webhook and /gitlab/callback are public (see CSRF exemptions above).
+// The signed GitLab webhook is public. All user operations require a session.
 app.use("/gitlab/config", requireAuth(db))
 app.use("/gitlab/connect", requireAuth(db))
 // OAuth callback still needs the browser session to bind encrypted tokens to
@@ -477,6 +476,7 @@ app.use("/gitlab/connect", requireAuth(db))
 app.use("/gitlab/callback", requireAuth(db))
 app.use("/gitlab/repos", requireAuth(db))
 app.use("/gitlab/repos/*", requireAuth(db))
+app.use("/gitlab/installations/*", requireAuth(db))
 app.route("/gitlab", gitlabRouter)
 
 // Per-user, non-secret Git provider onboarding state.
