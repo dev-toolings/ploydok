@@ -12,7 +12,7 @@
  */
 import path from "node:path";
 import os from "node:os";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { parseDockerfileArgs, requiredDockerfileArgs } from "@ploydok/shared";
 import type { DockerfileArg } from "@ploydok/shared";
 import { env } from "../env";
@@ -118,6 +118,17 @@ export async function buildImage(
   const dockerfileName = path.basename(opts.dockerfile);
 
   const builder = buildxBuilderName(addr);
+  const cacheImport: string[] = [];
+  try {
+    await access(path.join(opts.cacheDir, "index.json"));
+    cacheImport.push(
+      builder ? "--cache-from" : "--import-cache",
+      `type=local,src=${opts.cacheDir}`
+    );
+  } catch (err) {
+    if (!(err instanceof Error && "code" in err && err.code === "ENOENT")) throw err;
+  }
+
   const declaredArgs = await readDockerfileArgs(opts.dockerfile);
   const buildArgs: Record<string, string> = {};
   for (const { name } of declaredArgs) {
@@ -175,8 +186,7 @@ export async function buildImage(
         "--provenance=false",
         "--cache-to",
         `type=local,dest=${opts.cacheDir},mode=max`,
-        "--cache-from",
-        `type=local,src=${opts.cacheDir}`,
+        ...cacheImport,
         "--metadata-file",
         metadataFile!,
         "--progress",
@@ -198,8 +208,7 @@ export async function buildImage(
         `type=image,name=${opts.imageRef},push=true`,
         "--export-cache",
         `type=local,dest=${opts.cacheDir},mode=max`,
-        "--import-cache",
-        `type=local,src=${opts.cacheDir}`,
+        ...cacheImport,
         "--progress",
         "plain",
       ];
