@@ -16,7 +16,7 @@ use bollard::models::{
     TaskSpecContainerSpecPrivilegesAppArmorModeEnum, TaskSpecContainerSpecPrivilegesSeccomp,
     TaskSpecContainerSpecPrivilegesSeccompModeEnum,
 };
-use bollard::query_parameters::{InspectServiceOptions, ListServicesOptions, UpdateServiceOptions};
+use bollard::query_parameters::{InspectServiceOptions, ListServicesOptions};
 use tokio::time::{interval, MissedTickBehavior};
 use tracing::{info, warn};
 
@@ -98,16 +98,7 @@ async fn reconcile_once(docker: &bollard::Docker) -> Result<(), bollard::errors:
         };
         let name = spec.name.clone().unwrap_or_else(|| id.clone());
         docker
-            .update_service(
-                &id,
-                spec,
-                UpdateServiceOptions {
-                    version,
-                    registry_auth_from: "previous-spec".to_string(),
-                    rollback: None,
-                },
-                None,
-            )
+            .update_service(&id, spec, crate::service::current_spec_update(version), None)
             .await?;
         info!(service = %name, "BuildKit security profile reapplied");
     }

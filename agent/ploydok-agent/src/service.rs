@@ -200,6 +200,16 @@ fn service_version(version: Option<bollard::models::ObjectVersion>) -> Result<i3
     i32::try_from(index).map_err(|_| Status::out_of_range("Docker service version out of range"))
 }
 
+/// Keep the active pull credentials when changing a service in place.
+/// A newly created Swarm service has no previous spec until its first update.
+pub(crate) fn current_spec_update(version: i32) -> UpdateServiceOptions {
+    UpdateServiceOptions {
+        version,
+        registry_auth_from: "spec".into(),
+        rollback: None,
+    }
+}
+
 fn swarm_update_order(value: &str) -> ServiceSpecUpdateConfigOrderEnum {
     match value {
         "stop-first" => ServiceSpecUpdateConfigOrderEnum::STOP_FIRST,
@@ -590,6 +600,14 @@ async fn docker_swarm_json(request: reqwest::RequestBuilder) -> Result<serde_jso
 #[cfg(test)]
 mod rollout_spec_tests {
     use super::*;
+
+    #[test]
+    fn first_service_update_does_not_require_a_rollback_spec() {
+        let update = current_spec_update(42);
+        assert_eq!(update.version, 42);
+        assert_eq!(update.registry_auth_from, "spec");
+        assert!(update.rollback.is_none());
+    }
 
     #[test]
     fn same_image_with_changed_healthcheck_env_or_force_update_is_not_current() {
@@ -2778,16 +2796,7 @@ impl Agent for AgentService {
             }
         }
         self.docker
-            .update_service(
-                &req.service_name,
-                spec,
-                UpdateServiceOptions {
-                    version,
-                    registry_auth_from: "previous-spec".to_owned(),
-                    ..Default::default()
-                },
-                None,
-            )
+            .update_service(&req.service_name, spec, current_spec_update(version), None)
             .await
             .map_err(|e| bollard_err("update_service", e))?;
         Ok(Response::new(ServiceScaleResponse {}))
