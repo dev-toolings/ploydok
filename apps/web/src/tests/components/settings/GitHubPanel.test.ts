@@ -15,6 +15,7 @@ import {
   fireEvent,
   render,
   waitFor,
+  within,
 } from "@testing-library/react"
 import { invalidateGetCache, resetCsrfToken } from "../../../lib/api"
 import type { GitHubAppSummary } from "../../../lib/github"
@@ -382,7 +383,7 @@ describe("GitHubPanel credentials guard", () => {
 
   it("keeps the reset confirmation open while pending and after an API error", async () => {
     let resolveReset: ((response: Response) => void) | undefined
-    globalThis.fetch = ((input: string | URL | Request) => {
+    globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString()
       if (url.endsWith("/auth/csrf")) {
         return Promise.resolve(
@@ -391,6 +392,12 @@ describe("GitHubPanel credentials guard", () => {
             headers: { "content-type": "application/json" },
           })
         )
+      }
+      if (
+        init?.method !== "DELETE" ||
+        !url.includes("/github/app/config/local?")
+      ) {
+        throw new Error("Unexpected request during GitHub App reset")
       }
       return new Promise<Response>((resolve) => {
         resolveReset = resolve
@@ -424,21 +431,26 @@ describe("GitHubPanel credentials guard", () => {
     })
     fireEvent.click(resetButtons[resetButtons.length - 1])
 
-    await waitFor(() =>
+    const respondToReset = await waitFor(() => {
       expect(
         view.getByRole("button", {
           name: "Resetting local configuration...",
         })
       ).toBeTruthy()
-    )
+      // The pending UI can render before the CSRF request finishes.
+      if (!resolveReset) {
+        throw new Error("Waiting for the GitHub App reset request")
+      }
+      return resolveReset
+    })
     expect(view.getByText("Reset local GitHub configuration?")).toBeTruthy()
     expect(
       (view.getByRole("button", { name: "Cancel" }) as HTMLButtonElement)
         .disabled
     ).toBe(true)
 
-    await act(async () => {
-      resolveReset?.(
+    await act(() => {
+      respondToReset(
         new Response(
           JSON.stringify({
             error: {
@@ -452,13 +464,13 @@ describe("GitHubPanel credentials guard", () => {
           }
         )
       )
-      await new Promise((resolve) => setTimeout(resolve, 0))
     })
 
-    await waitFor(() =>
-      expect(
-        view.getByText("Could not reset the local GitHub App configuration")
-      ).toBeTruthy()
+    const dialog = within(view.getByRole("alertdialog"))
+    const error = await dialog.findByRole("alert")
+    // Development builds prefix the API message with HTTP diagnostics.
+    expect(error.textContent).toContain(
+      "Could not reset the local GitHub App configuration"
     )
     expect(view.getByText("Reset local GitHub configuration?")).toBeTruthy()
   })
