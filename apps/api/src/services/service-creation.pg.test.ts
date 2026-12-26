@@ -95,6 +95,11 @@ function runtime(point: Point = null) {
       if (creates === 2) fail("create")
       return { serviceId: name }
     },
+    listServiceTasks: async ({ serviceName }: { serviceName: string }) => {
+      if (!swarmServices.has(serviceName))
+        throw grpcError(5, `service ${serviceName} not found`)
+      return { tasks: [{ status: "running", running: true }] }
+    },
     serviceRemove: mock(async (req: { serviceName: string }) => {
       if (!swarmServices.delete(req.serviceName))
         throw grpcError(5, `service ${req.serviceName} not found`)
