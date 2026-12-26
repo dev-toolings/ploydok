@@ -187,7 +187,7 @@ async fn fixture() -> (
                 s.calls.push(line.to_string());
                 if line.starts_with("POST ") && path.contains("/services/ploydok_caddy/update") {
                     assert!(path.contains("version=42"));
-                    assert!(path.contains("registryAuthFrom=previous-spec"));
+                    assert!(path.contains("registryAuthFrom=spec"));
                     assert!(!path.contains("rollback="));
                     s.spec = body;
                     (200, json!({}))

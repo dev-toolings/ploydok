@@ -71,6 +71,7 @@ assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "postgres-data:/var/l
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "redis-data:/data"
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "registry-data:/var/lib/registry"
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "moby/buildkit:v0.35.2-rootless"
+assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" 'entrypoint: ["/usr/bin/env", "rootlesskit", "buildkitd"]'
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "buildkit-cache:/home/user/.local/share/buildkit"
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "/var/run/docker.sock:/var/run/docker.sock"
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "/storage:/var/lib/ploydok/storage"
@@ -370,6 +371,7 @@ assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "published: 80"
 assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "published: 443"
 assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "/var/lib/ploydok/keys:/var/lib/ploydok/keys"
 assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "moby/buildkit:v0.35.2"
+assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" 'entrypoint: ["/usr/bin/env", "rootlesskit", "buildkitd"]'
 # Swarm silently drops the service-level tmpfs key; /tmp must be a tmpfs mount.
 ! grep -qE '^    tmpfs:' "$TMP/swarm-root/opt/ploydok/docker-stack.yml" || { echo "docker-stack.yml must not use the service-level tmpfs key" >&2; exit 1; }
 assert_text_contains "$(sed -n '/^  api:/,/^  web:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "type: tmpfs"

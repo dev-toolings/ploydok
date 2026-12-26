@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The zero-replica Swarm service is a deployment descriptor, not a data plane.
 // Standalone overlay endpoints use manager AttachNetwork and support live joins.
-use super::bollard_err;
+use super::{bollard_err, current_spec_update};
 use bollard::models::{
     ContainerCreateBody, EndpointSettings, HostConfig, NetworkingConfig, PortBinding,
     RestartPolicy, RestartPolicyNameEnum, ServiceSpec,
 };
 use bollard::query_parameters::{
     CreateContainerOptions, InspectServiceOptions, ListContainersOptions, RemoveContainerOptions,
-    UpdateServiceOptions,
 };
 use bollard::Docker;
 use sha2::{Digest, Sha256};
@@ -253,13 +252,9 @@ pub async fn reconcile_locked(docker: &Docker) -> Result<Option<String>, Status>
             .update_service(
                 "ploydok_caddy",
                 spec.clone(),
-                UpdateServiceOptions {
-                    version: i32::try_from(version).map_err(|_| {
-                        Status::failed_precondition("ingress_descriptor_version_out_of_range")
-                    })?,
-                    registry_auth_from: "previous-spec".into(),
-                    rollback: None,
-                },
+                current_spec_update(i32::try_from(version).map_err(|_| {
+                    Status::failed_precondition("ingress_descriptor_version_out_of_range")
+                })?),
                 None,
             )
             .await

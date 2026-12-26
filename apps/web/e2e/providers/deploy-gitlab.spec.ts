@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * Sprint 3bis — Deploy from GitLab.
+ * Deploy an application from GitLab.
  *
  * Verifies the real browser flow: project search, explicit branch selection,
  * CSRF-protected UI creation, then GitLab clone → build → run.
@@ -9,18 +9,18 @@
  *   - App created from a GitLab repo reaches `running` within 180 s.
  *   - Caddy serves HTTP 200 on the app domain.
  *
- * Gate: requires PLOYDOK_FULL_INFRA=1 + a GitLab OAuth token already stored
- * for the test account (configure via /settings/git-providers in the UI).
+ * Requires PLOYDOK_FULL_INFRA=1 and a connected GitLab test account.
  *
  * Env:
- *   E2E_GITLAB_REPO_FULL_NAME   — e.g. "dev-toolings/ploydok-hello"
- *   E2E_GITLAB_PROJECT_ID       — numeric GitLab project id
- *   E2E_GITLAB_BRANCH           — default "main"
+ *   E2E_GITLAB_REPO_FULL_NAME     e.g. "dev-toolings/ploydok-hello"
+ *   E2E_GITLAB_PROJECT_ID         numeric GitLab project id
+ *   E2E_GITLAB_BRANCH             default "main"
+ *   E2E_GITLAB_EXPECTED_BODY      optional exact HTTP response marker
  *   The fixture repository must contain a working Dockerfile.
  */
 import AxeBuilder from "@axe-core/playwright"
 import { expect, test } from "@playwright/test"
-import { API_URL, loginWithBackupCode } from "../helpers/auth"
+import { API_URL, WEB_URL, loginWithBackupCode } from "../helpers/auth"
 import type { Page } from "@playwright/test"
 
 const FULL_INFRA = process.env.PLOYDOK_FULL_INFRA === "1"
@@ -38,26 +38,64 @@ async function expectNoSeriousViolations(page: Page): Promise<void> {
   const blocking = result.violations.filter((violation) =>
     ["critical", "serious"].includes(violation.impact ?? "")
   )
-  expect(blocking, JSON.stringify(blocking, null, 2)).toEqual([])
+  expect(
+    blocking.map(({ id, nodes }) => ({
+      id,
+      targets: nodes.map((node) => node.target),
+    }))
+  ).toEqual([])
 }
 
-type AppRow = { id: string; status: string; domain: string | null }
+type AppRow = {
+  id: string
+  name: string
+  status: string
+  domain: string | null
+  publicUrl: string | null
+}
+
+async function csrfHeaders(page: Page) {
+  const response = await page.request.get(`${API_URL}/auth/csrf`)
+  expect(response.status()).toBe(200)
+  const { token } = (await response.json()) as { token: string }
+  return { "x-csrf-token": token }
+}
+
+// A newly connected account has no project catalogue until the worker syncs it.
+async function syncGitLab(page: Page) {
+  const url = `${API_URL}/gitlab/installations`
+  const response = await page.request.post(`${url}/sync`, {
+    headers: await csrfHeaders(page),
+  })
+  expect(response.status()).toBe(202)
+  await expect
+    .poll(
+      async () => {
+        const status = await page.request.get(`${url}/cache-status`)
+        expect(status.status()).toBe(200)
+        const { syncStatus } = (await status.json()) as { syncStatus: string }
+        if (syncStatus === "failed")
+          throw new Error("GitLab repository sync failed")
+        return syncStatus
+      },
+      { timeout: 30_000 }
+    )
+    .toBe("completed")
+}
 
 async function waitForStatus(
+  page: Page,
   appId: string,
-  target: string,
-  cookies: string,
+  target: "running" | "stopped",
   timeoutMs: number
 ): Promise<AppRow> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const res = await fetch(`${API_URL}/apps/${appId}`, {
-      headers: { cookie: cookies },
-    })
-    if (res.ok) {
+    const res = await page.request.get(`${API_URL}/apps/${appId}`)
+    if (res.ok()) {
       const body = (await res.json()) as { app: AppRow }
       if (body.app.status === target) return body.app
-      if (body.app.status === "failed") {
+      if (target === "running" && body.app.status === "failed") {
         throw new Error(`app ${appId} entered 'failed' during deploy`)
       }
     }
@@ -68,7 +106,7 @@ async function waitForStatus(
   )
 }
 
-test.describe("Sprint 3bis — deploy from GitLab", () => {
+test.describe("Deploy from GitLab", () => {
   test.beforeAll(() => {
     if (
       RELEASE_GATE &&
@@ -84,11 +122,55 @@ test.describe("Sprint 3bis — deploy from GitLab", () => {
     "requires PLOYDOK_FULL_INFRA=1, E2E_GITLAB_REPO_FULL_NAME, E2E_GITLAB_PROJECT_ID"
   )
 
+  // A retry would try to redeem an already consumed one-time code.
+  test.describe.configure({ retries: 0 })
   test.setTimeout(DEPLOY_TIMEOUT_MS + 30_000)
+
+  let createdAppId: string | undefined
+  test.afterEach(async ({ page }) => {
+    if (!createdAppId) return
+    const appId = createdAppId
+    createdAppId = undefined
+    const url = `${API_URL}/apps/${appId}`
+    try {
+      const stop = await page.request.post(`${url}/stop`, {
+        headers: await csrfHeaders(page),
+      })
+      expect(stop.status()).toBe(202)
+      await waitForStatus(page, appId, "stopped", 30_000)
+    } finally {
+      // Deletion also cleans failed builds which may never have started.
+      const deletion = await page.request.delete(url, {
+        headers: await csrfHeaders(page),
+      })
+      expect(deletion.status()).toBe(202)
+      const { jobId } = (await deletion.json()) as { jobId: string }
+      await expect
+        .poll(
+          async () => {
+            const response = await page.request.get(
+              `${API_URL}/apps/deletion-jobs/${jobId}`
+            )
+            expect(response.status()).toBe(200)
+            const { job } = (await response.json()) as {
+              job: { appId: string; status: string }
+            }
+            expect(job.appId).toBe(appId)
+            if (["failed", "cancelled"].includes(job.status)) {
+              throw new Error(`App deletion ${job.status}`)
+            }
+            return job.status
+          },
+          { timeout: 60_000 }
+        )
+        .toBe("succeeded")
+      expect((await page.request.get(url)).status()).toBe(404)
+    }
+  })
 
   test("GitLab repo → build → container running + HTTP 200", async ({
     page,
-    context,
+    browser,
   }) => {
     if (RELEASE_GATE) {
       const health = await fetch(`${API_URL}/health`)
@@ -100,10 +182,17 @@ test.describe("Sprint 3bis — deploy from GitLab", () => {
       ).toBe(EXPECTED_PLATFORM_VERSION)
     }
     const repoFullName = REPO!
+    await page
+      .context()
+      .addCookies([{ name: "ploydok-locale", value: "en", url: WEB_URL }])
     await loginWithBackupCode(page)
+    await syncGitLab(page)
     const dashboardUrl = page.url()
     const orgSlug = /\/orgs\/([^/]+)\/dashboard/.exec(dashboardUrl)?.[1]
-    expect(orgSlug, "authenticated dashboard must identify the workspace").toBeTruthy()
+    expect(
+      orgSlug,
+      "authenticated dashboard must identify the workspace"
+    ).toBeTruthy()
 
     await page.goto("/onboarding")
     await expect(page.getByRole("main")).toBeVisible()
@@ -112,72 +201,83 @@ test.describe("Sprint 3bis — deploy from GitLab", () => {
     await expectNoSeriousViolations(page)
     await page.goto(dashboardUrl)
 
-    const cookies = (await context.cookies())
-      .map((c) => `${c.name}=${c.value}`)
-      .join("; ")
-
     await page
-      .getByRole("button", { name: /new application|new app/i })
-      .first()
+      .getByRole("button", { name: "New application", exact: true })
       .click()
+    const wizard = page.getByRole("dialog", { name: "New application" })
+    await expect(wizard).toBeVisible()
     await expectNoSeriousViolations(page)
-    await page.getByRole("tab", { name: /gitlab/i }).click()
-    await page.getByLabel("Search GitLab projects").fill(repoFullName)
-    await page
-      .getByRole("option", {
-        name: new RegExp(repoFullName.split("/").at(-1)!, "i"),
-      })
+    await wizard.getByRole("tab", { name: /gitlab/i }).click()
+    const parts = repoFullName.split("/")
+    const name = parts.pop()!
+    const namespace = parts.join("/")
+    await wizard.getByLabel("Search GitLab projects").fill(name)
+    await wizard
+      .getByRole("option")
+      .filter({ has: page.getByText(name, { exact: true }) })
+      .filter({ has: page.getByText(namespace, { exact: true }) })
       .click()
 
     const branchDialog = page.getByRole("dialog", {
       name: "Choose a branch",
     })
     await expect(branchDialog).toBeVisible()
-    await branchDialog.getByLabel("Rechercher une branche").fill(BRANCH)
+    await branchDialog.getByLabel("Search a branch").fill(BRANCH)
     await branchDialog
-      .getByRole("option", { name: new RegExp(`^${BRANCH}`) })
+      .getByRole("option")
+      .getByText(BRANCH, { exact: true })
       .click()
     await branchDialog
       .getByRole("button", { name: "Choose this branch" })
       .click()
 
     const appName = `e2e-gitlab-${Date.now()}`
-    await page.getByLabel("Nom de l'application").fill(appName)
-    await page.getByRole("button", { name: "Continue" }).click()
-    await page.getByRole("radio", { name: /Dockerfile/i }).click()
-    for (let step = 0; step < 3; step += 1) {
-      await page.getByRole("button", { name: "Continue" }).click()
-    }
+    await wizard.getByLabel("Application name").fill(appName)
+    const next = wizard.getByRole("button", { name: "Continue", exact: true })
+    await next.click()
+    await wizard.getByRole("radio", { name: /^Dockerfile/i }).click()
+    await next.click() // Build
+    await next.click() // Database
+    await next.click() // Environment
+    await wizard.getByRole("button", { name: "Check domain" }).click()
+    await expect(wizard.getByText("Hostname is available")).toBeVisible()
+    await next.click() // Domain
+    await wizard.getByRole("radio", { name: /^Nano\b/ }).click()
 
-    const createResponsePromise = page.waitForResponse(
-      (response) =>
-        response.url() === `${API_URL}/apps` &&
-        response.request().method() === "POST"
+    const [createRes] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url() === `${API_URL}/apps` &&
+          response.request().method() === "POST"
+      ),
+      wizard.getByRole("button", { name: "Create application" }).click(),
+    ])
+    expect(createRes.status(), "POST /apps must create a new application").toBe(
+      201
     )
-    await page.getByRole("button", { name: "Create application" }).click()
-    const createRes = await createResponsePromise
-    expect(createRes.request().headers()["x-csrf-token"]).toBeTruthy()
-    expect(
-      createRes.ok(),
-      `POST /apps failed: ${createRes.status()} ${await createRes.text()}`
-    ).toBe(true)
-    const requestBody = createRes.request().postDataJSON() as Record<
-      string,
-      unknown
-    >
-    expect(requestBody).toMatchObject({
+    const { app } = (await createRes.json()) as { app: AppRow }
+    expect(app.name).toBe(appName)
+    expect(app.id).toBeTruthy()
+    createdAppId = app.id
+    expect(Boolean(createRes.request().headers()["x-csrf-token"])).toBe(true)
+    const body = createRes.request().postDataJSON() as Record<string, unknown>
+    const expected = {
       name: appName,
       gitProvider: "gitlab",
       repoFullName,
       gitlabProjectId: Number(GITLAB_PROJECT_ID),
       branch: BRANCH,
-    })
-    const { app } = (await createRes.json()) as { app: { id: string } }
+      buildMethod: "docker",
+      plan: "nano",
+    }
+    for (const [key, value] of Object.entries(expected)) {
+      expect(body[key], `POST /apps field ${key}`).toBe(value)
+    }
 
     const running = await waitForStatus(
+      page,
       app.id,
       "running",
-      cookies,
       DEPLOY_TIMEOUT_MS
     )
     expect(running.domain, "app should expose a domain").toBeTruthy()
@@ -186,10 +286,25 @@ test.describe("Sprint 3bis — deploy from GitLab", () => {
     await expect(page.getByRole("main")).toBeVisible()
     await expectNoSeriousViolations(page)
 
-    const resp = await page.request.get(`https://${running.domain}`, {
-      ignoreHTTPSErrors: true,
-      maxRedirects: 0,
-    })
-    expect([200, 301, 302, 308]).toContain(resp.status())
+    // Chromium resolves wildcard localhost domains on a disposable runner.
+    // Use a clean context so the deployed application never gets admin cookies.
+    const appUrl = new URL(running.publicUrl ?? `https://${running.domain}`)
+    expect(appUrl.hostname).toBe(running.domain)
+    expect(appUrl.protocol).toBe(new URL(WEB_URL).protocol)
+    const probe = await browser.newPage()
+    try {
+      const response = await probe.goto(appUrl.href)
+      expect(response?.request().redirectedFrom()).toBeNull()
+      expect(response?.status()).toBe(200)
+      const marker = process.env.E2E_GITLAB_EXPECTED_BODY
+      if (marker) {
+        expect(
+          (await response!.text()).trim() === marker,
+          "Caddy must serve the GitLab fixture body"
+        ).toBe(true)
+      }
+    } finally {
+      await probe.close()
+    }
   })
 })

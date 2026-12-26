@@ -16,7 +16,7 @@ use bollard::models::{
     TaskSpecContainerSpecPrivilegesAppArmorModeEnum, TaskSpecContainerSpecPrivilegesSeccomp,
     TaskSpecContainerSpecPrivilegesSeccompModeEnum,
 };
-use bollard::query_parameters::{InspectServiceOptions, ListServicesOptions, UpdateServiceOptions};
+use bollard::query_parameters::{InspectServiceOptions, ListServicesOptions};
 use tokio::time::{interval, MissedTickBehavior};
 use tracing::{info, warn};
 
@@ -101,11 +101,7 @@ async fn reconcile_once(docker: &bollard::Docker) -> Result<(), bollard::errors:
             .update_service(
                 &id,
                 spec,
-                UpdateServiceOptions {
-                    version,
-                    registry_auth_from: "previous-spec".to_string(),
-                    rollback: None,
-                },
+                crate::service::current_spec_update(version),
                 None,
             )
             .await?;
