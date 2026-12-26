@@ -101,7 +101,6 @@ import { getSharedAgent } from "../debug/singletons"
 import { isNotFound, toAgentError } from "../agent/errors"
 import { appLogSource } from "../services/log-provenance"
 import { runningBuildMatch } from "../services/runtime-build"
-import { resolveAppRuntimeContainerId } from "../services/runtime-target"
 import {
   reconcileAppStatus,
   reconcileAppStatusList,
@@ -2624,17 +2623,7 @@ export function createAppsRouter(db: Db): Hono {
         return c.json({ lines: requestLines, containerFound: true })
       }
       const agent = getSharedAgent()
-      const resolvedContainerId = await resolveAppRuntimeContainerId(
-        db,
-        appId,
-        app.container_id
-      )
-      const provenance = await appLogSource(
-        agent,
-        appId,
-        resolvedContainerId,
-        c.req.query("container")
-      )
+      const provenance = await appLogSource(agent, app, c.req.query("container"))
       const container = provenance?.containers[provenance.index]
       if (!container) {
         return c.json({ lines: requestLines, containerFound: source === "all" })

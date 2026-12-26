@@ -1958,6 +1958,7 @@ describe.skipIf(skip)("GET /apps/:id/runtime-logs", () => {
       userId,
       projectId,
       name: "Runtime App",
+      runtimeMode: "docker",
     })
     await db
       .update(apps)
@@ -2049,6 +2050,70 @@ describe.skipIf(skip)("GET /apps/:id/runtime-logs", () => {
     expect((await denied.json() as { containerFound: boolean }).containerFound).toBe(false)
     expect(streamedContainerId).toBe("ctr-replica")
   })
+
+  it.each([null, "web.1.c"])(
+    "defaults to the healthy Swarm task during rollback with reference %s",
+    async (container_id) => {
+      const { id: appId } = await createTestApp(db, {
+        userId,
+        projectId,
+        runtimeMode: "swarm",
+      })
+      await db
+        .update(apps)
+        .set({ swarm_service_name: "web", container_id })
+        .where(eq(apps.id, appId))
+
+      using _agentSpy = spyOn(singletons, "getSharedAgent").mockReturnValue({
+        listContainers: async () => ({
+          containers: [
+            {
+              id: "task-c",
+              name: "web.1.c",
+              appId,
+              kind: "app",
+              status: "unhealthy",
+              lastSeenMs: 2,
+            },
+            {
+              id: "task-b",
+              name: "web.1.b",
+              appId,
+              kind: "app",
+              status: "running",
+              lastSeenMs: 1,
+            },
+          ],
+        }),
+        containerLogs: async function* ({
+          containerId,
+        }: {
+          containerId: string
+        }) {
+          yield {
+            stream: "stdout",
+            line: containerId,
+            timestamp: "2026-04-18T20:00:00.000Z",
+          }
+        },
+      } as unknown as ReturnType<typeof singletons.getSharedAgent>)
+
+      const app = buildTestApp(db, fakeUser(userId, "user@example.test"))
+      const url = `/apps/${appId}/runtime-logs?source=app`
+      const live = await app.request(url)
+      expect(live.status).toBe(200)
+      expect(await live.json()).toMatchObject({
+        index: 1,
+        lines: [{ line: "task-b" }],
+      })
+      const failed = await app.request(`${url}&container=task-c`)
+      expect(failed.status).toBe(200)
+      expect(await failed.json()).toMatchObject({
+        index: 0,
+        lines: [{ line: "task-c" }],
+      })
+    }
+  )
 })
 
 describe.skipIf(skip)("POST /apps/:id/rollback", () => {

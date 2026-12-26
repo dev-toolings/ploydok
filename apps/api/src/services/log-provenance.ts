@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { AppRow } from "@ploydok/db/queries"
 import type { Agent } from "../agent"
 import { resolveRuntimeContainer } from "./runtime-containers"
 
@@ -29,10 +30,10 @@ export async function logContainers(
 
 export async function appLogSource(
   agent: Agent,
-  appId: string,
-  preferredContainerRef?: string | null,
+  app: Pick<AppRow, "id" | "runtime_mode" | "container_id">,
   requestedId?: string
 ): Promise<{ containers: Array<LogContainer>; index: number } | null> {
+  const appId = app.id
   const inventory = await agent.listContainers({ kindFilter: "" })
   const selected = requestedId
     ? inventory.containers.find(
@@ -43,7 +44,13 @@ export async function appLogSource(
       )
     : await resolveRuntimeContainer(
         { listContainers: async () => inventory },
-        { appId, preferredContainerRef: preferredContainerRef ?? null }
+        {
+          appId,
+          // During a rollback the newest task can be unhealthy while its
+          // predecessor is still serving requests. Use the live inventory.
+          preferredContainerRef:
+            app.runtime_mode === "swarm" ? null : app.container_id,
+        }
       )
   if (!selected) return null
   const containers = inventory.containers

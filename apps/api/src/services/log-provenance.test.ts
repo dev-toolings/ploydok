@@ -31,6 +31,11 @@ describe("log provenance", () => {
 })
 
 describe("app log source selection", () => {
+  const docker = {
+    id: "app-1",
+    container_id: "task-a",
+    runtime_mode: "docker",
+  } as const
   const agent = {
     listContainers: async () => ({
       containers: [
@@ -63,7 +68,7 @@ describe("app log source selection", () => {
   } as unknown as Agent
 
   it("exposes observed replicas and preserves the existing default container", async () => {
-    expect(await appLogSource(agent, "app-1", "task-a")).toEqual({
+    expect(await appLogSource(agent, docker)).toEqual({
       containers: [
         { id: "task-a", name: "app.web.1", index: 0 },
         { id: "task-b", name: "app.web.2", index: 1 },
@@ -73,13 +78,16 @@ describe("app log source selection", () => {
   })
 
   it("selects an explicit replica and rejects a container from another app", async () => {
-    expect(
-      (await appLogSource(agent, "app-1", "task-a", "task-b"))?.index
-    ).toBe(1)
-    expect(await appLogSource(agent, "app-1", "task-a", "foreign")).toBeNull()
+    expect((await appLogSource(agent, docker, "task-b"))?.index).toBe(1)
+    expect(await appLogSource(agent, docker, "foreign")).toBeNull()
   })
 
   it("resolves observed Swarm replicas when there is no stored container reference", async () => {
-    expect((await appLogSource(agent, "app-1", null))?.index).toBe(1)
+    const app = {
+      ...docker,
+      runtime_mode: "swarm",
+      container_id: null,
+    } as const
+    expect((await appLogSource(agent, app))?.index).toBe(1)
   })
 })
