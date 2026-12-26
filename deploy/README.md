@@ -82,8 +82,12 @@ and `scripts/deploy-shuttle/upgrade-host.sh` at
 `/usr/local/bin/ploydok-shuttle-upgrade` (root-owned, executable). The adapter is
 restricted to `ploydok-staging-01` and loopback registry images. Install the CLI
 before the adapter. The adapter runs `ploydok-cli upgrade --shuttle-staging` and
-leaves the setup policy and credentials untouched. The CLI renders a candidate
-stack file, validates it and runs migrations. It updates the single-node agent
+leaves the setup policy and credentials untouched. The CLI validates the full
+candidate and the deployment input before migrations. Both rollout and recovery
+leave the existing rootless BuildKit service in place, because redeploying it
+resets the profile managed by the agent. The CLI checks the worker image and
+queries BuildKit before migration and after deployment or recovery.
+It updates the single-node agent
 only when its digest changes and checks its running image and health before
 deploying the API. This prevents the API from opening its shared connection
 while Swarm is replacing the agent. The CLI replaces the active file only

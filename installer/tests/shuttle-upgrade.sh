@@ -34,12 +34,14 @@ services:
   alertmanager:
   buildkitd:
     image: buildkit-rootless@sha256:fixture
+  registry:
     volumes:
       - /var/lib/ploydok/storage:/var/lib/ploydok/storage
 YAML
 for service in api web agent caddy caddy-admin adminer; do
   printf '  %s:\n    image: example.test/ploydok-%s:old\n' "$service" "${service%-admin}" >> "$active"
 done
+printf 'volumes:\n  buildkit-rootless-cache:\n' >> "$active"
 chmod 0640 "$active"
 original="$(sha256sum "$active")"
 cat > "$root/bin/docker" <<'SH'
@@ -50,7 +52,14 @@ case "$1 $2" in
   'info --format') echo "${TEST_NODES:-1}" ;;
   'pull '*) echo pull >> "$events" ;;
   'image inspect') echo "${!#}" ;;
-  'stack config') echo validate >> "$events"; [[ "$FAIL" != config ]] ;;
+  'stack config')
+    if [[ "${!#}" == - ]]; then
+      cat >/dev/null
+      [[ "$FAIL" != filtered-config ]]
+    else
+      echo validate >> "$events"
+      [[ "$FAIL" != config ]]
+    fi ;;
   'run --rm')
     [[ "$*" == *'--network ploydok_ploydok '*' bun run /app/packages/db/src/migrate.ts' ]]
     echo migrate >> "$events"
@@ -63,12 +72,18 @@ case "$1 $2" in
       [[ "$FAIL" != agent-update ]]
     fi ;;
   'stack deploy')
-    [[ "$*" == *'--detach=false'* ]]
-    file="${@: -2:1}"
-    if [[ "$file" == "$TEST_ACTIVE_STACK" ]]; then
+    [[ "$*" == *'--detach=false'* && "$*" != *--prune* && "${@: -2:1}" == - ]]
+    stack="$(cat)"
+    if grep -Eq 'buildkitd:|buildkit-rootless@' <<<"$stack"; then
+      echo worker-redeployed >> "$events"
+      exit 1
+    fi
+    grep -qx '  registry:' <<<"$stack"
+    grep -qx '  buildkit-rootless-cache:' <<<"$stack"
+    if [[ "$(grep -c ':old$' <<<"$stack")" == 6 ]]; then
       echo rollback >> "$events"
     else
-      [[ "$(grep -c "@$digest" "$file")" == 6 ]]
+      [[ "$(grep -c "@$digest" <<<"$stack")" == 6 ]]
       echo deploy >> "$events"
       [[ "$FAIL" != deploy ]]
     fi ;;
@@ -82,8 +97,14 @@ case "$1 $2" in
     fi
     [[ "$FAIL" != mismatch || "$name" != web ]] || { echo wrong; exit; }
     echo "127.0.0.1:5000/ploydok-${name%-admin}@$digest" ;;
-  'ps -q') echo "${!#}" ;;
+  'ps -q')
+    if [[ "${!#}" == *ploydok_buildkitd && "$FAIL" == missing-worker ]]; then exit 0; fi
+    echo "${!#}" ;;
   'inspect --format')
+    if [[ "${!#}" == *ploydok_buildkitd ]]; then
+      if [[ "$FAIL" == wrong-worker ]]; then echo wrong; else echo buildkit-rootless@sha256:fixture; fi
+      exit
+    fi
     if [[ "${!#}" == *ploydok_agent ]]; then
       echo agent-check >> "$events"
       case "$FAIL" in
@@ -100,6 +121,15 @@ case "$1 $2" in
     esac ;;
   'exec '*)
     case "$*" in
+      *'buildctl --addr tcp://127.0.0.1:1234 debug workers'*)
+        [[ "$FAIL" != offline-worker ]] || exit 1
+        [[ "$FAIL" != empty-worker ]] || exit 0
+        if grep -qx rollback "$events"; then
+          echo worker-recovered >> "$events"
+        elif [[ "$FAIL" == worker-lost ]] && grep -qx deploy "$events"; then
+          exit 1
+        fi
+        echo worker ;;
       *pg_dump*) echo dump >> "$events"; exit 1 ;;
       *alertmanagers*) echo '{"activeAlertmanagers":[{}]}' ;;
       *query*) echo '{"result":[{}]}' ;;
@@ -120,7 +150,8 @@ expect_failure() {
   if upgrade "$@" > "$root/log" 2>&1; then echo "unexpected success for $FAIL"; exit 1; fi
   [[ "$(sha256sum "$active")" == "$original" && "$(sha256sum "$data/.env")" == "$env_before" ]]
   [[ ! -d "$data/backups" && -z "$(find "$(dirname "$active")" -type f ! -name docker-stack.yml)" ]]
-  ! grep -Eq '^(dump|copy|early-promotion|unexpected)$' "$events" || exit 1
+  ! grep -Eq '^(dump|copy|early-promotion|unexpected|worker-redeployed)$' "$events" || exit 1
+  if grep -qx rollback "$events"; then grep -qx worker-recovered "$events"; fi
 }
 export FAIL=guards
 TEST_HOST=production expect_failure
@@ -132,10 +163,10 @@ expect_failure --skip-migrations
 sed 's/127.0.0.1:5000/example.test/g' "$root/images" > "$root/external"
 expect_failure --image-manifest=/external
 [[ ! -s "$events" ]]
-for FAIL in config migrate agent-update agent-rollback agent-unhealthy deploy health mismatch; do
+for FAIL in config filtered-config missing-worker wrong-worker offline-worker empty-worker migrate agent-update agent-rollback agent-unhealthy deploy health mismatch worker-lost; do
   expect_failure
   case "$FAIL" in
-    config) grep -qx validate "$events"; ! grep -qx migrate "$events" || exit 1 ;;
+    config|filtered-config|*-worker) grep -qx validate "$events"; ! grep -qx migrate "$events" || exit 1 ;;
     migrate) grep -qx migrate "$events"; ! grep -Eq 'deploy|rollback' "$events" || exit 1 ;;
     agent-*)
       grep -qx agent-update "$events"
@@ -148,11 +179,13 @@ done
 : > "$events"
 PLOYDOK_INSTALL_DRY_RUN=1 upgrade > "$root/preview" 2>&1
 grep -q 'stack deploy .*--detach=false' "$root/preview"
+! grep -q -- '--prune' "$root/preview" || exit 1
 ! grep -Eq 'pg_dump|dry-run: cp ' "$root/preview" || exit 1
 PLOYDOK_INSTALL_DRY_RUN=1 bash "$installer/ploydok-cli" upgrade --version=fixture \
   --image-manifest=/images > "$root/standard" 2>&1
 grep -q 'dry-run: cp ' "$root/standard"
 grep -q 'pg_dump' "$root/standard"
+grep -q 'stack deploy .*--prune' "$root/standard"
 ! grep -q -- '--detach=false' "$root/standard" || exit 1
 rmdir "$data/backups"
 FAIL=unchanged upgrade
@@ -161,6 +194,7 @@ FAIL=unchanged upgrade
 sed -i "s/@$digest/:old/" "$active"
 : > "$events"
 FAIL=none upgrade
+grep -qx '    image: buildkit-rootless@sha256:fixture' "$active"
 [[ "$(grep -c "@$digest" "$active")" == 6 && "$(stat -c '%a' "$active")" == 640 ]]
 [[ "$(sha256sum "$data/.env")" == "$env_before" && ! -d "$data/backups" ]]
 [[ "$(tail -6 "$events" | xargs)" == 'validate migrate agent-update agent-check deploy ready' ]]

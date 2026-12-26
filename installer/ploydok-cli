@@ -364,14 +364,40 @@ prepare_shuttle_agent() {
   }
 }
 
+shuttle_stack() {
+  # Stack deploy resets the worker profile managed by the agent. Omit only
+  # that service from the installer-rendered YAML, including during recovery.
+  awk -v mode="${2:-stack}" '
+    /^  buildkitd:/ { worker=1; next }
+    /^(  )?[^[:space:]#]/ { worker=0 }
+    mode == "worker-image" && worker && /^    image:/ { print $2 }
+    mode == "stack" && !worker { print }
+  ' "$1"
+}
+
+check_shuttle_buildkit() {
+  local expected task workers
+  expected="$(shuttle_stack "$1" worker-image)"
+  task="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_buildkitd)"
+  [[ -n "$task" && "$expected" == *-rootless@sha256:* &&
+     "$(docker inspect --format '{{.Config.Image}}' "$task")" == "$expected" ]] &&
+    workers="$(timeout 10 docker exec "$task" buildctl --addr tcp://127.0.0.1:1234 \
+      debug workers --format '{{range .}}{{println .ID}}{{end}}')" &&
+    [[ -n "$workers" ]] || {
+      echo "staging requires the active rootless BuildKit image and a responsive worker" >&2
+      return 1
+    }
+}
+
 deploy_stack() {
-  local -a deploy=(docker stack deploy --resolve-image always --with-registry-auth --prune)
+  local -a deploy=(docker stack deploy --resolve-image always --with-registry-auth)
   if [[ "$SHUTTLE_STAGING" == 1 ]]; then
-    # Wait for the new tasks, including web and the global agent. Leave time
-    # within Shuttle's remote command deadline to recover the active stack.
-    deploy=(timeout 240 "${deploy[@]}" --detach=false)
+    # Pruning a partial stack would delete the existing worker.
+    deploy=(timeout 240 "${deploy[@]}" --detach=false -c - ploydok)
+    if [[ "$DRY_RUN" == 1 ]]; then run "${deploy[@]}"; else shuttle_stack "$1" | "${deploy[@]}"; fi
+  else
+    run "${deploy[@]}" --prune -c "$1" ploydok
   fi
-  run "${deploy[@]}" -c "$1" ploydok
 }
 
 finish_shuttle_upgrade() {
@@ -380,7 +406,7 @@ finish_shuttle_upgrade() {
   rm -f -- "$descriptor"
   if [[ "$status" != 0 && "$rollout_started" == 1 ]]; then
     echo "staging upgrade failed, reapplying the active stack" >&2
-    if ! deploy_stack "$active_descriptor" || ! swarm_healthcheck; then
+    if ! deploy_stack "$active_descriptor" || ! swarm_healthcheck || ! check_shuttle_buildkit "$active_descriptor"; then
       echo "staging rollback did not reach readiness" >&2
       exit 1
     fi
@@ -743,6 +769,8 @@ EOF
     fi
     if [[ "$SHUTTLE_STAGING" == 1 && "$DRY_RUN" != 1 ]]; then
       docker stack config -c "$descriptor" >/dev/null
+      shuttle_stack "$descriptor" | docker stack config -c - >/dev/null
+      check_shuttle_buildkit "$descriptor"
     fi
 
     if [[ "$SKIP_MIGRATIONS" == "1" ]]; then
@@ -808,6 +836,7 @@ EOF
     fi
     test_alert_receiver || { echo "alert receiver test notification failed" >&2; exit 1; }
     if [[ "$SHUTTLE_STAGING" == 1 && "$DRY_RUN" != 1 ]]; then
+      check_shuttle_buildkit "$descriptor"
       bash "$(real_path /usr/local/lib/ploydok/verify-release-images)" "$manifest_path" \
         "$(real_path "$INSTALL_DIR")" "$(real_path "$DATA_DIR")"
       [[ "$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' ploydok_caddy-admin)" == "${resolved_images[caddy]}" ]] || {
