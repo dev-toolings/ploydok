@@ -86,7 +86,9 @@ jobs:
       # 6. Pré-pull nginx:alpine pour éviter un timeout dans le test
       # -----------------------------------------------------------------------
       - name: Pre-pull nginx:alpine
-        run: docker pull nginx:alpine
+        run: |
+          docker image ls --format '{{.Repository}}:{{.Tag}}' > "$RUNNER_TEMP/base-images"
+          docker pull nginx:alpine
 
       # -----------------------------------------------------------------------
       # 7. Crée le réseau Docker ploydok-public (avant docker compose up
@@ -205,22 +207,31 @@ jobs:
           bash scripts/e2e-spawn-nginx.sh
 
       # -----------------------------------------------------------------------
-      # 12. Cleanup — toujours exécuté, même en cas d'échec
+      # 12. Nettoyage, y compris en cas d'échec
       # -----------------------------------------------------------------------
       - name: Cleanup infrastructure
         if: always()
         run: |
           echo "=== Arrêt Caddy ==="
-          docker compose -f infra/docker-compose.yml down --timeout 10 || true
-
-          echo "=== Suppression réseau ploydok-public ==="
-          docker network rm ploydok-public || true
+          docker compose -f infra/docker-compose.yml down --volumes --timeout 10 || true
 
           echo "=== Containers résiduels ploydok-* ==="
-          docker ps -a --filter "name=ploydok-" --format "{{.Names}}" | xargs -r docker rm -f || true
+          docker ps -aq --filter "name=^/ploydok-" | xargs -r docker rm -fv
+          docker network rm ploydok-public || true
 
           echo "=== Kill agent et API ==="
           pkill -f ploydok-agent || true
           pkill -f "bun run" || true
 
-          echo "Cleanup terminé"
+          if [[ -f "$RUNNER_TEMP/base-images" ]]; then
+            for image in nginx:alpine redis:7-alpine ploydok-caddy:local; do
+              if ! grep -Fxq "$image" "$RUNNER_TEMP/base-images" && docker image inspect "$image" >/dev/null 2>&1; then
+                docker image rm "$image"
+              fi
+            done
+          fi
+          docker system df
+          test -z "$(docker ps -aq --filter "name=^/ploydok-")"
+          test -z "$(docker volume ls -q --filter label=com.docker.compose.project=ploydok)"
+          test -z "$(docker network ls -q --filter name='^ploydok-public$')"
+          echo "Nettoyage Docker terminé"
