@@ -8,7 +8,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 
@@ -237,30 +237,46 @@ describe("buildImage", () => {
     expect(s.isDirectory()).toBe(true);
   });
 
-  it("includes --import-cache and --export-cache flags", async () => {
-    spawnSpy = spyOn(Bun, "spawn").mockReturnValue(
-      fakeBunProcess({}) as ReturnType<typeof Bun.spawn>,
-    );
+  for (const [addr, exportFlag, importFlag] of [
+    ["docker-container://ploydok-buildkitd", "--export-cache", "--import-cache"],
+    ["buildx://ploydok-dev", "--cache-to", "--cache-from"],
+  ] as const) {
+    for (const warm of [false, true]) {
+      it(`${addr} exports and ${warm ? "imports an indexed cache" : "skips an empty cache"}`, async () => {
+        const cacheDir = path.join(tmpDir, "cache");
+        await mkdir(cacheDir);
+        if (warm) writeFileSync(path.join(cacheDir, "index.json"), "{}");
 
-    const { buildImage } = await import("./buildkit");
+        spawnSpy = spyOn(Bun, "spawn").mockReturnValue(
+          fakeBunProcess({}) as ReturnType<typeof Bun.spawn>,
+        );
+        const { buildImage } = await import("./buildkit");
+        const env = (await import("../env")).env as { PLOYDOK_BUILDKIT_ADDR: string };
+        const previous = env.PLOYDOK_BUILDKIT_ADDR;
+        env.PLOYDOK_BUILDKIT_ADDR = addr;
+        try {
+          await buildImage({
+            contextDir: tmpDir,
+            dockerfile: path.join(tmpDir, "Dockerfile"),
+            imageRef: "127.0.0.1:5000/app-cache:sha",
+            cacheDir,
+          });
+        } finally {
+          env.PLOYDOK_BUILDKIT_ADDR = previous;
+        }
 
-    await buildImage({
-      contextDir: tmpDir,
-      dockerfile: path.join(tmpDir, "Dockerfile"),
-      imageRef: "127.0.0.1:5000/app-cache:sha",
-      cacheDir: path.join(tmpDir, "cache"),
-    });
-
-    const spawnMock2 = spawnSpy as unknown as { mock: { calls: Array<[string[]]> } };
-    const firstCall2 = spawnMock2.mock.calls[0];
-    expect(firstCall2).toBeDefined();
-    const cmd = firstCall2![0];
-    expect(cmd).toContain("--export-cache");
-    expect(cmd).toContain("--import-cache");
-    const exportIdx = cmd.indexOf("--export-cache");
-    expect(cmd[exportIdx + 1]).toContain("type=local");
-    expect(cmd[exportIdx + 1]).toContain("mode=max");
-  });
+        const cmd = spawnSpy.mock.calls[0]![0] as string[];
+        expect(cmd).toContain(exportFlag);
+        expect(cmd[cmd.indexOf(exportFlag) + 1]).toBe(`type=local,dest=${cacheDir},mode=max`);
+        expect(cmd.includes(importFlag)).toBe(warm);
+        if (warm) {
+          expect(cmd[cmd.indexOf(importFlag) + 1]).toBe(`type=local,src=${cacheDir}`);
+        } else {
+          expect(cmd).not.toContain(`type=local,src=${cacheDir}`);
+        }
+      });
+    }
+  }
 
   it("forwards build args and BuildKit secrets", async () => {
     spawnSpy = spyOn(Bun, "spawn").mockReturnValue(
