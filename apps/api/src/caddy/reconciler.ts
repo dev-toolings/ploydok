@@ -8,7 +8,6 @@
 import { swarmComposeServiceName } from "../worker/compose-swarm.js"
 import {
   and,
-  desc,
   eq,
   gt,
   inArray,
@@ -18,7 +17,6 @@ import {
 import {
   app_deploy_leases,
   apps as appsTable,
-  builds,
   databases as databasesTable,
   services as servicesTable,
   type Db,
@@ -28,7 +26,7 @@ import type { Logger } from "pino"
 import { caddyStaticRootForApp } from "../worker/handlers/build-static.js"
 import { composeContainerName, composeToContainers } from "../marketplace/compose-to-containers.js"
 import { upsertServiceRoute } from "./service-routes.js"
-import { runningBuildMatch } from "../services/runtime-build.js"
+import { createRunningBuildLookup } from "../services/runtime-build.js"
 import { ContainerHealthStatus } from "@ploydok/agent-proto"
 import type { Agent } from "../agent/index.js"
 import { isNotFound, toAgentError } from "../agent/errors.js"
@@ -119,7 +117,8 @@ export function canRestoreAppRoute(app: {
 }
 
 export async function fetchRunningAppsForCaddy(
-  db: Db
+  db: Db,
+  agent?: Pick<Agent, "listContainers">
 ): Promise<AppForReconcile[]> {
   const rows = await db
     .select({
@@ -170,20 +169,11 @@ export async function fetchRunningAppsForCaddy(
         )
       )
     )
+  const runningBuild = createRunningBuildLookup(db, agent)
   return Promise.all(
     rows.map(async (row) => {
-      const buildFilter = and(
-        eq(builds.app_id, row.id),
-        inArray(builds.status, ["succeeded", "succeeded_with_warning"]),
-        runningBuildMatch(row)
-      )
-      const buildRows = await db
-        .select({ id: builds.id })
-        .from(builds)
-        .where(buildFilter)
-        .orderBy(desc(builds.created_at), desc(builds.id))
-        .limit(1)
-      return { ...row, current_build_id: buildRows[0]?.id ?? null }
+      const build = await runningBuild(row)
+      return { ...row, current_build_id: build?.id ?? null }
     })
   )
 }
