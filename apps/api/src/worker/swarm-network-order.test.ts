@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { expect, mock, test } from "bun:test"
+import { expect, mock, spyOn, test } from "bun:test"
 import {
   AgentService,
+  type ListServiceTasksRequest,
   type SwarmEnsureSingleNodeRequest,
 } from "@ploydok/agent-proto"
 import type { Db } from "@ploydok/db"
@@ -76,7 +77,7 @@ mock.module("./app-deploy-lock.js", () => ({
   runOwnedDeployReconciliation: async (action: () => Promise<void>) => action(),
 }))
 
-const { runSwarmDeploy, stopSwarmApp } = await import("./swarm-runner")
+const { listSwarmTasks, runSwarmDeploy, stopSwarmApp } = await import("./swarm-runner")
 const db = {
   select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({
     limit: async () => [{
@@ -150,5 +151,45 @@ test("a Swarm automatic rollback fails deploy without toggling the service back 
   } finally {
     existingService = false
     updateState = ""
+  }
+})
+
+test("runtime reads select the serving task per slot after an automatic rollback", async () => {
+  const taskDb = {
+    select: () => ({ from: () => ({ where: () => ({
+      limit: async () => [{ service: "web" }],
+    }) }) }),
+  } as unknown as Db
+  const serving = {
+    id: "serving", slot: 1, desiredState: "running", running: true,
+    matchesServiceSpec: true, healthStatus: "healthy",
+  }
+  const failed = {
+    id: "failed", slot: 1, desiredState: "shutdown", running: false,
+    matchesServiceSpec: false, healthStatus: "unhealthy",
+  }
+  const replica = { ...serving, slot: 2, id: "replica" }
+  const rejected = { ...failed, slot: 3, id: "rejected", matchesServiceSpec: true }
+  const latest = [failed, replica, rejected]
+  const history = [
+    ...latest,
+    serving,
+    { ...serving, slot: 2, id: "draining", desiredState: "shutdown" },
+    { ...serving, slot: 3, id: "old-spec", matchesServiceSpec: false },
+  ]
+  const list = spyOn(agent, "listServiceTasks").mockImplementation((req, callback) => {
+    const request = req as ListServiceTasksRequest
+    callback(null, {
+      updateState: "rollback_completed",
+      tasks: request.includeHistory ? history : latest,
+    })
+    return {}
+  })
+  try {
+    const tasks = await listSwarmTasks("app-1", taskDb)
+    expect(tasks.map((task) => task.id)).toEqual(["serving", "replica", "rejected"])
+    expect(list.mock.calls[0]?.[0]).toEqual({ serviceName: "web", includeHistory: true })
+  } finally {
+    list.mockRestore()
   }
 })
