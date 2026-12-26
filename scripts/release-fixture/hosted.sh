@@ -35,20 +35,6 @@ start_host() {
     sudo apt-get install -y --no-install-recommends openssh-server
   fi
   command -v envsubst >/dev/null || sudo apt-get install -y --no-install-recommends gettext-base
-  # Ubuntu restricts unprivileged user namespaces. Allow only RootlessKit
-  # in this disposable job, without relaxing the host-wide kernel policy.
-  if [[ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || true)" == 1 ]]; then
-    command -v apparmor_parser >/dev/null || sudo apt-get install -y --no-install-recommends apparmor
-    cat > "$state/rootlesskit.profile" <<'PROFILE'
-abi <abi/4.0>,
-include <tunables/global>
-profile ploydok-release-rootlesskit /usr/bin/rootlesskit flags=(unconfined) {
-  userns,
-}
-PROFILE
-    sudo apparmor_parser -a "$state/rootlesskit.profile"
-    touch "$state/profile-loaded"
-  fi
   if [[ "$(command -v cosign)" != /usr/local/bin/cosign ]]; then
     sudo install -m 0755 "$(command -v cosign)" /usr/local/bin/cosign
   fi
@@ -152,11 +138,6 @@ cleanup() {
     xargs -r docker network rm >/dev/null
   comm -13 "$state/base-images" <(docker image ls -aq --no-trunc | sort -u) |
     xargs -r docker image rm -f >/dev/null
-  if [[ -f "$state/profile-loaded" ]]; then
-    sudo apparmor_parser -R "$state/rootlesskit.profile"
-    [[ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" == 1 ]]
-    echo "Temporary RootlessKit profile removed, host restriction still enabled"
-  fi
   docker system df
   [[ -z "$(docker ps -aq)" && -z "$(docker volume ls -q)" &&
      -z "$(comm -13 "$state/base-images" <(docker image ls -aq --no-trunc | sort -u))" &&

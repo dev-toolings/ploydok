@@ -171,6 +171,9 @@ services:
       - seccomp=unconfined
       - apparmor=unconfined
     user: "1000:1000"
+    # Execute RootlessKit inside the container so Ubuntu attaches its
+    # userns profile. env replaces itself, leaving RootlessKit as PID 1.
+    entrypoint: ["/usr/bin/env", "rootlesskit", "buildkitd"]
     command:
       - --addr
       - tcp://0.0.0.0:1234
