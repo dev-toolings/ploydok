@@ -28,7 +28,7 @@ start_host() {
      -z "$(docker ps -aq)" && -z "$(docker volume ls -q)" ]]
   docker system df
   docker image ls -aq --no-trunc | sort -u > "$state/base-images"
-  docker network ls -q --no-trunc | sort -u > "$state/base-networks"
+  docker network ls --filter scope=local -q --no-trunc | sort -u > "$state/base-networks"
   docker info --format '{{.ID}}' > "$state/engine"
   if [[ ! -x /usr/sbin/sshd ]]; then
     sudo systemctl mask --runtime ssh.service ssh.socket
@@ -123,13 +123,18 @@ cleanup() {
   # The job refused a non-empty engine before starting. Only containers and
   # volumes created on this VM, and images/networks absent at entry, belong to it.
   if [[ "$(docker info --format '{{.Swarm.LocalNodeState}}')" == active ]]; then
+    # Stop application services first. Let the installed stop unit wait for
+    # stack networks while Swarm still has a manager to remove them.
+    docker service ls --format '{{.Name}}' | awk '!/^ploydok_/' | xargs -r docker service rm >/dev/null
+    if systemctl is-active --quiet ploydok.service; then
+      sudo systemctl stop ploydok.service
+    fi
     docker service ls -q | xargs -r docker service rm >/dev/null
-    sudo systemctl stop ploydok.service 2>/dev/null || true
     docker swarm leave --force >/dev/null
   fi
   docker ps -aq | xargs -r docker rm -fv >/dev/null
   docker volume ls -q | xargs -r docker volume rm >/dev/null
-  comm -13 "$state/base-networks" <(docker network ls -q --no-trunc | sort -u) |
+  comm -13 "$state/base-networks" <(docker network ls --filter scope=local -q --no-trunc | sort -u) |
     xargs -r docker network rm >/dev/null
   comm -13 "$state/base-images" <(docker image ls -aq --no-trunc | sort -u) |
     xargs -r docker image rm -f >/dev/null

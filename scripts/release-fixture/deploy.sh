@@ -38,6 +38,28 @@ if [[ "$3" == true ]]; then
     --public-host=localhost --public-scheme=http --public-port=8080 --domain-base=demo.localhost
   sudo -n install -m 0755 verify-release-images /usr/local/lib/ploydok/verify-release-images
   sudo -n bash verify-release-images "$manifest"
+  # API liveness does not imply the agent has reconciled the initial
+  # rootless worker yet. Require the actual BuildKit RPC before upgrading.
+  started=$SECONDS
+  while :; do
+    task="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_buildkitd)"
+    if [[ -n "$task" ]] &&
+      workers="$(timeout 10 docker exec "$task" buildctl --addr tcp://127.0.0.1:1234 \
+        debug workers --format '{{range .}}{{println .ID}}{{end}}' 2>/dev/null)" &&
+      [[ -n "$workers" ]]; then
+      echo "BuildKit worker responded after $((SECONDS-started))s"
+      docker inspect --format 'Worker image: {{.Config.Image}}' "$task"
+      break
+    fi
+    if (( SECONDS - started >= 90 )); then
+      docker service ps --no-trunc --format 'Worker: {{.CurrentState}} {{.Error}}' ploydok_buildkitd
+      docker service logs --raw --tail 12 ploydok_buildkitd 2>&1 |
+        grep -Ei 'mount|denied|permission|fatal|unshare|rootlesskit|error' | cut -c1-220 || true
+      echo "BuildKit did not register a worker after installation" >&2
+      exit 1
+    fi
+    sleep 2
+  done
   printf '%s\n' "$version" | sudo -n tee /run/ploydok-release-candidate >/dev/null
   trap 'sudo -n rm -f /run/ploydok-release-candidate' EXIT
   sudo_cmd+=(env PLOYDOK_RELEASE_GATE=1)
