@@ -47,7 +47,7 @@ platform instead of a large cluster stack.
 | Need                       | Ploydok approach                                                                   |
 | -------------------------- | ---------------------------------------------------------------------------------- |
 | Deploy from GitHub         | Repository import, branch tracking and webhook deploys                             |
-| Evaluate GitLab            | Backend and provider connection exist; the complete browser journey remains beta   |
+| Deploy from GitLab         | Import a connected project, select a branch and deploy its Dockerfile               |
 | Deploy an OCI image        | Create an application directly from a public or authenticated image                |
 | Run many frameworks        | Dockerfile, Nixpacks and framework-specific env guardrails                         |
 | Scale apps over time       | Docker Swarm services, replicas, service updates and runtime monitoring            |
@@ -71,7 +71,7 @@ stateful rescheduling are not supported for the first production milestone.
 | ----------------------------------------------------------------------- | -------- | ------------------------------------------------------------ |
 | GitHub application deploys                                              | Beta     | Mandatory release E2E still required                         |
 | OCI image deploys                                                       | Beta     | Fresh-onboarding E2E still required                          |
-| GitLab deploys                                                          | Beta     | Browser creation journey is not yet release-certified        |
+| GitLab deploys                                                          | Beta     | Initial interactive OAuth consent is outside the release gate |
 | Domains, logs, shell, environment and storage                           | Beta     | Production isolation journey still requires release proof    |
 | Managed databases and rollback                                          | Beta     | Restore and migration rollback evidence remains required     |
 | Preview deployments                                                     | Beta     | Pull-request lifecycle coverage is incomplete                |
@@ -89,7 +89,7 @@ stateful rescheduling are not supported for the first production milestone.
 - Runtime env and secret handling for build-time and runtime phases.
 - Production deployments and beta preview deployments.
 - GitHub provider integration and webhook-driven auto-deploy.
-- GitLab provider integration in beta while its browser journey is completed.
+- GitLab project selection and deployment from a connected account.
 
 GitHub repository listing and cloning use short-lived installation access tokens
 minted for the selected GitHub App installation. Organization claims use a
@@ -273,6 +273,43 @@ upgrade OS packages. The image gate remains:
 docker run --rm -e TRIVY_USERNAME -e TRIVY_PASSWORD \
   aquasec/trivy:0.67.2 image --exit-code 1 --ignore-unfixed --severity CRITICAL "$IMAGE"
 ```
+
+### GitLab release checks
+
+The [browser gate](apps/web/e2e/providers/deploy-gitlab.spec.ts) exercises a
+private GitLab.com project. It checks the selected project ID and branch, the
+running application and its HTTP response, then stops and deletes the app.
+The [public entrypoint checks](apps/web/e2e/accessibility/public-entrypoints.spec.ts)
+run against the login page and a separate, unclaimed instance.
+
+Use the GitHub environment `image-release` and restrict it to trusted release
+refs. A manual prerelease also needs an allowed ref. Set the environment
+variables `PLOYDOK_E2E_HOSTED=true` and `PLOYDOK_E2E_SSH_PORT=2222` for the
+[disposable runner](scripts/release-fixture/hosted.sh). Set the following
+environment secrets with the prefix `PLOYDOK_E2E_`.
+
+| Secret suffix | Hosted runner setting |
+| --- | --- |
+| `WEB_URL`, `API_URL`, `FRESH_WEB_URL` | `http://localhost:8080`, `http://localhost:8080/api`, `http://localhost:8081` |
+| `TEST_EMAIL`, `TEST_BACKUP_CODE` | A synthetic address ending in `.test` and a random bootstrap seed |
+| `GITLAB_REPO_FULL_NAME`, `GITLAB_PROJECT_ID` | Full project path and numeric ID. Its Dockerfile must serve `ploydok-gitlab-delivery-ok` at `/` on port 8080 |
+| `SSH_HOST`, `SSH_USER` | `127.0.0.1` and the Linux runner account |
+| `SSH_PRIVATE_KEY`, `SSH_KNOWN_HOSTS` | Dedicated client key and the pinned server public key for `[127.0.0.1]:2222` |
+
+Two additional secrets apply only to hosted runs. Store a separate server
+key in `PLOYDOK_CI_SSH_HOST_KEY`. Rotate it with the matching known-hosts
+entry. Give a GitLab project service account the Reporter role on this
+project only. Store its expiring `read_api` and `read_repository` token in
+`PLOYDOK_CI_GITLAB_READ_TOKEN` and rotate it in GitLab and GitHub before
+expiry. The [connection step](scripts/release-fixture/connect-gitlab.ts)
+checks that identity's access and stores the token encrypted for the new owner.
+The optional variable `PLOYDOK_E2E_GITLAB_BRANCH` defaults to `main`.
+
+On each hosted run the [setup step](scripts/release-fixture/bootstrap.ts)
+derives a fresh password from the seed and submits the first-admin form
+through the API. Only a newly issued one-time code goes to the browser.
+With hosted mode off, the existing SSH target must already have a connected
+owner, a valid unused code and a separate fresh site.
 
 ### Development deployments
 

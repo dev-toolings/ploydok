@@ -286,8 +286,7 @@ jobs:
             aquasec/trivy:0.67.2 \
             image --exit-code 1 --ignore-unfixed --severity CRITICAL "$IMAGE"
 
-      # Signature keyless OIDC via Sigstore Fulcio. L'identité du signataire est
-      # le run de ce workflow — l'installer la pinne via --certificate-identity-regexp.
+      # The installer pins this workflow's keyless Fulcio identity.
       - name: Cosign sign (keyless)
         run: cosign sign --yes "${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.image }}@${{ steps.build.outputs.digest }}"
 
