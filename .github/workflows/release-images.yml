@@ -119,6 +119,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -U ploydok -d ploydok_test"
           --health-interval 5s
           --health-timeout 5s
@@ -128,6 +129,7 @@ jobs:
         ports:
           - 6379:6379
         options: >-
+          --tmpfs /data
           --health-cmd "redis-cli ping"
           --health-interval 5s
           --health-timeout 5s
