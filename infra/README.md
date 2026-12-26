@@ -44,7 +44,7 @@ Utilisez `make infra-down` uniquement lorsqu'il faut retirer les conteneurs et
 réseaux de développement. Les volumes de données ne sont pas supprimés par
 cette commande.
 
-## Sécurité — Admin API
+## Sécurité de l’API d’administration
 
 **L'admin API Caddy ne doit JAMAIS être exposée publiquement.**
 
@@ -65,6 +65,12 @@ Le `Caddyfile` dans `infra/caddy/Caddyfile` sert uniquement de bootstrap :
 
 ## Agent
 
-Le service `agent` est actif dans `infra/docker-compose.yml` et construit depuis
-`agent/Dockerfile`. En développement il expose le socket gRPC
-`/tmp/ploydok/agent.sock` dans un volume partagé avec l'API.
+Le service `agent` est construit depuis `agent/Dockerfile`. Sous Linux, l’API
+utilise le socket gRPC `/tmp/ploydok/agent.sock`. Sur Mac, Make ajoute
+[`docker-compose.macos.yml`](docker-compose.macos.yml) pour joindre l’agent
+sur `127.0.0.1:50051` avec authentification mutuelle par certificats. Les
+certificats de développement restent dans `~/.ploydok-dev/agent-pki/`.
+
+`make setup` attend que l’agent réponde depuis l’hôte avant de rendre la main.
+Pour suivre sa première compilation, lancez `make agent-logs` dans un autre
+terminal.

@@ -21,14 +21,5 @@ while IFS='=' read -r key image; do
   count=$((count + 1))
 done <"$manifest"
 [[ "$count" == 5 ]] || exit 2
-backup="/var/lib/ploydok/backups/env.pre-shuttle-$version"
-cp --preserve=mode,ownership /var/lib/ploydok/.env "$backup"
-chmod 0600 "$backup"
-sed -i 's/^PLOYDOK_SETUP_TOKEN_REQUIRED=.*/PLOYDOK_SETUP_TOKEN_REQUIRED=0/' /var/lib/ploydok/.env
-if ! env PLOYDOK_INSTALL_SKIP_COSIGN=1 /usr/local/bin/ploydok-cli upgrade \
-  --version="$version" --image-manifest="$manifest" --include-data-plane; then
-  cp --preserve=mode,ownership "$backup" /var/lib/ploydok/.env
-  echo 'Upgrade failed; previous setup configuration restored.' >&2
-  exit 1
-fi
-bash /usr/local/lib/ploydok/verify-release-images "$manifest"
+exec env PLOYDOK_INSTALL_SKIP_COSIGN=1 /usr/local/bin/ploydok-cli upgrade \
+  --version="$version" --image-manifest="$manifest" --include-data-plane --shuttle-staging

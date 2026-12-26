@@ -20,6 +20,7 @@ import { apps, builds, projects } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { createAgentClient } from "../agent/client.js"
 import { toAgentError } from "../agent/errors.js"
+import { singleNodeSwarmRequest } from "../agent/swarm-init.js"
 import { CaddyClient } from "../caddy/client.js"
 import { publishHealthyAppRoute, syncAppDomainAliases } from "../domains/routing.js"
 import { assertDomainAvailable, withDomainLock } from "../domains/availability.js"
@@ -360,7 +361,7 @@ export async function runSwarmDeploy(
     await fenceDeploySideEffect()
     await grpcUnary<SwarmEnsureSingleNodeResponse>(
       agent.swarmEnsureSingleNode.bind(agent),
-      {}
+      singleNodeSwarmRequest()
     )
 
     const volumes = await listRuntimeAppVolumeMounts(db, appId, {
@@ -655,30 +656,36 @@ export async function stopSwarmApp(appId: string, db: Db) {
     for (const serviceName of names) {
       await grpcUnary(agent.serviceRemove.bind(agent), { serviceName })
     }
-    if (names.length > 0) {
-      const wait = await waitForAppContainersGone({
-        agent,
-        appId,
-        serviceNames: names,
-      })
-      if (!wait.gone) {
-        workerLog.warn(
-          { appId, remaining: wait.remaining },
-          "swarm task containers still present after service removal"
-        )
+    try {
+      // Once the service and its route are gone, a draining task must not
+      // turn this intentional stop into a crash in the status reconciler.
+      await caddy.removeUpstream(appId)
+      await db
+        .update(apps)
+        .set({
+          status: "stopped",
+          swarm_service_name: null,
+          swarm_service_names: null,
+          container_id: null,
+          updated_at: new Date(),
+        })
+        .where(eq(apps.id, appId))
+    } finally {
+      // Deletion still needs the containers gone before removing images.
+      if (names.length > 0) {
+        const wait = await waitForAppContainersGone({
+          agent,
+          appId,
+          serviceNames: names,
+        })
+        if (!wait.gone) {
+          workerLog.warn(
+            { appId, remaining: wait.remaining },
+            "swarm task containers still present after service removal"
+          )
+        }
       }
     }
-    await caddy.removeUpstream(appId)
-    await db
-      .update(apps)
-      .set({
-        status: "stopped",
-        swarm_service_name: null,
-        swarm_service_names: null,
-        container_id: null,
-        updated_at: new Date(),
-      })
-      .where(eq(apps.id, appId))
   } finally {
     agent.close()
   }
