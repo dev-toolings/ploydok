@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { expect, mock, test } from "bun:test"
+import {
+  AgentService,
+  type SwarmEnsureSingleNodeRequest,
+} from "@ploydok/agent-proto"
 import type { Db } from "@ploydok/db"
+import { singleNodeSwarmRequest } from "../agent/swarm-init"
 
 const events: string[] = []
 let attachFails = false
@@ -13,9 +18,18 @@ const rpc = (event: string, response: object = {}) =>
     return {}
   }
 const agent = {
-  swarmEnsureSingleNode: rpc("swarm"),
+  swarmEnsureSingleNode(
+    req: SwarmEnsureSingleNodeRequest,
+    callback: (error: null, response: object) => void
+  ) {
+    const method = AgentService.swarmEnsureSingleNode
+    const decoded = method.requestDeserialize(method.requestSerialize(req))
+    expect(decoded).toEqual(singleNodeSwarmRequest())
+    return rpc("swarm")(req, callback)
+  },
   serviceCreate: rpc("create"),
   serviceRemove: rpc("remove"),
+  listContainers: rpc("drain", { containers: [] }),
   serviceUpdateImage: rpc("update"),
   serviceRollback: rpc("rollback"),
   listServiceTasks(_req: unknown, callback: (error: null, response: object) => void) {
@@ -47,7 +61,11 @@ mock.module("../caddy/attachment.js", () => ({
     if (attachFails) throw new Error("attachment failed")
   },
 }))
-mock.module("../caddy/client.js", () => ({ CaddyClient: class {} }))
+mock.module("../caddy/client.js", () => ({
+  CaddyClient: class {
+    async removeUpstream() { events.push("unroute") }
+  },
+}))
 mock.module("./log-bus.js", () => ({ logBus: { publish() {} } }))
 mock.module("./logger.js", () => ({ workerLog: { info() {}, error() {} } }))
 mock.module("./app-deploy-lock.js", () => ({
@@ -58,7 +76,7 @@ mock.module("./app-deploy-lock.js", () => ({
   runOwnedDeployReconciliation: async (action: () => Promise<void>) => action(),
 }))
 
-const { runSwarmDeploy } = await import("./swarm-runner")
+const { runSwarmDeploy, stopSwarmApp } = await import("./swarm-runner")
 const db = {
   select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({
     limit: async () => [{
@@ -74,6 +92,34 @@ const db = {
     },
   }) }) }),
 } as unknown as Db
+
+test("single-node Swarm uses loopback on macOS and Docker discovery on Linux", () => {
+  const method = AgentService.swarmEnsureSingleNode
+  for (const [platform, expected] of [["darwin", "127.0.0.1"], ["linux", ""]] as const) {
+    const bytes = method.requestSerialize(singleNodeSwarmRequest(platform))
+    expect(method.requestDeserialize(bytes).advertiseAddr).toBe(expected)
+  }
+})
+
+test("a requested stop clears the runtime before old Swarm tasks drain", async () => {
+  events.length = 0
+  const stopDb = {
+    select: () => ({ from: () => ({ where: () => ({
+      limit: async () => [{ service: "web" }],
+    }) }) }),
+    update: () => ({ set: (values: object) => ({ where: async () => {
+      expect(values).toMatchObject({
+        status: "stopped",
+        swarm_service_name: null,
+        swarm_service_names: null,
+        container_id: null,
+      })
+      events.push("stopped")
+    } }) }),
+  } as unknown as Db
+  await stopSwarmApp("app-1", stopDb)
+  expect(events).toEqual(["remove", "unroute", "stopped", "drain"])
+})
 
 test("first Swarm deploy materializes its overlay before attaching ingress", async () => {
   events.length = 0

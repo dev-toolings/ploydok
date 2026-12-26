@@ -6,6 +6,7 @@ import {
   ContainerHealthStatus,
   type AgentClient,
 } from "@ploydok/agent-proto"
+import { singleNodeSwarmRequest } from "../agent/swarm-init.js"
 import {
   composeToContainers,
   type ComposeContainer,
@@ -39,8 +40,8 @@ function grpcUnary<Res>(
 
 export function swarmAgentFromGrpc(client: AgentClient): ComposeSwarmAgent {
   return {
-    swarmEnsureSingleNode: (req) =>
-      grpcUnary(client.swarmEnsureSingleNode.bind(client), req),
+    swarmEnsureSingleNode: () =>
+      grpcUnary(client.swarmEnsureSingleNode.bind(client), singleNodeSwarmRequest()),
     serviceCreate: (req) => grpcUnary(client.serviceCreate.bind(client), req, 330_000),
     serviceRemove: (req) => grpcUnary(client.serviceRemove.bind(client), req),
     listServiceTasks: (req, timeoutMs) =>

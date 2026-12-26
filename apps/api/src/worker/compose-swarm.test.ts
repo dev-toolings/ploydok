@@ -1,13 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it, mock } from "bun:test"
 import {
+  AgentService,
+  type AgentClient,
+  type SwarmEnsureSingleNodeRequest,
+} from "@ploydok/agent-proto"
+import { singleNodeSwarmRequest } from "../agent/swarm-init"
+import {
   deployPlannedComposeStack,
   planComposeSwarmDeploy,
+  swarmAgentFromGrpc,
   swarmComposeServiceName,
   waitForDockerContainerCondition,
   waitForSwarmServiceCondition,
   type PlannedSwarmService,
 } from "./compose-swarm"
+
+it("sends the single-node address over gRPC when Compose initializes Swarm", async () => {
+  const client = {
+    swarmEnsureSingleNode(
+      req: SwarmEnsureSingleNodeRequest,
+      _metadata: unknown,
+      _options: unknown,
+      done: (error: null, result: object) => void
+    ) {
+      const method = AgentService.swarmEnsureSingleNode
+      done(null, method.requestDeserialize(method.requestSerialize(req)))
+    },
+  } as unknown as AgentClient
+  expect(await swarmAgentFromGrpc(client).swarmEnsureSingleNode({})).toEqual(
+    singleNodeSwarmRequest()
+  )
+})
 
 type PlannedServiceDependencies = Pick<
   PlannedSwarmService,
