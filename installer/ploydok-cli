@@ -347,6 +347,23 @@ migrate_stack_descriptor() {
   fi
 }
 
+prepare_shuttle_agent() {
+  local target="$1" current task
+  # The global agent stops before its replacement starts. A new API that
+  # opens its shared gRPC channel in that gap can get stuck on a TCP dial.
+  current="$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' ploydok_agent)"
+  if [[ "$current" != "$target" ]]; then
+    timeout 90 docker service update --detach=false --with-registry-auth \
+      --image "$target" ploydok_agent
+  fi
+  # Swarm may have rolled the update back to a healthy but older task.
+  task="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_agent)"
+  [[ -n "$task" && "$(docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' "$task")" == "$target healthy" ]] || {
+    echo "staging agent did not reach the requested healthy image" >&2
+    return 1
+  }
+}
+
 deploy_stack() {
   local -a deploy=(docker stack deploy --resolve-image always --with-registry-auth --prune)
   if [[ "$SHUTTLE_STAGING" == 1 ]]; then
@@ -754,6 +771,9 @@ EOF
       run docker swarm update --task-history-limit 2
       run bash "$(real_path /usr/local/lib/ploydok/stop-stack.sh)" wait
       rollout_started=1
+      if [[ "$SHUTTLE_STAGING" == 1 && "$DRY_RUN" != 1 ]]; then
+        prepare_shuttle_agent "${resolved_images[agent]}"
+      fi
       if ! deploy_stack "$descriptor"; then
         [[ "$SHUTTLE_STAGING" == 0 ]] || exit 1
         echo "stack deploy failed; restoring previous stack descriptor" >&2

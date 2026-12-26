@@ -55,7 +55,13 @@ case "$1 $2" in
     [[ "$*" == *'--network ploydok_ploydok '*' bun run /app/packages/db/src/migrate.ts' ]]
     echo migrate >> "$events"
     [[ "$FAIL" != migrate ]] ;;
-  'swarm update'|'service update'|'service ps') ;;
+  'swarm update'|'service ps') ;;
+  'service update')
+    if [[ "${!#}" == ploydok_agent ]]; then
+      [[ "$*" == *'--detach=false'* && "$*" == *"--image 127.0.0.1:5000/ploydok-agent@$digest"* ]]
+      echo agent-update >> "$events"
+      [[ "$FAIL" != agent-update ]]
+    fi ;;
   'stack deploy')
     [[ "$*" == *'--detach=false'* ]]
     file="${@: -2:1}"
@@ -70,10 +76,23 @@ case "$1 $2" in
     if [[ "$*" == *Replicas* ]]; then echo 1; exit; fi
     name="${!#}"
     name="${name#ploydok_}"
+    if [[ "$name" == agent && "$FAIL" != unchanged ]] && ! grep -qx agent-update "$events"; then
+      echo old
+      exit
+    fi
     [[ "$FAIL" != mismatch || "$name" != web ]] || { echo wrong; exit; }
     echo "127.0.0.1:5000/ploydok-${name%-admin}@$digest" ;;
   'ps -q') echo "${!#}" ;;
   'inspect --format')
+    if [[ "${!#}" == *ploydok_agent ]]; then
+      echo agent-check >> "$events"
+      case "$FAIL" in
+        agent-rollback) echo 'old healthy' ;;
+        agent-unhealthy) echo "127.0.0.1:5000/ploydok-agent@$digest unhealthy" ;;
+        *) echo "127.0.0.1:5000/ploydok-agent@$digest healthy" ;;
+      esac
+      exit
+    fi
     case "$3" in
       *State.Running*) echo true ;;
       *Config.Image*) echo "127.0.0.1:5000/ploydok-caddy@$digest" ;;
@@ -113,11 +132,16 @@ expect_failure --skip-migrations
 sed 's/127.0.0.1:5000/example.test/g' "$root/images" > "$root/external"
 expect_failure --image-manifest=/external
 [[ ! -s "$events" ]]
-for FAIL in config migrate deploy health mismatch; do
+for FAIL in config migrate agent-update agent-rollback agent-unhealthy deploy health mismatch; do
   expect_failure
   case "$FAIL" in
     config) grep -qx validate "$events"; ! grep -qx migrate "$events" || exit 1 ;;
     migrate) grep -qx migrate "$events"; ! grep -Eq 'deploy|rollback' "$events" || exit 1 ;;
+    agent-*)
+      grep -qx agent-update "$events"
+      ! grep -qx deploy "$events" || exit 1
+      [[ "$(grep -cx rollback "$events")" == 1 ]]
+      grep -qx ready "$events" ;;
     *) [[ "$(grep -cx rollback "$events")" == 1 ]]; grep -qx ready "$events" ;;
   esac
 done
@@ -131,8 +155,13 @@ grep -q 'dry-run: cp ' "$root/standard"
 grep -q 'pg_dump' "$root/standard"
 ! grep -q -- '--detach=false' "$root/standard" || exit 1
 rmdir "$data/backups"
+FAIL=unchanged upgrade
+[[ "$(tail -5 "$events" | xargs)" == 'validate migrate agent-check deploy ready' ]]
+! grep -qx agent-update "$events" || exit 1
+sed -i "s/@$digest/:old/" "$active"
+: > "$events"
 FAIL=none upgrade
 [[ "$(grep -c "@$digest" "$active")" == 6 && "$(stat -c '%a' "$active")" == 640 ]]
 [[ "$(sha256sum "$data/.env")" == "$env_before" && ! -d "$data/backups" ]]
-[[ "$(tail -4 "$events" | xargs)" == 'validate migrate deploy ready' ]]
+[[ "$(tail -6 "$events" | xargs)" == 'validate migrate agent-update agent-check deploy ready' ]]
 echo "Shuttle staging upgrade tests OK"
