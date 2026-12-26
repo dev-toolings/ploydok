@@ -83,8 +83,11 @@ and `scripts/deploy-shuttle/upgrade-host.sh` at
 restricted to `ploydok-staging-01` and loopback registry images. Install the CLI
 before the adapter. The adapter runs `ploydok-cli upgrade --shuttle-staging` and
 leaves the setup policy and credentials untouched. The CLI renders a candidate
-stack file, validates it, runs migrations and waits for Swarm convergence. It
-replaces the active file only after readiness, monitoring and digest checks pass.
+stack file, validates it and runs migrations. It updates the single-node agent
+only when its digest changes and checks its running image and health before
+deploying the API. This prevents the API from opening its shared connection
+while Swarm is replacing the agent. The CLI replaces the active file only
+after Swarm convergence, readiness, monitoring and digest checks pass.
 On rollout failure it reapplies the active file and checks readiness again.
 This staging mode creates no copies or database dumps. Use it only with migrations
 that also work with the previous images, since rollback leaves applied SQL in place.
