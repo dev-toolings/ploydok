@@ -2,7 +2,8 @@
 import { spawn } from "node:child_process"
 import { stat } from "node:fs/promises"
 import path from "node:path"
-import type { Readable } from "node:stream"
+import { PassThrough, type Readable } from "node:stream"
+import { pipeline } from "node:stream/promises"
 import { nanoid } from "nanoid"
 import { and, eq, lt, sql } from "drizzle-orm"
 import {
@@ -175,17 +176,15 @@ export async function runVolumeBackupOnce(
     )
 
     try {
-      const stored = await writeBackupStream(
-        db,
-        config,
-        location,
-        archive.stream
-      )
-      await archive.completed
+      const [stored] = await Promise.all([
+        writeBackupStream(db, config, location, archive.stream),
+        archive.completed,
+      ])
       sizeBytes = stored.sizeBytes
       if (sizeBytes === 0 && !isRemoteLocation(location)) {
         sizeBytes = (await stat(location).catch(() => null))?.size ?? 0
       }
+      if (sizeBytes === 0) throw new Error("Empty volume archive")
     } catch (err) {
       archive.abort()
       throw err
@@ -281,33 +280,30 @@ async function createVolumeArchiveSource(
     stdio: ["ignore", "pipe", "pipe"],
   })
 
-  if (!ageRecipient) {
-    return {
-      stream: tarProc.stdout,
-      completed: waitForProcess(
-        tarProc as unknown as WaitableChildProcess,
-        "tar"
-      ),
-      abort: () => tarProc.kill("SIGTERM"),
-    }
+  const ageProc = ageRecipient
+    ? spawn("age", ["-r", ageRecipient], { stdio: ["pipe", "pipe", "pipe"] })
+    : null
+  // Child stdout can drain on exit while storage opens its destination.
+  // Attach now and let the bounded stream apply backpressure on larger archives.
+  const stream = new PassThrough()
+  const completed = [
+    waitForProcess(tarProc, "tar"),
+    pipeline(ageProc?.stdout ?? tarProc.stdout, stream),
+  ]
+  if (ageProc) {
+    completed.push(
+      waitForProcess(ageProc, "age"),
+      pipeline(tarProc.stdout, ageProc.stdin)
+    )
   }
 
-  const ageProc = spawn("age", ["-r", ageRecipient], {
-    stdio: ["pipe", "pipe", "pipe"],
-  })
-
-  tarProc.stdout.pipe(ageProc.stdin)
-  tarProc.stdout.on("error", (err) => ageProc.stdin.destroy(err))
-
   return {
-    stream: ageProc.stdout,
-    completed: Promise.all([
-      waitForProcess(tarProc as unknown as WaitableChildProcess, "tar"),
-      waitForProcess(ageProc as unknown as WaitableChildProcess, "age"),
-    ]).then(() => undefined),
+    stream,
+    completed: Promise.all(completed).then(() => undefined),
     abort: () => {
+      stream.destroy()
       tarProc.kill("SIGTERM")
-      ageProc.kill("SIGTERM")
+      ageProc?.kill("SIGTERM")
     },
   }
 }

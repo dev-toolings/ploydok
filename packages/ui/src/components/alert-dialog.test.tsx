@@ -10,12 +10,12 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
 import { cleanup, render } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "bun:test"
-import * as React from "react"
 import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogFooter,
 } from "./alert-dialog"
+import type * as React from "react"
 
 // Bun runs every file of the package in one process, so registration has to be
 // idempotent across test files.

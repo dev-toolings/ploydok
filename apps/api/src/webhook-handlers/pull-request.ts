@@ -63,6 +63,17 @@ export function isPreviewEligible(
 }
 
 /**
+ * Parent domain an app's previews are served under: pr-<n>.<base>. Without an
+ * explicit preview domain it falls back to preview.<slug>.
+ */
+export function previewDomainBase(app: {
+  preview_wildcard: string | null
+  slug: string
+}): string {
+  return app.preview_wildcard || `preview.${app.slug}`
+}
+
+/**
  * Handle GitHub pull_request webhook events for every GitHub app deployed
  * from the repository.
  */
@@ -112,7 +123,7 @@ export async function handlePullRequest(
       const expiresAt = new Date(
         Date.now() + (app.preview_ttl_days ?? 7) * 24 * 60 * 60 * 1000
       )
-      const domain = `pr-${prNumber}.${app.preview_wildcard || `preview.${app.slug}`}`
+      const domain = `pr-${prNumber}.${previewDomainBase(app)}`
       await enqueuePreviewIntent(db, previewDeploy, {
         action: "deploy", appId: app.id, prNumber, headSha, domain, expiresAt,
         source: "webhook:pull_request",

@@ -21,6 +21,7 @@
     "invalid_private_key": "La clé privée doit être une clé RSA valide au format PEM.",
     "github_app_credentials_invalid": "GitHub a refusé l’App ID ou la clé privée. Votre configuration existante a été conservée.",
     "github_app_mismatch": "Utilisez l’App ID et le Client ID de la GitHub App actuellement configurée.",
+    "github_app_id_conflict": "Une GitHub App avec cet App ID est déjà connectée depuis une autre instance GitHub. Supprimez-la avant de connecter celle-ci.",
     "github_app_verification_failed": "GitHub est inaccessible ou a renvoyé une réponse invalide. Votre configuration existante a été conservée. Réessayez.",
     "github_app_sync_failed": "Les identifiants ont été enregistrés, mais la synchronisation des dépôts n’a pas pu démarrer. Relancez la reconnexion.",
     "SESSION_EXPIRED": "Session expirée, reconnectez-vous",

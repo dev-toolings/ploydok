@@ -73,6 +73,15 @@ describe("immutable image-update build metadata", () => {
 // Helpers
 // ---------------------------------------------------------------------------
 
+// Planning resolves the Nixpacks binary independently of the build.
+function mockNixpacksPlan() {
+  spyOn(nixpacksMod, "nixpacksPlan").mockResolvedValue({
+    providers: ["node"],
+    start: { cmd: "node server.js" },
+    raw: {},
+  })
+}
+
 /** Build a minimal fake job object matching the shape expected by handleDeploy. */
 function makeJob(
   payload: object,
@@ -468,6 +477,7 @@ describe.skipIf(skipIntegration)("handleDeploy — log archiving", () => {
       method: "nixpacks",
     })
     spyOn(registryMod, "diskGuard").mockResolvedValue(undefined)
+    mockNixpacksPlan()
     spyOn(nixpacksMod, "nixpacksBuild").mockImplementation(
       async ({ onLog }) => {
         onLog?.("Step 1/3 : FROM node:22")
@@ -686,6 +696,7 @@ describe.skipIf(skipIntegration)("handleDeploy — blue-green", () => {
       method: "nixpacks",
     })
     spyOn(registryMod, "diskGuard").mockResolvedValue(undefined)
+    mockNixpacksPlan()
     spyOn(nixpacksMod, "nixpacksBuild").mockResolvedValue({
       contextDir: path.join(env.PLOYDOK_BUILD_DIR, "generated-nixpacks-bg"),
       dockerfile: path.join(

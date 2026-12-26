@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Swarm tasks must receive overlay addresses from the manager, never local IPAM.
 use super::bollard_err;
-use bollard::container::InspectContainerOptions;
-use bollard::models::{Network, Service};
-use bollard::network::{ConnectNetworkOptions, DisconnectNetworkOptions, InspectNetworkOptions};
-use bollard::service::ListServicesOptions;
+use bollard::models::{NetworkConnectRequest, NetworkDisconnectRequest, NetworkInspect, Service};
 use bollard::Docker;
 use serde::Serialize;
 use tonic::Status;
@@ -37,7 +34,7 @@ fn address(value: &str) -> &str {
 /// Network inspect includes every local task endpoint. Ploydok supports a
 /// single-node Swarm, enforced by SwarmEnsureSingleNode, including production.
 pub fn collision(
-    network: &Network,
+    network: &NetworkInspect,
     caddy_id: &str,
     services: &[Service],
 ) -> Option<AttachmentState> {
@@ -89,16 +86,16 @@ pub fn collision(
     None
 }
 
-async fn inspect_network(docker: &Docker, name: &str) -> Result<Network, Status> {
+async fn inspect_network(docker: &Docker, name: &str) -> Result<NetworkInspect, Status> {
     docker
-        .inspect_network(name, None::<InspectNetworkOptions<String>>)
+        .inspect_network(name, None)
         .await
         .map_err(|e| bollard_err("inspect_ingress_network", e))
 }
 
 async fn services(docker: &Docker) -> Result<Vec<Service>, Status> {
     docker
-        .list_services(None::<ListServicesOptions<String>>)
+        .list_services(None)
         .await
         .map_err(|e| bollard_err("list_ingress_services", e))
 }
@@ -122,7 +119,7 @@ pub async fn reconcile(
     let _lock = super::caddy_runtime::LOCK.lock().await;
     let network = inspect_network(docker, network_name).await?;
     let container = docker
-        .inspect_container(container_id, None::<InspectContainerOptions>)
+        .inspect_container(container_id, None)
         .await
         .map_err(|e| bollard_err("inspect_container", e))?;
     let labels = container.config.and_then(|c| c.labels).unwrap_or_default();
@@ -161,9 +158,9 @@ pub async fn reconcile(
         docker
             .connect_network(
                 network_name,
-                ConnectNetworkOptions {
+                NetworkConnectRequest {
                     container: id.clone(),
-                    endpoint_config: Default::default(),
+                    endpoint_config: Some(Default::default()),
                 },
             )
             .await
@@ -172,9 +169,9 @@ pub async fn reconcile(
         docker
             .disconnect_network(
                 network_name,
-                DisconnectNetworkOptions {
+                NetworkDisconnectRequest {
                     container: id.clone(),
-                    force: true,
+                    force: Some(true),
                 },
             )
             .await
@@ -201,7 +198,7 @@ pub async fn reconcile(
 
 /// Treat unknown endpoints and service references as live consumers. Single-node
 /// Swarm is enforced elsewhere, so inspect covers all workload endpoints.
-pub fn has_workloads(network: &Network, caddy_id: &str, services: &[Service]) -> bool {
+pub fn has_workloads(network: &NetworkInspect, caddy_id: &str, services: &[Service]) -> bool {
     let name = network.name.as_deref().unwrap_or_default();
     let lb_name = format!("{name}-endpoint");
     network.containers.as_ref().is_some_and(|endpoints| {
@@ -236,13 +233,15 @@ pub fn has_workloads(network: &Network, caddy_id: &str, services: &[Service]) ->
 pub async fn status(
     docker: &Docker,
 ) -> Result<ploydok_proto::agent::IngressStatusResponse, Status> {
-    use bollard::container::ListContainersOptions;
-    use bollard::network::ListNetworksOptions;
+    use bollard::query_parameters::ListContainersOptions;
     use ploydok_proto::agent::{IngressNetworkIssue, IngressProjectOverlay, IngressStatusResponse};
     use std::collections::HashMap;
     let containers = docker
-        .list_containers(Some(ListContainersOptions::<String> {
-            filters: HashMap::from([("label".into(), vec!["ploydok.kind=infra".into()])]),
+        .list_containers(Some(ListContainersOptions {
+            filters: Some(HashMap::from([(
+                "label".into(),
+                vec!["ploydok.kind=infra".into()],
+            )])),
             ..Default::default()
         }))
         .await
@@ -261,7 +260,7 @@ pub async fn status(
         .as_deref()
         .ok_or_else(|| Status::failed_precondition("ingress_container_id_missing"))?;
     let networks = docker
-        .list_networks(None::<ListNetworksOptions<String>>)
+        .list_networks(None)
         .await
         .map_err(|e| bollard_err("list_ingress_networks", e))?;
     let services = if networks

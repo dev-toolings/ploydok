@@ -2,15 +2,14 @@
 // The zero-replica Swarm service is a deployment descriptor, not a data plane.
 // Standalone overlay endpoints use manager AttachNetwork and support live joins.
 use super::bollard_err;
-use bollard::container::{
-    Config, CreateContainerOptions, InspectContainerOptions, ListContainersOptions,
-    NetworkingConfig, RemoveContainerOptions,
-};
 use bollard::models::{
-    EndpointSettings, HostConfig, PortBinding, RestartPolicy, RestartPolicyNameEnum, ServiceSpec,
+    ContainerCreateBody, EndpointSettings, HostConfig, NetworkingConfig, PortBinding,
+    RestartPolicy, RestartPolicyNameEnum, ServiceSpec,
 };
-use bollard::network::ListNetworksOptions;
-use bollard::service::{InspectServiceOptions, UpdateServiceOptions};
+use bollard::query_parameters::{
+    CreateContainerOptions, InspectServiceOptions, ListContainersOptions, RemoveContainerOptions,
+    UpdateServiceOptions,
+};
 use bollard::Docker;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -24,7 +23,7 @@ pub(super) const REVISION: &str = "ploydok.ingress.revision";
 
 /// Translate the reviewed service descriptor without introducing a shared
 /// workload network. Network membership is deliberately outside the revision.
-pub fn runtime_config(spec: &ServiceSpec) -> Result<Config<String>, Status> {
+pub fn runtime_config(spec: &ServiceSpec) -> Result<ContainerCreateBody, Status> {
     let task = spec
         .task_template
         .as_ref()
@@ -78,7 +77,7 @@ pub fn runtime_config(spec: &ServiceSpec) -> Result<Config<String>, Status> {
         );
     }
     let limits = task.resources.as_ref().and_then(|r| r.limits.as_ref());
-    let mut config = Config {
+    let mut config = ContainerCreateBody {
         image: Some(image),
         env: c.env.clone(),
         user: c.user.clone(),
@@ -167,10 +166,7 @@ pub async fn reconcile_locked(docker: &Docker) -> Result<Option<String>, Status>
         ));
     }
     let mut config = runtime_config(&spec)?;
-    let existing = match docker
-        .inspect_container(NAME, None::<InspectContainerOptions>)
-        .await
-    {
+    let existing = match docker.inspect_container(NAME, None).await {
         Ok(c) => Some(c),
         Err(bollard::errors::Error::DockerResponseServerError {
             status_code: 404, ..
@@ -202,7 +198,7 @@ pub async fn reconcile_locked(docker: &Docker) -> Result<Option<String>, Status>
     // All project overlays are attached before --resume reloads dynamic routes.
     // Only Caddy joins them; no project gains access to another project's plane.
     let networks = docker
-        .list_networks(None::<ListNetworksOptions<String>>)
+        .list_networks(None)
         .await
         .map_err(|e| bollard_err("list_ingress_networks", e))?;
     let mut endpoints = HashMap::new();
@@ -240,7 +236,7 @@ pub async fn reconcile_locked(docker: &Docker) -> Result<Option<String>, Status>
         return Err(Status::failed_precondition("ingress_base_networks_missing"));
     }
     config.networking_config = Some(NetworkingConfig {
-        endpoints_config: endpoints,
+        endpoints_config: Some(endpoints),
     });
     let replicated = spec
         .mode
@@ -248,17 +244,21 @@ pub async fn reconcile_locked(docker: &Docker) -> Result<Option<String>, Status>
         .and_then(|m| m.replicated.as_mut())
         .ok_or_else(|| Status::failed_precondition("ingress_requires_replicated_descriptor"))?;
     if replicated.replicas != Some(0) {
+        let version = current
+            .version
+            .and_then(|v| v.index)
+            .ok_or_else(|| Status::failed_precondition("ingress_descriptor_version_missing"))?;
         replicated.replicas = Some(0);
         docker
             .update_service(
                 "ploydok_caddy",
                 spec.clone(),
                 UpdateServiceOptions {
-                    version: current.version.and_then(|v| v.index).ok_or_else(|| {
-                        Status::failed_precondition("ingress_descriptor_version_missing")
+                    version: i32::try_from(version).map_err(|_| {
+                        Status::failed_precondition("ingress_descriptor_version_out_of_range")
                     })?,
-                    registry_auth_from: true,
-                    rollback: false,
+                    registry_auth_from: "previous-spec".into(),
+                    rollback: None,
                 },
                 None,
             )
@@ -269,11 +269,11 @@ pub async fn reconcile_locked(docker: &Docker) -> Result<Option<String>, Status>
     timeout(Duration::from_secs(30), async {
         loop {
             let tasks = docker
-                .list_containers(Some(ListContainersOptions::<String> {
-                    filters: HashMap::from([(
+                .list_containers(Some(ListContainersOptions {
+                    filters: Some(HashMap::from([(
                         "label".into(),
                         vec!["com.docker.swarm.service.name=ploydok_caddy".into()],
-                    )]),
+                    )])),
                     ..Default::default()
                 }))
                 .await
@@ -295,7 +295,7 @@ pub async fn reconcile_locked(docker: &Docker) -> Result<Option<String>, Status>
                     .ok_or_else(|| Status::failed_precondition("ingress_runtime_id_missing"))?;
             if c.state.as_ref().and_then(|s| s.running) != Some(true) {
                 docker
-                    .start_container::<String>(&id, None)
+                    .start_container(&id, None)
                     .await
                     .map_err(|e| bollard_err("start_ingress_runtime", e))?;
             }
@@ -317,15 +317,15 @@ pub async fn reconcile_locked(docker: &Docker) -> Result<Option<String>, Status>
     let created = docker
         .create_container(
             Some(CreateContainerOptions {
-                name: NAME,
-                platform: None,
+                name: Some(NAME.into()),
+                ..Default::default()
             }),
             config,
         )
         .await
         .map_err(|e| bollard_err("create_ingress_runtime", e))?;
     docker
-        .start_container::<String>(&created.id, None)
+        .start_container(&created.id, None)
         .await
         .map_err(|e| bollard_err("start_ingress_runtime", e))?;
     Ok(Some(created.id))

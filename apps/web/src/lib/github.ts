@@ -70,6 +70,8 @@ export interface ImportGitHubAppPayload {
   webhookSecret?: string
   slug: string
   name: string
+  /** Web address of a GitHub Enterprise instance; omit for github.com. */
+  baseUrl?: string
 }
 
 export interface AppInstallation {
@@ -462,12 +464,14 @@ export interface GitHubOrganizationLookup {
 }
 
 /** Confirms a typed login is an existing GitHub organization. */
-export function useGitHubOrganizationLookup(login: string) {
+export function useGitHubOrganizationLookup(login: string, baseUrl = "") {
   return useQuery<GitHubOrganizationLookup, ApiError>({
-    queryKey: ["github", "organization-lookup", login.toLowerCase()],
+    queryKey: ["github", "organization-lookup", login.toLowerCase(), baseUrl],
     queryFn: () =>
       apiFetch<GitHubOrganizationLookup>(
-        `/github/app/organization-lookup?login=${encodeURIComponent(login)}`
+        `/github/app/organization-lookup?login=${encodeURIComponent(login)}${
+          baseUrl ? `&base_url=${encodeURIComponent(baseUrl)}` : ""
+        }`
       ),
     enabled: login.length > 0,
     staleTime: 60_000,

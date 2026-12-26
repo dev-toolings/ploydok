@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import * as React from "react"
 import { cva } from "class-variance-authority"
 import { Slot } from "radix-ui"
 import { RiLoader4Line } from "@remixicon/react"
 
 import { cn } from "@workspace/ui/lib/utils"
+import type * as React from "react"
 import type { VariantProps } from "class-variance-authority"
 
 const buttonVariants = cva(

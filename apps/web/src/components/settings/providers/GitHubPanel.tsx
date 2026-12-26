@@ -78,6 +78,8 @@ const INSTALL_ERROR_KEYS = [
   "missing_installation_id",
   "sync_failed",
   "github_app_required",
+  "github_app_id_conflict",
+  "github_installation_conflict",
 ] as const
 
 type InstallErrorKey = (typeof INSTALL_ERROR_KEYS)[number]
@@ -399,7 +401,8 @@ export function GitHubPanel(): React.JSX.Element {
             organizationApp: {
               isPending: createApp.isPending,
               error: createApp.error,
-              onCreate: (organization) => void createApp.start(organization),
+              onCreate: (organization, baseUrl) =>
+                void createApp.start(organization, baseUrl),
             },
           }}
         />
@@ -525,7 +528,7 @@ interface AdminAccountsProps {
   organizationApp: {
     isPending: boolean
     error: string | null
-    onCreate: (organization: string) => void
+    onCreate: (organization: string, baseUrl?: string) => void
   }
 }
 
@@ -1333,23 +1336,36 @@ function AddGitHubOrganizationApp({
   error,
 }: {
   isPending: boolean
-  onCreate: (organization: string) => void
+  onCreate: (organization: string, baseUrl?: string) => void
   error: string | null
 }): React.JSX.Element {
   const { t } = useTranslation("settings")
   const [open, setOpen] = React.useState(false)
   const [organization, setOrganization] = React.useState("")
-  const [debounced, setDebounced] = React.useState("")
+  const [debounced, setDebounced] = React.useState({ login: "", baseUrl: "" })
+  const [enterpriseUrl, setEnterpriseUrl] = React.useState("")
   const trimmed = organization.trim()
-  const valid = GITHUB_LOGIN_PATTERN.test(trimmed)
+  const baseUrl = enterpriseUrl.trim()
+  const baseUrlValid =
+    baseUrl === "" || /^https:\/\/[^/\s]+\.[^/\s]+\/?$/.test(baseUrl)
+  const valid = GITHUB_LOGIN_PATTERN.test(trimmed) && baseUrlValid
 
   React.useEffect(() => {
-    const timer = setTimeout(() => setDebounced(valid ? trimmed : ""), 400)
+    // The address is debounced with the login: a lookup must never reach
+    // github.com or a half-typed host while the address is being edited.
+    const timer = setTimeout(
+      () =>
+        setDebounced(
+          valid ? { login: trimmed, baseUrl } : { login: "", baseUrl: "" }
+        ),
+      400
+    )
     return () => clearTimeout(timer)
-  }, [trimmed, valid])
+  }, [trimmed, baseUrl, valid])
 
-  const lookup = useGitHubOrganizationLookup(debounced)
-  const settled = debounced === trimmed && valid
+  const lookup = useGitHubOrganizationLookup(debounced.login, debounced.baseUrl)
+  const settled =
+    valid && debounced.login === trimmed && debounced.baseUrl === baseUrl
   const found =
     settled && lookup.data && !lookup.data.hasApp ? lookup.data : null
 
@@ -1370,7 +1386,7 @@ function AddGitHubOrganizationApp({
       noValidate
       onSubmit={(event) => {
         event.preventDefault()
-        if (found) onCreate(found.login)
+        if (found) onCreate(found.login, baseUrl || undefined)
       }}
     >
       <div className="space-y-1">
@@ -1391,8 +1407,26 @@ function AddGitHubOrganizationApp({
           spellCheck={false}
         />
       </div>
+      <div className="space-y-1">
+        <Label htmlFor="github-org-app-enterprise">
+          {t("github.enterpriseUrl")}
+        </Label>
+        <Input
+          id="github-org-app-enterprise"
+          type="url"
+          inputMode="url"
+          value={enterpriseUrl}
+          onChange={(event) => setEnterpriseUrl(event.target.value)}
+          placeholder="https://github.example.com"
+          autoComplete="off"
+          spellCheck={false}
+          aria-invalid={!baseUrlValid}
+        />
+      </div>
       <div className="min-h-10 text-sm" aria-live="polite">
-        {trimmed && !valid ? (
+        {!baseUrlValid ? (
+          <p className="text-destructive">{t("github.enterpriseUrlInvalid")}</p>
+        ) : trimmed && !valid ? (
           <p className="text-destructive">{t("github.orgApp.invalid")}</p>
         ) : !settled || lookup.isFetching ? (
           trimmed ? (

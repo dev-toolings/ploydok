@@ -21,10 +21,10 @@
   },
   "devDependencies": {
     "@types/bun": "latest",
-    "postgres": "^3.4.9",
-    "prettier": "^3.9.10",
+    "postgres": "^3.4.11",
+    "prettier": "^3.10.3",
     "prettier-plugin-tailwindcss": "^0.7.4",
-    "turbo": "^2.11.8",
+    "turbo": "^2.11.17",
     "typescript": "5.9.3"
   },
   "packageManager": "bun@1.4.4",
@@ -32,6 +32,7 @@
     "node": ">=22"
   },
   "overrides": {
+    "dompurify": "^3.5.0",
     "protobufjs": "7.6.5"
   },
   "workspaces": [
@@ -43,7 +44,7 @@
     "@internationalized/date": "^3.12.4",
     "@remixicon/react": "^4.9.0",
     "motion": "^12.43.0",
-    "react-aria-components": "^1.22.1",
-    "tailwind-merge": "^3.7.0"
+    "react-aria-components": "^1.23.0",
+    "tailwind-merge": "^3.7.3"
   }
 }

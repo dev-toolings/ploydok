@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test"
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test"
+import * as childProcess from "node:child_process"
 import { execFileSync } from "node:child_process"
+import { once } from "node:events"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -20,14 +22,12 @@ mock.module("../logger", () => ({
 }))
 
 const tempDirs: string[] = []
-
-beforeEach(() => {
-  delete Bun.env.PLOYDOK_APP_VOLUMES_ROOT
-  delete Bun.env.PLOYDOK_BUILD_DIR
-  delete process.env.PLOYDOK_APP_VOLUMES_ROOT
-})
+const testEnv = { PLOYDOK_LOCAL_STORAGE_DIR: "" }
+mock.module("../env", () => ({ env: testEnv }))
 
 afterEach(async () => {
+  mock.restore()
+  delete process.env.PLOYDOK_APP_VOLUMES_ROOT
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -79,13 +79,11 @@ function buildDb(selectResults: unknown[]) {
 }
 
 describe("runVolumeBackupOnce", () => {
-  it("archives an app volume to the local filesystem and updates metadata", async () => {
+  async function fixture() {
     const rootDir = await mkdtemp(path.join(tmpdir(), "ploydok-app-volumes-"))
-    const buildDir = await mkdtemp(path.join(tmpdir(), "ploydok-builds-"))
-    tempDirs.push(rootDir, buildDir)
+    tempDirs.push(rootDir)
 
-    Bun.env.PLOYDOK_APP_VOLUMES_ROOT = rootDir
-    Bun.env.PLOYDOK_BUILD_DIR = buildDir
+    testEnv.PLOYDOK_LOCAL_STORAGE_DIR = path.join(rootDir, "storage")
     process.env.PLOYDOK_APP_VOLUMES_ROOT = rootDir
 
     const appId = "app-1"
@@ -134,7 +132,28 @@ describe("runVolumeBackupOnce", () => {
     ])
 
     const { runVolumeBackupOnce } = await import("./volume")
-    const result = await runVolumeBackupOnce(db, appId, volumeId)
+    return {
+      run: () => runVolumeBackupOnce(db, appId, volumeId),
+      inserts,
+      updates,
+      deletes,
+    }
+  }
+
+  it("archives an app volume even when tar closes before storage is ready", async () => {
+    const { run, inserts, updates, deletes } = await fixture()
+    const storage = await import("./storage")
+    const write = storage.writeBackupStream
+    const spawned = spyOn(childProcess, "spawn")
+    spyOn(storage, "writeBackupStream").mockImplementation(async (...args) => {
+      const tar = spawned.mock.results[0]?.value
+      if (!(tar instanceof childProcess.ChildProcess)) {
+        throw new Error("Missing tar")
+      }
+      await once(tar, "close")
+      return write(...args)
+    })
+    const result = await run()
 
     expect(result.status).toBe("succeeded")
     expect(result.sizeBytes).toBeGreaterThan(0)
@@ -161,5 +180,17 @@ describe("runVolumeBackupOnce", () => {
       )
     ).toBe(true)
     expect(deletes).toHaveLength(0)
+  })
+
+  it("marks an empty archive as failed even when the child exits successfully", async () => {
+    const { run, updates } = await fixture()
+    const spawn = childProcess.spawn
+    const commands: { spawn(command: string): childProcess.ChildProcess } =
+      childProcess
+    spyOn(commands, "spawn").mockImplementationOnce(() => spawn("true"))
+    const result = await run()
+    expect(result.status).toBe("failed")
+    expect(result.sizeBytes).toBe(0)
+    expect(updates[0]?.values.status).toBe("failed")
   })
 })

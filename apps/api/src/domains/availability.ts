@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { or, sql } from "drizzle-orm"
+import { and, eq, inArray, or, sql } from "drizzle-orm"
 import type { AnyColumn } from "drizzle-orm/column"
 import { apps, domains, services } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
@@ -134,6 +134,49 @@ function hostnameCondition(
   )
 }
 
+/**
+ * Preview domains a hostname would shadow: an app previews under <base> and
+ * publishes pr-<n>.<base>, so <base>, *.<base> and pr-<n>.<base> are claimed
+ * by it. Mirrors previewDomainBase (webhook-handlers/pull-request.ts).
+ */
+async function findPreviewClaims(
+  db: Db,
+  hostname: string,
+  excludeAppId: string | undefined
+): Promise<AppDomainCollision[]> {
+  const claimed = new Set([hostname.replace(/^(\*|pr-\d+)\./, "")])
+  claimed.add(hostname)
+  const rows = await db
+    .select({
+      id: apps.id,
+      slug: apps.slug,
+      preview_wildcard: apps.preview_wildcard,
+    })
+    .from(apps)
+    .where(
+      and(
+        eq(apps.preview_enabled, true),
+        inArray(
+          sql`coalesce(nullif(${apps.preview_wildcard}, ''), 'preview.' || ${apps.slug})`,
+          [...claimed]
+        )
+      )
+    )
+    .limit(32)
+  return rows
+    .filter((row) => row.id !== excludeAppId)
+    .map((row) => ({
+      row,
+      base: row.preview_wildcard || `preview.${row.slug}`,
+    }))
+    .filter(({ base }) => claimed.has(base))
+    .map(({ row, base }) => ({
+      resource: "app" as const,
+      resourceId: row.id,
+      hostname: base,
+    }))
+}
+
 export async function findDomainCollisions(
   db: Db,
   rawHostname: string,
@@ -147,7 +190,8 @@ export async function findDomainCollisions(
   const candidates = domainCollisionCandidates(hostname)
   const wildcardRequested = hostname.startsWith("*.")
 
-  const [appRows, domainRows, serviceRows] = await Promise.all([
+  const [previewClaims, appRows, domainRows, serviceRows] = await Promise.all([
+    findPreviewClaims(db, hostname, opts.excludeAppId),
     db
       .select({ id: apps.id, hostname: apps.domain })
       .from(apps)
@@ -166,6 +210,7 @@ export async function findDomainCollisions(
   ])
 
   return [
+    ...previewClaims,
     ...appRows
       .filter((row) => row.id !== opts.excludeAppId && row.hostname)
       .map((row) => ({

@@ -2064,6 +2064,18 @@ githubRouter.get("/app/setup", async (c) => {
 
 // [S4.2.A App flow — BEGIN]
 
+/**
+ * App and installation ids are unique per GitHub instance only, while rows are
+ * keyed by the bare id: a write coming from another instance would replace the
+ * credentials of the stored one, so it is refused.
+ */
+function sameGitHubInstance(
+  a: string | null | undefined,
+  b: string | null | undefined
+): boolean {
+  return githubUrls(a).web === githubUrls(b).web
+}
+
 // ---------------------------------------------------------------------------
 // POST /github/app/manifest  (auth required — wired in app.ts)
 // ---------------------------------------------------------------------------
@@ -2140,9 +2152,29 @@ githubRouter.post("/app/import", githubWriteScope, async (c) => {
     )
   }
 
-  const importBase = parseGitHubBaseUrl(parsed.data.baseUrl)
-  if (!importBase.ok) {
+  const givenBase = parseGitHubBaseUrl(parsed.data.baseUrl)
+  if (!givenBase.ok) {
     return c.json({ error: "invalid_github_base_url" }, 400)
+  }
+  // Reconnecting an App already known here keeps its GitHub instance: the
+  // form does not ask for it again.
+  const storedApp = await getGitHubAppConfigByAppId(db, parsed.data.appId)
+  const importBase =
+    parsed.data.baseUrl === undefined
+      ? { baseUrl: storedApp?.base_url ?? null }
+      : givenBase
+  if (
+    storedApp &&
+    !sameGitHubInstance(storedApp.base_url, importBase.baseUrl)
+  ) {
+    return c.json(
+      {
+        error: "github_app_id_conflict",
+        message:
+          "A GitHub App with this App ID is already connected from another GitHub instance. Remove it before connecting this one.",
+      },
+      409
+    )
   }
   const privateKey = normalizePem(parsed.data.privateKey)
   if (!privateKey.includes("BEGIN") || !privateKey.includes("PRIVATE KEY")) {
@@ -2348,6 +2380,25 @@ githubRouter.get("/app/callback", async (c) => {
     const installation = proof.installations.find(
       (candidate) => String(candidate.id) === oauthState.installationId
     )
+    const installationOwner = await getGitHubAppConfigForInstallation(
+      db,
+      oauthState.installationId
+    )
+    if (
+      installationOwner &&
+      installationOwner.id !== config.id &&
+      !sameGitHubInstance(installationOwner.base_url, config.base_url)
+    ) {
+      return c.redirect(
+        buildReturnUrl(
+          oauthState.returnTo,
+          new URLSearchParams({
+            install_error: "github_installation_conflict",
+          })
+        ),
+        302
+      )
+    }
     let organizationMembership: Awaited<
       ReturnType<typeof verifyGitHubOrganizationAdmin>
     > = "verified"
@@ -2429,7 +2480,7 @@ githubRouter.get("/app/callback", async (c) => {
         if (!currentConfig || !isSameStoredGitHubApp(config, currentConfig)) {
           return false
         }
-        await upsertInstallation(transactionDb, {
+        const written = await upsertInstallation(transactionDb, {
           id: getGitHubInstallationDbId(oauthState.installationId),
           github_app_id: config.id,
           provider: "github",
@@ -2446,6 +2497,7 @@ githubRouter.get("/app/callback", async (c) => {
           last_synced_at: now,
           created_at: now,
         })
+        if (written === false) return "conflict" as const
         await assignGitHubInstallationToUser(
           transactionDb,
           oauthState.installationId,
@@ -2473,11 +2525,16 @@ githubRouter.get("/app/callback", async (c) => {
         })
         return true
       })
-      if (!committed) {
+      if (committed !== true) {
         return c.redirect(
           buildReturnUrl(
             oauthState.returnTo,
-            new URLSearchParams({ install_error: "github_app_changed" })
+            new URLSearchParams({
+              install_error:
+                committed === "conflict"
+                  ? "github_installation_conflict"
+                  : "github_app_changed",
+            })
           ),
           302
         )
@@ -2569,6 +2626,20 @@ githubRouter.get("/app/callback", async (c) => {
     // webhook handler refuses requests when the decrypted secret is empty.
     webhook_secret: string | null
     owner?: { login?: string; type?: string } | null
+  }
+
+  // GitHub has already registered the App at this point; refusing here only
+  // protects the stored one. A browser navigation cannot read a 409 body, so
+  // the refusal goes back to the panel as a translated error.
+  const storedApp = await getGitHubAppConfigByAppId(db, String(data.id))
+  if (storedApp && !sameGitHubInstance(storedApp.base_url, appState.baseUrl)) {
+    return c.redirect(
+      buildReturnUrl(
+        returnTo,
+        new URLSearchParams({ install_error: "github_app_id_conflict" })
+      ),
+      302
+    )
   }
 
   const [clientSecretResult, pemResult, webhookSecretResult] =
@@ -2680,7 +2751,9 @@ githubRouter.get("/app/organization-lookup", async (c) => {
     avatar_url?: unknown
   }
   const taken = (await listGitHubAppConfigs(db)).some(
-    (app) => app.owner_login?.toLowerCase() === login.toLowerCase()
+    (app) =>
+      app.owner_login?.toLowerCase() === login.toLowerCase() &&
+      sameGitHubInstance(app.base_url, lookupBase.baseUrl)
   )
   return c.json({
     login: typeof org.login === "string" ? org.login : login,

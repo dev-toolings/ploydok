@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import * as React from "react"
 import { RiCloseLine } from "@remixicon/react"
 import { Dialog as SheetPrimitive } from "radix-ui"
 
 import { Button } from "@workspace/ui/components/button"
 import { cn } from "@workspace/ui/lib/utils"
+import type * as React from "react"
 
 function Sheet({ ...props }: React.ComponentProps<typeof SheetPrimitive.Root>) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />

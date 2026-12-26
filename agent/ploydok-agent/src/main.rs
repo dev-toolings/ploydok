@@ -72,7 +72,9 @@ async fn main() -> anyhow::Result<()> {
     };
 
     // ── Docker client ────────────────────────────────────────────────────────
-    let docker = bollard::Docker::connect_with_socket_defaults()?;
+    let docker = bollard::Docker::connect_with_socket_defaults()?
+        .negotiate_version()
+        .await?;
     docker.ping().await?;
     info!("connected to Docker daemon");
     buildkit_profile::spawn_reconcile_task(docker.clone());

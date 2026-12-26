@@ -16,7 +16,7 @@ use bollard::models::{
     TaskSpecContainerSpecPrivilegesAppArmorModeEnum, TaskSpecContainerSpecPrivilegesSeccomp,
     TaskSpecContainerSpecPrivilegesSeccompModeEnum,
 };
-use bollard::service::{InspectServiceOptions, ListServicesOptions, UpdateServiceOptions};
+use bollard::query_parameters::{InspectServiceOptions, ListServicesOptions, UpdateServiceOptions};
 use tokio::time::{interval, MissedTickBehavior};
 use tracing::{info, warn};
 
@@ -64,11 +64,11 @@ pub fn relax_profile(spec: &mut ServiceSpec) -> bool {
 
 async fn reconcile_once(docker: &bollard::Docker) -> Result<(), bollard::errors::Error> {
     let services = docker
-        .list_services(Some(ListServicesOptions::<String> {
-            filters: HashMap::from([(
+        .list_services(Some(ListServicesOptions {
+            filters: Some(HashMap::from([(
                 "label".to_string(),
                 BUILDKIT_LABELS.iter().map(|l| l.to_string()).collect(),
-            )]),
+            )])),
             ..Default::default()
         }))
         .await?;
@@ -88,7 +88,14 @@ async fn reconcile_once(docker: &bollard::Docker) -> Result<(), bollard::errors:
         if !needs_relaxed_profile(&spec) || !relax_profile(&mut spec) {
             continue;
         }
-        let version = current.version.and_then(|v| v.index).unwrap_or(0);
+        let Some(version) = current
+            .version
+            .and_then(|v| v.index)
+            .and_then(|v| i32::try_from(v).ok())
+        else {
+            warn!(service_id = %id, "Missing or out-of-range BuildKit service version");
+            continue;
+        };
         let name = spec.name.clone().unwrap_or_else(|| id.clone());
         docker
             .update_service(
@@ -96,8 +103,8 @@ async fn reconcile_once(docker: &bollard::Docker) -> Result<(), bollard::errors:
                 spec,
                 UpdateServiceOptions {
                     version,
-                    registry_auth_from: true,
-                    rollback: false,
+                    registry_auth_from: "previous-spec".to_string(),
+                    rollback: None,
                 },
                 None,
             )

@@ -34,6 +34,7 @@ import {
 import { DockerCleanupDialog } from "../../../../components/monitoring/DockerCleanupDialog"
 import { ALERT, CARD, TILE } from "../../../../components/monitoring/surface"
 import { ShellPage } from "../../../../components/layout/AppShell"
+import { useDateFormat } from "../../../../lib/time-zone"
 import type { ApiError } from "../../../../lib/api"
 import type {
   DiskJobStatus,
@@ -84,12 +85,6 @@ function diskBarTone(pct: number): string {
   return "bg-viz-400"
 }
 
-// Absolute rather than relative: nothing re-renders this panel on a timer, so
-// an "N seconds ago" label would freeze at whatever it said on the last fetch.
-function formatMeasuredAt(iso: string): string {
-  return new Date(iso).toLocaleTimeString()
-}
-
 /** What a succeeded cleanup job still left in place. */
 function cleanupShortfall(job: DiskJobStatus): {
   buildsActive: boolean
@@ -106,6 +101,7 @@ function cleanupShortfall(job: DiskJobStatus): {
 
 function AdminDiskPage(): React.JSX.Element {
   const { t } = useTranslation("monitoring")
+  const dateFormat = useDateFormat()
   const qc = useQueryClient()
   const [refreshRequested, setRefreshRequested] = React.useState(false)
   const [activeJob, setActiveJob] = React.useState<{
@@ -239,7 +235,9 @@ function AdminDiskPage(): React.JSX.Element {
       ? t(data.refreshedAt ? "adminDisk.refreshing" : "adminDisk.measuring")
       : data.refreshedAt
         ? t("adminDisk.measuredAt", {
-            time: formatMeasuredAt(data.refreshedAt),
+            // Absolute rather than relative: nothing re-renders this panel
+            // on a timer, so an "N seconds ago" label would freeze.
+            time: dateFormat.time(data.refreshedAt),
           })
         : t("common:unavailable")
   const firstMeasurePending = data?.refreshedAt === null && data.stale

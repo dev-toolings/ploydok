@@ -2422,7 +2422,9 @@ function DomainStep({
               description={
                 availability.dns.status === "valid"
                   ? t("create.dnsReadyHint")
-                  : t("create.dnsPendingHint")
+                  : availability.expectedRecords.length === 0
+                    ? t("create.dnsNothingToCreateHint")
+                    : t("create.dnsPendingHint")
               }
             />
             <DomainStatePanel

@@ -130,6 +130,14 @@ jobs:
           cache-from: type=gha,scope=ploydok-caddy
           cache-to: type=gha,mode=max,scope=ploydok-caddy
 
+      # The compose file refuses to start Caddy without the host folder it
+      # serves static sites from (`make secrets-init` sets it in dev). The API
+      # under test writes to the same folder, so later steps inherit it.
+      - name: Create the static sites root
+        run: |
+          mkdir -p "$RUNNER_TEMP/ploydok-static"
+          echo "PLOYDOK_STATIC_ROOT=$RUNNER_TEMP/ploydok-static" >> "$GITHUB_ENV"
+
       - name: Start Caddy
         run: docker compose -f infra/docker-compose.yml up -d --no-build caddy
 

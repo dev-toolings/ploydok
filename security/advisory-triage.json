@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "reviewedOn": "2026-10-14",
-  "reviewBy": "2026-10-28",
+  "reviewedOn": "2026-12-25",
+  "reviewBy": "2027-01-08",
   "baseline": {
     "sourceCommit": "bb2459e",
     "command": "bun audit --json",
@@ -15,19 +15,19 @@
   "entries": [
     {
       "ids": [
-        1240992
+        1243066
       ],
-      "package": "braces",
-      "lockedVersion": "3.0.3",
+      "package": "zod",
+      "lockedVersion": "3.25.76",
       "severity": "high",
       "classification": "build-time",
       "decision": "temporarily-accepted",
-      "dependencyPath": "@workspace/ui -> shadcn -> fast-glob -> micromatch -> braces (also ts-morph -> @ts-morph/common -> fast-glob)",
-      "rationale": "The only locked braces instance is used by shadcn code-generation tooling through fast-glob. Repository runtime source does not import shadcn, fast-glob, micromatch or braces. No Ploydok HTTP request or customer application pattern is passed to this code-generation dependency. Upstream currently publishes no patched braces version.",
-      "mitigation": "Keep shadcn/code-generation tooling confined to maintainer-controlled repository patterns; do not expose it as an API or process customer-controlled glob expressions. Re-evaluate immediately if this boundary changes.",
-      "reviewBy": "2026-10-28",
+      "dependencyPath": "@workspace/ui -> shadcn -> zod 3.25.76 (and shadcn -> zod-to-json-schema -> zod 3.25.76); the MCP SDK pulled by shadcn resolves zod 4.6.7",
+      "rationale": "zod 3.25.76 is only resolved by the shadcn code-generation CLI, which pins zod ^3. packages/ui uses shadcn for one stylesheet import (shadcn/tailwind.css) and never runs its code. Every runtime import of zod in the API, the web app and the MCP SDK resolves to zod 4.6.7, which is patched.",
+      "mitigation": "Keep shadcn confined to maintainer-run code generation; never feed it untrusted input. Drop this entry when shadcn accepts zod 4.",
+      "reviewBy": "2027-01-08",
       "advisoryUrls": [
-        "https://github.com/advisories/GHSA-vfj7-8cjw-p6xm"
+        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5"
       ]
     }
   ],
@@ -99,14 +99,14 @@
         1240621,
         1241204
       ],
-      "lockedVersion": "3.4.15",
+      "lockedVersion": "3.5.2 (package, overridden); 3.4.17 (copy vendored in monaco-editor 0.58.0)",
       "severity": "low",
       "classification": "runtime",
       "decision": "temporarily-accepted",
-      "dependencyPath": "web -> @monaco-editor/react -> monaco-editor 0.57.0 -> dompurify 3.4.15 (also vendored in Monaco)",
-      "rationale": "The advisories require IN_PLACE with DOM node input, including a node-removing afterSanitize hook or a removed rawtext root. Monaco esm/vs/base/browser/domSanitize.js sanitizes strings, never sets IN_PLACE, and does not install a node-removing afterSanitize hook. No direct Ploydok DOMPurify use was found. Reachability assessment is source-only, not a browser exploit test.",
+      "dependencyPath": "web -> @monaco-editor/react -> monaco-editor 0.58.0 -> dompurify 3.5.2 through the root override; Monaco also ships its own copy 3.4.17 in esm/vs/base/browser/dompurify",
+      "rationale": "The root override resolves the dompurify package to 3.5.2, so bun audit no longer reports these ids. The copy vendored inside Monaco stays at 3.4.17 and is invisible to the audit. The advisories require IN_PLACE with DOM node input, including a node-removing afterSanitize hook or a removed rawtext root. Monaco esm/vs/base/browser/domSanitize.js sanitizes strings, never sets IN_PLACE, and does not install a node-removing afterSanitize hook. No direct Ploydok DOMPurify use was found. Reachability assessment is source-only, not a browser exploit test.",
       "mitigation": "Preserve string-input sanitization without IN_PLACE. Track an upstream Monaco release updating its vendored sanitizer; a package override alone would not patch that vendored copy. Re-review any sanitizer configuration change.",
-      "reviewBy": "2026-10-28",
+      "reviewBy": "2027-01-08",
       "advisoryUrls": [
         "https://github.com/advisories/GHSA-p98j-92pf-mc4p",
         "https://github.com/advisories/GHSA-6688-9rhm-gjv2"
@@ -114,11 +114,11 @@
     }
   ],
   "remainingAudit": {
-    "packages": 3,
-    "occurrences": 4,
+    "packages": 7,
+    "occurrences": 11,
     "high": 1,
-    "moderate": 1,
-    "low": 2,
+    "moderate": 9,
+    "low": 1,
     "critical": 0
   },
   "gate": "scripts/check-dependency-advisories.ts and the release-images.yml audit:dependencies step remain unchanged and active. Only current high/critical advisory IDs belong in entries; lower severities are tracked in nonBlockingResiduals. No test-only advisories remain in this locked tree."

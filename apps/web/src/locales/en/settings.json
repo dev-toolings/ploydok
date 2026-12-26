@@ -143,7 +143,9 @@
       "missing_installation_id": "GitHub did not return an installation id. Please retry from the install button.",
       "sync_failed": "GitHub installation completed, but Ploydok could not queue the repository sync. Please refresh or sync manually.",
       "generic": "GitHub installation did not complete correctly. Please retry.",
-      "github_app_required": "Several GitHub Apps are configured. Choose the account to install on."
+      "github_app_required": "Several GitHub Apps are configured. Choose the account to install on.",
+      "github_app_id_conflict": "This App ID is already connected from another GitHub instance. Remove that App in Ploydok before connecting this one. The App just created on GitHub was not saved.",
+      "github_installation_conflict": "This installation id already belongs to an App from another GitHub instance. Remove that App in Ploydok before installing this one."
     },
     "orgApp": {
       "title": "Connect a GitHub organization",

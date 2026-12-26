@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import * as React from "react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 import { RiCloseLine } from "@remixicon/react"
 
 import { cn } from "@workspace/ui/lib/utils"
 import { Button } from "@workspace/ui/components/button"
+import type * as React from "react"
 
 function Dialog({
   ...props

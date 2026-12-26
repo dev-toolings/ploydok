@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import * as React from "react"
 import { Label as LabelPrimitive } from "radix-ui"
 
 import { cn } from "@workspace/ui/lib/utils"
+import type * as React from "react"
 
 function Label({
   className,
