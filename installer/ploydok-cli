@@ -96,6 +96,8 @@ verify_image() {
 }
 
 resolve_verified_image() {
+  # Callers capture stdout in a command substitution, where errexit may be
+  # disabled. A failed pull or signature must never yield a usable digest.
   local image="$1"
   local repository
   if [[ "$image" == *@sha256:* ]]; then
@@ -106,7 +108,7 @@ resolve_verified_image() {
   local resolved
 
   if [[ "$DRY_RUN" == "1" ]]; then
-    verify_image "$image" >&2
+    verify_image "$image" >&2 || return 1
     run docker pull "$image" >&2
     printf '%s\n' "$image"
     return
@@ -116,16 +118,16 @@ resolve_verified_image() {
     exit 3
   fi
 
-  docker pull "$image" >&2
+  docker pull "$image" >&2 || return 1
   resolved="$(
     docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" |
       grep -F "${repository}@sha256:" | head -n1
-  )"
-  [[ "$resolved" =~ @sha256:[0-9a-f]{64}$ ]] || {
+  )" || return 5
+  [[ "$resolved" =~ @sha256:[0-9a-f]{64}$ && ( "$image" != *@sha256:* || "$image" == "$resolved" ) ]] || {
     echo "could not resolve an immutable digest for $image" >&2
     exit 5
   }
-  verify_image "$resolved" >&2
+  verify_image "$resolved" >&2 || return 1
   printf '%s\n' "$resolved"
 }
 
@@ -391,7 +393,7 @@ check_shuttle_buildkit() {
 
 deploy_stack() {
   local -a deploy=(docker stack deploy --resolve-image always --with-registry-auth)
-  if [[ "$SHUTTLE_STAGING" == 1 ]]; then
+  if [[ "$STAGED_UPGRADE" == 1 ]]; then
     # Pruning a partial stack would delete the existing worker.
     deploy=(timeout 240 "${deploy[@]}" --detach=false -c - ploydok)
     if [[ "$DRY_RUN" == 1 ]]; then run "${deploy[@]}"; else shuttle_stack "$1" | "${deploy[@]}"; fi
@@ -612,6 +614,27 @@ EOF
     done
     [[ -n "$VERSION" ]] || { echo "--version is required" >&2; exit 1; }
     runtime="$(runtime_kind)"
+    STAGED_UPGRADE="$SHUTTLE_STAGING"
+    # The release job exercises an upgrade immediately after installing on a
+    # disposable runner. Only an unclaimed, signed instance can use this path.
+    if [[ "${PLOYDOK_RELEASE_GATE:-0}" == 1 ]]; then
+      marker="$(real_path /run/ploydok-release-candidate)"
+      [[ "$SHUTTLE_STAGING" == 0 && "$runtime" == swarm && "$DRY_RUN" == 0 &&
+         "$INSTALL_DIR" == /opt/ploydok && "$DATA_DIR" == /var/lib/ploydok &&
+         "$VERSION" =~ ^candidate-[a-f0-9]{40}$ && -f "$marker" && ! -L "$marker" &&
+         "$(<"$marker")" == "$VERSION" && "$IMAGE_MANIFEST" == /* && -z "$REGISTRY" &&
+         "$INCLUDE_DATA_PLANE" == 1 && "$SKIP_MIGRATIONS" == 0 &&
+         "${PLOYDOK_INSTALL_SKIP_COSIGN:-0}" == 0 && -z "${PLOYDOK_COSIGN_IDENTITY_REGEXP:-}" ]] || {
+        echo "release gate requires the signed candidate on its disposable Swarm host" >&2
+        exit 2
+      }
+      postgres_id="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_postgres)"
+      [[ -n "$postgres_id" && "$(docker exec "$postgres_id" psql -U ploydok -d ploydok -Atc 'SELECT count(*) FROM users')" == 0 ]] || {
+        echo "release gate requires an uninitialized database" >&2
+        exit 2
+      }
+      STAGED_UPGRADE=1
+    fi
     if [[ "$SHUTTLE_STAGING" == 1 ]]; then
       [[ "$(hostname -s)" == ploydok-staging-01 && "$runtime" == swarm &&
          "$INSTALL_DIR" == /opt/ploydok && "$DATA_DIR" == /var/lib/ploydok &&
@@ -620,6 +643,8 @@ EOF
         echo "--shuttle-staging requires VM 235, its local manifest, the data plane and migrations" >&2
         exit 2
       }
+    fi
+    if [[ "$STAGED_UPGRADE" == 1 ]]; then
       command -v timeout >/dev/null
       if [[ "$DRY_RUN" != 1 && "$(docker info --format '{{.Swarm.Nodes}}')" != 1 ]]; then
         echo "staging upgrade requires a single Swarm node" >&2
@@ -697,6 +722,10 @@ EOF
           echo "staging images must come from the loopback registry" >&2
           exit 2
         fi
+        if [[ "${PLOYDOK_RELEASE_GATE:-0}" == 1 && "$value" != "ghcr.io/dev-toolings/ploydok-$service@"* ]]; then
+          echo "release gate requires the official image repository" >&2
+          exit 2
+        fi
         manifest_images[$service]="$value"
       done <"$manifest_path"
       for service in api web agent adminer caddy; do
@@ -715,7 +744,7 @@ EOF
       done
     fi
 
-    if [[ "$SHUTTLE_STAGING" == 0 ]]; then
+    if [[ "$STAGED_UPGRADE" == 0 ]]; then
       backup_descriptor="$(real_path "$DATA_DIR/backups/$(basename "$descriptor").pre-upgrade-$VERSION.yml")"
       snapshot="$(real_path "$DATA_DIR/backups/pre-upgrade-$VERSION.sql")"
       install -d -m 0750 "$(dirname "$snapshot")"
@@ -749,7 +778,7 @@ EOF
       for service in "${services[@]}"; do
         patches+=(-e "s#^([[:space:]]*image: ).*/ploydok-${service}[^[:space:]]*#\\1${resolved_images[$service]}#")
       done
-      if [[ "$SHUTTLE_STAGING" == 1 ]]; then
+      if [[ "$STAGED_UPGRADE" == 1 ]]; then
         # Render only the proposed configuration. The active file stays in
         # place until the rollout, readiness and image checks have passed.
         active_descriptor="$descriptor"
@@ -764,10 +793,10 @@ EOF
       fi
     fi
     if [[ "$runtime" == "swarm" ]] && ! migrate_stack_descriptor "$descriptor"; then
-      [[ "$SHUTTLE_STAGING" == 1 ]] || run cp "$backup_descriptor" "$descriptor"
+      [[ "$STAGED_UPGRADE" == 1 ]] || run cp "$backup_descriptor" "$descriptor"
       exit 1
     fi
-    if [[ "$SHUTTLE_STAGING" == 1 && "$DRY_RUN" != 1 ]]; then
+    if [[ "$STAGED_UPGRADE" == 1 && "$DRY_RUN" != 1 ]]; then
       docker stack config -c "$descriptor" >/dev/null
       shuttle_stack "$descriptor" | docker stack config -c - >/dev/null
       check_shuttle_buildkit "$descriptor"
@@ -789,7 +818,7 @@ EOF
       fi
       if ! "${migration_cmd[@]}"; then
         echo "database migration failed; restoring previous $runtime descriptor" >&2
-        [[ "$SHUTTLE_STAGING" == 1 ]] || run cp "$backup_descriptor" "$descriptor"
+        [[ "$STAGED_UPGRADE" == 1 ]] || run cp "$backup_descriptor" "$descriptor"
         exit 1
       fi
     fi
@@ -799,11 +828,11 @@ EOF
       run docker swarm update --task-history-limit 2
       run bash "$(real_path /usr/local/lib/ploydok/stop-stack.sh)" wait
       rollout_started=1
-      if [[ "$SHUTTLE_STAGING" == 1 && "$DRY_RUN" != 1 ]]; then
+      if [[ "$STAGED_UPGRADE" == 1 && "$DRY_RUN" != 1 ]]; then
         prepare_shuttle_agent "${resolved_images[agent]}"
       fi
       if ! deploy_stack "$descriptor"; then
-        [[ "$SHUTTLE_STAGING" == 0 ]] || exit 1
+        [[ "$STAGED_UPGRADE" == 0 ]] || exit 1
         echo "stack deploy failed; restoring previous stack descriptor" >&2
         run cp "$backup_descriptor" "$descriptor"
         deploy_stack "$descriptor"
@@ -812,7 +841,7 @@ EOF
       run docker service update --force ploydok_prometheus
       run docker service update --force ploydok_alertmanager
       if ! swarm_healthcheck; then
-        [[ "$SHUTTLE_STAGING" == 0 ]] || exit 1
+        [[ "$STAGED_UPGRADE" == 0 ]] || exit 1
         echo "post-upgrade healthcheck failed; restoring previous stack descriptor" >&2
         run cp "$backup_descriptor" "$descriptor"
         deploy_stack "$descriptor"
@@ -835,7 +864,7 @@ EOF
       fi
     fi
     test_alert_receiver || { echo "alert receiver test notification failed" >&2; exit 1; }
-    if [[ "$SHUTTLE_STAGING" == 1 && "$DRY_RUN" != 1 ]]; then
+    if [[ "$STAGED_UPGRADE" == 1 && "$DRY_RUN" != 1 ]]; then
       check_shuttle_buildkit "$descriptor"
       bash "$(real_path /usr/local/lib/ploydok/verify-release-images)" "$manifest_path" \
         "$(real_path "$INSTALL_DIR")" "$(real_path "$DATA_DIR")"

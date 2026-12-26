@@ -50,7 +50,7 @@ set -eu
 grep -q ':old$' "$TEST_ACTIVE_STACK" || { echo early-promotion >> "$events"; exit 1; }
 case "$1 $2" in
   'info --format') echo "${TEST_NODES:-1}" ;;
-  'pull '*) echo pull >> "$events" ;;
+  'pull '*) echo pull >> "$events"; [[ "$FAIL" != pull-failed ]] ;;
   'image inspect') echo "${!#}" ;;
   'stack config')
     if [[ "${!#}" == - ]]; then
@@ -96,7 +96,7 @@ case "$1 $2" in
       exit
     fi
     [[ "$FAIL" != mismatch || "$name" != web ]] || { echo wrong; exit; }
-    echo "127.0.0.1:5000/ploydok-${name%-admin}@$digest" ;;
+    echo "${TEST_REGISTRY:-127.0.0.1:5000}/ploydok-${name%-admin}@$digest" ;;
   'ps -q')
     if [[ "${!#}" == *ploydok_buildkitd && "$FAIL" == missing-worker ]]; then exit 0; fi
     echo "${!#}" ;;
@@ -110,13 +110,13 @@ case "$1 $2" in
       case "$FAIL" in
         agent-rollback) echo 'old healthy' ;;
         agent-unhealthy) echo "127.0.0.1:5000/ploydok-agent@$digest unhealthy" ;;
-        *) echo "127.0.0.1:5000/ploydok-agent@$digest healthy" ;;
+        *) echo "${TEST_REGISTRY:-127.0.0.1:5000}/ploydok-agent@$digest healthy" ;;
       esac
       exit
     fi
     case "$3" in
       *State.Running*) echo true ;;
-      *Config.Image*) echo "127.0.0.1:5000/ploydok-caddy@$digest" ;;
+      *Config.Image*) echo "${TEST_REGISTRY:-127.0.0.1:5000}/ploydok-caddy@$digest" ;;
       *) echo healthy ;;
     esac ;;
   'exec '*)
@@ -131,6 +131,7 @@ case "$1 $2" in
         fi
         echo worker ;;
       *pg_dump*) echo dump >> "$events"; exit 1 ;;
+      *'SELECT count(*) FROM users'*) echo "${TEST_USERS:-0}" ;;
       *alertmanagers*) echo '{"activeAlertmanagers":[{}]}' ;;
       *query*) echo '{"result":[{}]}' ;;
       *health/ready*) echo ready >> "$events"; [[ "$FAIL" != health ]] || grep -qx rollback "$events" ;;
@@ -199,3 +200,41 @@ grep -qx '    image: buildkit-rootless@sha256:fixture' "$active"
 [[ "$(sha256sum "$data/.env")" == "$env_before" && ! -d "$data/backups" ]]
 [[ "$(tail -6 "$events" | xargs)" == 'validate migrate agent-update agent-check deploy ready' ]]
 echo "Shuttle staging upgrade tests OK"
+
+# A signed, newly installed CI host must exercise the same rollout and
+# recovery checks without taking a snapshot or opting out of signatures.
+export TEST_REGISTRY=ghcr.io/dev-toolings PLOYDOK_RELEASE_GATE=1
+export PLOYDOK_INSTALL_SKIP_COSIGN=0 FAIL=unchanged
+version="candidate-$(printf 'a%.0s' {1..40})"
+sed "s|127.0.0.1:5000|$TEST_REGISTRY|g" "$root/images" > "$root/signed"
+sed -i "s/@$digest/:old/" "$active"
+cat > "$root/bin/cosign" <<'SH'
+#!/usr/bin/env bash
+[[ "$1" == verify && "${!#}" == ghcr.io/dev-toolings/ploydok-*@sha256:* ]] || exit 1
+echo signed >> "$events"
+[[ "$FAIL" != bad-signature ]]
+SH
+chmod +x "$root/bin/cosign"
+signed_upgrade() {
+  bash "$installer/ploydok-cli" upgrade --version="$version" \
+    --include-data-plane --image-manifest=/signed "$@" > "$root/log" 2>&1
+}
+: > "$events"
+if signed_upgrade; then exit 1; fi
+[[ ! -s "$events" ]]
+mkdir -p "$root/run"
+echo "$version" > "$root/run/ploydok-release-candidate"
+if TEST_USERS=1 signed_upgrade || PLOYDOK_INSTALL_SKIP_COSIGN=1 signed_upgrade ||
+  signed_upgrade --skip-migrations || signed_upgrade --image-manifest=/external; then exit 1; fi
+[[ ! -s "$events" ]]
+if FAIL=pull-failed signed_upgrade; then exit 1; fi
+[[ "$(cat "$events")" == pull ]]
+: > "$events"
+if FAIL=bad-signature signed_upgrade; then exit 1; fi
+grep -qx signed "$events"
+! grep -Eq '^(migrate|deploy|copy|dump)$' "$events" || exit 1
+: > "$events"
+signed_upgrade
+[[ "$(grep -c '^signed$' "$events")" == 5 && ! -d "$data/backups" ]]
+[[ "$(tail -5 "$events" | xargs)" == 'validate migrate agent-check deploy ready' ]]
+echo "Signed disposable upgrade tests OK"
