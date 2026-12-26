@@ -3,7 +3,7 @@
 # Production image for ploydok-agent (gRPC daemon).
 # Build context = monorepo root. Compile on the builder host, never under QEMU.
 
-FROM --platform=$BUILDPLATFORM rust:1.88-slim-bookworm AS chef
+FROM --platform=$BUILDPLATFORM rust:1.89-slim-bookworm AS chef
 WORKDIR /workspace/agent
 RUN apt-get update \
  && apt-get install -y --no-install-recommends gcc ca-certificates file \

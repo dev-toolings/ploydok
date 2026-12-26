@@ -3,11 +3,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use bollard::container::{ListContainersOptions, RemoveContainerOptions};
 use bollard::errors::Error as DockerError;
-use bollard::image::RemoveImageOptions;
-use bollard::models::{ImageSummary, Network, SystemDataUsageResponse};
-use bollard::network::ListNetworksOptions;
+use bollard::models::{
+    BuildCache, ContainerSummary, ContainerSummaryStateEnum, ImageSummary, Network, Volume,
+};
+use bollard::query_parameters::{
+    ListContainersOptions, ListNetworksOptions, RemoveContainerOptions, RemoveImageOptions,
+};
 use ploydok_proto::agent::{
     CleanupCandidate, CleanupSkipped, DockerCleanupResponse, DockerCleanupSelectedRequest,
     DockerCleanupSelectedResponse,
@@ -18,12 +20,47 @@ use super::{audit, bollard_err, prune_docker_build_cache};
 
 const NOT_UNUSED: &str = "in use or already removed";
 
+// API 1.52 changed /system/df to summaries. Keep the item-level contract
+// used to decide which resources can be removed, including on older engines.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(super) struct DiskUsage {
+    pub layers_size: i64,
+    pub images: Option<Vec<ImageSummary>>,
+    pub containers: Option<Vec<ContainerSummary>>,
+    pub volumes: Option<Vec<Volume>>,
+    pub build_cache: Option<Vec<BuildCache>>,
+}
+
+pub(super) async fn disk_usage(docker: &bollard::Docker) -> Result<DiskUsage, Status> {
+    let minor = docker.client_version().minor_version.min(51);
+    let client = reqwest::Client::builder()
+        .unix_socket("/var/run/docker.sock")
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| Status::internal(format!("Docker disk usage client: {e}")))?;
+    let body = client
+        .get(format!("http://localhost/v1.{minor}/system/df"))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| Status::internal(format!("Docker disk usage: {e}")))?
+        .bytes()
+        .await
+        .map_err(|e| Status::internal(format!("read Docker disk usage: {e}")))?;
+    serde_json::from_slice(&body)
+        .map_err(|e| Status::internal(format!("decode Docker disk usage: {e}")))
+}
+
 /// Docker's `dangling` network filter leaves out the predefined networks and
 /// every network with a container or a service attached.
 pub async fn unused_networks(docker: &bollard::Docker) -> Result<Vec<Network>, Status> {
     docker
         .list_networks(Some(ListNetworksOptions {
-            filters: HashMap::from([("dangling".to_string(), vec!["true".to_string()])]),
+            filters: Some(HashMap::from([(
+                "dangling".to_string(),
+                vec!["true".to_string()],
+            )])),
         }))
         .await
         .map_err(|e| bollard_err("list_networks", e))
@@ -31,7 +68,7 @@ pub async fn unused_networks(docker: &bollard::Docker) -> Result<Vec<Network>, S
 
 /// Same scope as the full cleanup: containers that do not run, images no
 /// running container uses, unused networks and the build cache. No volumes.
-pub fn candidates(df: &SystemDataUsageResponse, networks: &[Network]) -> Vec<CleanupCandidate> {
+pub(super) fn candidates(df: &DiskUsage, networks: &[Network]) -> Vec<CleanupCandidate> {
     let mut found = Vec::new();
     // Image id -> (containers using it, whether one of them is not stopped).
     let mut image_users: HashMap<&str, (Vec<String>, bool)> = HashMap::new();
@@ -39,8 +76,12 @@ pub fn candidates(df: &SystemDataUsageResponse, networks: &[Network]) -> Vec<Cle
     for container in df.containers.iter().flatten() {
         let id = container.id.clone().unwrap_or_default();
         let stopped = matches!(
-            container.state.as_deref(),
-            Some("created" | "exited" | "dead")
+            container.state,
+            Some(
+                ContainerSummaryStateEnum::CREATED
+                    | ContainerSummaryStateEnum::EXITED
+                    | ContainerSummaryStateEnum::DEAD
+            )
         );
         if let Some(image_id) = container.image_id.as_deref() {
             let users = image_users.entry(image_id).or_default();
@@ -154,6 +195,7 @@ async fn remove_image(docker: &bollard::Docker, image: &ImageSummary) -> Result<
         let options = RemoveImageOptions {
             force: false,
             noprune: false,
+            ..Default::default()
         };
         match docker.remove_image(&target, Some(options), None).await {
             Err(error) if !already_gone(&error) => return Err(error),
@@ -168,7 +210,7 @@ pub async fn clean_selected(
     docker: &bollard::Docker,
     request: DockerCleanupSelectedRequest,
 ) -> Result<DockerCleanupSelectedResponse, Status> {
-    let df = docker.df().await.map_err(|e| bollard_err("df", e))?;
+    let df = disk_usage(docker).await?;
     let networks = unused_networks(docker).await?;
     let allowed: HashMap<(String, String), i64> = candidates(&df, &networks)
         .into_iter()
@@ -207,7 +249,7 @@ pub async fn clean_selected(
         // Untagging succeeds on an image a container still uses, so usage is
         // read again once the selected containers are gone.
         let used: HashSet<String> = docker
-            .list_containers(Some(ListContainersOptions::<String> {
+            .list_containers(Some(ListContainersOptions {
                 all: true,
                 ..Default::default()
             }))
@@ -279,6 +321,15 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn summary_only_disk_usage_is_not_an_empty_cleanup_inventory() {
+        assert!(serde_json::from_value::<DiskUsage>(json!({
+            "ImageUsage": { "TotalCount": 2 },
+            "ContainerUsage": { "TotalCount": 1 }
+        }))
+        .is_err());
+    }
+
+    #[test]
     fn lists_only_unused_resources_and_what_holds_them() {
         let image = |id: &str, tags: &[&str], size: i64, shared: i64| {
             json!({
@@ -286,7 +337,8 @@ mod tests {
                 "Created": 0, "Size": size, "SharedSize": shared, "Labels": {}, "Containers": 0
             })
         };
-        let df: SystemDataUsageResponse = serde_json::from_value(json!({
+        let df: DiskUsage = serde_json::from_value(json!({
+            "LayersSize": 1700,
             "Images": [
                 image("sha256:live", &["live:1"], 900, 0),
                 image("sha256:held", &["held:1"], 500, 100),

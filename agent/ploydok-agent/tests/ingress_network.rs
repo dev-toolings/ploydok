@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-use bollard::models::{Network, Service};
+use bollard::models::{NetworkInspect, Service};
 use ploydok_agent::service::caddy_runtime::{reconcile_locked, runtime_config};
 use ploydok_agent::service::ingress_network::{
     collision, has_workloads, reconcile, status, AttachmentState,
@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-fn network() -> Network {
+fn network() -> NetworkInspect {
     serde_json::from_value(json!({
         "Id": "overlay-id", "Name": "ploydok-swarm-proj-test", "Driver": "overlay", "Scope": "swarm",
         "Containers": {"old": {"Name": "ploydok_caddy.1.old", "IPv4Address": "10.0.8.2/24"},
@@ -128,6 +128,7 @@ fn runtime_contract_preserves_ports_mounts_and_resume_but_excludes_network_churn
 struct State {
     calls: Vec<String>,
     spec: Value,
+    version: u64,
     runtime: Option<Value>,
     attached: bool,
     collision: bool,
@@ -143,6 +144,7 @@ async fn fixture() -> (
     let url = format!("http://{}", listener.local_addr().unwrap());
     let state = Arc::new(Mutex::new(State {
         spec: descriptor(),
+        version: 42,
         ..Default::default()
     }));
     let seen = Arc::clone(&state);
@@ -184,16 +186,23 @@ async fn fixture() -> (
                 let mut s = seen.lock().unwrap();
                 s.calls.push(line.to_string());
                 if line.starts_with("POST ") && path.contains("/services/ploydok_caddy/update") {
+                    assert!(path.contains("version=42"));
+                    assert!(path.contains("registryAuthFrom=previous-spec"));
+                    assert!(!path.contains("rollback="));
                     s.spec = body;
                     (200, json!({}))
                 } else if path.contains("/services/ploydok_caddy") {
                     (
                         200,
-                        json!({"ID": "caddy-service", "Version": {"Index": 42}, "Spec": s.spec}),
+                        json!({"ID": "caddy-service", "Version": {"Index": s.version}, "Spec": s.spec}),
                     )
                 } else if path.contains("/images/") {
                     (200, json!({"Id": "image"}))
                 } else if path.contains("/containers/create") {
+                    assert!(path.contains("name=ploydok-caddy"));
+                    let endpoints = &body["NetworkingConfig"]["EndpointsConfig"];
+                    assert!(endpoints["ploydok_ploydok"].is_object());
+                    assert!(endpoints["ploydok-swarm-proj-test"].is_object());
                     assert!(!body["Labels"]
                         .as_object()
                         .unwrap()
@@ -229,10 +238,12 @@ async fn fixture() -> (
                     }
                 } else if path.contains("/networks/") && path.contains("/disconnect") {
                     assert_eq!(body["Container"], "runtime");
+                    assert_eq!(body["Force"], true);
                     s.attached = false;
                     (200, json!({}))
                 } else if path.contains("/networks/") && path.contains("/connect") {
                     assert_eq!(body["Container"], "runtime");
+                    assert!(body["EndpointConfig"].is_object());
                     s.attached = true;
                     (200, json!({}))
                 } else if path.contains("/networks/") {
@@ -241,7 +252,7 @@ async fn fixture() -> (
                     if s.attached {
                         net.containers.as_mut().unwrap().insert(
                             "runtime".into(),
-                            bollard::models::NetworkContainer {
+                            bollard::models::EndpointResource {
                                 ipv4_address: Some(
                                     if s.collision {
                                         "10.0.8.2/24"
@@ -283,6 +294,22 @@ async fn fixture() -> (
         state,
         server,
     )
+}
+
+#[tokio::test]
+async fn refuses_to_truncate_a_descriptor_version_before_scaling() {
+    let (docker, state, server) = fixture().await;
+    state.lock().unwrap().version = i32::MAX as u64 + 1;
+    let error = reconcile_locked(&docker).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(error.message(), "ingress_descriptor_version_out_of_range");
+    assert!(state
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .all(|c| c.starts_with("GET ")));
+    server.abort();
 }
 
 #[tokio::test]
@@ -394,7 +421,7 @@ async fn readiness_gates_runtime_image_convergence_without_mutation() {
 
 #[test]
 fn overlay_inventory_keeps_workloads_and_service_references_but_ignores_caddy_and_lb() {
-    let mut net: Network = serde_json::from_value(json!({
+    let mut net: NetworkInspect = serde_json::from_value(json!({
         "Id": "overlay-id", "Name": "ploydok-swarm-proj-test", "Driver": "overlay",
         "Containers": {
             "runtime": {"Name": "ploydok-caddy"},

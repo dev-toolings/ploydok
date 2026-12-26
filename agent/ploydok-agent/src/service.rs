@@ -35,28 +35,22 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bollard::auth::DockerCredentials;
-use bollard::container::{
-    Config, CreateContainerOptions, InspectContainerOptions, ListContainersOptions, LogsOptions,
-    PruneContainersOptions, RemoveContainerOptions, StatsOptions, StopContainerOptions,
-};
 use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecOptions, StartExecResults};
-use bollard::image::{
-    BuildImageOptions, CreateImageOptions, ListImagesOptions, PruneImagesOptions, PushImageOptions,
-    RemoveImageOptions,
-};
-use bollard::models::EndpointSettings;
 use bollard::models::{
-    HealthConfig, HostConfig, Limit, Mount, MountTypeEnum, NetworkAttachmentConfig, PortBinding,
-    PushImageInfo, RestartPolicy, RestartPolicyNameEnum, ServiceSpec, ServiceSpecMode,
-    ServiceSpecModeReplicated, ServiceSpecRollbackConfig,
-    ServiceSpecRollbackConfigFailureActionEnum, ServiceSpecRollbackConfigOrderEnum,
-    ServiceSpecUpdateConfig, ServiceSpecUpdateConfigFailureActionEnum,
-    ServiceSpecUpdateConfigOrderEnum, TaskSpec, TaskSpecContainerSpec, TaskSpecResources,
+    ContainerCreateBody, EndpointSettings, HealthConfig, HostConfig, Limit, Mount, MountTypeEnum,
+    NetworkAttachmentConfig, NetworkingConfig, PortBinding, PushImageInfo, RestartPolicy,
+    RestartPolicyNameEnum, ServiceSpec, ServiceSpecMode, ServiceSpecModeReplicated,
+    ServiceSpecRollbackConfig, ServiceSpecRollbackConfigFailureActionEnum,
+    ServiceSpecRollbackConfigOrderEnum, ServiceSpecUpdateConfig,
+    ServiceSpecUpdateConfigFailureActionEnum, ServiceSpecUpdateConfigOrderEnum, TaskSpec,
+    TaskSpecContainerSpec, TaskSpecResources,
 };
-use bollard::network::{
-    ConnectNetworkOptions, CreateNetworkOptions, DisconnectNetworkOptions, PruneNetworksOptions,
+use bollard::query_parameters::{
+    BuildImageOptions, CreateContainerOptions, CreateImageOptions, InspectServiceOptions,
+    ListContainersOptions, ListImagesOptions, LogsOptions, PruneContainersOptions,
+    PruneImagesOptions, PruneNetworksOptions, PushImageOptions, RemoveContainerOptions,
+    RemoveImageOptions, StatsOptions, StopContainerOptions, UpdateServiceOptions,
 };
-use bollard::service::{InspectServiceOptions, UpdateServiceOptions};
 use futures::StreamExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -114,10 +108,7 @@ async fn resolve_and_validate_workload_network(
     network_id_or_name: &str,
 ) -> Result<(), Status> {
     let network = docker
-        .inspect_network(
-            network_id_or_name,
-            None::<bollard::network::InspectNetworkOptions<String>>,
-        )
+        .inspect_network(network_id_or_name, None)
         .await
         .map_err(|e| bollard_err("inspect_network", e))?;
     let resolved_name = network.name.ok_or_else(|| {
@@ -200,6 +191,13 @@ fn healthcheck_nanos(seconds: i64) -> Option<i64> {
     } else {
         Some(seconds.saturating_mul(1_000_000_000))
     }
+}
+
+fn service_version(version: Option<bollard::models::ObjectVersion>) -> Result<i32, Status> {
+    let index = version
+        .and_then(|v| v.index)
+        .ok_or_else(|| Status::internal("Docker service version missing"))?;
+    i32::try_from(index).map_err(|_| Status::out_of_range("Docker service version out of range"))
 }
 
 fn swarm_update_order(value: &str) -> ServiceSpecUpdateConfigOrderEnum {
@@ -425,7 +423,11 @@ fn split_image_tag(image: &str) -> (&str, &str) {
 }
 
 fn validate_push_frame(info: PushImageInfo) -> Result<(), Status> {
-    if let Some(error) = info.error.filter(|error| !error.trim().is_empty()) {
+    if let Some(error) = info
+        .error_detail
+        .and_then(|detail| detail.message)
+        .filter(|error| !error.trim().is_empty())
+    {
         return Err(Status::internal(format!("push_image: {error}")));
     }
     Ok(())
@@ -755,7 +757,7 @@ impl AgentService {
     async fn ensure_managed_container(&self, container_id: &str) -> Result<(), Status> {
         let inspect = self
             .docker
-            .inspect_container(container_id, None::<InspectContainerOptions>)
+            .inspect_container(container_id, None)
             .await
             .map_err(|e| bollard_err("inspect_container", e))?;
         let labels = inspect
@@ -917,7 +919,7 @@ impl Agent for AgentService {
             start_interval: None,
         });
 
-        let config = Config {
+        let config = ContainerCreateBody {
             image: Some(req.image.clone()),
             env: if env.is_empty() { None } else { Some(env) },
             labels: if req.labels.is_empty() {
@@ -942,8 +944,6 @@ impl Agent for AgentService {
             // across versions; subsequent networks are wired via connect_network
             // below. Empty list → Docker default bridge.
             networking_config: {
-                use bollard::container::NetworkingConfig;
-                use bollard::models::EndpointSettings;
                 let first_network: Option<&str> = if !req.networks.is_empty() {
                     Some(req.networks[0].as_str())
                 } else if !req.network.is_empty() {
@@ -955,7 +955,7 @@ impl Agent for AgentService {
                     let mut endpoints = HashMap::new();
                     endpoints.insert(name.to_string(), EndpointSettings::default());
                     NetworkingConfig {
-                        endpoints_config: endpoints,
+                        endpoints_config: Some(endpoints),
                     }
                 })
             },
@@ -963,8 +963,8 @@ impl Agent for AgentService {
         };
 
         let options = CreateContainerOptions {
-            name: req.name.clone(),
-            platform: None::<String>,
+            name: Some(req.name.clone()),
+            ..Default::default()
         };
 
         let result = self
@@ -978,12 +978,10 @@ impl Agent for AgentService {
         // in NetworkingConfig, so Caddy-reachable networks (e.g. ingress)
         // never attached when passed alongside a project network.
         if req.networks.len() > 1 {
-            use bollard::models::EndpointSettings;
-            use bollard::network::ConnectNetworkOptions;
             for name in req.networks.iter().skip(1) {
-                let opts = ConnectNetworkOptions {
+                let opts = bollard::models::NetworkConnectRequest {
                     container: result.id.clone(),
-                    endpoint_config: EndpointSettings::default(),
+                    endpoint_config: Some(EndpointSettings::default()),
                 };
                 self.docker
                     .connect_network(name, opts)
@@ -1012,7 +1010,7 @@ impl Agent for AgentService {
         self.ensure_managed_container(&req.container_id).await?;
 
         self.docker
-            .start_container::<String>(&req.container_id, None)
+            .start_container(&req.container_id, None)
             .await
             .map_err(|e| bollard_err("start_container", e))?;
 
@@ -1035,7 +1033,12 @@ impl Agent for AgentService {
 
         let options = if req.timeout_seconds > 0 {
             Some(StopContainerOptions {
-                t: req.timeout_seconds as i64,
+                t: Some(
+                    req.timeout_seconds
+                        .try_into()
+                        .map_err(|_| Status::invalid_argument("stop timeout out of range"))?,
+                ),
+                ..Default::default()
             })
         } else {
             None
@@ -1099,7 +1102,10 @@ impl Agent for AgentService {
             follow: req.follow,
             stdout: true,
             stderr: true,
-            since: req.since_unix,
+            since: req
+                .since_unix
+                .try_into()
+                .map_err(|_| Status::invalid_argument("log timestamp out of range"))?,
             until: 0,
             timestamps: true,
             tail: tail_str,
@@ -1186,10 +1192,10 @@ impl Agent for AgentService {
             while let Some(item) = stream.next().await {
                 match item {
                     Ok(stats) => {
-                        let cpu_percent = compute_cpu_percent(&stats);
-
-                        let memory_bytes = stats.memory_stats.usage.unwrap_or(0) as i64;
-                        let memory_limit_bytes = stats.memory_stats.limit.unwrap_or(0) as i64;
+                        let cpu_percent = monitor::cpu_usage_cores(&stats);
+                        let (usage, limit) = monitor::memory_usage(&stats);
+                        let memory_bytes = usage as i64;
+                        let memory_limit_bytes = limit as i64;
 
                         // Network I/O: sum all interfaces.
                         let (net_rx, net_tx) = stats
@@ -1197,7 +1203,10 @@ impl Agent for AgentService {
                             .as_ref()
                             .map(|nets| {
                                 nets.values().fold((0i64, 0i64), |(rx, tx), iface| {
-                                    (rx + iface.rx_bytes as i64, tx + iface.tx_bytes as i64)
+                                    (
+                                        rx + iface.rx_bytes.unwrap_or(0) as i64,
+                                        tx + iface.tx_bytes.unwrap_or(0) as i64,
+                                    )
                                 })
                             })
                             .unwrap_or((0, 0));
@@ -1245,12 +1254,8 @@ impl Agent for AgentService {
         self.validator.validate_image_pull(&req).map_err(|e| *e)?;
 
         let options = CreateImageOptions {
-            from_image: req.image.clone(),
-            from_src: String::new(),
-            repo: String::new(),
-            tag: String::new(),
-            platform: String::new(),
-            changes: vec![],
+            from_image: Some(req.image.clone()),
+            ..Default::default()
         };
 
         // Registry auth is optional; only materialise it when either credential field is set.
@@ -1332,8 +1337,8 @@ impl Agent for AgentService {
         let build_args: HashMap<String, String> = req.build_args.clone();
         let options = BuildImageOptions {
             dockerfile: "Dockerfile".to_string(),
-            t: req.tag.clone(),
-            buildargs: build_args,
+            t: Some(req.tag.clone()),
+            buildargs: Some(build_args),
             rm: true,
             ..Default::default()
         };
@@ -1343,13 +1348,17 @@ impl Agent for AgentService {
 
         let (tx, rx) = mpsc::channel(64);
         tokio::spawn(async move {
-            let mut stream = docker.build_image(options, None, Some(bytes::Bytes::from(tar_bytes)));
+            let mut stream =
+                docker.build_image(options, None, Some(bollard::body_full(tar_bytes.into())));
             while let Some(item) = stream.next().await {
                 match item {
                     Ok(info) => {
                         let progress = BuildProgress {
                             stream: info.stream.unwrap_or_default(),
-                            error: info.error.unwrap_or_default(),
+                            error: info
+                                .error_detail
+                                .and_then(|e| e.message)
+                                .unwrap_or_default(),
                         };
                         if tx.send(Ok(progress)).await.is_err() {
                             break;
@@ -1376,7 +1385,7 @@ impl Agent for AgentService {
         &self,
         _request: Request<ImageDfRequest>,
     ) -> Result<Response<ImageDfResponse>, Status> {
-        let df = self.docker.df().await.map_err(|e| bollard_err("df", e))?;
+        let df = cleanup::disk_usage(&self.docker).await?;
         // The disk measurements stay available when networks cannot be listed.
         let networks = cleanup::unused_networks(&self.docker)
             .await
@@ -1515,7 +1524,7 @@ impl Agent for AgentService {
 
         Ok(Response::new(ImageDfResponse {
             categories,
-            layers_size_bytes: df.layers_size.unwrap_or(0),
+            layers_size_bytes: df.layers_size,
             top_consumers,
             cleanup_reclaimable_bytes: Some(cleanup_reclaimable_bytes),
             cleanup_inventory: Some(cleanup_inventory),
@@ -1540,7 +1549,9 @@ impl Agent for AgentService {
 
         let result = match self
             .docker
-            .prune_images(Some(PruneImagesOptions { filters }))
+            .prune_images(Some(PruneImagesOptions {
+                filters: Some(filters),
+            }))
             .await
         {
             Ok(result) => result,
@@ -1568,7 +1579,10 @@ impl Agent for AgentService {
         let credentials = registry_credentials(req.registry_auth.as_ref());
         let mut stream = self.docker.push_image(
             repository,
-            Some(PushImageOptions { tag }),
+            Some(PushImageOptions {
+                tag: Some(tag.to_string()),
+                ..Default::default()
+            }),
             credentials.clone(),
         );
         while let Some(item) = stream.next().await {
@@ -1596,7 +1610,7 @@ impl Agent for AgentService {
             validate_image_repository_remove(&req.image).map_err(|e| *e)?;
             let images = self
                 .docker
-                .list_images(Some(ListImagesOptions::<String> {
+                .list_images(Some(ListImagesOptions {
                     all: true,
                     ..Default::default()
                 }))
@@ -1617,6 +1631,7 @@ impl Agent for AgentService {
                         Some(RemoveImageOptions {
                             force: false,
                             noprune: true,
+                            ..Default::default()
                         }),
                         None,
                     )
@@ -1642,6 +1657,7 @@ impl Agent for AgentService {
                 Some(RemoveImageOptions {
                     force: false,
                     noprune: false,
+                    ..Default::default()
                 }),
                 None,
             )
@@ -1693,9 +1709,7 @@ impl Agent for AgentService {
     ) -> Result<Response<DockerCleanupResponse>, Status> {
         let containers = self
             .docker
-            .prune_containers(Some(PruneContainersOptions::<String> {
-                filters: HashMap::new(),
-            }))
+            .prune_containers(Some(PruneContainersOptions::default()))
             .await
             .map_err(|e| bollard_err("prune_containers", e))?;
 
@@ -1706,7 +1720,7 @@ impl Agent for AgentService {
         let images = self
             .docker
             .prune_images(Some(PruneImagesOptions {
-                filters: image_filters,
+                filters: Some(image_filters),
             }))
             .await
             .map_err(|e| bollard_err("prune_images", e))?;
@@ -1715,9 +1729,7 @@ impl Agent for AgentService {
 
         let networks = self
             .docker
-            .prune_networks(Some(PruneNetworksOptions::<String> {
-                filters: HashMap::new(),
-            }))
+            .prune_networks(Some(PruneNetworksOptions::default()))
             .await
             .map_err(|e| bollard_err("prune_networks", e))?;
 
@@ -1765,7 +1777,7 @@ impl Agent for AgentService {
         }
         let containers = self
             .docker
-            .list_containers(Some(ListContainersOptions::<String> {
+            .list_containers(Some(ListContainersOptions {
                 all: false,
                 ..Default::default()
             }))
@@ -1846,11 +1858,11 @@ impl Agent for AgentService {
             req.driver.clone()
         };
 
-        let config = CreateNetworkOptions {
+        let config = bollard::models::NetworkCreateRequest {
             name: req.name.clone(),
-            driver,
-            attachable: req.attachable,
-            labels: req.labels.clone(),
+            driver: Some(driver),
+            attachable: Some(req.attachable),
+            labels: Some(req.labels.clone()),
             ..Default::default()
         };
 
@@ -1862,7 +1874,7 @@ impl Agent for AgentService {
 
         audit("network_create", &req.name, Ok(()));
         Ok(Response::new(NetworkCreateResponse {
-            network_id: result.id.unwrap_or_default(),
+            network_id: result.id,
         }))
     }
 
@@ -1935,9 +1947,9 @@ impl Agent for AgentService {
             },
             ..Default::default()
         };
-        let opts = ConnectNetworkOptions {
+        let opts = bollard::models::NetworkConnectRequest {
             container: req.container_id.clone(),
-            endpoint_config,
+            endpoint_config: Some(endpoint_config),
         };
 
         if let Err(error) = self.docker.connect_network(&req.network_id, opts).await {
@@ -1976,9 +1988,9 @@ impl Agent for AgentService {
             return Ok(Response::new(NetworkDisconnectResponse {}));
         }
 
-        let opts = DisconnectNetworkOptions {
+        let opts = bollard::models::NetworkDisconnectRequest {
             container: req.container_id.clone(),
-            force: req.force,
+            force: Some(req.force),
         };
 
         if let Err(error) = self.docker.disconnect_network(&req.network_id, opts).await {
@@ -2675,7 +2687,7 @@ impl Agent for AgentService {
             )
             .await
             .map_err(|e| bollard_err("inspect_service", e))?;
-        let version = current.version.and_then(|v| v.index).unwrap_or(0);
+        let version = service_version(current.version)?;
         let spec = if let Some(next_spec) = req.spec.as_ref() {
             if let Some(hc) = &next_spec.healthcheck {
                 http_probe::validate(&hc.test)?;
@@ -2728,8 +2740,7 @@ impl Agent for AgentService {
                 spec,
                 UpdateServiceOptions {
                     version,
-                    registry_auth_from: false,
-                    rollback: false,
+                    ..Default::default()
                 },
                 registry_credentials(req.registry_auth.as_ref()),
             )
@@ -2758,7 +2769,7 @@ impl Agent for AgentService {
             )
             .await
             .map_err(|e| bollard_err("inspect_service", e))?;
-        let version = current.version.and_then(|v| v.index).unwrap_or(0);
+        let version = service_version(current.version)?;
         let mut spec = current.spec.unwrap_or_default();
         http_probe::restore_service_healthcheck(&mut spec)?;
         if let Some(mode) = spec.mode.as_mut() {
@@ -2772,8 +2783,8 @@ impl Agent for AgentService {
                 spec,
                 UpdateServiceOptions {
                     version,
-                    registry_auth_from: true,
-                    rollback: false,
+                    registry_auth_from: "previous-spec".to_owned(),
+                    ..Default::default()
                 },
                 None,
             )
@@ -2800,15 +2811,15 @@ impl Agent for AgentService {
             )
             .await
             .map_err(|e| bollard_err("inspect_service", e))?;
-        let version = current.version.and_then(|v| v.index).unwrap_or(0);
+        let version = service_version(current.version)?;
         self.docker
             .update_service(
                 &req.service_name,
                 current.spec.unwrap_or_default(),
                 UpdateServiceOptions {
                     version,
-                    registry_auth_from: true,
-                    rollback: true,
+                    registry_auth_from: "previous-spec".to_owned(),
+                    rollback: Some("previous".to_owned()),
                 },
                 None,
             )
@@ -3402,38 +3413,6 @@ async fn restore_database_task(
     Ok(())
 }
 
-/// Compute CPU usage percentage from a bollard Stats snapshot.
-/// Returns a value in [0, num_cpus].
-fn compute_cpu_percent(stats: &bollard::container::Stats) -> f64 {
-    let cpu_delta = stats
-        .cpu_stats
-        .cpu_usage
-        .total_usage
-        .saturating_sub(stats.precpu_stats.cpu_usage.total_usage);
-
-    let system_delta = stats
-        .cpu_stats
-        .system_cpu_usage
-        .unwrap_or(0)
-        .saturating_sub(stats.precpu_stats.system_cpu_usage.unwrap_or(0));
-
-    let num_cpus = stats.cpu_stats.online_cpus.unwrap_or_else(|| {
-        stats
-            .cpu_stats
-            .cpu_usage
-            .percpu_usage
-            .as_ref()
-            .map(|v| v.len() as u64)
-            .unwrap_or(1)
-    });
-
-    if system_delta == 0 || num_cpus == 0 {
-        return 0.0;
-    }
-
-    (cpu_delta as f64 / system_delta as f64) * num_cpus as f64
-}
-
 /// Build an in-memory tar containing the Dockerfile and context files.
 ///
 /// The tar layout:
@@ -3536,7 +3515,10 @@ mod sec02_tests {
     #[test]
     fn embedded_push_error_fails_before_distribution_lookup() {
         let error = validate_push_frame(PushImageInfo {
-            error: Some("registry denied the push".to_string()),
+            error_detail: Some(bollard::models::ErrorDetail {
+                message: Some("registry denied the push".to_string()),
+                ..Default::default()
+            }),
             ..Default::default()
         })
         .expect_err("embedded registry error must fail");
@@ -3816,7 +3798,11 @@ mod cold_image_tests {
     async fn pull_failure_preserves_image_and_registry_error_and_stops_creation() {
         let (service, server, _dir) = mock_docker(vec![
             ("/images/", 404, r#"{"message":"No such image"}"#),
-            ("/images/create?", 200, "{\"error\":\"registry denied\"}\n"),
+            (
+                "/images/create?",
+                200,
+                "{\"errorDetail\":{\"message\":\"registry denied\"}}\n",
+            ),
         ])
         .await;
         let error = service

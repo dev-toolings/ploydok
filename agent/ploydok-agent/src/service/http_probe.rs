@@ -7,12 +7,14 @@
 use std::{collections::HashMap, io::Read};
 
 use bollard::{
-    container::{
-        Config, CreateContainerOptions, DownloadFromContainerOptions, RemoveContainerOptions,
-        UploadToContainerOptions,
+    body_full,
+    models::{
+        ContainerCreateBody, HealthConfig, HostConfig, Mount, MountTypeEnum, MountVolumeOptions,
+        ServiceSpec, VolumeCreateRequest,
     },
-    models::{HealthConfig, HostConfig, Mount, MountTypeEnum, MountVolumeOptions, ServiceSpec},
-    volume::CreateVolumeOptions,
+    query_parameters::{
+        DownloadFromContainerOptions, RemoveContainerOptions, UploadToContainerOptions,
+    },
     Docker,
 };
 use futures::StreamExt;
@@ -92,7 +94,7 @@ pub fn attach_service(spec: &mut ServiceSpec, volume: &str) {
     }
 }
 
-/// Docker emits `Healthcheck`; Bollard 0.17 only decodes `HealthCheck`.
+/// Docker emits `Healthcheck` but Bollard's task spec decodes `HealthCheck`.
 /// Keep the managed contract in container labels so historical-image updates
 /// and scaling cannot silently drop the native gate on an inspect/update trip.
 pub fn remember_service_healthcheck(spec: &mut ServiceSpec) {
@@ -226,21 +228,21 @@ pub async fn ensure(docker: &Docker, image: &str) -> Result<String, Status> {
     let digest = hex::encode(Sha256::digest(BINARY));
     let volume = format!("ploydok-health-probe-{architecture}-{}", &digest[..24]);
     docker
-        .create_volume(CreateVolumeOptions {
-            name: volume.clone(),
-            driver: "local".into(),
-            labels: HashMap::from([
+        .create_volume(VolumeCreateRequest {
+            name: Some(volume.clone()),
+            driver: Some("local".into()),
+            labels: Some(HashMap::from([
                 ("ploydok.kind".into(), "health-probe".into()),
                 ("ploydok.probe.sha256".into(), digest),
-            ]),
+            ])),
             ..Default::default()
         })
         .await
         .map_err(|e| bollard_err("healthcheck create_volume", e))?;
     let helper = docker
         .create_container(
-            None::<CreateContainerOptions<String>>,
-            Config {
+            None,
+            ContainerCreateBody {
                 image: Some(image.to_string()),
                 cmd: Some(vec![EXECUTABLE.into()]),
                 labels: Some(HashMap::from([(
@@ -260,7 +262,9 @@ pub async fn ensure(docker: &Docker, image: &str) -> Result<String, Status> {
     let result = async {
         let mut stream = docker.download_from_container(
             &helper.id,
-            Some(DownloadFromContainerOptions { path: EXECUTABLE }),
+            Some(DownloadFromContainerOptions {
+                path: EXECUTABLE.into(),
+            }),
         );
         let mut data = Vec::new();
         let mut missing = false;
@@ -295,10 +299,11 @@ pub async fn ensure(docker: &Docker, image: &str) -> Result<String, Status> {
             .upload_to_container(
                 &helper.id,
                 Some(UploadToContainerOptions {
-                    path: DIRECTORY,
-                    no_overwrite_dir_non_dir: "true",
+                    path: DIRECTORY.into(),
+                    no_overwrite_dir_non_dir: Some("true".into()),
+                    ..Default::default()
                 }),
-                archive()?.into(),
+                body_full(archive()?.into()),
             )
             .await
             .map_err(|e| bollard_err("healthcheck install static probe", e))

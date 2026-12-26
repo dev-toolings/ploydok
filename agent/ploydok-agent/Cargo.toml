@@ -29,7 +29,7 @@ tokio-stream = { version = "0.1", features = ["net"] }
 futures = "0.3"
 
 # Docker
-bollard = "0.17"
+bollard = "0.20.2"
 
 # Tracing
 tracing = "0.1"

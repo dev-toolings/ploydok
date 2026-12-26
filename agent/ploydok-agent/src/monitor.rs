@@ -14,7 +14,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bollard::container::{ListContainersOptions, StatsOptions};
+use bollard::models::{ContainerStatsResponse, ContainerSummaryStateEnum};
+use bollard::query_parameters::{ListContainersOptions, StatsOptions};
 use futures::StreamExt;
 use tokio::sync::RwLock;
 
@@ -78,12 +79,12 @@ impl Monitor {
     /// Single poll iteration — collect all ploydok-labelled containers + sample stats.
     async fn poll_once(&self) {
         // List containers with label "ploydok.kind" (any value).
-        let mut filters: HashMap<&str, Vec<&str>> = HashMap::new();
-        filters.insert("label", vec!["ploydok.kind"]);
-
         let options = ListContainersOptions {
             all: true,
-            filters,
+            filters: Some(HashMap::from([(
+                "label".into(),
+                vec!["ploydok.kind".into()],
+            )])),
             ..Default::default()
         };
 
@@ -146,10 +147,7 @@ impl Monitor {
                 .unwrap_or_default();
             let color = labels.get("ploydok.color").cloned().unwrap_or_default();
 
-            // Map bollard status string → our canonical status.
-            let bollard_status = c.status.as_deref().unwrap_or("");
-            let bollard_state = c.state.as_deref().unwrap_or("");
-            let status = map_status(bollard_state, bollard_status);
+            let status = map_status(c.state, c.status.as_deref().unwrap_or(""));
 
             // Inspect pour récupérer restart_count + started_at (list_containers
             // ne les expose pas). Best-effort — on log et continue si ça rate.
@@ -233,12 +231,12 @@ impl Monitor {
     pub async fn list_services(&self) -> Result<ListContainersResponse, bollard::errors::Error> {
         let summaries = self
             .docker
-            .list_containers(Some(ListContainersOptions::<String> {
+            .list_containers(Some(ListContainersOptions {
                 all: true,
-                filters: HashMap::from([(
+                filters: Some(HashMap::from([(
                     "label".to_string(),
                     vec!["ploydok.kind=service".to_string()],
-                )]),
+                )])),
                 ..Default::default()
             }))
             .await?;
@@ -477,18 +475,8 @@ async fn sample_stats(docker: &bollard::Docker, id: &str) -> (f64, u64, u64) {
     // La seconde frame contient un cpu_delta exploitable.
     match stream.next().await {
         Some(Ok(stats)) => {
-            let cpu_pct = compute_cpu_percent(&stats);
-            let mem_bytes = stats
-                .memory_stats
-                .usage
-                // Fallback cgroup v2 rootless : `usage` peut être None, lire
-                // anon + file depuis la variante V2 comme proxy.
-                .or_else(|| match stats.memory_stats.stats {
-                    Some(bollard::container::MemoryStatsStats::V2(v2)) => Some(v2.anon + v2.file),
-                    _ => None,
-                })
-                .unwrap_or(0);
-            let mem_limit_bytes = stats.memory_stats.limit.unwrap_or(0);
+            let cpu_pct = cpu_usage_cores(&stats) * 100.0;
+            let (mem_bytes, mem_limit_bytes) = memory_usage(&stats);
             (cpu_pct, mem_bytes, mem_limit_bytes)
         }
         Some(Err(e)) => {
@@ -541,35 +529,45 @@ fn parse_iso8601_to_unix_secs(s: &str) -> Option<u64> {
     }
 }
 
-/// Compute CPU usage percentage (0–100 × num_cpus) from a bollard Stats snapshot.
-fn compute_cpu_percent(stats: &bollard::container::Stats) -> f64 {
-    let cpu_delta = stats
-        .cpu_stats
-        .cpu_usage
-        .total_usage
-        .saturating_sub(stats.precpu_stats.cpu_usage.total_usage);
-
-    let system_delta = stats
-        .cpu_stats
-        .system_cpu_usage
-        .unwrap_or(0)
-        .saturating_sub(stats.precpu_stats.system_cpu_usage.unwrap_or(0));
-
-    let num_cpus = stats.cpu_stats.online_cpus.unwrap_or_else(|| {
-        stats
-            .cpu_stats
-            .cpu_usage
-            .percpu_usage
-            .as_ref()
-            .map(|v| v.len() as u64)
-            .unwrap_or(1)
-    });
-
-    if system_delta == 0 || num_cpus == 0 {
+/// CPU consumption in cores. Docker needs two complete samples for a usable delta.
+pub(crate) fn cpu_usage_cores(stats: &ContainerStatsResponse) -> f64 {
+    let (Some(current), Some(previous)) = (&stats.cpu_stats, &stats.precpu_stats) else {
+        return 0.0;
+    };
+    let (Some(usage), Some(previous_usage)) = (&current.cpu_usage, &previous.cpu_usage) else {
+        return 0.0;
+    };
+    let (Some(total), Some(prev_total), Some(system), Some(prev_system)) = (
+        usage.total_usage,
+        previous_usage.total_usage,
+        current.system_cpu_usage,
+        previous.system_cpu_usage,
+    ) else {
+        return 0.0;
+    };
+    let system_delta = system.saturating_sub(prev_system);
+    if system_delta == 0 {
         return 0.0;
     }
+    let cpus = current
+        .online_cpus
+        .map(f64::from)
+        .unwrap_or_else(|| usage.percpu_usage.as_ref().map_or(1.0, |v| v.len() as f64));
+    (total.saturating_sub(prev_total) as f64 / system_delta as f64) * cpus
+}
 
-    (cpu_delta as f64 / system_delta as f64) * num_cpus as f64 * 100.0
+pub(crate) fn memory_usage(stats: &ContainerStatsResponse) -> (u64, u64) {
+    let Some(memory) = &stats.memory_stats else {
+        return (0, 0);
+    };
+    // Rootless cgroup v2 may provide only the individual memory counters.
+    let usage = memory.usage.unwrap_or_else(|| {
+        memory.stats.as_ref().map_or(0, |counters| {
+            let anon = counters.get("anon").copied().unwrap_or(0);
+            anon.saturating_add(counters.get("file").copied().unwrap_or(0))
+        })
+    });
+    (usage, memory.limit.unwrap_or(0))
 }
 
 /// Map bollard container state/status strings to our canonical status string.
@@ -577,9 +575,10 @@ fn compute_cpu_percent(stats: &bollard::container::Stats) -> f64 {
 /// Docker `State.Status` values: "created", "restarting", "running", "removing",
 /// "paused", "exited", "dead".
 /// Docker `State.Health.Status`: "healthy", "unhealthy", "starting", "none".
-fn map_status(state: &str, status: &str) -> String {
+fn map_status(state: Option<ContainerSummaryStateEnum>, status: &str) -> String {
+    use ContainerSummaryStateEnum::*;
     match state {
-        "running" => {
+        Some(RUNNING) => {
             if status.contains("health: starting") || status.contains("(starting)") {
                 "starting".to_string()
             } else if status.contains("unhealthy") {
@@ -588,9 +587,9 @@ fn map_status(state: &str, status: &str) -> String {
                 "running".to_string()
             }
         }
-        "created" | "restarting" => "starting".to_string(),
-        "exited" | "dead" | "paused" | "removing" => "stopped".to_string(),
-        _ => {
+        Some(CREATED | RESTARTING) => "starting".to_string(),
+        Some(EXITED | DEAD | PAUSED | REMOVING) => "stopped".to_string(),
+        Some(EMPTY) | None => {
             // Fallback: inspect the status string (e.g. "Up 2 hours (healthy)")
             if status.starts_with("Up") {
                 if status.contains("unhealthy") {
@@ -653,6 +652,42 @@ pub(crate) fn apply_snapshots(cache: &mut HashMap<String, Snapshot>, snapshots: 
 mod tests {
     use super::*;
 
+    #[test]
+    fn cpu_usage_uses_online_or_per_cpu_counts_and_requires_a_baseline() {
+        let mut stats: ContainerStatsResponse = serde_json::from_value(serde_json::json!({
+            "cpu_stats": {
+                "cpu_usage": { "total_usage": 60, "percpu_usage": [40, 20] },
+                "system_cpu_usage": 180, "online_cpus": 4
+            },
+            "precpu_stats": { "cpu_usage": { "total_usage": 20 }, "system_cpu_usage": 100 }
+        }))
+        .unwrap();
+        assert_eq!(cpu_usage_cores(&stats), 2.0);
+        stats.cpu_stats.as_mut().unwrap().online_cpus = None;
+        assert_eq!(cpu_usage_cores(&stats), 1.0);
+        stats.precpu_stats.as_mut().unwrap().system_cpu_usage = Some(180);
+        assert_eq!(cpu_usage_cores(&stats), 0.0);
+        stats.precpu_stats.as_mut().unwrap().system_cpu_usage = None;
+        assert_eq!(cpu_usage_cores(&stats), 0.0);
+        stats.precpu_stats = None;
+        assert_eq!(cpu_usage_cores(&stats), 0.0);
+    }
+
+    #[test]
+    fn memory_usage_prefers_reported_usage_and_falls_back_to_cgroup_counters() {
+        let mut stats: ContainerStatsResponse = serde_json::from_value(serde_json::json!({
+            "memory_stats": {
+                "usage": 0, "limit": 256, "stats": { "anon": 64, "file": 32, "kernel": 8 }
+            }
+        }))
+        .unwrap();
+        assert_eq!(memory_usage(&stats), (0, 256));
+        stats.memory_stats.as_mut().unwrap().usage = None;
+        assert_eq!(memory_usage(&stats), (96, 256));
+        stats.memory_stats = None;
+        assert_eq!(memory_usage(&stats), (0, 0));
+    }
+
     fn snap(id: &str) -> Snapshot {
         Snapshot {
             id: id.to_string(),
@@ -712,14 +747,13 @@ mod tests {
 
     #[test]
     fn map_status_tracks_healthcheck_starting_and_unhealthy() {
+        let running = Some(ContainerSummaryStateEnum::RUNNING);
         assert_eq!(
-            map_status("running", "Up 3 seconds (health: starting)"),
+            map_status(running, "Up 3 seconds (health: starting)"),
             "starting"
         );
-        assert_eq!(
-            map_status("running", "Up 2 minutes (unhealthy)"),
-            "unhealthy"
-        );
-        assert_eq!(map_status("running", "Up 1 minute (healthy)"), "running");
+        assert_eq!(map_status(running, "Up 2 minutes (unhealthy)"), "unhealthy");
+        assert_eq!(map_status(running, "Up 1 minute (healthy)"), "running");
+        assert_eq!(map_status(None, "Exited (0) 3 seconds ago"), "stopped");
     }
 }

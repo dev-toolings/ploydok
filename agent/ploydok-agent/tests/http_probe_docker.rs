@@ -2,8 +2,8 @@
 
 //! Explicit local Docker checks. Uses the cached image, never builds or pulls.
 use bollard::{
-    container::{Config, CreateContainerOptions, RemoveContainerOptions},
-    models::{HealthConfig, HostConfig},
+    models::{ContainerCreateBody, HealthConfig, HostConfig},
+    query_parameters::{CreateContainerOptions, RemoveContainerOptions},
     Docker,
 };
 use ploydok_agent::service::http_probe;
@@ -23,10 +23,10 @@ async fn check(server_port: &str, expected: &str) {
     let created = docker
         .create_container(
             Some(CreateContainerOptions {
-                name,
-                platform: None,
+                name: Some(name),
+                ..Default::default()
             }),
-            Config::<String> {
+            ContainerCreateBody {
                 image: Some(image.into()),
                 user: Some("65532:65532".into()),
                 cmd: Some(vec!["--port".into(), server_port.into()]),
@@ -49,7 +49,7 @@ async fn check(server_port: &str, expected: &str) {
         .expect("create scratch whoami");
     let result = async {
         docker
-            .start_container::<String>(&created.id, None)
+            .start_container(&created.id, None)
             .await
             .expect("start bounded Docker test");
         for _ in 0..15 {
@@ -98,9 +98,8 @@ async fn scratch_image_with_a_non_answering_health_endpoint_is_unhealthy() {
 #[ignore = "requires an existing single-node local Swarm and cached traefik/whoami:v1.10"]
 async fn swarm_keeps_a_real_start_first_health_gate_and_rolls_back_a_bad_shellless_update() {
     use bollard::{
-        container::ListContainersOptions,
         models::*,
-        service::{InspectServiceOptions, UpdateServiceOptions},
+        query_parameters::{ListContainersOptions, UpdateServiceOptions},
     };
     let docker = Docker::connect_with_local_defaults().expect("Docker");
     let swarm = docker
@@ -172,7 +171,7 @@ async fn swarm_keeps_a_real_start_first_health_gate_and_rolls_back_a_bad_shellle
             tokio::time::sleep(Duration::from_secs(1)).await;
             let containers = docker
                 .list_containers(Some(ListContainersOptions {
-                    filters: filters.clone(),
+                    filters: Some(filters.clone()),
                     ..Default::default()
                 }))
                 .await
@@ -197,7 +196,7 @@ async fn swarm_keeps_a_real_start_first_health_gate_and_rolls_back_a_bad_shellle
             return Err("shellless Swarm service never became healthy".into());
         }
         let current = docker
-            .inspect_service(&id, None::<InspectServiceOptions>)
+            .inspect_service(&id, None)
             .await
             .map_err(|e| e.to_string())?;
         let version = current.version.and_then(|v| v.index).expect("version");
@@ -215,9 +214,8 @@ async fn swarm_keeps_a_real_start_first_health_gate_and_rolls_back_a_bad_shellle
                 &id,
                 next,
                 UpdateServiceOptions {
-                    version,
-                    registry_auth_from: false,
-                    rollback: false,
+                    version: i32::try_from(version).map_err(|e| e.to_string())?,
+                    ..Default::default()
                 },
                 None,
             )
@@ -227,7 +225,7 @@ async fn swarm_keeps_a_real_start_first_health_gate_and_rolls_back_a_bad_shellle
             tokio::time::sleep(Duration::from_secs(1)).await;
             let containers = docker
                 .list_containers(Some(ListContainersOptions {
-                    filters: filters.clone(),
+                    filters: Some(filters.clone()),
                     ..Default::default()
                 }))
                 .await
@@ -246,7 +244,7 @@ async fn swarm_keeps_a_real_start_first_health_gate_and_rolls_back_a_bad_shellle
                 }
             }
             let current = docker
-                .inspect_service(&id, None::<InspectServiceOptions>)
+                .inspect_service(&id, None)
                 .await
                 .map_err(|e| e.to_string())?;
             if current
