@@ -133,6 +133,31 @@ describe("deriveLiveStatus", () => {
     expect(next).toBe("running")
   })
 
+  it("ignores a stopped task pinned during a Swarm rollback but honors Docker pins", async () => {
+    const idx = await buildIndex([
+      snap({ id: "old", name: "app.1.old", appId: "app", status: "stopped" }),
+      snap({ id: "live", name: "app.1.live", appId: "app", status: "running" }),
+    ])
+    for (const container_id of ["old", "app.1.old"]) {
+      const app = {
+        id: "app",
+        status: "running",
+        container_id,
+        updated_at: FRESH_UPDATED_AT,
+      }
+      expect(
+        deriveLiveStatus({ ...app, runtime_mode: "docker" }, idx, NOW)
+      ).toBe("failed")
+      expect(
+        deriveLiveStatus(
+          { ...app, runtime_mode: "swarm", swarm_service_name: "app" },
+          idx,
+          NOW
+        )
+      ).toBeNull()
+    }
+  })
+
   it("treats unhealthy + starting as alive (no flip from running)", async () => {
     for (const status of ["unhealthy", "starting"] as const) {
       const idx = await buildIndex([snap({ id: "ctr", appId: "app", status })])

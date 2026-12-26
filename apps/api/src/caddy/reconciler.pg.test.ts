@@ -37,8 +37,6 @@ describe.skipIf(skip)("fetchRunningAppsForCaddy (Postgres)", () => {
       slug: projectId,
       created_at: now,
     })
-    // Swarm replaced the task after the deploy: the app row now holds the new
-    // task name while the build still records the service name.
     await db.insert(apps).values({
       id: appId,
       project_id: projectId,
@@ -48,7 +46,6 @@ describe.skipIf(skip)("fetchRunningAppsForCaddy (Postgres)", () => {
       domain: `${appId}.demo.localhost`,
       runtime_mode: "swarm",
       swarm_service_name: service,
-      container_id: `${service}.1.replacedtask`,
       created_at: now,
       updated_at: now,
     })
@@ -57,6 +54,14 @@ describe.skipIf(skip)("fetchRunningAppsForCaddy (Postgres)", () => {
       app_id: appId,
       status: "succeeded",
       runtime_ref: service,
+      created_at: new Date(now.getTime() - 1000),
+    })
+    await db.insert(builds).values({
+      id: `${buildId}-other`,
+      app_id: appId,
+      status: "succeeded",
+      runtime_ref: `${service}-other`,
+      created_at: now,
     })
   })
 
@@ -68,9 +73,13 @@ describe.skipIf(skip)("fetchRunningAppsForCaddy (Postgres)", () => {
     await cleanup()
   })
 
-  it("finds the build of a Swarm app after its task was replaced", async () => {
-    const rows = await fetchRunningAppsForCaddy(db)
-    const row = rows.find((candidate) => candidate.id === appId)
-    expect(row?.current_build_id).toBe(buildId)
-  })
+  it.each([null, `${service}.1.replacedtask`])(
+    "matches the Swarm service over a newer unrelated build with task %s",
+    async (container_id) => {
+      await db.update(apps).set({ container_id }).where(eq(apps.id, appId))
+      const rows = await fetchRunningAppsForCaddy(db)
+      const row = rows.find((candidate) => candidate.id === appId)
+      expect(row?.current_build_id).toBe(buildId)
+    }
+  )
 })

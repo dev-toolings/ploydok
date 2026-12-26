@@ -6,7 +6,7 @@
 // removal. In that case the DB remains the source of intent: apps that were
 // supposed to be running are restarted from their last succeeded build.
 
-import { and, inArray } from "drizzle-orm"
+import { and, eq, inArray } from "drizzle-orm"
 import { apps } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import type { Agent } from "../agent"
@@ -99,6 +99,9 @@ export async function fetchRuntimeRecoveryCandidates(
     .from(apps)
     .where(
       and(
+        // Swarm replaces its own tasks. restartApp would start a second,
+        // standalone container outside the service during a rollout.
+        eq(apps.runtime_mode, "docker"),
         inArray(apps.status, RECOVERABLE_STATUSES),
         inArray(apps.restart_policy, RECOVERABLE_POLICIES)
       )

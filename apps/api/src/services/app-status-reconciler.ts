@@ -116,15 +116,7 @@ export function deriveLiveStatus(
     return null
   }
 
-  let snap: ContainerLite | undefined
-  if (app.container_id) {
-    snap =
-      index.byContainerId.get(app.container_id) ??
-      index.byContainerName.get(app.container_id)
-  }
-  if (!snap) {
-    snap = index.bestByAppId.get(app.id)
-  }
+  const snap = resolveLiveContainer(app, index)
 
   if (!snap) {
     // No container seen — only mark `running` apps as failed once the deploy
@@ -251,7 +243,9 @@ function resolveLiveContainer(
   app: ReconcilableApp,
   index: AppContainerIndex
 ): ContainerLite | null {
-  if (app.container_id) {
+  // Swarm replaces tasks during updates and rollbacks. A stored task can
+  // already be stopped while another task still serves the app.
+  if (app.runtime_mode !== "swarm" && app.container_id) {
     const direct =
       index.byContainerId.get(app.container_id) ??
       index.byContainerName.get(app.container_id)
