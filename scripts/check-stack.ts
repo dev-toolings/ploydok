@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { readFile, stat } from "node:fs/promises"
+import { readFile } from "node:fs/promises"
 import postgres from "postgres"
 
-// `make check` — chaque contrôle est un appel réel : connexion TCP, requête
-// HTTP, socket unix. Un `make install` qui retourne 0 ne prouve pas que la
+// Chaque contrôle de `make check` fait un appel TCP, HTTP ou gRPC.
+// Un `make install` qui retourne 0 ne prouve pas que la
 // stack répond, et un container "running" ne prouve pas que le service dedans
 // accepte des connexions.
 
 const ENV_FILE = "apps/api/.env.local"
 const COMPOSE_FILE = "infra/docker-compose.yml"
 const JOURNAL_FILE = "packages/db/migrations/meta/_journal.json"
-const AGENT_SOCKET = "/tmp/ploydok/agent.sock"
 const CADDY_ADMIN_URL = "http://127.0.0.1:2020/config/"
 const REGISTRY_URL = "http://127.0.0.1:5000/v2/"
 const API_ORIGIN = "http://localhost:3335"
@@ -33,7 +32,6 @@ const REQUIRED_ENV_KEYS = [
 const MIN_SETUP_TOKEN_LENGTH = 16
 
 const READY_TIMEOUT_MS = 30_000
-const SOFT_TIMEOUT_MS = 5_000
 const RETRY_DELAY_MS = 1_000
 const HTTP_TIMEOUT_MS = 5_000
 
@@ -81,19 +79,20 @@ export function checkSetupToken(
   if (!required) {
     return {
       level: "ok",
-      detail: "PLOYDOK_SETUP_TOKEN_REQUIRED=0 — /setup ouvert, le premier visiteur crée l'admin",
+      detail:
+        "/setup ouvert (PLOYDOK_SETUP_TOKEN_REQUIRED=0), le premier visiteur crée l'admin",
     }
   }
   if (!value) {
     return {
       level: "fail",
-      detail: `PLOYDOK_SETUP_TOKEN absent de ${ENV_FILE} — lance 'make secrets-init'`,
+      detail: `PLOYDOK_SETUP_TOKEN absent de ${ENV_FILE}. Lance 'make secrets-init'`,
     }
   }
   if (value.length < MIN_SETUP_TOKEN_LENGTH) {
     return {
       level: "fail",
-      detail: `PLOYDOK_SETUP_TOKEN fait ${value.length} caractères, minimum ${MIN_SETUP_TOKEN_LENGTH} — l'API l'ignorerait`,
+      detail: `PLOYDOK_SETUP_TOKEN fait ${value.length} caractères, minimum ${MIN_SETUP_TOKEN_LENGTH}. L'API l'ignorerait`,
     }
   }
   return { level: "ok", detail: "PLOYDOK_SETUP_TOKEN permanent, URL stable" }
@@ -149,13 +148,13 @@ export function checkServices(
     const names = crashed.map((entry) => entry.split(" ")[0]).join(" ")
     return {
       level: "fail",
-      detail: `${crashed.join(", ")} — docker compose -f ${COMPOSE_FILE} logs ${names}`,
+      detail: `${crashed.join(", ")}. Voir docker compose --env-file apps/api/.env.local -f ${COMPOSE_FILE} logs ${names}`,
     }
   }
   if (down.length > 0) {
     return {
       level: "fail",
-      detail: `${down.join(", ")} — lance 'make infra-up'`,
+      detail: `${down.join(", ")}. Lance 'make infra-up'`,
     }
   }
   if (starting.length > 0) {
@@ -164,7 +163,7 @@ export function checkServices(
       detail: `healthcheck en cours : ${starting.join(", ")}`,
     }
   }
-  return { level: "ok", detail: `${required.join(", ")} — running` }
+  return { level: "ok", detail: `${required.join(", ")} (running)` }
 }
 
 // Quand l'API accorde des sessions de setup (hors prod), /setup nu suffit :
@@ -218,7 +217,7 @@ function fatal(label: string, detail: string): never {
   console.log("")
   console.log(
     bold(
-      "Stack incomplète — corrige le point ci-dessus, puis relance 'make check'."
+      "Stack incomplète. Corrige le point ci-dessus, puis relance 'make check'."
     )
   )
   process.exit(1)
@@ -276,19 +275,19 @@ function maskUrl(url: string): string {
 
 async function main(): Promise<void> {
   console.log("")
-  console.log(bold("Ploydok — vérification de l'environnement de dev"))
+  console.log(bold("Vérification de l'environnement de développement Ploydok"))
   console.log("")
 
   if (!(await Bun.file(COMPOSE_FILE).exists())) {
     fatal(
       "repo",
-      `${COMPOSE_FILE} introuvable — lance 'make check' à la racine du repo`
+      `${COMPOSE_FILE} introuvable. Lance 'make check' à la racine du repo`
     )
   }
 
   const docker = await run(["docker", "info"])
   if (docker.code !== 0) {
-    fatal("docker", "daemon injoignable — démarre Docker puis relance")
+    fatal("docker", "daemon injoignable. Démarre Docker puis relance")
   }
   report("docker", { level: "ok", detail: "daemon joignable" })
 
@@ -296,7 +295,7 @@ async function main(): Promise<void> {
   try {
     envContent = await readFile(ENV_FILE, "utf8")
   } catch {
-    fatal("secrets", `${ENV_FILE} absent — lance 'make secrets-init'`)
+    fatal("secrets", `${ENV_FILE} absent. Lance 'make secrets-init'`)
   }
 
   const env = parseEnvFile(envContent)
@@ -304,7 +303,7 @@ async function main(): Promise<void> {
   if (missing.length > 0) {
     fatal(
       "secrets",
-      `${missing.join(", ")} manquant(s) dans ${ENV_FILE} — lance 'make secrets-init'`
+      `${missing.join(", ")} manquant(s) dans ${ENV_FILE}. Lance 'make secrets-init'`
     )
   }
   report("secrets", {
@@ -329,7 +328,7 @@ async function main(): Promise<void> {
   try {
     const services = await waitFor(async () => {
       // `-a` : un container sorti en erreur doit être rapporté comme "exited",
-      // pas comme "absent" — les deux ne se debuggent pas pareil.
+      // pas comme "absent". Le diagnostic diffère.
       const ps = await run([...composeArgs, "ps", "-a", "--format", "json"])
       const check = checkServices(parseComposePs(ps.stdout))
       if (check.level === "fail") throw new Error(check.detail)
@@ -370,12 +369,12 @@ async function main(): Promise<void> {
     dbReachable = true
     report("postgres", {
       level: "ok",
-      detail: `auth ok — ${maskUrl(databaseUrl)}`,
+      detail: `auth ok sur ${maskUrl(databaseUrl)}`,
     })
   } catch (error) {
     report("postgres", {
       level: "fail",
-      detail: `${describe(error)} — lance 'make db-ensure-auth'`,
+      detail: `${describe(error)}. Lance 'make db-ensure-auth'`,
     })
   }
 
@@ -395,12 +394,12 @@ async function main(): Promise<void> {
         detail:
           applied >= expected
             ? `${applied}/${expected} appliquées`
-            : `${applied}/${expected} appliquées — lance 'make db-migrate'`,
+            : `${applied}/${expected} appliquées. Lance 'make db-migrate'`,
       })
     } catch {
       report("migrations", {
         level: "fail",
-        detail: `0/${expected} appliquées — lance 'make db-migrate'`,
+        detail: `0/${expected} appliquées. Lance 'make db-migrate'`,
       })
     }
 
@@ -432,32 +431,41 @@ async function main(): Promise<void> {
 
   try {
     await waitFor(() => httpOk(CADDY_ADMIN_URL), READY_TIMEOUT_MS)
-    report("caddy", { level: "ok", detail: `admin API — ${CADDY_ADMIN_URL}` })
+    report("caddy", { level: "ok", detail: `API admin sur ${CADDY_ADMIN_URL}` })
   } catch (error) {
     report("caddy", { level: "fail", detail: describe(error) })
   }
 
   try {
     await waitFor(() => httpOk(REGISTRY_URL), READY_TIMEOUT_MS)
-    report("registry", { level: "ok", detail: `v2 API — ${REGISTRY_URL}` })
+    report("registry", { level: "ok", detail: `API v2 sur ${REGISTRY_URL}` })
   } catch (error) {
     report("registry", { level: "fail", detail: describe(error) })
   }
 
-  // L'agent compile en release au premier boot (start_period: 120s côté compose).
-  // Socket absent ≠ install cassée : on avertit au lieu de bloquer.
+  // Compose probes inside Linux. The host must also reach the agent with
+  // the same transport and credentials as the API before starting dev.
   try {
-    await waitFor(async () => {
-      const info = await stat(AGENT_SOCKET)
-      if (!info.isSocket())
-        throw new Error(`${AGENT_SOCKET} n'est pas un socket`)
-    }, SOFT_TIMEOUT_MS)
-    report("agent", { level: "ok", detail: `socket ${AGENT_SOCKET}` })
-  } catch {
+    const { Agent } = await import("../apps/api/src/agent/wrapper")
+    const agent = new Agent()
+    try {
+      await agent.hostStats({}, HTTP_TIMEOUT_MS)
+      report("agent", { level: "ok", detail: "HostStats gRPC depuis l’hôte" })
+    } finally {
+      agent.close()
+    }
+  } catch (error) {
     report("agent", {
-      level: "warn",
-      detail: `${AGENT_SOCKET} absent — l'agent compile encore ? 'make agent-logs'`,
+      level: "fail",
+      detail: `HostStats gRPC inaccessible (${describe(error)}). Voir 'make agent-logs'.`,
     })
+  }
+
+  if (Bun.argv.includes("--infra-only")) {
+    const { failed } = summarize(checks)
+    if (failed > 0) process.exit(1)
+    console.log(bold("Infrastructure prête."))
+    return
   }
 
   interface ReadyResponse {
@@ -482,7 +490,7 @@ async function main(): Promise<void> {
       level: degraded.length === 0 ? "ok" : "fail",
       detail:
         degraded.length === 0
-          ? `/health/ready — ${components.map(([name]) => name).join(", ")} ok`
+          ? `/health/ready, ${components.map(([name]) => name).join(", ")} ok`
           : `/health/ready dégradé : ${degraded.map(([name, value]) => `${name}=${value.status}`).join(", ")}`,
     })
 
@@ -494,7 +502,7 @@ async function main(): Promise<void> {
   } catch {
     report("api", {
       level: "warn",
-      detail: `${API_ORIGIN} injoignable — 'make dev' n'est pas démarré`,
+      detail: `${API_ORIGIN} injoignable ('make dev' arrêté)`,
     })
   }
 
@@ -505,7 +513,7 @@ async function main(): Promise<void> {
   } catch {
     report("web", {
       level: "warn",
-      detail: `${webOrigin} injoignable — 'make dev' n'est pas démarré`,
+      detail: `${webOrigin} injoignable ('make dev' arrêté)`,
     })
   }
 
@@ -522,7 +530,7 @@ async function main(): Promise<void> {
     report("setup-token", {
       level: "warn",
       detail:
-        "l'API tourne avec un token éphémère écrit avant PLOYDOK_SETUP_TOKEN — relance 'make dev'",
+        "l'API tourne avec un token éphémère écrit avant PLOYDOK_SETUP_TOKEN. Relance 'make dev'",
     })
   }
 
@@ -531,7 +539,7 @@ async function main(): Promise<void> {
   console.log("")
   if (userCount === 0 || instanceState?.bootstrapped === false) {
     console.log(
-      bold("Prochaine étape — aucun admin en base, ouvre le wizard :")
+      bold("Aucun administrateur en base. Ouvre l’assistant de configuration.")
     )
     console.log(
       `  ${buildSetupUrl(

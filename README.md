@@ -542,8 +542,10 @@ Requirements:
 
 - Bun 1.3 or newer
 - Node.js 22 or newer for tooling
-- Docker
-- Rust stable for the agent and host CLI
+- Docker with Compose and Buildx (OrbStack on Apple Silicon)
+- Make and OpenSSL
+- Rust stable only for native agent or CLI development. The default setup
+  compiles the agent inside Docker.
 
 Install and start everything in one step (dependencies + secrets + local infra +
 credential check + migrations + stack verification + dev servers):
@@ -552,25 +554,36 @@ credential check + migrations + stack verification + dev servers):
 make install
 ```
 
-`make install` ends by running the dev servers in the foreground, so it stays
-attached until you press Ctrl-C. Use it on a fresh clone or after pulling
-changes that touch infra or migrations. Before starting the servers it runs
-`make check`, which probes every component for real and aborts the install if
-one of them is down.
+`make install` runs `make setup`, then starts the web and API in the foreground
+until you press Ctrl-C. Use it on a fresh clone or after changes to infrastructure
+or migrations. The first run builds Caddy and compiles the Rust agent, which
+can take several minutes.
 
-Or run the steps individually:
+To prepare the environment and return to the shell without starting either
+development server, run:
 
 ```bash
-bun install          # workspace dependencies
-make infra-up        # postgres + redis + caddy + registry + agent + buildx builder
-make db-ensure-auth  # wait for postgres, realign the role if the volume drifted
-make db-migrate      # apply database migrations
-make check           # probe the whole stack and print the /setup URL
+make setup
 ```
 
-`make check` connects to Postgres and Redis, calls the Caddy admin and registry
-APIs, stats the agent socket, compares applied migrations against the journal,
-and, while no admin account exists, prints the first-boot wizard URL:
+Setup installs workspace dependencies, initializes missing local settings,
+starts the infrastructure, checks Postgres credentials and runs migrations.
+It checks the database journal, Redis, Caddy, the registry and Buildx, then
+calls the agent's `HostStats` RPC from the host. A failed probe stops setup.
+You can run it again with the same volumes and credentials.
+
+On Linux the API uses `/tmp/ploydok/agent.sock`. A macOS process cannot connect
+to a Linux Unix socket through a shared directory. On Mac, Make adds the
+[macOS Compose file](infra/docker-compose.macos.yml) and uses mutual TLS on
+`127.0.0.1:50051`. The agent creates development certificates under
+`~/.ploydok-dev/agent-pki/`. Keep this directory private.
+
+On the first deployment, if Swarm is inactive, the Mac development stack
+initializes a single-node manager advertising `127.0.0.1`. This avoids an
+ambiguous choice between OrbStack interfaces. Existing clusters are unchanged.
+
+With the servers running, `make check` also probes the API and web and prints
+the first-boot URL if no administrator exists:
 
 ```
 http://localhost:5173/setup
