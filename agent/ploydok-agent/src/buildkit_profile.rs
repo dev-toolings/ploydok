@@ -98,7 +98,12 @@ async fn reconcile_once(docker: &bollard::Docker) -> Result<(), bollard::errors:
         };
         let name = spec.name.clone().unwrap_or_else(|| id.clone());
         docker
-            .update_service(&id, spec, crate::service::current_spec_update(version), None)
+            .update_service(
+                &id,
+                spec,
+                crate::service::current_spec_update(version),
+                None,
+            )
             .await?;
         info!(service = %name, "BuildKit security profile reapplied");
     }
