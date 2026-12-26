@@ -27,11 +27,14 @@ interface ManifestFileResponse {
   content: string;
 }
 
+function normalizedRoot(rootDir?: string): string {
+  const root = rootDir?.trim().replace(/^\/+|\/+$/g, "");
+  return root && root !== "." ? root : "";
+}
+
 function pathWithinRoot(path: string, rootDir?: string): string {
-  const normalizedRoot = rootDir?.trim().replace(/^\/+|\/+$/g, "");
-  return normalizedRoot && normalizedRoot !== "."
-    ? `${normalizedRoot}/${path}`
-    : path;
+  const root = normalizedRoot(rootDir);
+  return root ? `${root}/${path}` : path;
 }
 
 function buildFilesExistUrl(
@@ -235,7 +238,7 @@ export function useStackClassification(
       source ?? "",
       fullName ?? "",
       ref ?? "",
-      rootDir?.trim() ?? "",
+      normalizedRoot(rootDir),
       organizationId ?? "",
     ],
     queryFn: async () => {

@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 import { ALL_PROBE_KEYS, MANIFEST_FILE_PROBE_KEYS } from "@ploydok/shared"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
 import { invalidateGetCache, resetCsrfToken } from "../../lib/api/client"
 import {
   importEnvFileVars,
   runStackClassificationProbes,
+  useStackClassification,
 } from "../../lib/stack-classifier-hook"
 
 interface ApiCall {
@@ -15,6 +19,25 @@ const BASE = "http://localhost:3335"
 const calls: Array<ApiCall> = []
 const originalFetch = globalThis.fetch
 const originalWindow = globalThis.window
+
+it("reuses the classifier query when discovery selects the repository root", () => {
+  const client = new QueryClient()
+  function Probe({ root }: { root: string }) {
+    useStackClassification("gitlab", "group/project", "main", root)
+    return null
+  }
+  for (const root of ["", ".", "apps/api", "/apps/api/"]) {
+    renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(Probe, { root })
+      )
+    )
+  }
+  expect(client.getQueryCache().getAll()).toHaveLength(2)
+  client.clear()
+})
 
 describe("runStackClassificationProbes", () => {
   beforeEach(() => {
