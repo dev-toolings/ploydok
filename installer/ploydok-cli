@@ -292,7 +292,7 @@ Commands:
   verify-control-plane-backup --archive=<path.tar.gz.age> --age-identity=<identity-file> --signing-public-key=<public-key>
   restore-control-plane --archive=<path.tar.gz.age> --age-identity=<identity-file> --signing-public-key=<public-key> --verify-command=<executable> --yes
   uninstall [--restore-previous-proxy] [--install-dir=/opt/ploydok] [--data-dir=/var/lib/ploydok] [--yes]
-  upgrade [--version=<tag>] [--image-registry=<registry>] [--image-manifest=<path>] [--install-dir=/opt/ploydok] [--data-dir=/var/lib/ploydok] [--include-data-plane] [--skip-migrations]
+  upgrade [--version=<tag>] [--image-registry=<registry>] [--image-manifest=<path>] [--install-dir=/opt/ploydok] [--data-dir=/var/lib/ploydok] [--include-data-plane] [--skip-migrations] [--shuttle-staging]
   check-agent-pki [--data-dir=/var/lib/ploydok] [--warn-days=30]
   rotate-agent-pki [--data-dir=/var/lib/ploydok] [--yes]
 USAGE
@@ -345,6 +345,30 @@ migrate_stack_descriptor() {
   if [[ "$result" == "migrated" ]]; then
     echo "[ploydok-cli] migrated legacy stack descriptor constructs in $descriptor"
   fi
+}
+
+deploy_stack() {
+  local -a deploy=(docker stack deploy --resolve-image always --with-registry-auth --prune)
+  if [[ "$SHUTTLE_STAGING" == 1 ]]; then
+    # Wait for the new tasks, including web and the global agent. Leave time
+    # within Shuttle's remote command deadline to recover the active stack.
+    deploy=(timeout 240 "${deploy[@]}" --detach=false)
+  fi
+  run "${deploy[@]}" -c "$1" ploydok
+}
+
+finish_shuttle_upgrade() {
+  local status=$?
+  trap - EXIT
+  rm -f -- "$descriptor"
+  if [[ "$status" != 0 && "$rollout_started" == 1 ]]; then
+    echo "staging upgrade failed, reapplying the active stack" >&2
+    if ! deploy_stack "$active_descriptor" || ! swarm_healthcheck; then
+      echo "staging rollback did not reach readiness" >&2
+      exit 1
+    fi
+  fi
+  exit "$status"
 }
 
 cmd="${1:-}"
@@ -529,6 +553,7 @@ EOF
     IMAGE_MANIFEST=""
     INCLUDE_DATA_PLANE=0
     SKIP_MIGRATIONS=0
+    SHUTTLE_STAGING=0
     for arg in "$@"; do
       case "$arg" in
         --version=*) VERSION="${arg#*=}" ;;
@@ -538,11 +563,30 @@ EOF
         --data-dir=*) DATA_DIR="${arg#*=}" ;;
         --include-data-plane) INCLUDE_DATA_PLANE=1 ;;
         --skip-migrations) SKIP_MIGRATIONS=1 ;;
+        --shuttle-staging) SHUTTLE_STAGING=1 ;;
         *) echo "Unknown option: $arg" >&2; exit 1 ;;
       esac
     done
     [[ -n "$VERSION" ]] || { echo "--version is required" >&2; exit 1; }
     runtime="$(runtime_kind)"
+    if [[ "$SHUTTLE_STAGING" == 1 ]]; then
+      [[ "$(hostname -s)" == ploydok-staging-01 && "$runtime" == swarm &&
+         "$INSTALL_DIR" == /opt/ploydok && "$DATA_DIR" == /var/lib/ploydok &&
+         "$IMAGE_MANIFEST" == /* && -z "$REGISTRY" && "$INCLUDE_DATA_PLANE" == 1 &&
+         "$SKIP_MIGRATIONS" == 0 && "${PLOYDOK_INSTALL_SKIP_COSIGN:-0}" == 1 ]] || {
+        echo "--shuttle-staging requires VM 235, its local manifest, the data plane and migrations" >&2
+        exit 2
+      }
+      command -v timeout >/dev/null
+      if [[ "$DRY_RUN" != 1 && "$(docker info --format '{{.Swarm.Nodes}}')" != 1 ]]; then
+        echo "staging upgrade requires a single Swarm node" >&2
+        exit 2
+      fi
+      [[ -f "$(real_path /usr/local/lib/ploydok/verify-release-images)" ]] || {
+        echo "missing staging image verifier" >&2
+        exit 2
+      }
+    fi
     if [[ "$runtime" == "swarm" ]]; then
       descriptor="$(stack_file_path)"
     else
@@ -606,6 +650,10 @@ EOF
           echo "image manifest must pin ploydok-$service by sha256 digest" >&2
           exit 1
         }
+        if [[ "$SHUTTLE_STAGING" == 1 && "$value" != "127.0.0.1:5000/ploydok-$service@"* ]]; then
+          echo "staging images must come from the loopback registry" >&2
+          exit 2
+        fi
         manifest_images[$service]="$value"
       done <"$manifest_path"
       for service in api web agent adminer caddy; do
@@ -624,21 +672,21 @@ EOF
       done
     fi
 
-    backup_descriptor="$(real_path "$DATA_DIR/backups/$(basename "$descriptor").pre-upgrade-$VERSION.yml")"
-    snapshot="$(real_path "$DATA_DIR/backups/pre-upgrade-$VERSION.sql")"
-    install -d -m 0750 "$(dirname "$snapshot")"
-    run cp "$descriptor" "$backup_descriptor"
+    if [[ "$SHUTTLE_STAGING" == 0 ]]; then
+      backup_descriptor="$(real_path "$DATA_DIR/backups/$(basename "$descriptor").pre-upgrade-$VERSION.yml")"
+      snapshot="$(real_path "$DATA_DIR/backups/pre-upgrade-$VERSION.sql")"
+      install -d -m 0750 "$(dirname "$snapshot")"
+      run cp "$descriptor" "$backup_descriptor"
 
-    if [[ "${PLOYDOK_SKIP_DB_SNAPSHOT:-0}" == "1" ]]; then
-      echo "[ploydok-cli] WARN: pre-upgrade DB snapshot skipped by PLOYDOK_SKIP_DB_SNAPSHOT=1" >&2
-    elif [[ "$DRY_RUN" == "1" ]]; then
-      if [[ "$runtime" == "swarm" ]]; then
-        echo "[ploydok-cli] dry-run: docker exec <ploydok_postgres-task> pg_dump -U ploydok ploydok > $snapshot"
-      else
-        echo "[ploydok-cli] dry-run: docker compose --env-file $env_file -f $descriptor exec -T postgres pg_dump -U ploydok ploydok > $snapshot"
-      fi
-    else
-      if [[ "$runtime" == "swarm" ]]; then
+      if [[ "${PLOYDOK_SKIP_DB_SNAPSHOT:-0}" == "1" ]]; then
+        echo "[ploydok-cli] WARN: pre-upgrade DB snapshot skipped by PLOYDOK_SKIP_DB_SNAPSHOT=1" >&2
+      elif [[ "$DRY_RUN" == "1" ]]; then
+        if [[ "$runtime" == "swarm" ]]; then
+          echo "[ploydok-cli] dry-run: docker exec <ploydok_postgres-task> pg_dump -U ploydok ploydok > $snapshot"
+        else
+          echo "[ploydok-cli] dry-run: docker compose --env-file $env_file -f $descriptor exec -T postgres pg_dump -U ploydok ploydok > $snapshot"
+        fi
+      elif [[ "$runtime" == "swarm" ]]; then
         postgres_id="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_postgres | head -n1)"
         [[ -n "$postgres_id" ]] || { echo "running ploydok_postgres task not found" >&2; exit 1; }
         docker exec "$postgres_id" pg_dump -U ploydok ploydok >"$snapshot"
@@ -654,15 +702,30 @@ EOF
         echo "[ploydok-cli] dry-run: update $descriptor api/web/agent/adminer images to $VERSION"
       fi
     else
+      patches=()
       for service in "${services[@]}"; do
-        sed -E -i \
-          "s#^([[:space:]]*image: ).*/ploydok-${service}[^[:space:]]*#\\1${resolved_images[$service]}#" \
-          "$descriptor"
+        patches+=(-e "s#^([[:space:]]*image: ).*/ploydok-${service}[^[:space:]]*#\\1${resolved_images[$service]}#")
       done
+      if [[ "$SHUTTLE_STAGING" == 1 ]]; then
+        # Render only the proposed configuration. The active file stays in
+        # place until the rollout, readiness and image checks have passed.
+        active_descriptor="$descriptor"
+        rollout_started=0
+        descriptor="$(mktemp "$(dirname "$active_descriptor")/.shuttle-stack.XXXXXX")"
+        trap finish_shuttle_upgrade EXIT
+        sed -E "${patches[@]}" "$active_descriptor" > "$descriptor"
+        chown --reference="$active_descriptor" "$descriptor"
+        chmod --reference="$active_descriptor" "$descriptor"
+      else
+        sed -E -i "${patches[@]}" "$descriptor"
+      fi
     fi
     if [[ "$runtime" == "swarm" ]] && ! migrate_stack_descriptor "$descriptor"; then
-      run cp "$backup_descriptor" "$descriptor"
+      [[ "$SHUTTLE_STAGING" == 1 ]] || run cp "$backup_descriptor" "$descriptor"
       exit 1
+    fi
+    if [[ "$SHUTTLE_STAGING" == 1 && "$DRY_RUN" != 1 ]]; then
+      docker stack config -c "$descriptor" >/dev/null
     fi
 
     if [[ "$SKIP_MIGRATIONS" == "1" ]]; then
@@ -681,7 +744,7 @@ EOF
       fi
       if ! "${migration_cmd[@]}"; then
         echo "database migration failed; restoring previous $runtime descriptor" >&2
-        run cp "$backup_descriptor" "$descriptor"
+        [[ "$SHUTTLE_STAGING" == 1 ]] || run cp "$backup_descriptor" "$descriptor"
         exit 1
       fi
     fi
@@ -690,18 +753,21 @@ EOF
       # Keep the current task and one previous task per slot for diagnosis.
       run docker swarm update --task-history-limit 2
       run bash "$(real_path /usr/local/lib/ploydok/stop-stack.sh)" wait
-      if ! run docker stack deploy --resolve-image always --with-registry-auth --prune -c "$descriptor" ploydok; then
+      rollout_started=1
+      if ! deploy_stack "$descriptor"; then
+        [[ "$SHUTTLE_STAGING" == 0 ]] || exit 1
         echo "stack deploy failed; restoring previous stack descriptor" >&2
         run cp "$backup_descriptor" "$descriptor"
-        run docker stack deploy --resolve-image always --with-registry-auth --prune -c "$descriptor" ploydok
+        deploy_stack "$descriptor"
         exit 1
       fi
       run docker service update --force ploydok_prometheus
       run docker service update --force ploydok_alertmanager
       if ! swarm_healthcheck; then
+        [[ "$SHUTTLE_STAGING" == 0 ]] || exit 1
         echo "post-upgrade healthcheck failed; restoring previous stack descriptor" >&2
         run cp "$backup_descriptor" "$descriptor"
-        run docker stack deploy --resolve-image always --with-registry-auth --prune -c "$descriptor" ploydok
+        deploy_stack "$descriptor"
         exit 1
       fi
     else
@@ -721,6 +787,16 @@ EOF
       fi
     fi
     test_alert_receiver || { echo "alert receiver test notification failed" >&2; exit 1; }
+    if [[ "$SHUTTLE_STAGING" == 1 && "$DRY_RUN" != 1 ]]; then
+      bash "$(real_path /usr/local/lib/ploydok/verify-release-images)" "$manifest_path" \
+        "$(real_path "$INSTALL_DIR")" "$(real_path "$DATA_DIR")"
+      [[ "$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' ploydok_caddy-admin)" == "${resolved_images[caddy]}" ]] || {
+        echo "Caddy admin bridge did not converge" >&2
+        exit 1
+      }
+      mv -f -- "$descriptor" "$active_descriptor"
+      trap - EXIT
+    fi
     ;;
   *)
     usage >&2

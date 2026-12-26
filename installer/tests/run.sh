@@ -624,6 +624,7 @@ bash "$ROOT/installer/tests/migrate-stack-descriptor.sh"
 bash "$ROOT/installer/tests/bootstrap.sh"
 bash "$ROOT/installer/tests/disaster-recovery.sh"
 bash "$ROOT/installer/tests/release-images.sh"
+bash "$ROOT/installer/tests/shuttle-upgrade.sh"
 bash "$ROOT/installer/tests/stack-stop.sh"
 bash "$ROOT/installer/tests/ingress-runtime.sh"
 

@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+set -Eeuo pipefail
+
+installer="$(cd "$(dirname "$0")/.." && pwd)"
+root="$(mktemp -d)"
+trap 'rm -rf -- "$root"' EXIT
+export PLOYDOK_INSTALL_ROOT="$root" PLOYDOK_INSTALL_SKIP_COSIGN=1
+active="$root/opt/ploydok/docker-stack.yml"
+export PATH="$root/bin:$PATH" TEST_ACTIVE_STACK="$active" events="$root/events"
+data="$root/var/lib/ploydok"
+lib="$root/usr/local/lib/ploydok"
+mkdir -p "$root/bin" "$lib" "$(dirname "$active")" "$data"/{secrets,config,storage}
+ln -s "$installer/verify-release-images" "$lib/verify-release-images"
+echo 'test "$1" = wait' > "$lib/stop-stack.sh"
+for file in prometheus ploydok-alerts alertmanager; do
+  echo '# ploydok-monitoring-schema: 1' > "$data/config/$file.yml"
+done
+touch "$data/secrets/metrics-token" "$data/secrets/alert-webhook-url"
+printf 'PLOYDOK_RUNTIME_UID=1000\nPLOYDOK_RUNTIME_GID=1000\nPLOYDOK_PG_PASSWORD=test\nPLOYDOK_REDIS_PASSWORD=test\n' > "$data/.env"
+chmod 0600 "$data/.env"
+env_before="$(sha256sum "$data/.env")"
+printf '#!/bin/sh\necho "${TEST_HOST:-ploydok-staging-01}"\n' > "$root/bin/hostname"
+printf '#!/bin/sh\nexit 0\n' > "$root/bin/chown"
+printf '#!/bin/sh\necho copy >> "$events"\nexit 1\n' > "$root/bin/cp"
+printf '#!/bin/sh\nexit 0\n' > "$root/bin/sleep"
+export digest="sha256:$(printf 'a%.0s' {1..64})"
+for component in api web agent caddy adminer; do
+  echo "PLOYDOK_${component^^}_IMAGE=127.0.0.1:5000/ploydok-$component@$digest" >> "$root/images"
+done
+cat > "$active" <<'YAML'
+services:
+  prometheus:
+  alertmanager:
+  buildkitd:
+    image: buildkit-rootless@sha256:fixture
+    volumes:
+      - /var/lib/ploydok/storage:/var/lib/ploydok/storage
+YAML
+for service in api web agent caddy caddy-admin adminer; do
+  printf '  %s:\n    image: example.test/ploydok-%s:old\n' "$service" "${service%-admin}" >> "$active"
+done
+chmod 0640 "$active"
+original="$(sha256sum "$active")"
+cat > "$root/bin/docker" <<'SH'
+#!/usr/bin/env bash
+set -eu
+grep -q ':old$' "$TEST_ACTIVE_STACK" || { echo early-promotion >> "$events"; exit 1; }
+case "$1 $2" in
+  'info --format') echo "${TEST_NODES:-1}" ;;
+  'pull '*) echo pull >> "$events" ;;
+  'image inspect') echo "${!#}" ;;
+  'stack config') echo validate >> "$events"; [[ "$FAIL" != config ]] ;;
+  'run --rm')
+    [[ "$*" == *'--network ploydok_ploydok '*' bun run /app/packages/db/src/migrate.ts' ]]
+    echo migrate >> "$events"
+    [[ "$FAIL" != migrate ]] ;;
+  'swarm update'|'service update'|'service ps') ;;
+  'stack deploy')
+    [[ "$*" == *'--detach=false'* ]]
+    file="${@: -2:1}"
+    if [[ "$file" == "$TEST_ACTIVE_STACK" ]]; then
+      echo rollback >> "$events"
+    else
+      [[ "$(grep -c "@$digest" "$file")" == 6 ]]
+      echo deploy >> "$events"
+      [[ "$FAIL" != deploy ]]
+    fi ;;
+  'service inspect')
+    if [[ "$*" == *Replicas* ]]; then echo 1; exit; fi
+    name="${!#}"
+    name="${name#ploydok_}"
+    [[ "$FAIL" != mismatch || "$name" != web ]] || { echo wrong; exit; }
+    echo "127.0.0.1:5000/ploydok-${name%-admin}@$digest" ;;
+  'ps -q') echo "${!#}" ;;
+  'inspect --format')
+    case "$3" in
+      *State.Running*) echo true ;;
+      *Config.Image*) echo "127.0.0.1:5000/ploydok-caddy@$digest" ;;
+      *) echo healthy ;;
+    esac ;;
+  'exec '*)
+    case "$*" in
+      *pg_dump*) echo dump >> "$events"; exit 1 ;;
+      *alertmanagers*) echo '{"activeAlertmanagers":[{}]}' ;;
+      *query*) echo '{"result":[{}]}' ;;
+      *health/ready*) echo ready >> "$events"; [[ "$FAIL" != health ]] || grep -qx rollback "$events" ;;
+      *) exit 1 ;;
+    esac ;;
+  *) echo unexpected >> "$events"; exit 1 ;;
+esac
+SH
+chmod +x "$root/bin/"*
+
+upgrade() {
+  bash "$installer/ploydok-cli" upgrade --version=fixture --shuttle-staging \
+    --include-data-plane --image-manifest=/images "$@"
+}
+expect_failure() {
+  : > "$events"
+  if upgrade "$@" > "$root/log" 2>&1; then echo "unexpected success for $FAIL"; exit 1; fi
+  [[ "$(sha256sum "$active")" == "$original" && "$(sha256sum "$data/.env")" == "$env_before" ]]
+  [[ ! -d "$data/backups" && -z "$(find "$(dirname "$active")" -type f ! -name docker-stack.yml)" ]]
+  ! grep -Eq '^(dump|copy|early-promotion|unexpected)$' "$events" || exit 1
+}
+export FAIL=guards
+TEST_HOST=production expect_failure
+[[ ! -s "$events" ]]
+TEST_NODES=2 expect_failure
+[[ ! -s "$events" ]]
+expect_failure --skip-migrations
+[[ ! -s "$events" ]]
+sed 's/127.0.0.1:5000/example.test/g' "$root/images" > "$root/external"
+expect_failure --image-manifest=/external
+[[ ! -s "$events" ]]
+for FAIL in config migrate deploy health mismatch; do
+  expect_failure
+  case "$FAIL" in
+    config) grep -qx validate "$events"; ! grep -qx migrate "$events" || exit 1 ;;
+    migrate) grep -qx migrate "$events"; ! grep -Eq 'deploy|rollback' "$events" || exit 1 ;;
+    *) [[ "$(grep -cx rollback "$events")" == 1 ]]; grep -qx ready "$events" ;;
+  esac
+done
+: > "$events"
+PLOYDOK_INSTALL_DRY_RUN=1 upgrade > "$root/preview" 2>&1
+grep -q 'stack deploy .*--detach=false' "$root/preview"
+! grep -Eq 'pg_dump|dry-run: cp ' "$root/preview" || exit 1
+PLOYDOK_INSTALL_DRY_RUN=1 bash "$installer/ploydok-cli" upgrade --version=fixture \
+  --image-manifest=/images > "$root/standard" 2>&1
+grep -q 'dry-run: cp ' "$root/standard"
+grep -q 'pg_dump' "$root/standard"
+! grep -q -- '--detach=false' "$root/standard" || exit 1
+rmdir "$data/backups"
+FAIL=none upgrade
+[[ "$(grep -c "@$digest" "$active")" == 6 && "$(stat -c '%a' "$active")" == 640 ]]
+[[ "$(sha256sum "$data/.env")" == "$env_before" && ! -d "$data/backups" ]]
+[[ "$(tail -4 "$events" | xargs)" == 'validate migrate deploy ready' ]]
+echo "Shuttle staging upgrade tests OK"
