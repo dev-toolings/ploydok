@@ -80,13 +80,23 @@ The host must already contain the reviewed `installer/ploydok-cli`,
 `installer/verify-release-images` at `/usr/local/lib/ploydok/verify-release-images`,
 and `scripts/deploy-shuttle/upgrade-host.sh` at
 `/usr/local/bin/ploydok-shuttle-upgrade` (root-owned, executable). The adapter is
-restricted to `ploydok-staging-01` and loopback registry images. It preserves an
-environment backup and enables the tokenless first-admin setup requested for
-staging. The normal upgrader backs up the database and stack descriptor, runs
-migrations, deploys the images, verifies health and restores the descriptor on
-failure. Existing database volumes, credentials and application state stay on
-the VM. Local unsigned images use the explicit controlled-staging cosign exception;
-official releases continue to require workflow signatures.
+restricted to `ploydok-staging-01` and loopback registry images. Install the CLI
+before the adapter. The adapter runs `ploydok-cli upgrade --shuttle-staging` and
+leaves the setup policy and credentials untouched. The CLI validates the full
+candidate and the deployment input before migrations. Both rollout and recovery
+leave the existing rootless BuildKit service in place, because redeploying it
+resets the profile managed by the agent. The CLI checks the worker image and
+queries BuildKit before migration and after deployment or recovery.
+It updates the single-node agent
+only when its digest changes and checks its running image and health before
+deploying the API. This prevents the API from opening its shared connection
+while Swarm is replacing the agent. The CLI replaces the active file only
+after Swarm convergence, readiness, monitoring and digest checks pass.
+On rollout failure it reapplies the active file and checks readiness again.
+This staging mode creates no copies or database dumps. Use it only with migrations
+that also work with the previous images, since rollback leaves applied SQL in place.
+Local unsigned images use the controlled-staging cosign exception. Official
+releases continue to require workflow signatures and use the standard upgrade.
 
 ## Post-deploy smoke test
 

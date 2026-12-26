@@ -455,9 +455,9 @@ export async function monitoringTick(
   }
 }
 
-async function syncLiveAppRuntime(
+export async function syncLiveAppRuntime(
   db: ReturnType<typeof createDb>,
-  container: ContainerSnapshot
+  container: Pick<ContainerSnapshot, "app_id" | "kind" | "status" | "id" | "name">
 ): Promise<void> {
   if (!container.app_id || container.kind !== "app") return
   if (!LIVE_APP_RUNTIME_STATUSES.has(container.status)) return
@@ -472,6 +472,8 @@ async function syncLiveAppRuntime(
     .where(
       and(
         eq(apps.id, container.app_id),
+        // A rotating Swarm task is not the app's runtime identity.
+        eq(apps.runtime_mode, "docker"),
         inArray(apps.status, ["running", "failed", "stopped", "restarting"]),
         or(
           ne(apps.status, "running"),

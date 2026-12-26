@@ -7,7 +7,7 @@ import { Hono } from "hono"
 import type { MiddlewareHandler } from "hono"
 import type { Queue } from "bullmq"
 import { z } from "zod"
-import { and, desc, eq, gt, inArray, isNotNull, ne, or, sql } from "drizzle-orm"
+import { and, desc, eq, gt, isNotNull, ne, or, sql } from "drizzle-orm"
 import { nanoid } from "nanoid"
 import { createDb } from "@ploydok/db"
 import {
@@ -110,8 +110,7 @@ import { ghProvider } from "./github"
 import { getSharedAgent } from "../debug/singletons"
 import { isNotFound, toAgentError } from "../agent/errors"
 import { appLogSource } from "../services/log-provenance"
-import { runningBuildMatch } from "../services/runtime-build"
-import { resolveAppRuntimeContainerId } from "../services/runtime-target"
+import { createRunningBuildLookup } from "../services/runtime-build"
 import {
   reconcileAppStatus,
   reconcileAppStatusList,
@@ -999,32 +998,15 @@ type RoutingApp = Pick<
   "id" | "container_id" | "runtime_mode" | "swarm_service_name"
 >
 
-async function currentRoutingBuildId(
-  db: Db,
-  app: RoutingApp
-): Promise<string | null> {
-  const buildFilter = and(
-    eq(builds.app_id, app.id),
-    inArray(builds.status, ["succeeded", "succeeded_with_warning"]),
-    runningBuildMatch(app)
-  )
-  const rows = await db
-    .select({ id: builds.id })
-    .from(builds)
-    .where(buildFilter)
-    .orderBy(desc(builds.created_at), desc(builds.id))
-    .limit(1)
-  return rows[0]?.id ?? null
-}
-
 async function withRoutingDeployLease<T>(opts: {
   db: Db
   app: RoutingApp
   task: () => Promise<T>
 }): Promise<T | null> {
-  const buildId = await currentRoutingBuildId(opts.db, opts.app)
-  if (!buildId) return null
-  return fenceRoutingBuild(opts.db, opts.app.id, buildId, opts.task)
+  const runningBuild = createRunningBuildLookup(opts.db)
+  const build = await runningBuild(opts.app)
+  if (!build) return null
+  return fenceRoutingBuild(opts.db, opts.app.id, build.id, opts.task)
 }
 
 async function cleanupRetainedDockerSlot(
@@ -2816,17 +2798,7 @@ export function createAppsRouter(db: Db): Hono {
         return c.json({ lines: requestLines, containerFound: true })
       }
       const agent = getSharedAgent()
-      const resolvedContainerId = await resolveAppRuntimeContainerId(
-        db,
-        appId,
-        app.container_id
-      )
-      const provenance = await appLogSource(
-        agent,
-        appId,
-        resolvedContainerId,
-        c.req.query("container")
-      )
+      const provenance = await appLogSource(agent, app, c.req.query("container"))
       const container = provenance?.containers[provenance.index]
       if (!container) {
         return c.json({ lines: requestLines, containerFound: source === "all" })

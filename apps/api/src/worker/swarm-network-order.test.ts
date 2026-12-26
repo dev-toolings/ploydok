@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { expect, mock, test } from "bun:test"
+import { expect, mock, spyOn, test } from "bun:test"
+import {
+  AgentService,
+  type ListServiceTasksRequest,
+  type SwarmEnsureSingleNodeRequest,
+} from "@ploydok/agent-proto"
 import type { Db } from "@ploydok/db"
+import { singleNodeSwarmRequest } from "../agent/swarm-init"
 
 const events: string[] = []
 let attachFails = false
@@ -13,9 +19,18 @@ const rpc = (event: string, response: object = {}) =>
     return {}
   }
 const agent = {
-  swarmEnsureSingleNode: rpc("swarm"),
+  swarmEnsureSingleNode(
+    req: SwarmEnsureSingleNodeRequest,
+    callback: (error: null, response: object) => void
+  ) {
+    const method = AgentService.swarmEnsureSingleNode
+    const decoded = method.requestDeserialize(method.requestSerialize(req))
+    expect(decoded).toEqual(singleNodeSwarmRequest())
+    return rpc("swarm")(req, callback)
+  },
   serviceCreate: rpc("create"),
   serviceRemove: rpc("remove"),
+  listContainers: rpc("drain", { containers: [] }),
   serviceUpdateImage: rpc("update"),
   serviceRollback: rpc("rollback"),
   listServiceTasks(_req: unknown, callback: (error: null, response: object) => void) {
@@ -47,7 +62,11 @@ mock.module("../caddy/attachment.js", () => ({
     if (attachFails) throw new Error("attachment failed")
   },
 }))
-mock.module("../caddy/client.js", () => ({ CaddyClient: class {} }))
+mock.module("../caddy/client.js", () => ({
+  CaddyClient: class {
+    async removeUpstream() { events.push("unroute") }
+  },
+}))
 mock.module("./log-bus.js", () => ({ logBus: { publish() {} } }))
 mock.module("./logger.js", () => ({ workerLog: { info() {}, error() {} } }))
 mock.module("./app-deploy-lock.js", () => ({
@@ -58,7 +77,7 @@ mock.module("./app-deploy-lock.js", () => ({
   runOwnedDeployReconciliation: async (action: () => Promise<void>) => action(),
 }))
 
-const { runSwarmDeploy } = await import("./swarm-runner")
+const { listSwarmTasks, runSwarmDeploy, stopSwarmApp } = await import("./swarm-runner")
 const db = {
   select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({
     limit: async () => [{
@@ -74,6 +93,34 @@ const db = {
     },
   }) }) }),
 } as unknown as Db
+
+test("single-node Swarm uses loopback on macOS and Docker discovery on Linux", () => {
+  const method = AgentService.swarmEnsureSingleNode
+  for (const [platform, expected] of [["darwin", "127.0.0.1"], ["linux", ""]] as const) {
+    const bytes = method.requestSerialize(singleNodeSwarmRequest(platform))
+    expect(method.requestDeserialize(bytes).advertiseAddr).toBe(expected)
+  }
+})
+
+test("a requested stop clears the runtime before old Swarm tasks drain", async () => {
+  events.length = 0
+  const stopDb = {
+    select: () => ({ from: () => ({ where: () => ({
+      limit: async () => [{ service: "web" }],
+    }) }) }),
+    update: () => ({ set: (values: object) => ({ where: async () => {
+      expect(values).toMatchObject({
+        status: "stopped",
+        swarm_service_name: null,
+        swarm_service_names: null,
+        container_id: null,
+      })
+      events.push("stopped")
+    } }) }),
+  } as unknown as Db
+  await stopSwarmApp("app-1", stopDb)
+  expect(events).toEqual(["remove", "unroute", "stopped", "drain"])
+})
 
 test("first Swarm deploy materializes its overlay before attaching ingress", async () => {
   events.length = 0
@@ -104,5 +151,45 @@ test("a Swarm automatic rollback fails deploy without toggling the service back 
   } finally {
     existingService = false
     updateState = ""
+  }
+})
+
+test("runtime reads select the serving task per slot after an automatic rollback", async () => {
+  const taskDb = {
+    select: () => ({ from: () => ({ where: () => ({
+      limit: async () => [{ service: "web" }],
+    }) }) }),
+  } as unknown as Db
+  const serving = {
+    id: "serving", slot: 1, desiredState: "running", running: true,
+    matchesServiceSpec: true, healthStatus: "healthy",
+  }
+  const failed = {
+    id: "failed", slot: 1, desiredState: "shutdown", running: false,
+    matchesServiceSpec: false, healthStatus: "unhealthy",
+  }
+  const replica = { ...serving, slot: 2, id: "replica" }
+  const rejected = { ...failed, slot: 3, id: "rejected", matchesServiceSpec: true }
+  const latest = [failed, replica, rejected]
+  const history = [
+    ...latest,
+    serving,
+    { ...serving, slot: 2, id: "draining", desiredState: "shutdown" },
+    { ...serving, slot: 3, id: "old-spec", matchesServiceSpec: false },
+  ]
+  const list = spyOn(agent, "listServiceTasks").mockImplementation((req, callback) => {
+    const request = req as ListServiceTasksRequest
+    callback(null, {
+      updateState: "rollback_completed",
+      tasks: request.includeHistory ? history : latest,
+    })
+    return {}
+  })
+  try {
+    const tasks = await listSwarmTasks("app-1", taskDb)
+    expect(tasks.map((task) => task.id)).toEqual(["serving", "replica", "rejected"])
+    expect(list.mock.calls[0]?.[0]).toEqual({ serviceName: "web", includeHistory: true })
+  } finally {
+    list.mockRestore()
   }
 })

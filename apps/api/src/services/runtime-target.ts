@@ -13,8 +13,7 @@ function isUsableTaskStatus(status: string): boolean {
 
 export async function resolveAppRuntimeContainerId(
   db: Db,
-  appId: string,
-  preferredContainerId?: string | null
+  appId: string
 ): Promise<string | null> {
   const rows = await db
     .select({
@@ -27,7 +26,6 @@ export async function resolveAppRuntimeContainerId(
     .limit(1)
   const app = rows[0]
   if (!app) return null
-  if (preferredContainerId) return preferredContainerId
   if (app.runtime_mode !== "swarm") return app.container_id ?? null
   const tasks = await listSwarmTasks(appId, db)
   const selected =

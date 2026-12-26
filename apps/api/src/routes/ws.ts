@@ -359,7 +359,11 @@ async function resolveAppRuntimeContainer(
   if (!appId) return { status: "unauthorized" }
 
   const ownedRows = await db
-    .select({ id: apps.id, container_id: apps.container_id })
+    .select({
+      id: apps.id,
+      container_id: apps.container_id,
+      runtime_mode: apps.runtime_mode,
+    })
     .from(apps)
     .innerJoin(projects, eq(apps.project_id, projects.id))
     .where(eq(apps.id, appId))
@@ -371,8 +375,7 @@ async function resolveAppRuntimeContainer(
 
   const provenance = await appLogSource(
     getSharedAgent(),
-    appId,
-    app.container_id,
+    app,
     c.req.query("container")
   )
   const container = provenance?.containers[provenance.index]

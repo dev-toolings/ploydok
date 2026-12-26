@@ -1,0 +1,12 @@
+# A Linux Unix socket in a bind mount is not a macOS listener. The agent
+# creates the development certificates in the private directory made by Make.
+services:
+  agent:
+    environment:
+      PLOYDOK_AGENT_ADDR: 0.0.0.0:50051
+      PLOYDOK_AGENT_INSECURE: "0"
+      PLOYDOK_AGENT_PKI_DIR: /run/ploydok
+    ports:
+      - "127.0.0.1:50051:50051"
+    volumes:
+      - ${HOME:?HOME required}/.ploydok-dev/agent-pki:/run/ploydok
