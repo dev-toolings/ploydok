@@ -444,7 +444,10 @@ jobs:
             rm "$RUNNER_TEMP/ploydok-gate/code"
             export E2E_GITLAB_EXPECTED_BODY=ploydok-gitlab-delivery-ok
           fi
-          bunx playwright test e2e/providers/deploy-gitlab.spec.ts --project=chromium
+          # Playwright can include fill arguments on failure. The code just
+          # minted by the API is not one of the secrets masked by Actions.
+          bunx playwright test e2e/providers/deploy-gitlab.spec.ts --project=chromium 2>&1 |
+            sed -E 's/[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}/[redacted]/g'
 
       - name: WCAG and cross-browser public entrypoint gate
         working-directory: apps/web
