@@ -52,6 +52,9 @@ if [[ "$3" == true ]]; then
       break
     fi
     if (( SECONDS - started >= 90 )); then
+      docker service inspect --format 'Worker security: {{with .Spec.TaskTemplate.ContainerSpec.Privileges}}{{with .AppArmor}}{{.Mode}}{{end}} {{with .Seccomp}}{{.Mode}}{{end}}{{end}}' ploydok_buildkitd
+      docker service logs --raw --tail 200 ploydok_agent 2>&1 |
+        grep -Eo 'BuildKit security profile (reapplied|reconcile failed)' | tail -3 || true
       docker service ps --no-trunc --format 'Worker: {{.CurrentState}} {{.Error}}' ploydok_buildkitd
       docker service logs --raw --tail 12 ploydok_buildkitd 2>&1 |
         grep -Ei 'mount|denied|permission|fatal|unshare|rootlesskit|error' | cut -c1-220 || true
