@@ -76,6 +76,13 @@ grep -q 'group: release-images-promotion' "$workflow" || {
   echo "release promotion must be serialized across SHAs and versions" >&2
   exit 1
 }
+# The root has no Playwright dependency. A transient CLI installs browser
+# revisions that the test suite locked in apps/web cannot launch.
+if ! grep -B1 -F 'bunx --no-install playwright install --with-deps' "$workflow" | grep -Fq 'cd apps/web' ||
+   grep -Fq 'bunx playwright ' "$workflow"; then
+  echo "release browsers and tests must use the installed web Playwright CLI" >&2
+  exit 1
+fi
 if grep -n '\${{ inputs\.version }}' "$workflow" | grep -q 'run:'; then
   echo "workflow input must not be interpolated directly into shell source" >&2
   exit 1
