@@ -892,9 +892,18 @@ export async function listSwarmTasks(appId: string, db: Db) {
   try {
     const result = await grpcUnary<ListServiceTasksResponse>(
       agent.listServiceTasks.bind(agent),
-      { serviceName: service }
+      { serviceName: service, includeHistory: true }
     )
-    return result.tasks
+    // The agent returns newest first. After rollback, the newest task in a
+    // slot may be the stopped replacement, with the original still serving.
+    const active = (task: SwarmTaskSnapshot) =>
+      task.matchesServiceSpec && task.desiredState === "running" && task.running
+    const slots = new Map<number, SwarmTaskSnapshot>()
+    for (const task of result.tasks) {
+      const latest = slots.get(task.slot)
+      if (!latest || (!active(latest) && active(task))) slots.set(task.slot, task)
+    }
+    return [...slots.values()]
   } finally {
     agent.close()
   }
