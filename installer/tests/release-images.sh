@@ -126,4 +126,54 @@ for identity in '' '^https://github\.com/example/fork/\.github/workflows/release
   [[ "$PLOYDOK_API_IMAGE" == "ghcr.io/dev-toolings/ploydok-api@$digest" ]]
 done
 
+# Swarm can start removing a container between the cleanup inventory and rm.
+# In that case the next volume removal must still happen, but a surviving
+# container must fail the gate. Use only a disposable mock engine here.
+mock="$TMP/cleanup"
+mkdir -p "$mock/ploydok-gate"
+printf 'isolated\n' >"$mock/ploydok-gate/engine"
+touch "$mock/ploydok-gate/base-images" "$mock/ploydok-gate/base-networks"
+for cmd in sudo sleep; do
+  printf '#!/bin/sh\nexit 0\n' >"$mock/$cmd"
+done
+cat >"$mock/docker" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+  "info --format {{.ID}}") echo isolated ;;
+  "info --format {{.Swarm.LocalNodeState}}") echo inactive ;;
+  "ps -aq"*)
+    if [[ -f "$RUNNER_TEMP/container" ]]; then
+      echo abc123
+      if [[ -e "$RUNNER_TEMP/removing" && "$KEEP_CONTAINER" == no ]]; then
+        rm "$RUNNER_TEMP/container"
+      fi
+    fi ;;
+  "rm -fv abc123")
+    touch "$RUNNER_TEMP/removing"
+    echo "Error response from daemon: removal of container abc123 is already in progress" >&2
+    exit 1 ;;
+  "volume ls -q") if [[ -f "$RUNNER_TEMP/volume" ]]; then echo work; fi ;;
+  "volume rm work") test ! -f "$RUNNER_TEMP/container" && rm "$RUNNER_TEMP/volume" ;;
+  "network ls "*|"image ls "*|"system df") ;;
+  *) exit 2 ;;
+esac
+EOF
+chmod +x "$mock/docker" "$mock/sudo" "$mock/sleep"
+cleanup_fixture() {
+  touch "$mock/container" "$mock/volume"
+  PATH="$mock:$PATH" RUNNER_TEMP="$mock" KEEP_CONTAINER="$1" \
+    GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted RUNNER_OS=Linux \
+    PLOYDOK_E2E_HOSTED=true E2E_EXPECTED_PLATFORM_VERSION="candidate-$(printf 'a%.0s' {1..40})" \
+    E2E_WEB_URL=http://localhost:8080 E2E_API_URL=http://localhost:8080/api \
+    E2E_FRESH_WEB_URL=http://localhost:8081 bash "$ROOT/scripts/release-fixture/hosted.sh" cleanup
+}
+cleanup_fixture no >"$mock/result"
+grep -q 'No remaining test containers' "$mock/result"
+[[ ! -e "$mock/volume" ]]
+if cleanup_fixture yes >/dev/null 2>&1; then
+  echo "cleanup must fail if a container survives" >&2
+  exit 1
+fi
+
 echo "release image manifest tests OK"

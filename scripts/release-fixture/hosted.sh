@@ -132,7 +132,26 @@ cleanup() {
     docker service ls -q | xargs -r docker service rm >/dev/null
     docker swarm leave --force >/dev/null
   fi
-  docker ps -aq | xargs -r docker rm -fv >/dev/null
+  # Swarm may already be deleting tasks from this snapshot. In that case
+  # docker rm reports a conflict. Confirm the empty engine before removing
+  # volumes instead of issuing a second removal against a disappearing ID.
+  local inventory pending errors
+  local -a containers
+  inventory="$(docker ps -aq --no-trunc)"
+  if [[ -n "$inventory" ]]; then
+    mapfile -t containers <<<"$inventory"
+    if ! errors="$(docker rm -fv "${containers[@]}" 2>&1 >/dev/null)"; then
+      for _ in {1..30}; do
+        pending="$(docker ps -aq)"
+        [[ -n "$pending" ]] || break
+        sleep 0.5
+      done
+      if [[ -n "$pending" ]]; then
+        printf 'Container cleanup incomplete: %s\n' "$errors" >&2
+        return 1
+      fi
+    fi
+  fi
   docker volume ls -q | xargs -r docker volume rm >/dev/null
   comm -13 "$state/base-networks" <(docker network ls --filter scope=local -q --no-trunc | sort -u) |
     xargs -r docker network rm >/dev/null
