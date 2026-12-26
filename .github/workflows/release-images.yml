@@ -351,10 +351,14 @@ jobs:
     if: needs.gate-policy.outputs.skip != 'true'
     runs-on: ubuntu-latest
     environment: image-release
+    permissions:
+      contents: read
+      packages: read
     env:
       CI: "1"
       PLOYDOK_RELEASE_GATE: "1"
       PLOYDOK_FULL_INFRA: "1"
+      PLOYDOK_E2E_HOSTED: ${{ vars.PLOYDOK_E2E_HOSTED || 'false' }}
       E2E_EXPECTED_PLATFORM_VERSION: candidate-${{ github.sha }}
       E2E_WEB_URL: ${{ secrets.PLOYDOK_E2E_WEB_URL }}
       E2E_FRESH_WEB_URL: ${{ secrets.PLOYDOK_E2E_FRESH_WEB_URL }}
@@ -362,17 +366,19 @@ jobs:
       PLAYWRIGHT_BASE_URL: ${{ secrets.PLOYDOK_E2E_WEB_URL }}
       PLOYDOK_A11Y_E2E: "1"
       E2E_TEST_EMAIL: ${{ secrets.PLOYDOK_E2E_TEST_EMAIL }}
-      E2E_TEST_BACKUP_CODE: ${{ secrets.PLOYDOK_E2E_TEST_BACKUP_CODE }}
       E2E_GITLAB_REPO_FULL_NAME: ${{ secrets.PLOYDOK_E2E_GITLAB_REPO_FULL_NAME }}
       E2E_GITLAB_PROJECT_ID: ${{ secrets.PLOYDOK_E2E_GITLAB_PROJECT_ID }}
       E2E_GITLAB_BRANCH: ${{ vars.PLOYDOK_E2E_GITLAB_BRANCH || 'main' }}
       E2E_SSH_HOST: ${{ secrets.PLOYDOK_E2E_SSH_HOST }}
       E2E_SSH_PORT: ${{ vars.PLOYDOK_E2E_SSH_PORT || '22' }}
       E2E_SSH_USER: ${{ secrets.PLOYDOK_E2E_SSH_USER }}
-      E2E_SSH_PRIVATE_KEY: ${{ secrets.PLOYDOK_E2E_SSH_PRIVATE_KEY }}
-      E2E_SSH_KNOWN_HOSTS: ${{ secrets.PLOYDOK_E2E_SSH_KNOWN_HOSTS }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: sigstore/cosign-installer@f713795cb21599bc4e5c4b58cbad1da852d7eeb9 # v3
+        if: env.PLOYDOK_E2E_HOSTED == 'true'
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -390,6 +396,12 @@ jobs:
           path: /tmp/ploydok-release
 
       - name: Require the real candidate deployment fixture
+        env:
+          E2E_TEST_BACKUP_CODE: ${{ secrets.PLOYDOK_E2E_TEST_BACKUP_CODE }}
+          E2E_SSH_PRIVATE_KEY: ${{ secrets.PLOYDOK_E2E_SSH_PRIVATE_KEY }}
+          E2E_SSH_KNOWN_HOSTS: ${{ secrets.PLOYDOK_E2E_SSH_KNOWN_HOSTS }}
+          HAS_HOST_KEY: ${{ secrets.PLOYDOK_CI_SSH_HOST_KEY != '' }}
+          HAS_GITLAB_READER: ${{ secrets.PLOYDOK_CI_GITLAB_READ_TOKEN != '' }}
         run: |
           set -Eeuo pipefail
           test -n "$E2E_WEB_URL"
@@ -403,29 +415,54 @@ jobs:
           test -n "$E2E_SSH_USER"
           test -n "$E2E_SSH_PRIVATE_KEY"
           test -n "$E2E_SSH_KNOWN_HOSTS"
+          if [[ "$PLOYDOK_E2E_HOSTED" == true ]]; then
+            [[ "$HAS_HOST_KEY" == true && "$HAS_GITLAB_READER" == true ]]
+          fi
 
       - name: Deploy the exact signed candidate to the release fixture
-        run: |
-          set -Eeuo pipefail
-          install -d -m 0700 ~/.ssh
-          printf '%s\n' "$E2E_SSH_PRIVATE_KEY" >~/.ssh/ploydok-release
-          printf '%s\n' "$E2E_SSH_KNOWN_HOSTS" >~/.ssh/known_hosts
-          chmod 0600 ~/.ssh/ploydok-release ~/.ssh/known_hosts
-          scp -i ~/.ssh/ploydok-release -P "$E2E_SSH_PORT" \
-            installer/ploydok-cli installer/verify-release-images \
-            /tmp/ploydok-release/release-images.env \
-            "$E2E_SSH_USER@$E2E_SSH_HOST:/tmp/"
-          ssh -i ~/.ssh/ploydok-release -p "$E2E_SSH_PORT" \
-            "$E2E_SSH_USER@$E2E_SSH_HOST" \
-            "sudo bash /tmp/ploydok-cli upgrade --version=candidate-${GITHUB_SHA} --image-manifest=/tmp/release-images.env --include-data-plane && sudo bash /tmp/verify-release-images /tmp/release-images.env"
+        env:
+          E2E_SSH_PRIVATE_KEY: ${{ secrets.PLOYDOK_E2E_SSH_PRIVATE_KEY }}
+          E2E_SSH_KNOWN_HOSTS: ${{ secrets.PLOYDOK_E2E_SSH_KNOWN_HOSTS }}
+          CI_SSH_HOST_KEY: ${{ secrets.PLOYDOK_CI_SSH_HOST_KEY }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/release-fixture/deploy.sh
+
+      - name: Initialize the disposable owner, GitLab connection and fresh site
+        if: env.PLOYDOK_E2E_HOSTED == 'true'
+        env:
+          E2E_TEST_BACKUP_CODE: ${{ secrets.PLOYDOK_E2E_TEST_BACKUP_CODE }}
+          CI_GITLAB_READ_TOKEN: ${{ secrets.PLOYDOK_CI_GITLAB_READ_TOKEN }}
+        run: bash scripts/release-fixture/hosted.sh bootstrap
 
       - name: GitLab browser deploy gate
         working-directory: apps/web
-        run: bunx playwright test e2e/providers/deploy-gitlab.spec.ts --project=chromium
+        env:
+          E2E_TEST_BACKUP_CODE: ${{ secrets.PLOYDOK_E2E_TEST_BACKUP_CODE }}
+        run: |
+          set -Eeuo pipefail
+          if [[ "$PLOYDOK_E2E_HOSTED" == true ]]; then
+            E2E_TEST_BACKUP_CODE="$(<"$RUNNER_TEMP/ploydok-gate/code")"
+            rm "$RUNNER_TEMP/ploydok-gate/code"
+            export E2E_GITLAB_EXPECTED_BODY=ploydok-gitlab-delivery-ok
+          fi
+          bunx playwright test e2e/providers/deploy-gitlab.spec.ts --project=chromium
 
       - name: WCAG and cross-browser public entrypoint gate
         working-directory: apps/web
         run: bunx playwright test e2e/accessibility/public-entrypoints.spec.ts
+
+      - name: Confirm the second candidate is still unclaimed
+        if: env.PLOYDOK_E2E_HOSTED == 'true'
+        run: bash scripts/release-fixture/hosted.sh check
+
+      - name: Remove release workloads, volumes, images, cache and credentials
+        if: always()
+        run: |
+          set -Eeuo pipefail
+          trap 'rm -rf -- "$RUNNER_TEMP/ploydok-gate"' EXIT
+          if [[ "$PLOYDOK_E2E_HOSTED" == true && -d "$RUNNER_TEMP/ploydok-gate" ]]; then
+            bash scripts/release-fixture/hosted.sh cleanup
+          fi
 
   promote:
     name: promote-${{ matrix.image }}
