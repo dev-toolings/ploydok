@@ -1,63 +1,157 @@
-# Ploydok - Self-Hosted PaaS for Docker, Git Deploys, Databases and Blue/Green Rollouts
+<p align="center">
+  <img src="apps/web/public/logo192.png" width="88" height="88" alt="">
+</p>
+
+<h1 align="center">Ploydok</h1>
+
+<p align="center">
+  Deploy from Git or a container image. Run apps and databases on your own server.
+</p>
+
+<p align="center">
+  <a href="#install-on-a-vps">Install</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#first-deployment">First deployment</a> ·
+  <a href="#local-development">Local development</a> ·
+  <a href="./OPERATIONS.md">Operations</a>
+</p>
 
 [![CI](https://github.com/dev-toolings/ploydok/actions/workflows/ci.yml/badge.svg)](https://github.com/dev-toolings/ploydok/actions/workflows/ci.yml)
 [![Integration](https://github.com/dev-toolings/ploydok/actions/workflows/ci-integration.yml/badge.svg)](https://github.com/dev-toolings/ploydok/actions/workflows/ci-integration.yml)
 [![Release images](https://github.com/dev-toolings/ploydok/actions/workflows/release-images.yml/badge.svg)](https://github.com/dev-toolings/ploydok/actions/workflows/release-images.yml)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](./LICENSE)
-[![Runtime: Docker Swarm](https://img.shields.io/badge/runtime-Docker%20Swarm-2496ED.svg)](https://docs.docker.com/engine/swarm/)
-[![Stack: Bun Hono React](https://img.shields.io/badge/stack-Bun%20%2B%20Hono%20%2B%20React-black.svg)](./package.json)
 
-Ploydok is a pre-release, open-source, self-hosted PaaS for deploying web
-applications, APIs, background services and databases on your own VPS. It is
-designed as a pragmatic alternative to Dokploy, Coolify, CapRover, Heroku,
-Railway, Render and Vercel for teams that want Git-based deploys, Docker
-runtime control, blue/green rollouts, framework guardrails and clear operations
-without running Kubernetes.
+Ploydok runs on a single Docker Swarm manager. Pick a GitHub repository,
+a GitLab project or an OCI image. Configure its domain, database and resource
+limits, then follow the rollout and inspect logs in the same workspace.
 
-Ploydok is being hardened toward the daily production workflow: connect a repository, deploy
-an app, attach domains and databases, scale replicas, inspect logs, monitor
-runtime health, recover safely, and keep the host clean over time.
+> [!IMPORTANT]
+> **Pre-release.** Use Ploydok for development and controlled staging.
+> Until the first stable [server package](https://github.com/dev-toolings/ploydok/releases)
+> is published, use [local development](#local-development) or the
+> [staging playbook](deploy/README.md#staging-host-with-no-published-image).
+> [Production readiness](PRD-PLAN.md) is still in progress.
 
-> **Production readiness:** the current repository is suitable for development
-> and controlled staging evaluation. It is not yet approved for public
-> production workloads. The blocking security, recovery and release gates are
-> tracked in [PRD-PLAN.md](./PRD-PLAN.md).
+## Install on a VPS
 
-## Table of Contents
+Use a fresh Linux server with systemd, Bash, curl, tar, sha256sum, flock and
+sudo access. Pick ARM64 or AMD64 with AVX2. Allow at least 2 GB of RAM and
+10 GB of free disk. See [host sizing](#host-requirements) for workloads.
 
-- [Why Ploydok](#why-ploydok)
-- [Feature maturity](#feature-maturity)
-- [Features](#features)
-- [Supported Stacks](#supported-stacks)
-- [Releases](#releases)
-- [Install on a VPS](#install-on-a-vps)
-- [Upgrade workflow (pre-release)](#upgrade-workflow-pre-release)
-- [Local Development](#local-development)
-- [Architecture](#architecture)
-- [Security Model](#security-model)
-- [SEO Keywords](#seo-keywords)
-- [Contributing](#contributing)
-- [License](#license)
+Point a DNS name such as `dashboard.example.org` at the server. Allow inbound
+TCP 80 and 443 and keep the registry port 5000 private. Run this command as
+your regular user and enter the DNS name when prompted.
 
-## Why Ploydok
+```bash
+curl -fsSL https://raw.githubusercontent.com/dev-toolings/ploydok/main/installer/quickstart.sh | bash
+```
 
-Ploydok is built for operators who want a small, inspectable deployment
-platform instead of a large cluster stack.
+The [quick start](installer/quickstart.sh) selects one stable tag and checks
+the launcher checksum before calling sudo. If no stable release exists, it
+stops before changing the host. The [launcher](installer/get-ploydok.sh)
+verifies the package signature for that tag. The [installer](installer/server-release)
+checks the five bundled images and preserves existing installations. No GitHub
+account, registry credentials or Deploy Shuttle installation is required.
 
-| Need                       | Ploydok approach                                                                   |
-| -------------------------- | ---------------------------------------------------------------------------------- |
-| Deploy from GitHub         | Repository import, branch tracking and webhook deploys                             |
-| Deploy from GitLab         | Import a connected project, select a branch and deploy its Dockerfile               |
-| Deploy an OCI image        | Create an application directly from a public or authenticated image                |
-| Run many frameworks        | Dockerfile, Nixpacks and framework-specific env guardrails                         |
-| Scale apps over time       | Docker Swarm services, replicas, service updates and runtime monitoring            |
-| Avoid downtime on deploy   | Blue/green runtime model and Swarm `start-first` updates                           |
-| Keep storage under control | Runtime image cleanup, registry garbage collection and build cache hygiene         |
-| Operate from a VPS         | One-line installer, systemd supervision, Caddy ingress, Postgres and Redis         |
-| Keep accounts secure       | Password login, TOTP, backup codes, passkeys on HTTPS origins and session controls |
+1. Open the HTTPS address ending in `/setup` printed by the installer.
+2. As root, read the single-use code in `/var/lib/ploydok/secrets/setup-token`.
+   Enter it in the masked field and create the owner account. Keep the code
+   out of URLs and logs.
+3. Choose a [deployment source](#first-deployment). For generated application
+   domains, point `*.apps.dashboard.example.org` at the same server.
 
-Ploydok currently targets one Docker Swarm node. Multi-node scheduling and
-stateful rescheduling are not supported for the first production milestone.
+<details>
+<summary>Existing proxy, unattended installation or a specific version</summary>
+
+If another proxy handles TLS, keep it in place and pass the hostname explicitly.
+Forward requests to the local HTTP listener on port 8080, preserving the host
+and forwarded scheme. See the [proxy template](installer/templates/nginx-ploydok.conf).
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dev-toolings/ploydok/main/installer/quickstart.sh | bash -s -- --public-host=dashboard.example.org --mode=coexist
+```
+
+For a specific version, use the checksum-pinned command in its
+[release notes](https://github.com/dev-toolings/ploydok/releases). This also
+works for published release candidates. Debian and Ubuntu can install missing
+utilities with apt. On other distributions, install jq, iproute2, iptables,
+gettext, OpenSSL and CA certificates first.
+
+</details>
+
+## Screenshots
+
+[![Marketplace with Docker service templates and search](.github/assets/screenshots/marketplace.webp)](.github/assets/screenshots/marketplace.webp)
+
+| Choose a source | Configure an OCI image |
+| --- | --- |
+| [![GitHub, GitLab and Docker onboarding](.github/assets/screenshots/onboarding.webp)](.github/assets/screenshots/onboarding.webp) | [![Image reference and pull policy](.github/assets/screenshots/new-application.webp)](.github/assets/screenshots/new-application.webp) |
+| **First workspace** | **Server health** |
+| [![Dashboard before the first deployment](.github/assets/screenshots/dashboard.webp)](.github/assets/screenshots/dashboard.webp) | [![Database, agent, Caddy and host metrics](.github/assets/screenshots/monitoring.webp)](.github/assets/screenshots/monitoring.webp) |
+
+<details>
+<summary>Inspect disk use, image layers, volumes and build cache</summary>
+
+![Disk usage history and largest consumers](.github/assets/screenshots/disk.webp)
+
+</details>
+
+## First deployment
+
+For GitHub, open **Settings > Git providers > GitHub** or use onboarding.
+Choose **Connect my personal account** or **Connect a GitHub organization**.
+For an organization, enter its GitHub login and check the owner shown.
+Confirm creation on GitHub. Ploydok receives and encrypts the credentials
+automatically. Back in Ploydok, select **Install** and grant access only to
+the repositories you want to deploy. If prompted, use **Grant to workspace**
+in the workspace GitHub settings and confirm ownership on GitHub.
+
+1. Choose **Docker / OCI image** and enter `nginx:alpine` to try a public
+   image, or connect a Git provider and select a repository and branch.
+2. Set the container port (`80` for the Nginx image). For a Git source,
+   check the root directory and build method. Set build variables separately
+   from runtime secrets.
+3. Review the domain and resource limits, then deploy. Check **Deployments**
+   for the result, open the application URL and verify the response.
+   **Monitoring** shows the host and running services.
+
+<details>
+<summary>GitHub App permissions and organization access</summary>
+
+GitHub repository listing and cloning use short-lived installation access tokens
+minted for the selected GitHub App installation. Organization claims use a
+separate, short-lived GitHub user authorization only to prove that the user who
+started the claim is an administrator of the GitHub organization. The installation
+token handles repository access and cloning. Existing GitHub Apps must have
+the App permission `Members: read` enabled before an organization can be
+claimed. The owner of each existing organization installation must approve the
+updated permission on GitHub, then the owner can retry the claim in Ploydok.
+Personal `User` installations do not perform an organization membership check,
+so they do not need this permission approval. Updating the permission does not
+change the existing callback URLs: keep the App's `/github/app/callback` and
+`/github/app/setup` values aligned with the configured API origin.
+
+</details>
+
+## Upgrade a packaged server
+
+Replace `1.2.3` with the exact published version you want.
+
+```bash
+sudo ploydok-cli upgrade --version=1.2.3
+```
+
+An ingress change requires a single manager and direct Caddy bindings on
+ports 80 and 443. The CLI refuses an unsupported handoff before migration.
+The old Caddy or its relay can stay active until the last existing connection
+closes. The upgrade lock covers that drain. The packaged rollout does not
+take a database snapshot. Reapplying an active descriptor cannot undo a
+database migration or keep a replaced upstream process alive.
+
+## Reference
+
+<details>
+<summary>Deployment options, supported stacks and current limits</summary>
 
 ## Feature maturity
 
@@ -91,18 +185,7 @@ stateful rescheduling are not supported for the first production milestone.
 - GitHub provider integration and webhook-driven auto-deploy.
 - GitLab project selection and deployment from a connected account.
 
-GitHub repository listing and cloning use short-lived installation access tokens
-minted for the selected GitHub App installation. Organization claims use a
-separate, short-lived GitHub user authorization only to prove that the user who
-started the claim is an administrator of the GitHub organization; that user
-token is not the repository or clone credential. Existing GitHub Apps must have
-the App permission `Members: read` enabled before an organization can be
-claimed. The owner of each existing organization installation must approve the
-updated permission on GitHub, then the owner can retry the claim in Ploydok.
-Personal `User` installations do not perform an organization membership check,
-so they do not need this permission approval. Updating the permission does not
-change the existing callback URLs: keep the App's `/github/app/callback` and
-`/github/app/setup` values aligned with the configured API origin.
+See [GitHub App permissions](#first-deployment) for organization access.
 
 ### Scaling and Rollouts
 
@@ -213,6 +296,11 @@ containerized workload and has extra guardrails for popular stacks.
 | Elixir                    | Phoenix                                                |
 | JVM                       | Spring Boot through Dockerfile or build tooling        |
 | Custom                    | Any app with a Dockerfile or compatible Nixpacks build |
+
+</details>
+
+<details>
+<summary>Release channels, CI checks and prereleases</summary>
 
 ## Releases
 
@@ -387,49 +475,39 @@ Local images have no signature from the GitHub workflow identity. Install them
 only in staging, using the same explicit `--version` and registry login as
 above, with `PLOYDOK_INSTALL_SKIP_COSIGN=1` added to the `sudo env` command.
 
-## Install on a VPS
+</details>
 
-### Signed server package
+### Host requirements
 
-This channel starts with the first [release](https://github.com/dev-toolings/ploydok/releases)
-that includes `get-ploydok.sh` and `ploydok-server-<version>-linux-<arch>.tar.gz`.
-It does not require Deploy Shuttle, Git, a GitHub account or a registry token.
-The host still needs network access to download the package, Docker and the
-public infrastructure images.
+The installer requires at least 2 GB of RAM and 10 GB of free disk space. These
+values are installation floors for evaluation. The installer warns below 4 GB
+of RAM or 20 GB of free disk space.
 
-1. Use a fresh systemd Linux server with Bash, curl, tar, sha256sum and flock.
-   The supported target is a single Docker Swarm manager on ARM64 or AMD64
-   with AVX2. Point a DNS name at the server and allow inbound TCP 80 and 443.
-   Keep port 5000 private.
-2. Select the version and copy the command from its release notes. Replace
-   `dashboard.example.org` with that DNS name. The command checks the launcher's
-   SHA-256 before invoking sudo. On an existing proxy, append `--mode=coexist`
-   and configure the proxy using the [install modes](#install-modes).
-3. Open the printed HTTPS address ending in `/setup`. Read the installation
-   code as root in `/var/lib/ploydok/secrets/setup-token` and enter it in the
-   masked field. The first owner consumes the code. Keep it out of URLs and logs.
+For a useful single-node installation, size the host for both the Ploydok
+control plane and the workloads it will run:
 
-The [launcher](installer/get-ploydok.sh) verifies the package's Sigstore
-signature against the release workflow and the exact Git tag. The
-[installer](installer/server-release) checks all five application images
-against the signed configuration digests in the local registry. It refuses to
-overwrite an existing installation. On Debian and Ubuntu it can install
-missing host utilities with apt. On other distributions install jq, iproute2,
-iptables, gettext, OpenSSL and CA certificates first.
+| Usage                                   | CPU    | RAM   | Fast local storage |
+| --------------------------------------- | ------ | ----- | ------------------ |
+| Evaluation only                         | 2 vCPU | 2 GB  | 20 GB              |
+| Small installation, light workloads     | 2 vCPU | 4 GB  | 40-60 GB           |
+| Recommended starting point              | 4 vCPU | 8 GB  | 100 GB NVMe        |
+| Several applications or frequent builds | 8 vCPU | 16 GB | 200 GB+ NVMe       |
 
-Use the installed CLI to upgrade to another available package. Replace `1.2.3`
-with its version.
+The recommended starting point leaves headroom for BuildKit image builds,
+Docker image and registry growth, Prometheus retention, and temporary overlap
+during start-first or blue/green deployments. Application containers and
+managed databases consume resources in addition to the control plane. A 4 GB
+swap file can absorb short peaks on an 8 GB host, but it is not a substitute
+for RAM under sustained load.
 
-```bash
-sudo ploydok-cli upgrade --version=1.2.3
-```
+The x86-64 CPU must expose AVX2 (x86-64-v3) to the guest. The API and web
+images run on Bun. On Proxmox, set the VM CPU type to `host` (or
+`x86-64-v3`). The default `kvm64` hides AVX2 and the Bun processes grow until
+the kernel OOM killer stops them. Check with
+`grep -o -w avx2 /proc/cpuinfo | head -1`.
 
-An ingress change requires a single manager and direct Caddy bindings on
-ports 80 and 443. The CLI refuses an unsupported handoff before migration.
-The old Caddy or its relay can stay active until the last existing connection
-closes. The upgrade lock covers that drain. The packaged rollout does not
-take a database snapshot. Reapplying an active descriptor cannot undo a
-database migration or keep a replaced upstream process alive.
+<details>
+<summary>Source installation, private registries and host options</summary>
 
 ### Source checkout and private registry
 
@@ -512,34 +590,7 @@ The disaster-recovery candidate is documented in [OPERATIONS.md](./OPERATIONS.md
 signed and encrypted off-host backups, checksum verification, 30-day retention
 and a mandatory fresh-host restore drill before production approval.
 
-### Host requirements
-
-The installer requires at least 2 GB of RAM and 10 GB of free disk space. These
-values are installation floors for evaluation only: it also warns below 4 GB
-of RAM or 20 GB of free disk space.
-
-For a useful single-node installation, size the host for both the Ploydok
-control plane and the workloads it will run:
-
-| Usage                                   | CPU    | RAM   | Fast local storage |
-| --------------------------------------- | ------ | ----- | ------------------ |
-| Evaluation only                         | 2 vCPU | 2 GB  | 20 GB              |
-| Small installation, light workloads     | 2 vCPU | 4 GB  | 40-60 GB           |
-| Recommended starting point              | 4 vCPU | 8 GB  | 100 GB NVMe        |
-| Several applications or frequent builds | 8 vCPU | 16 GB | 200 GB+ NVMe       |
-
-The recommended starting point leaves headroom for BuildKit image builds,
-Docker image and registry growth, Prometheus retention, and temporary overlap
-during start-first or blue/green deployments. Application containers and
-managed databases consume resources in addition to the control plane. A 4 GB
-swap file can absorb short peaks on an 8 GB host, but it is not a substitute
-for RAM under sustained load.
-
-The x86-64 CPU must expose AVX2 (x86-64-v3) to the guest: the API and web
-images run on Bun. On Proxmox, set the VM CPU type to `host` (or
-`x86-64-v3`); the default `kvm64` hides AVX2 and the Bun processes grow until
-the kernel OOM killer stops them. Check with
-`grep -o -w avx2 /proc/cpuinfo | head -1`.
+The [host requirements](#host-requirements) also apply to source installations.
 
 ### Install Modes
 
@@ -574,7 +625,7 @@ For production, use a real HTTPS domain. Browser passkeys require a secure
 WebAuthn-compatible origin. Raw HTTP on an IP address is only suitable for
 temporary bootstrap access.
 
-## Upgrade workflow (pre-release)
+## Upgrade workflow for source installations
 
 Run upgrades from the host with the installed CLI:
 
@@ -622,9 +673,11 @@ Restore a previous nginx/apache edge proxy as part of uninstall:
 sudo ploydok-cli uninstall --yes --restore-previous-proxy
 ```
 
+</details>
+
 ## Local Development
 
-Requirements:
+For a local checkout, use the following tools.
 
 - Bun 1.3 or newer
 - Node.js 22 or newer for tooling
@@ -727,6 +780,9 @@ cargo test
 cargo build --release
 ```
 
+<details>
+<summary>Repository layout, runtime and security model</summary>
+
 ## Architecture
 
 ```text
@@ -789,32 +845,7 @@ does not yet satisfy every production gate.
 - Responsible disclosure: see [SECURITY.md](./SECURITY.md).
 - Production SLOs and paging runbooks: see [OPERATIONS.md](./OPERATIONS.md).
 
-## SEO Keywords
-
-Ploydok is relevant for searches around:
-
-- self-hosted PaaS
-- open-source PaaS
-- Docker PaaS
-- Docker Swarm PaaS
-- Dokploy alternative
-- Coolify alternative
-- CapRover alternative
-- Heroku alternative
-- Railway alternative
-- Render alternative
-- Vercel alternative
-- self-hosted deployment platform
-- Git-based deployments
-- blue/green deployments
-- zero-downtime deploys
-- Laravel hosting panel
-- Symfony hosting panel
-- Next.js self-hosting
-- Hono deployment
-- VPS app hosting
-- Docker app hosting
-- self-hosted CI/CD deployment platform
+</details>
 
 ## Contributing
 
