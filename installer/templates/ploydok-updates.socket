@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=Ploydok packaged update controls
+After=local-fs.target
+[Socket]
+ListenStream=/var/lib/ploydok/agent/updates.sock
+Accept=yes
+SocketUser=ploydok
+SocketMode=0600
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

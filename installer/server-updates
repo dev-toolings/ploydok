@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Runs on packaged hosts, independent of the API being replaced.
+set -Eeuo pipefail
+umask 077
+state=/opt/ploydok/updates
+cache=/var/cache/ploydok-updates
+launcher=/usr/local/lib/ploydok/update-package
+lock=/run/ploydok-updates.lock
+legacy_commit=ac8c1b1279a75b6edf3e43b2dc28616dd907b23a
+stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+
+fail() { echo "Ploydok: $*" >&2; exit 1; }
+newer() {
+  [[ "$1" =~ $stable && "$2" =~ $stable && "$1" != "$2" ]] &&
+    [[ "$(printf '%s\n' "$1" "$2" | sort -V | tail -1)" == "$1" ]]
+}
+
+matches_release() {
+  local component="$1" commit="$2" arch digest ref
+  case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) return 1 ;;
+  esac
+  ref="$(docker service inspect "ploydok_$component" --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}')" || return 1
+  digest="$(curl -q --noproxy '*' -fsSI --max-time 5 \
+    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+    "http://127.0.0.1:5000/v2/ploydok-$component/manifests/$commit-$arch" |
+    awk 'tolower($1)=="docker-content-digest:" {print $2}' | tr -d '\r')" || return 1
+  [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ && "${ref##*@}" == "$digest" ]]
+}
+
+current_version() {
+  if [[ -s "$state/release" ]]; then
+    jq -er .current "$state/release"
+  elif matches_release api "$legacy_commit"; then
+    # The first stable release predates the host receipt.
+    echo 0.1.0
+  fi
+}
+
+record() {
+  [[ "$1" =~ $stable && "$2" =~ ^[0-9a-f]{40}$ && ( -z "$3" || "$3" =~ $stable ) ]] || fail 'invalid receipt'
+  install -d -m 0700 "$state"
+  jq -n --arg current "$1" --arg commit "$2" --arg previous "$3" \
+    '{current:$current,commit:$commit,previous:($previous|select(.!="") // null)}' >"$state/release.tmp"
+  mv -f "$state/release.tmp" "$state/release"
+  rm -f "$state/progress" "$state/latest"
+  rm -f "$cache"/ploydok-server-*-linux-*.tar.gz{,.sigstore.json}
+}
+
+status_json() {
+  local auto=false files=("$state/release")
+  [[ ! -e "$state/auto" ]] || auto=true
+  [[ ! -f "$state/latest" ]] || files+=("$state/latest")
+  [[ ! -f "$state/progress" ]] || files+=("$state/progress")
+  jq -cs --argjson auto "$auto" \
+    '{phase:"idle",latest:null,checkedAt:null,changes:[],auto:$auto,target:null,reason:null} + add' "${files[@]}"
+}
+
+phase() {
+  jq -n --arg phase "$1" --arg target "${target:-}" --arg reason "${2:-}" \
+    '{phase:$phase,target:($target|select(.!="") // null),reason:($reason|select(.!="") // null)}' >"$state/progress.tmp"
+  mv -f "$state/progress.tmp" "$state/progress"
+}
+
+idle() {
+  local db count condition=''
+  if [[ "$1" == auto ]]; then condition="or finished_at > now() - interval '10 minutes'"; fi
+  db="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_postgres)" || return 1
+  [[ -n "$db" ]] || return 1
+  count="$(docker exec "$db" psql -U ploydok -d ploydok -Atc \
+    "select count(*) from builds where status in ('pending','running') $condition")" || return 1
+  [[ "$count" == 0 ]]
+}
+
+github() {
+  curl -q --proto '=https' --connect-timeout 8 --max-time 30 -fsS "https://api.github.com/repos/dev-toolings/ploydok/$1"
+}
+
+discover() {
+  local changes='[]' candidate
+  reason=check
+  phase checking
+  candidate="$(github releases/latest | jq -er 'select(.draft==false and .prerelease==false) | .tag_name | select(startswith("v")) | .[1:]')"
+  [[ "$candidate" =~ $stable ]] || fail 'expected a stable release'
+  target="$candidate"
+  if newer "$target" "$current"; then
+    changes="$(github "compare/v$current...v$target" |
+      jq -ce '[.commits[-6:][] | .commit.message | split("\n")[0][:160]] | reverse')" || changes='[]'
+  fi
+  jq -n --arg latest "$target" --argjson changes "$changes" \
+    '{latest:$latest,checkedAt:(now|todateiso8601),changes:$changes}' >"$state/latest.tmp"
+  mv -f "$state/latest.tmp" "$state/latest"
+}
+
+prepare() {
+  reason=prepare
+  phase preparing
+  "$launcher" prepare "--version=$target"
+  phase ready
+  echo "Verified v$target"
+}
+
+apply_release() {
+  local mode="$1"
+  reason=busy
+  idle "$mode" || fail 'a deployment is in progress or its status is unavailable'
+  if [[ "$mode" == auto && ! -f "$state/auto" ]]; then return; fi
+  reason=install
+  phase installing
+  "$launcher" upgrade "--version=$target"
+  if [[ "$target" == 0.1.0 ]]; then
+    matches_release api "$legacy_commit" || fail 'unexpected legacy release'
+    rm -f "$state/auto"
+    record "$target" "$legacy_commit" "$current"
+  fi
+  [[ "$(current_version)" == "$target" ]] || fail 'release was not confirmed'
+  echo "Installed v$target"
+}
+
+ready() {
+  newer "$1" "$current" && status_json | jq -e --arg v "$1" \
+    '.phase=="ready" and .target==$v and .latest==$v' >/dev/null
+}
+
+# One writer. A second lock in server-release also protects old CLI callers.
+change() {
+  exec 8>"$lock"
+  flock -n 8 || fail 'another update is in progress'
+  current="$(current_version)"
+  [[ "$current" =~ $stable ]] || fail 'no confirmed release'
+  target='' reason=''
+  trap 'if [[ $? != 0 && -n "$reason" ]]; then
+    if [[ "$reason" == install ]]; then rm -f "$state/auto"; fi
+    phase failed "$reason"
+  fi' EXIT
+  case "$1" in
+    update|refresh|upgrade)
+      if [[ "$1" == upgrade && $# == 2 && "$2" == --version=* ]]; then
+        target="${2#*=}"
+        newer "$target" "$current" || fail 'expected a newer stable version'
+      else
+        [[ $# == 1 ]] || fail 'unexpected option'
+        local prepared
+        prepared="$(status_json | jq -r 'if .phase=="ready" then .target else "" end')"
+        discover
+        if ! newer "$target" "$current"; then
+          target=''
+          phase idle
+          echo "Up to date (v$current)"
+          return
+        fi
+        if [[ "$1" != upgrade ]]; then
+          if [[ "$target" != "$prepared" ]]; then prepare; else phase ready; fi
+          if [[ "$1" == refresh && -f "$state/auto" ]] && idle auto; then apply_release auto; fi
+          return
+        fi
+      fi
+      apply_release manual
+      ;;
+    apply)
+      target="$2"
+      ready "$target" || fail 'this version is no longer prepared'
+      apply_release manual
+      ;;
+    rollback)
+      [[ $# == 1 ]] || fail 'unexpected option'
+      target="$(jq -r '.previous // ""' "$state/release")"
+      newer "$current" "$target" || fail 'no earlier confirmed release'
+      rm -f "$state/auto"
+      echo 'Rolling back server software only. Database migrations remain in place.'
+      apply_release manual
+      ;;
+  esac
+}
+
+set_auto() {
+  case "$1" in
+    on) touch "$state/auto" ;;
+    off) rm -f "$state/auto" ;;
+    *) fail 'expected auto on|off' ;;
+  esac
+}
+
+# No command line, URL, path or environment is accepted from a container.
+serve() {
+  local request current
+  IFS= read -r -t 4 -n 80 request || exit 1
+  case "$request" in
+    status) ;;
+    check) systemctl start --no-block ploydok-check.service ;;
+    'auto on'|'auto off') set_auto "${request#auto }" ;;
+    'install '*)
+      current="$(current_version)"
+      ready "${request#install }" || { echo '{"error":"not_ready"}'; return; }
+      systemctl start --no-block "ploydok-apply@${request#install }.service"
+      ;;
+    *) echo '{"error":"invalid_action"}'; return ;;
+  esac
+  status_json
+}
+
+doctor() {
+  local commit component api
+  commit="$(jq -er .commit "$state/release")"
+  for component in api web agent caddy adminer; do
+    matches_release "$component" "$commit" || fail "unexpected $component image"
+    echo "$component OK"
+  done
+  systemctl is-active --quiet ploydok-updates.socket
+  systemctl is-active --quiet ploydok-refresh.timer
+  [[ -S /var/lib/ploydok/agent/updates.sock ]] || fail 'missing update socket'
+  api="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_api | head -1)"
+  docker exec "$api" bun -e 'process.exit((await fetch("http://127.0.0.1:3335/health/ready")).ok ? 0 : 1)'
+  echo 'Updates and API readiness OK'
+}
+
+main() {
+  [[ $EUID == 0 ]] || fail 'run as root'
+  case "${1:-}" in
+    current) current_version ;;
+    record) record "$2" "$3" "$4" ;;
+    serve) serve ;;
+    version) current_version ;;
+    doctor) doctor ;;
+    status)
+      case "${2:-}" in
+        --json) status_json ;;
+        '') status_json | jq -r '"Ploydok v\(.current)  \(.phase)\nLatest: \(.latest // "unchecked")  Previous: \(.previous // "none")  Auto: \(.auto)\nLast check: \(.checkedAt // "never")  Error: \(.reason // "none")"' ;;
+        *) fail 'expected status [--json]' ;;
+      esac ;;
+    auto) [[ $# == 2 ]] || fail 'expected auto on|off'; set_auto "$2"; status_json ;;
+    refresh|update|upgrade|apply|rollback) change "$@" ;;
+    *) fail 'unknown command' ;;
+  esac
+}
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

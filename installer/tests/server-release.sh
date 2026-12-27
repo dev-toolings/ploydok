@@ -95,8 +95,9 @@ rm ran
 echo "$version" >data/VERSION
 
 cd data
-for file in install.sh get-ploydok.sh ploydok-cli ploydok-dr migrate-stack-descriptor \
-  ingress-handoff verify-release-images verify-restored-platform templates/docker-stack.yml templates/ploydok-stop-stack.sh; do
+for file in install.sh get-ploydok.sh quickstart.sh server-updates ploydok-cli ploydok-dr migrate-stack-descriptor \
+  ingress-handoff verify-release-images verify-restored-platform templates/docker-stack.yml templates/ploydok-stop-stack.sh \
+  templates/ploydok-{updates.socket,updates@.service,check.service,refresh.timer,refresh.service,apply@.service}; do
   echo fixture >"installer/$file"
 done
 printf '%040d\n' 1 >COMMIT

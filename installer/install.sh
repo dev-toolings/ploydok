@@ -824,6 +824,14 @@ install_cli() {
   fi
   if [[ "$SERVER_INSTALL" == 1 ]]; then
     install -D -m 0755 "$(install_dir)/get-ploydok.sh" "$(real_path /usr/local/lib/ploydok/get-ploydok.sh)"
+    # Keep the cache-aware launcher available across a rollback to v0.1.0.
+    install -D -m 0755 "$(install_dir)/get-ploydok.sh" "$(real_path /usr/local/lib/ploydok/update-package)"
+    install -D -m 0755 "$(install_dir)/quickstart.sh" "$(real_path /usr/local/bin/ploydok)"
+    install -D -m 0755 "$(install_dir)/server-updates" "$(real_path /usr/local/lib/ploydok/server-updates)"
+    local unit
+    for unit in ploydok-{updates.socket,updates@.service,check.service,refresh.timer,refresh.service,apply@.service}; do
+      install -D -m 0644 "$(install_dir)/templates/$unit" "$(real_path "/etc/systemd/system/$unit")"
+    done
   fi
 }
 

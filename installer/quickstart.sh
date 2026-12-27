@@ -8,14 +8,15 @@ die() { printf 'Ploydok: %s\n' "$*" >&2; exit 2; }
 
 quickstart() {
   local repo=https://github.com/dev-toolings/ploydok
-  local sha=6a9a0f217fac93d8cbcead20dd73203bc26068fdd7011add21983af5d6b92333
-  local host='' latest version option
+  local sha=743ea40c94dbb396a9b4f9bda40c4d1f7f831f2874ba354c3c12f2fbc15015ca
+  local host='' latest version='' option
   local -a options=() elevate=()
   for option in "$@"; do
     case "$option" in
       --public-host=*) host="${option#*=}" ;;
+      --version=*) version="${option#*=}"; [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'expected --version=X.Y.Z' ;;
       --mode=coexist) options+=("$option") ;;
-      *) die 'usage: quickstart.sh [--public-host=dashboard.example.org] [--mode=coexist]' ;;
+      *) die 'usage: ploydok install [--version=X.Y.Z] [--public-host=dashboard.example.org] [--mode=coexist]' ;;
     esac
   done
   for cmd in curl sha256sum tar flock; do
@@ -27,13 +28,19 @@ quickstart() {
     elevate=(sudo)
   fi
 
-  echo '[1/3] Finding the latest stable Ploydok release'
-  # Resolve once. Never follow a moving alias for individual package files.
-  latest="$(curl -q --proto '=https' -fsS -o /dev/null -w '%{redirect_url}' "$repo/releases/latest")" ||
-    die "could not query $repo/releases"
-  version="${latest#"$repo/releases/tag/v"}"
-  [[ "$latest" != "$version" && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
-    die "no stable release found. Check $repo/releases for version-specific instructions."
+  echo '[1/3] Selecting a stable Ploydok release'
+  if [[ -z "$version" ]]; then
+    latest="$(curl -q --proto '=https' -fsS -o /dev/null -w '%{redirect_url}' "$repo/releases/latest")" ||
+      die "could not query $repo/releases"
+    version="${latest#"$repo/releases/tag/v"}"
+    [[ "$latest" != "$version" && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+      die "no stable release found. Check $repo/releases for version-specific instructions."
+  fi
+  latest="$repo/releases/tag/v$version"
+  # The first published launcher predates the signed package cache.
+  if [[ "$version" == 0.1.0 ]]; then
+    sha=6a9a0f217fac93d8cbcead20dd73203bc26068fdd7011add21983af5d6b92333
+  fi
 
   if [[ -z "$host" ]]; then
     # stdin may contain this script when invoked with curl | bash.
@@ -56,4 +63,26 @@ quickstart() {
   "${elevate[@]}" bash "$launcher" install "--version=$version" "--public-host=$host" "${options[@]}"
 }
 
-quickstart "$@"
+usage() {
+  cat <<'HELP'
+ploydok install [--public-host=dashboard.example.org] [--mode=coexist] [--version=X.Y.Z]
+ploydok version | status [--json] | doctor
+ploydok update                          Check and prepare the latest stable package
+ploydok upgrade [--version=X.Y.Z]       Verify and apply a newer release
+ploydok rollback                        Reinstall the previous signed version
+ploydok auto on|off                     Allow or disable installation when idle
+HELP
+}
+
+case "${1:-}" in
+  help|-h|--help) usage ;;
+  install) shift; quickstart "$@" ;;
+  version|status|doctor|update|upgrade|rollback|auto)
+    [[ -x /usr/local/lib/ploydok/server-updates ]] || die 'run ploydok install first'
+    if (( EUID != 0 )); then exec sudo /usr/local/lib/ploydok/server-updates "$@"; fi
+    exec /usr/local/lib/ploydok/server-updates "$@"
+    ;;
+  '') if [[ "${0##*/}" == ploydok ]]; then usage; else quickstart; fi ;;
+  --*) quickstart "$@" ;;
+  *) usage >&2; exit 2 ;;
+esac

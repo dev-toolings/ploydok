@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=Ploydok server update (refresh)
+After=docker.service network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/ploydok/server-updates refresh
+TimeoutStartSec=0
