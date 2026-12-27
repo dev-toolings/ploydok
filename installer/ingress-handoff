@@ -4,6 +4,7 @@
 # public ports stay on the original Caddy until its replacement serves the
 # live configuration. All forwarding rules belong to this transaction.
 handoff_id=
+handoff_predecessor=
 handoff_primary=
 handoff_dir=
 handoff_serving=0
@@ -61,6 +62,38 @@ handoff_healthy() {
   [[ "$(docker inspect --format '{{.State.Health.Status}}' "$handoff_id")" == healthy ]]
 }
 
+# Inspect this listener's network namespace, not SSH, the admin socket or
+# upstream dials. Include half-open handshakes. A failed read is never idle.
+handoff_connections() {
+  local pid
+  pid="$(docker inspect --format '{{.State.Pid}}' "$1")" || return 1
+  if [[ "$pid" == 0 ]]; then echo 0; return; fi
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  awk 'FNR == 1 { tables++; next }
+       $4 ~ /^(01|03)$/ && $2 ~ /:(0050|01BB)$/ { n++ }
+       END { if (tables != 2) exit 2; print n+0 }' "/proc/$pid/net/tcp" "/proc/$pid/net/tcp6"
+}
+
+# A busy predecessor can legitimately retain the public bindings. Only
+# accept the pinned relay when it actually receives new connections.
+handoff_draining() {
+  local count rule tool chain public high
+  [[ -n "$handoff_predecessor" && -f "$handoff_dir/serving" && ${#handoff_redirects[@]} -gt 0 ]] || return 1
+  count="$(handoff_connections "$handoff_predecessor" 2>/dev/null)" || return 1
+  [[ "$count" =~ ^[1-9][0-9]*$ ]] || return 1
+  handoff_healthy && handoff_ready "$handoff_id" "$1" || return 1
+  for rule in "${handoff_redirects[@]}"; do
+    IFS=: read -r tool chain public high <<<"$rule"
+    handoff_redirect -C "$tool" "$chain" "$public" "$high" || return 1
+  done
+}
+
+handoff_rollout_ready() {
+  handoff_ready "$handoff_primary" "$1" >/dev/null && return 0
+  handoff_draining "$1" || return 1
+  printf '%s\n' "$handoff_id"
+}
+
 handoff_bridge() {
   local target="$1" task
   timeout 90 docker service update --detach=false --with-registry-auth \
@@ -79,6 +112,9 @@ handoff_start() {
   local target="$1" primary="$2" admin="$3" http="$4" https="$5"
   local tool chain port public high network networks bindings rules occupied
   local -a options=()
+  command -v systemd-run >/dev/null || return 1
+  handoff_predecessor="$(docker inspect --format '{{.Id}}' "$primary")" || return 1
+  handoff_connections "$handoff_predecessor" >/dev/null || return 1
   [[ -S "$admin/admin.sock" && ! -L "$admin" && ! -e "$admin/handoff" ]] || return 1
   occupied="$(docker ps -aq --filter "name=^/$handoff_name$")" || return 1
   [[ -z "$occupied" ]] || return 1
@@ -116,6 +152,7 @@ handoff_start() {
     done
   done
   handoff_id="$(docker create --name "$handoff_name" --label ploydok.kind=infra \
+    --label "ploydok.ingress.predecessor=$handoff_predecessor" \
     --label ploydok.component=caddy-handoff "${options[@]}" --volumes-from "$primary" \
     --mount "type=bind,src=$handoff_dir,target=/run/caddy-admin" --mount type=tmpfs,target=/config \
     --health-cmd "test -f /run/caddy-admin/serving && test -S /run/caddy-admin/admin.sock && $handoff_http_probe" \
@@ -144,12 +181,30 @@ handoff_start() {
   echo '[ploydok-cli] Caddy handoff serving'
 }
 
+# An immediate, transient local process owns cleanup after Shuttle exits.
+# Pass the exact IDs and owned rules as arguments, never a shell state file.
+handoff_defer() {
+  systemd-run --quiet --collect --service-type=exec --unit="ploydok-caddy-drain-${handoff_id:0:12}" \
+    /bin/bash "${BASH_SOURCE[0]}" drain "$1" "$handoff_id" "$handoff_predecessor" \
+    "$handoff_name" "$handoff_primary" "$handoff_dir" "$handoff_serving" \
+    "${handoff_ports[*]}" "${handoff_guards[*]}" "${handoff_redirects[*]}" || return 1
+  echo '[ploydok-cli] Caddy draining established connections'
+}
+
 # Called on success and by the rollback trap, including a partial start.
 # Keep the relay and its guards if neither primary can serve requests.
 handoff_finish() {
-  local target="$1" tool chain public high index
+  local target="$1" mode="${2:-foreground}" tool chain public high index count
   [[ -n "$handoff_dir" ]] || return 0
   if [[ "$handoff_serving" == 1 ]]; then
+    if [[ "$mode" == drain ]]; then
+      # The agent stops this exact predecessor when the last socket closes.
+      # If already removed, the subsequent readiness check is authoritative.
+      docker wait "$handoff_predecessor" >/dev/null 2>&1 || true
+    elif handoff_draining "$target"; then
+      handoff_defer "$target"
+      return
+    fi
     handoff_wait handoff_ready "$handoff_primary" "$target" || {
       echo '[ploydok-cli] Caddy primary unavailable, retaining serving handoff' >&2
       return 1
@@ -166,6 +221,13 @@ handoff_finish() {
   done
   handoff_serving=0
   if [[ -n "$handoff_id" ]]; then
+    while :; do
+      count="$(handoff_connections "$handoff_id")" || return 1
+      [[ "$count" =~ ^[0-9]+$ ]] || return 1
+      [[ "$count" == 0 ]] && break
+      if [[ "$mode" == foreground ]]; then handoff_defer "$target"; return; fi
+      sleep 2
+    done
     docker stop --time 30 "$handoff_id" >/dev/null || return 1
     docker rm -v "$handoff_id" >/dev/null || return 1
     handoff_id=
@@ -181,3 +243,18 @@ handoff_finish() {
   handoff_dir=
   echo '[ploydok-cli] Caddy handoff retired'
 }
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  set -Eeuo pipefail
+  [[ $# == 11 && "$1" == drain && "$3" =~ ^[a-f0-9]{64}$ && "$4" =~ ^[a-f0-9]{64}$ ]] || exit 2
+  handoff_id="$3" handoff_predecessor="$4" handoff_name="$5" handoff_primary="$6"
+  handoff_dir="$7" handoff_serving="$8"
+  read -ra handoff_ports <<<"$9"
+  read -ra handoff_guards <<<"${10}"
+  read -ra handoff_redirects <<<"${11}"
+  # Serialize with the current transaction and any subsequent upgrade.
+  exec 9>/var/lock/ploydok-shuttle-upgrade.lock
+  flock 9
+  [[ "$(docker inspect --format '{{.Id}} {{index .Config.Labels "ploydok.ingress.predecessor"}}' "$handoff_name")" == "$handoff_id $handoff_predecessor" ]]
+  handoff_finish "$2" drain
+fi

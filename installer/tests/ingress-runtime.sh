@@ -66,6 +66,7 @@ mkdir "$handoff_dir"
 touch "$handoff_dir/serving"
 log="$TMP/handoff.log"
 handoff_wait() { "$@"; }
+handoff_connections() { echo 0; }
 handoff_ready() { [[ "$1 $2" == 'primary recovered' ]]; }
 handoff_transfer() {
   [[ "$1" == "$TMP/handoff" && "$2" == "$TMP" && -f "$1/serving" ]] || return 1
@@ -87,3 +88,51 @@ handoff_finish recovered
 [[ "$(sed -n '6p' "$log")" == 'ip6tables -w 3 -t raw -D PREROUTING '*"--dport 62881 "*'-j DROP' ]]
 [[ "$(sed -n '7p' "$log")" == 'iptables -w 3 -t raw -D PREROUTING '*"--dport 62880 "*'-j DROP' ]]
 echo 'Caddy handoff rollback and rule ownership tests OK'
+
+# Both the original and the relay can own established WebSockets. The
+# transaction can finish on the verified relay. Never give either listener
+# a stop signal while it still owns a stream, even on a failed inspection.
+handoff_dir="$TMP/handoff"
+handoff_id=relay
+handoff_primary=primary
+handoff_predecessor=previous
+handoff_serving=1
+handoff_redirects=(iptables:PREROUTING:80:62880)
+handoff_guards=(iptables:62880)
+mkdir "$handoff_dir"
+touch "$handoff_dir/serving"
+: > "$log"
+old=2
+streams=2
+handoff_connections() {
+  case "$1" in
+    previous) echo "$old" ;;
+    relay) [[ "$streams" != error ]] || return 1; echo "$streams" ;;
+    *) fail "unexpected drain candidate" ;;
+  esac
+}
+handoff_ready() {
+  [[ "$2" == target ]] && { [[ "$1" == relay ]] || [[ "$1" == primary && "$old" == 0 ]]; }
+}
+handoff_healthy() { return 0; }
+handoff_defer() { echo "defer $1 $handoff_serving" >>"$log"; }
+iptables() {
+  if [[ " $* " == *' -C '* ]]; then [[ "${missing:-0}" == 0 ]]; return; fi
+  echo "iptables $*" >>"$log"
+}
+if missing=1 handoff_rollout_ready target; then fail 'accepted an incomplete redirect'; fi
+[[ "$(handoff_rollout_ready target)" == relay ]]
+handoff_finish target
+[[ "$(cat "$log")" == 'defer target 1' && -f "$handoff_dir/serving" ]]
+old=0
+handoff_finish target
+[[ ! -e "$handoff_dir/serving" && "$(tail -1 "$log")" == 'defer target 0' ]]
+[[ -d "$handoff_dir" ]] && ! grep -Eq 'docker stop|raw -D' "$log" || fail 'stopped a draining relay'
+streams=error
+if handoff_finish target; then fail 'accepted an unreadable socket table'; fi
+! grep -q 'docker stop' "$log" || fail 'stopped on a failed inspection'
+streams=0
+handoff_finish target
+[[ ! -e "$handoff_dir" && "$(grep -c 'docker stop' "$log")" == 1 ]]
+[[ "$(grep -c 'nat -D' "$log")" == 1 && "$(grep -c 'raw -D' "$log")" == 1 ]]
+echo 'Caddy WebSocket drain tests OK'

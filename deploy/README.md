@@ -41,10 +41,33 @@ relay stays available until the previous primary can serve traffic again.
 This Shuttle path requires Docker's userland proxy, `ss`, IPv4 and IPv6
 iptables, wildcard TCP bindings and free temporary ports 62880 and 62881.
 Direct network access to the temporary ports is blocked before publishing.
-During the switch Docker can present a proxy address to Caddy. The handoff
-protects new HTTP requests and active HTTPS listeners. Long-lived connections
-can close at the end of the Docker stop grace period. The initial migration
-from managed tasks and upgrades outside Shuttle have separate behavior.
+During the switch Docker can present a proxy address to Caddy.
+
+### Long-lived WebSockets on VM 235
+
+The original Caddy keeps its existing client sockets while the new image
+accepts new HTTP and HTTPS connections on the relay. The agent checks both
+TCP socket tables before stopping the original listener. A WebSocket can
+outlive the upgrade. In that case Shuttle verifies the running relay's image,
+health and forwarding rules before returning.
+
+An immediate transient systemd service holds the upgrade lock during the
+drain. Once the original connections end, the agent replaces the primary.
+The service checks the primary, transfers live routes and restores direct
+traffic. Clients that connected to the relay stay there until they finish.
+Only then does the service remove the relay, its port guards and itself.
+Check the state on the VM before starting another upgrade.
+
+```bash
+systemctl list-units 'ploydok-caddy-drain-*.service'
+docker ps --filter name=ploydok-caddy --format '{{.Names}} {{.Status}}'
+```
+
+Keep both containers running during a drain. A later upgrade can proceed
+once the drain exits and only `ploydok-caddy` remains. This protects traffic
+to an unchanged upstream. Restarting the upstream, reloading Caddy with an
+unrelated route change, initial migration from managed tasks and upgrades
+outside Shuttle have separate connection lifecycles.
 
 The data plane is a standalone `ploydok-caddy` container managed by the agent.
 The zero-replica `ploydok_caddy` Swarm service is its deployment descriptor:

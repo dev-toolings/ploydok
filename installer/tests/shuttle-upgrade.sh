@@ -110,6 +110,15 @@ case "$1 $2" in
     echo "${!#}" ;;
   'volume inspect') echo /test/admin ;;
   'inspect --format')
+    if [[ "${!#}" == "${digest#sha256:}" ]]; then
+      case "$3" in
+        *Labels*) echo "/ploydok-caddy-handoff infra caddy-handoff ${RELAY_HEALTH:-healthy}" ;;
+        *State.Running*) echo true ;;
+        *Config.Image*) echo "127.0.0.1:5000/ploydok-caddy@${RELAY_IMAGE:-$digest}" ;;
+        *) exit 2 ;;
+      esac
+      exit
+    fi
     if [[ "${!#}" == ploydok-caddy && "$FAIL" == handoff-* ]] && ! grep -qx deploy "$events"; then
       if [[ "$3" == *Labels* ]]; then echo "infra caddy true"; else echo "$old_caddy"; fi
       exit
@@ -200,7 +209,13 @@ handoff_start() {
   echo warm >> "$events"
   [[ "$FAIL" != handoff-start ]]
 }
-handoff_wait() { echo primary >> "$events"; }
+handoff_wait() {
+  [[ "$1" == handoff_rollout_ready ]]
+  if [[ "$FAIL" == handoff-drain ]]; then
+    echo "${digest#sha256:}"
+  fi
+  echo primary >> "$events"
+}
 handoff_finish() {
   if [[ "$1" == "$old_caddy" ]]; then echo retired-old >> "$events"
   elif [[ "$1" == "127.0.0.1:5000/ploydok-caddy@$digest" ]]; then echo retired-new >> "$events"
@@ -214,6 +229,10 @@ grep -qx warm "$events"
 [[ "$(grep -E '^(rollback|retired-old|ready)$' "$events" | xargs)" == 'rollback retired-old ready' ]]
 FAIL=handoff-deploy expect_failure
 [[ "$(grep -E '^(bridge|warm|deploy|rollback|retired-old|ready)$' "$events" | xargs)" == 'bridge warm deploy rollback retired-old ready' ]]
+RELAY_HEALTH=unhealthy FAIL=handoff-drain expect_failure
+grep -qx rollback "$events"
+RELAY_IMAGE="sha256:$(printf 'c%.0s' {1..64})" FAIL=handoff-drain expect_failure
+grep -qx rollback "$events"
 : > "$events"
 PLOYDOK_INSTALL_DRY_RUN=1 upgrade > "$root/preview" 2>&1
 grep -q 'stack deploy .*--detach=false' "$root/preview"
@@ -235,7 +254,11 @@ FAIL=handoff-success upgrade
 grep -qx '    image: buildkit-rootless@sha256:fixture' "$active"
 [[ "$(grep -c "@$digest" "$active")" == 6 && "$(stat -c '%a' "$active")" == 640 ]]
 [[ "$(sha256sum "$data/.env")" == "$env_before" && ! -d "$data/backups" ]]
-[[ "$(tail -11 "$events" | xargs)" == 'validate migrate agent-update agent-check bridge warm deploy primary ready retired-new ready' ]]
+[[ "$(tail -12 "$events" | xargs)" == 'validate migrate agent-update agent-check bridge warm deploy primary ready primary retired-new ready' ]]
+sed -i "s/@$digest/:old/" "$active"
+: > "$events"
+FAIL=handoff-drain upgrade
+[[ "$(tail -4 "$events" | xargs)" == 'ready primary retired-new ready' ]]
 echo "Shuttle staging upgrade tests OK"
 
 # A signed, newly installed CI host must exercise the same rollout and
