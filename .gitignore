@@ -44,7 +44,6 @@ npm-debug.log*
 
 # Rust
 target/
-/.claude/scheduled_tasks.lock
 .playwright-mcp/
 
 # Playwright / screenshot debris at repo root
@@ -54,8 +53,9 @@ target/
 infra/caddy/data/
 infra/caddy/config/
 
-# local git worktrees
-.claude/worktrees/
+# Local agent settings, hooks and worktrees
+.claude/
+.grok/
 
 # Project MCP servers written by scripts/mcp/seed.sh (live tokens)
 .mcp.json

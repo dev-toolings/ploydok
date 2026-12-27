@@ -1,8 +1,8 @@
-# Validator config — dev local only.
+# Validator config for local development only.
 #
 # Le default du StrictValidator n'autorise que docker.io, ghcr.io et
 # registry.ploydok.io. En dev, le registry v2 tourne sur 127.0.0.1:5000
-# (cf. infra/docker-compose.yml + .claude/rules/infra.md), donc il faut
+# (cf. infra/docker-compose.yml), donc il faut
 # l'ajouter à l'allowlist sinon chaque deploy échoue avec
 # PermissionDenied / règle image_registry_allowlist.
 #

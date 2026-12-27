@@ -40,6 +40,7 @@ git clone --depth 1 https://github.com/coollabsio/coolify.git /tmp/coolify
 - Frontend tests:
   - unit/light integration tests live in `apps/web/src/tests`
   - Playwright e2e tests live in `apps/web/e2e`
+  - Follow the [browser use case guide](.usecase-e2e/README.md) when writing or running scenarios in `.usecase-e2e/`.
 
 ## Search And Read Workflow
 
@@ -130,8 +131,7 @@ git clone --depth 1 https://github.com/coollabsio/coolify.git /tmp/coolify
 - Reserve **JetBrains Mono Variable** for code, logs, terminals, secrets, and
   technical identifiers. Ordinary labels, badges, and counters use Inter.
 - Do not introduce per-component font stacks or external font CDNs.
-- Follow `.claude/rules/style.md` for the complete typography policy and verify
-  that the font files actually load in the browser.
+- Verify that the font files actually load in the browser.
 
 ## Button Loading State (mandatory)
 
@@ -159,7 +159,7 @@ The perceived wait ends when the next page paints, not when the request resolves
 
 ## i18n (mandatory)
 
-`apps/web` is localized EN/FR via i18next. Cookie `ploydok-locale`. Catalogs: `apps/web/src/locales/{en,fr}/*.json`. Detail: `.claude/rules/i18n.md`.
+`apps/web` uses i18next for English and French. The `ploydok-locale` cookie selects the language. Catalogs live in `apps/web/src/locales/{en,fr}/*.json`.
 
 - Any **new or changed** user-visible copy (JSX, toasts, aria-labels, placeholders, empty states, nav, command palette) must go through `t()` / `i18n.t()`. Do not leave a hardcoded English or French string in the UI.
 - Add the key to **both** `en` and `fr` of the matching namespace in the same change. Identical `{{var}}` interpolations. No empty values.
@@ -259,7 +259,7 @@ The perceived wait ends when the next page paints, not when the request resolves
     `main`, never folded into the current branch.
 - A merge into `main` publishes images, so local validation comes first.
   Before merging a branch into `main`, run the checks for what it touches
-  (see Validation Commands and `.claude/rules/testing.md`): API tests one
+  (see Validation Commands). Run API tests one
   file per process (`bun run test` in `apps/api`), `tsc` for api/web,
   `bun run check:spdx`, `bun run scripts/check-migrations.ts`, `cargo test`
   for `agent/`. Report what ran and what did not.
@@ -334,20 +334,6 @@ Rules: one transport per task, never a second prompt into a busy agent
 this checkout. Never switch branches in a checkout another agent is working
 in: use a worktree under `.claude/worktrees/`. Once Orca exposes the setting,
 prefer `orca orchestration` (Run, `dispatch --inject`, `worker_done`).
-
-## Repo-Specific References
-
-- Read these only when relevant to the task:
-  - `.claude/rules/commands.md`
-  - `.claude/rules/monorepo.md`
-  - `.claude/rules/auth.md`
-  - `.claude/rules/db.md`
-  - `.claude/rules/testing.md`
-  - `.claude/rules/commits.md`
-  - `.claude/rules/style.md`
-  - `.claude/rules/agent-rust.md`
-  - `.claude/rules/infra.md`
-  - `.claude/rules/i18n.md`
 
 ## What Good Agent Work Looks Like Here
 
