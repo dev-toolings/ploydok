@@ -36,7 +36,17 @@ for service in api web agent adminer caddy; do
 done
 
 if [[ -f "$install_dir/docker-stack.yml" ]]; then
+  if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+    # server-release owns the map. A command-line caller cannot export one.
+    # shellcheck disable=SC2154
+    [[ ${#BASH_SOURCE[@]} -ge 2 && "${BASH_SOURCE[1]##*/}" == ploydok-cli &&
+       "$(declare -p server_images 2>/dev/null)" == 'declare -A server_images='* ]] || exit 2
+    declare -gA server_images
+  fi
   for service in api web agent adminer caddy; do
+    if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+      [[ "${expected[$service]}" == "${server_images[$service]:-}" ]] || exit 2
+    fi
     active="$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "ploydok_$service")"
     [[ "$active" == "${expected[$service]}" ]] || {
       echo "$service runs $active, expected ${expected[$service]}" >&2
@@ -45,10 +55,11 @@ if [[ -f "$install_dir/docker-stack.yml" ]]; then
   done
   # A zero-replica descriptor does not prove that the data plane was updated.
   listener=ploydok-caddy
-  # During a Shuttle drain the CLI verifies the redirects and supplies the
-  # exact serving relay ID. Keep the primary requirement on all other hosts.
+  # Only the verified package CLI or the staging VM can attest to the
+  # serving relay's redirects. Other callers must verify the primary.
   if [[ -n "${4:-}" ]]; then
-    [[ "$(hostname -s)" == ploydok-staging-01 && "$4" =~ ^[0-9a-f]{64}$ &&
+    [[ ( "${BASH_SOURCE[0]}" != "$0" || "$(hostname -s)" == ploydok-staging-01 ) &&
+       "$4" =~ ^[0-9a-f]{64}$ &&
        "${expected[caddy]}" == 127.0.0.1:5000/ploydok-caddy@sha256:* ]] || exit 2
     identity="$(docker inspect --format '{{.Name}} {{index .Config.Labels "ploydok.kind"}} {{index .Config.Labels "ploydok.component"}} {{.State.Health.Status}}' "$4")"
     [[ "$identity" == '/ploydok-caddy-handoff infra caddy-handoff healthy' ]] || {
