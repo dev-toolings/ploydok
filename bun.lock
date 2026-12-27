@@ -60,7 +60,7 @@
     },
     "apps/web": {
       "name": "web",
-      "version": "0.0.1",
+      "version": "0.1.1",
       "dependencies": {
         "@monaco-editor/react": "^4.7.0",
         "@ploydok/shared": "workspace:*",

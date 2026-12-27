@@ -1,4 +1,40 @@
 {
+  "serverUpdates": {
+    "title": "Mises à jour de Ploydok",
+    "short": "Mises à jour",
+    "description": "Le serveur recherche les versions stables toutes les 15 minutes et vérifie la signature du paquet avant l’installation.",
+    "available": "Ploydok v{{version}} est prêt",
+    "lastCheck": "Dernière vérification le {{time}}",
+    "notes": "Nouveautés de la v{{version}}",
+    "automatic": "Installer en période creuse",
+    "policy": "Si cette option est activée, Ploydok installe la version préparée après 10 minutes sans build en cours ni en attente.",
+    "enable": "Activer",
+    "disable": "Désactiver",
+    "check": "Vérifier maintenant",
+    "review": "Voir la mise à jour",
+    "confirm": "Installer la v{{version}} maintenant ? Enregistrez vos modifications. Le tableau de bord peut se déconnecter brièvement et se rechargera dès que le serveur sera prêt.",
+    "install": "Installer maintenant",
+    "reload": "Recharger le tableau de bord",
+    "unavailable": "Le service de mise à jour est absent de ce serveur. Installez le paquet signé pour gérer les mises à jour ici. Depuis la v0.1.0, lancez sudo ploydok-cli upgrade --version=0.1.1 sur le serveur.",
+    "error": "Service de mise à jour inaccessible. Lancez sudo ploydok doctor sur le serveur.",
+    "phase": {
+      "idle": "À jour",
+      "checking": "Recherche de mises à jour",
+      "preparing": "Téléchargement et vérification de la signature",
+      "ready": "Signature vérifiée, installation possible",
+      "installing": "Installation en cours",
+      "reconnecting": "En attente du redémarrage du serveur",
+      "failed": "Mise à jour interrompue",
+      "unchecked": "En attente de la première vérification",
+      "complete": "Mise à jour installée"
+    },
+    "reason": {
+      "busy": "Un déploiement est en cours ou son état est inconnu. Réessayez après sa fin.",
+      "check": "Impossible de vérifier la dernière version stable sur GitHub.",
+      "prepare": "Échec du téléchargement ou de la vérification du paquet. Relancez la recherche.",
+      "install": "L’installation n’a pas abouti. Vérifiez le serveur avec sudo ploydok doctor."
+    }
+  },
   "close": "Fermer",
   "cancel": "Annuler",
   "save": "Enregistrer",
