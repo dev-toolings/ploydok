@@ -1,79 +1,81 @@
-# Cas d'usage joués dans le navigateur
+# Ploydok browser use cases
 
-Des parcours réels de Ploydok, écrits en Markdown et rangés par catégorie. Un
-agent (Claude Code, Codex ou autre) les joue dans un vrai navigateur avec
-Ghostchrome, contre l'instance locale déjà démarrée. Ce ne sont ni des tests
-unitaires ni des scripts : chaque cas décrit ce qu'un utilisateur fait et ce
-qu'il doit voir.
+Each Markdown file describes a task a user can complete in Ploydok and what
+they should see after each step. Use Ghostchrome to run the cases in a real
+browser against an instance that is already running.
 
-## Catégories
+## Categories
 
-| Dossier | Ce qu'il couvre |
-|---|---|
-| [`git-providers/`](git-providers/) | La page Réglages > Git providers > GitHub : comptes, synchronisation, organisation, GitHub Enterprise |
-| [`apps/`](apps/) | Créer puis supprimer une app depuis un dépôt GitHub |
-| [`deployments/`](deployments/) | Premier déploiement, retour vers GitHub, déclencheurs, livraisons webhook |
-| [`previews/`](previews/) | L'onglet Previews d'une app |
-| [`webhooks/`](webhooks/) | Push et pull request reçus de GitHub (instance joignable depuis Internet) |
-| [`session/`](session/) | Tenue de la session pendant un parcours long |
+| Directory | Coverage |
+| --- | --- |
+| [Git providers](git-providers/) | Accounts, repository sync, organizations and GitHub Enterprise under `Settings > Git providers > GitHub` |
+| [Apps](apps/) | Create an app from a GitHub repository and delete the test app |
+| [Deployments](deployments/) | First deployment, GitHub feedback, triggers and webhook deliveries |
+| [Previews](previews/) | The `Previews` tab and its settings |
+| [Webhooks](webhooks/) | GitHub pushes and pull requests on an instance reachable from the internet |
+| [Session](session/) | Staying signed in during a long session |
 
-## Avant de jouer
+## Before you start
 
-- L'utilisateur a lancé `make dev` : API sur `http://localhost:3335`, web sur
-  `http://localhost:5173`. L'agent ne démarre ni ne redémarre rien.
-- Session : `navigate` vers
-  `http://localhost:3335/auth/dev-login?next=<chemin>`. Toujours `localhost`,
-  jamais `127.0.0.1`.
-- Interface en anglais (cookie `ploydok-locale`) : les libellés cités dans les
-  cas sont ceux de cette langue.
-- Une GitHub App est connectée et au moins un dépôt est en cache, sauf mention
-  contraire dans le cas.
+- The user has already started `make dev`. The API listens on
+  `http://localhost:3335` and the web app on `http://localhost:5173`.
+  Leave both processes running without restarting them.
+- Use `navigate` with `http://localhost:3335/auth/dev-login?next=<path>`
+  to sign in locally. Keep `localhost` in the URL so the session cookie works.
+- Set the interface to English (`ploydok-locale=en`) to match the labels in the cases.
+- Unless a case says otherwise, a GitHub App must already be connected and
+  at least one repository must be cached.
 
-## Jouer un cas avec Ghostchrome
+## Run a case with Ghostchrome
 
-1. Lire le cas en entier, surtout « Effets de bord » et « Ne pas faire ».
-2. Suivre les étapes dans l'ordre. Après chaque action, vérifier le résultat
-   attendu par un `snapshot` ou une lecture ciblée, pas de mémoire.
-3. Reprendre un `snapshot` après toute navigation, ouverture de dialogue ou
-   mise à jour : les références `@n` d'avant ne valent plus.
-4. Une ligne de liste (dépôt, branche) contient un bouton : cliquer le bouton,
-   pas la ligne. Un champ contrôlé se remplit avec `type`, pas par script.
-5. Prendre les références dans un `snapshot` de la page entière : celles d'un
-   `snapshot` limité par `selector` peuvent désigner un autre élément au
-   moment du `click`.
-6. Après un `navigate`, attendre que la page réponde avant d'agir : en dev, le
-   premier chargement d'un écran peut rester plusieurs secondes en squelettes,
-   boutons inertes. Un clic qui ne fait rien à ce moment n'est pas un défaut.
-7. Relever les erreurs console et réseau du `snapshot` : un cas échoue s'il en
-   apparaît une, même quand l'écran semble correct.
-8. Faire le « Nettoyage » même après un échec.
+1. Read the whole case, especially **Side effects** and **Do not**.
+2. Follow the steps in order. Check each expected result with a fresh
+   `snapshot` or a targeted read.
+3. Take a new `snapshot` whenever you navigate, open a dialog or change the page.
+   Previous `@n` references can become stale.
+4. For a repository or branch, click the button inside the row.
+   Use `type` for controlled fields. Avoid setting values through scripts.
+5. Get click references from a full-page `snapshot`. A `selector` can change
+   the numbering and cause a later `click` to target the wrong element.
+6. After `navigate`, wait for the page to respond. On the first visit in
+   development, placeholders may remain visible for several seconds.
+   Confirm that the controls are ready before reporting an unresponsive button.
+7. Record console and network errors from the `snapshot`. Any such error fails
+   the case even if the screen looks correct.
+8. Complete **Cleanup** even if a step fails.
 
-Aller vite : ne pas attendre plus que ce qu'une étape demande. Un cas qui
-impose une longue attente le dit dans « Quand le jouer » et se saute par
-défaut.
+Wait only as long as each step requires. Skip long-running cases by default.
+Their **When to run** section explains when to include them.
 
-Pour tout jouer : les catégories dans l'ordre du tableau, les cas dans l'ordre
-de leur numéro. `apps/` puis `deployments/` s'enchaînent sur la même app de
-test.
+For a full run, follow the category order above and the case numbers within
+each category. Keep the app from [AP-01](apps/AP-01-create-an-app-from-github.md)
+for the deployment cases. Run [AP-02](apps/AP-02-delete-the-test-app.md)
+after the last case that needs that app.
 
-## Écrire un cas
+## Write a case
 
-Un fichier par cas, `<CAT>-<NN>-<sujet>.md`, avec ces rubriques :
+Write all use cases in English by default, including filenames, headings,
+steps, expected results and cleanup instructions. Use the English labels
+from the interface and keep literal commands, routes and identifiers intact.
 
-- **Objectif** : ce que l'utilisateur obtient, en une phrase.
-- **Prérequis** : état de départ, et si le cas ne se joue pas en local.
-- **Étapes** : tableau « action / résultat attendu ».
-- **Critères de réussite** : ce qui doit être vrai à la fin.
-- **Effets de bord** et **Ne pas faire** : tout ce qui écrit hors de Ploydok ou
-  détruit quelque chose.
-- **Nettoyage** : comment revenir à l'état de départ.
+Create one file per case named `<CAT>-<NN>-<english-topic>.md`.
+Use the following sections where applicable.
 
-Un nouveau cas doit d'abord échouer pour la bonne raison : le jouer une fois
-contre le défaut qu'il doit attraper avant de le croire.
+- **Goal** describes the outcome for the user in one sentence.
+- **Prerequisites** lists the starting conditions and any limits on local runs.
+- **When to run** explains any long wait or special timing.
+- **Steps** pairs each numbered action with its expected result in a table.
+- **Success criteria** states what must be true at the end.
+- **Side effects** identifies external writes and destructive changes.
+- **Do not** specifies actions to avoid.
+- **Cleanup** explains how to restore the starting state.
 
-## Résultats
+For a regression case, reproduce the defect first and confirm that the case
+fails for the intended reason.
 
-Chaque passage écrit `results/<date>-<heure>.md` (ignoré par Git) : un tableau
-cas, résultat (`réussi`, `échec`, `non joué` avec la raison), preuve observée,
-puis la liste des défauts trouvés avec le fichier et la ligne quand la cause
-est connue.
+## Results
+
+Record each run in `results/<date>-<time>.md`. Git ignores this directory.
+Use a table with the case ID, outcome (`passed`, `failed` or `skipped`
+with a reason) and observed evidence. List defects below the table and
+include the file and line when you know the cause.
