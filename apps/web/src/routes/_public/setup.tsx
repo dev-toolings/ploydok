@@ -29,6 +29,7 @@ interface SetupSearch {
 interface InstanceStateResponse {
   bootstrapped: boolean
   setup_token_required: boolean
+  setup_token_source: "env" | "generated" | null
   setup_session_grant_allowed: boolean
 }
 
@@ -121,6 +122,7 @@ export const Route = createFileRoute("/_public/setup")({
     const state = await apiFetch<InstanceStateResponse>("/auth/instance-state")
     return {
       setupTokenRequired: state.setup_token_required,
+      setupTokenSource: state.setup_token_source,
       setupSessionGrantAllowed: state.setup_session_grant_allowed,
     }
   },
@@ -131,7 +133,8 @@ function SetupPage(): React.JSX.Element {
   const { t } = useTranslation("auth")
   const router = useRouter()
   const { token } = Route.useSearch()
-  const { setupTokenRequired, setupSessionGrantAllowed } = Route.useLoaderData()
+  const { setupTokenRequired, setupTokenSource, setupSessionGrantAllowed } =
+    Route.useLoaderData()
 
   const [step, setStep] = React.useState<SetupStep>("form")
   const [email, setEmail] = React.useState("")
@@ -156,30 +159,27 @@ function SetupPage(): React.JSX.Element {
   const [totpCopied, setTotpCopied] = React.useState(false)
   const totpEnrollStarted = React.useRef(false)
 
-  // Ouvrir /setup sans query string doit suffire : l'API dépose le token dans
-  // un cookie HttpOnly (hors prod). Le POST se fait depuis le navigateur, pas
-  // depuis le SSR — sinon le Set-Cookie n'atteindrait jamais l'onglet. Le
-  // formulaire se peint tout de suite ; le grant tourne en fond et le submit
-  // l'attend si besoin.
-  const needsSetupSession = setupTokenRequired && !token
-  const [sessionDenied, setSessionDenied] = React.useState(
-    needsSetupSession && !setupSessionGrantAllowed
-  )
+  // Hors production, le navigateur peut récupérer un cookie HttpOnly.
+  // En production ou si le lien a expiré, le code reste dans le formulaire.
+  const [setupCode, setSetupCode] = React.useState("")
+  const [manualEntry, setManualEntry] = React.useState(false)
+  const needsSetupCode =
+    setupTokenRequired && (manualEntry || (!token && !setupSessionGrantAllowed))
+  const needsSetupSession = setupTokenRequired && !token && !needsSetupCode
   const grantPromise = React.useRef<Promise<boolean> | null>(null)
 
   const ensureSetupSession = React.useCallback((): Promise<boolean> => {
     if (!needsSetupSession) return Promise.resolve(true)
-    if (!setupSessionGrantAllowed) return Promise.resolve(false)
     if (!grantPromise.current) {
       grantPromise.current = apiFetch("/auth/setup/session", { method: "POST" })
         .then(() => true)
         .catch(() => {
-          setSessionDenied(true)
+          setManualEntry(true)
           return false
         })
     }
     return grantPromise.current
-  }, [needsSetupSession, setupSessionGrantAllowed])
+  }, [needsSetupSession])
 
   React.useEffect(() => {
     void ensureSetupSession()
@@ -196,8 +196,13 @@ function SetupPage(): React.JSX.Element {
       password,
       password_confirm: passwordConfirm,
     })
-    if (!parsed.success) {
-      setErrors(fieldErrors(parsed.error))
+    const code = needsSetupCode ? setupCode.trim() : token
+    const missingCode = needsSetupCode && !code
+    if (!parsed.success || missingCode) {
+      setErrors({
+        ...(parsed.success ? {} : fieldErrors(parsed.error)),
+        ...(missingCode ? { token: t("setup.codeRequired") } : {}),
+      })
       setError(null)
       return
     }
@@ -212,19 +217,24 @@ function SetupPage(): React.JSX.Element {
         "/auth/setup/password",
         {
           method: "POST",
-          body: { token, ...parsed.data, password_confirm: undefined },
+          body: { token: code, ...parsed.data, password_confirm: undefined },
         }
       )
+      setSetupCode("")
       setBackupCodes(created.backup_codes)
       setStep("totp")
       toast.success(t("setup.accountCreated"))
     } catch (err) {
+      if (err instanceof ApiError && err.code === "SETUP_TOKEN_INVALID") {
+        setManualEntry(true)
+        setErrors({ token: t("setup.codeInvalid") })
+        return
+      }
       // Une validation refusée par le serveur (bornes divergentes, corps
       // altéré) revient annotée par champ : la réafficher au bon endroit
       // plutôt que dans le bandeau global.
       if (err instanceof ApiError && err.fields) setErrors(err.fields)
-      const msg =
-        err instanceof Error ? err.message : "Setup failed — check API logs"
+      const msg = err instanceof Error ? err.message : t("errors:unexpected")
       setError(msg)
       toast.error(msg)
     } finally {
@@ -304,27 +314,6 @@ function SetupPage(): React.JSX.Element {
     },
     { keepPendingOnSuccess: true }
   )
-
-  if (step === "form" && sessionDenied) {
-    return (
-      <AuthShell
-        title={t("setup.tokenRequired")}
-        subtitle={t("setup.sessionDenied")}
-        eyebrow={t(SETUP_EYEBROW_KEY)}
-        showcase={<FirstBootShowcase step="form" />}
-      >
-        <Alert variant="destructive">
-          <AlertDescription className="space-y-3">
-            <p>{t("setup.sessionDeniedMessage")}</p>
-            <div className="rounded-md border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground">
-              {t("setup.sessionDeniedExample")}
-            </div>
-            <p>{t("setup.sessionDeniedTokenSource")}</p>
-          </AlertDescription>
-        </Alert>
-      </AuthShell>
-    )
-  }
 
   if (step === "totp") {
     return (
@@ -500,6 +489,27 @@ function SetupPage(): React.JSX.Element {
             </Button>
           </div>
         ) : null}
+        {needsSetupCode && (
+          <div className="flex flex-col gap-1.5">
+            <Field
+              id="token"
+              label={t("setup.code")}
+              type="password"
+              autoComplete="one-time-code"
+              value={setupCode}
+              onChange={setSetupCode}
+              error={errors["token"]}
+              mono
+            />
+            <p className="text-xs wrap-anywhere text-muted-foreground">
+              {setupTokenSource === "generated"
+                ? t("setup.generatedCodeHint")
+                : t("setup.codeHint", {
+                    path: "/var/lib/ploydok/secrets/setup-token",
+                  })}
+            </p>
+          </div>
+        )}
         <Field
           id="email"
           error={errors["email"]}
