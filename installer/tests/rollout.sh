@@ -164,10 +164,29 @@ esac
 SH
 chmod +x "$root/bin/"*
 
-upgrade() {
-  bash "$installer/ploydok-cli" upgrade --version=fixture --shuttle-staging \
-    --include-data-plane --image-manifest=/images "$@"
-}
+export installer
+mkdir -p "$root/var/lock"
+printf '#!/bin/sh\ntest "$*" = "-n 9" && test "${FAIL}" != locked\n' > "$root/bin/flock"
+chmod +x "$root/bin/flock"
+cat > "$root/server-release" <<'SH'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+if [[ "$FAIL" != unlocked ]]; then exec 9>"$PLOYDOK_INSTALL_ROOT/var/lock/ploydok-upgrade.lock"; fi
+if [[ "$FAIL" == wrong-lock ]]; then exec 9>"$PLOYDOK_INSTALL_ROOT/var/lock/other"; fi
+if [[ "$FAIL" != missing-array ]]; then
+  declare -A server_images
+  for component in api web agent caddy adminer; do
+    server_images[$component]="127.0.0.1:5000/ploydok-$component@$digest"
+  done
+  case "$FAIL" in
+    missing) unset 'server_images[agent]' ;;
+    altered) server_images[caddy]="$old_caddy" ;;
+    external) server_images[api]="example.test/ploydok-api@$digest" ;;
+  esac
+fi
+source "$installer/ploydok-cli" upgrade --version=0.1.0-rc.1 --image-manifest=/images --include-data-plane "$@"
+SH
+upgrade() { bash "$root/server-release" "$@"; }
 expect_failure() {
   : > "$events"
   if upgrade "$@" > "$root/log" 2>&1; then echo "unexpected success for $FAIL"; exit 1; fi
@@ -209,16 +228,8 @@ SH
 # server-upgrade.sh reuses this isolated engine, stack and handoff.
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
-export FAIL=guards
-TEST_HOST=production expect_failure
-[[ ! -s "$events" ]]
-TEST_NODES=2 expect_failure
-[[ ! -s "$events" ]]
-expect_failure --skip-migrations
-[[ ! -s "$events" ]]
+export FAIL=guards PLOYDOK_INSTALL_SKIP_COSIGN=0
 sed 's/127.0.0.1:5000/example.test/g' "$root/images" > "$root/external"
-expect_failure --image-manifest=/external
-[[ ! -s "$events" ]]
 for FAIL in config filtered-config missing-worker wrong-worker offline-worker empty-worker migrate agent-update agent-rollback agent-unhealthy deploy health mismatch worker-lost; do
   expect_failure
   case "$FAIL" in
@@ -243,11 +254,7 @@ grep -qx rollback "$events"
 RELAY_IMAGE="sha256:$(printf 'c%.0s' {1..64})" FAIL=handoff-drain expect_failure
 grep -qx rollback "$events"
 : > "$events"
-PLOYDOK_INSTALL_DRY_RUN=1 upgrade > "$root/preview" 2>&1
-grep -q 'stack deploy .*--detach=false' "$root/preview"
-! grep -q -- '--prune' "$root/preview" || exit 1
-! grep -Eq 'pg_dump|dry-run: cp ' "$root/preview" || exit 1
-PLOYDOK_INSTALL_DRY_RUN=1 bash "$installer/ploydok-cli" upgrade --version=fixture \
+PLOYDOK_INSTALL_SKIP_COSIGN=1 PLOYDOK_INSTALL_DRY_RUN=1 bash "$installer/ploydok-cli" upgrade --version=fixture \
   --image-manifest=/images > "$root/standard" 2>&1
 grep -q 'dry-run: cp ' "$root/standard"
 grep -q 'pg_dump' "$root/standard"
@@ -268,7 +275,7 @@ sed -i "s/@$digest/:old/" "$active"
 : > "$events"
 FAIL=handoff-drain upgrade
 [[ "$(tail -4 "$events" | xargs)" == 'ready primary retired-new ready' ]]
-echo "Shuttle staging upgrade tests OK"
+echo "Server rollout and recovery tests OK"
 
 # A signed, newly installed CI host must exercise the same rollout and
 # recovery checks without taking a snapshot or opting out of signatures.

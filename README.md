@@ -51,7 +51,7 @@ the launcher checksum before calling sudo. If no stable release exists, it
 stops before changing the host. The [launcher](installer/get-ploydok.sh)
 verifies the package signature for that tag. The [installer](installer/server-release)
 checks the five bundled images and preserves existing installations. No GitHub
-account, registry credentials or Deploy Shuttle installation is required.
+account or registry credentials are required.
 
 1. Open the HTTPS address ending in `/setup` printed by the installer.
 2. As root, read the single-use code in `/var/lib/ploydok/secrets/setup-token`.
@@ -401,12 +401,10 @@ owner, a valid unused code and a separate fresh site.
 
 ### Development deployments
 
-Until the official release, development deployments to Proxmox use Deploy
-Shuttle from the local workstation. Validate changes locally before deployment.
+Use [Ansible for local staging](deploy/README.md) from a clean `main`
+checkout. The staging playbook transfers a scanned server package over SSH.
 GitHub Actions runs on pull requests to `main`, on pushes to `main` and on
 `v*` tags.
-See [the local staging procedure](deploy/README.md) for the Shuttle configuration
-and verification commands.
 
 ### Install a prerelease
 

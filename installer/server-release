@@ -142,7 +142,7 @@ server_release() {
      "${PLOYDOK_INSTALL_SKIP_COSIGN:-0}" == 0 && "${PLOYDOK_RELEASE_GATE:-0}" == 0 ]] ||
     fail 'test overrides are not supported for server packages'
   for cmd in flock curl; do command -v "$cmd" >/dev/null || fail "install $cmd first"; done
-  exec 9>/var/lock/ploydok-shuttle-upgrade.lock
+  exec 9>/var/lock/ploydok-upgrade.lock
   flock -n 9 || fail 'a Ploydok installation or upgrade is already running'
   if [[ "$action" == install ]]; then
     if [[ -e /opt/ploydok/docker-stack.yml || -e /opt/ploydok/docker-compose.yml ||
@@ -151,7 +151,7 @@ server_release() {
     fi
     for option in "$@"; do
       case "$option" in
-        --mode=coexist|--public-host=*|--public-scheme=http|--public-scheme=https|--public-port=*|--domain-base=*|--skip-docker-install) ;;
+        --mode=coexist|--mode=bootstrap-http|--public-host=*|--public-scheme=http|--public-scheme=https|--public-port=*|--domain-base=*|--skip-docker-install) ;;
         *) fail "unsupported server install option: ${option%%=*}" ;;
       esac
     done

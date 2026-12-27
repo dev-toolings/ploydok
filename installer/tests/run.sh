@@ -227,7 +227,7 @@ sed -i 's#ghcr.io/dev-toolings/#127.0.0.1:5000/#g' "$release_manifest"
 local_registry_upgrade_output="$(
   PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_INSTALL_ROOT="$TMP/root" PLOYDOK_INSTALL_SKIP_COSIGN=1 \
     bash "$ROOT/installer/ploydok-cli" upgrade --data-dir=/var/lib/ploydok \
-      --version=shuttle-test --image-manifest=/var/lib/ploydok/release-images.env \
+      --version=staging-test --image-manifest=/var/lib/ploydok/release-images.env \
       --include-data-plane 2>&1
 )"
 assert_text_contains "$local_registry_upgrade_output" "docker pull 127.0.0.1:5000/ploydok-api@$release_digest"
@@ -667,7 +667,7 @@ bash "$ROOT/installer/tests/disaster-recovery.sh"
 bash "$ROOT/installer/tests/release-images.sh"
 bash "$ROOT/installer/tests/server-package.sh"
 bash "$ROOT/installer/tests/server-release.sh"
-bash "$ROOT/installer/tests/shuttle-upgrade.sh"
+bash "$ROOT/installer/tests/rollout.sh"
 bash "$ROOT/installer/tests/server-upgrade.sh"
 bash "$ROOT/installer/tests/swarm-first-readiness.sh"
 bash "$ROOT/installer/tests/stack-stop.sh"

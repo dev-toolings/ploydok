@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Sourced by the locked single-node rollout for Shuttle or server packages. The
+# Sourced by the locked single-node rollout for server packages. The
 # public ports stay on the original Caddy until its replacement serves the
 # live configuration. All forwarding rules belong to this transaction.
 handoff_id=
@@ -197,7 +197,7 @@ handoff_start() {
   echo '[ploydok-cli] Caddy handoff serving'
 }
 
-# An immediate, transient local process owns cleanup after Shuttle exits.
+# An immediate, transient local process owns cleanup after the upgrade exits.
 # Pass the exact IDs and owned rules as arguments, never a shell state file.
 handoff_defer() {
   systemd-run --quiet --collect --service-type=exec --unit="ploydok-caddy-drain-${handoff_id:0:12}" \
@@ -269,7 +269,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   read -ra handoff_guards <<<"${10}"
   read -ra handoff_redirects <<<"${11}"
   # Serialize with the current transaction and any subsequent upgrade.
-  exec 9>/var/lock/ploydok-shuttle-upgrade.lock
+  exec 9>/var/lock/ploydok-upgrade.lock
   flock 9
   [[ "$(docker inspect --format '{{.Id}} {{index .Config.Labels "ploydok.ingress.predecessor"}}' "$handoff_name")" == "$handoff_id $handoff_predecessor" ]]
   handoff_finish "$2" drain

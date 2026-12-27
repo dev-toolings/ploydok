@@ -133,7 +133,7 @@ pub fn runtime_config(spec: &ServiceSpec) -> Result<ContainerCreateBody, Status>
 }
 
 // A Caddy shutdown closes upgraded streams immediately, regardless of the
-// Docker grace period. A verified Shuttle handoff owns all new connections.
+// Docker grace period. A verified ingress handoff owns all new connections.
 // Leave the predecessor running and let the next reconcile tick check again.
 async fn draining_predecessor(
     docker: &Docker,

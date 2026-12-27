@@ -63,6 +63,4 @@ Disk usage is printed before and after. New BuildKit helper images may remain
 shared by Docker; they are not deleted if owned by another build. SIGKILL and
 host power loss cannot execute a shell trap.
 
-Inspired by deploy-shuttle/scripts/release.sh and scripts/ci-local.sh:
-small strict shell entrypoints with explicit release gates and caller-owned
-publication credentials.
+The operator supplies registry credentials only when publishing.
