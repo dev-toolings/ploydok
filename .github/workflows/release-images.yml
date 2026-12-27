@@ -41,6 +41,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       skip: ${{ steps.policy.outputs.skip }}
+      version: ${{ steps.policy.outputs.version }}
+      alias: ${{ steps.policy.outputs.alias }}
     steps:
       - name: Validate requested gate policy
         id: policy
@@ -59,7 +61,23 @@ jobs:
             fi
             skip=true
           fi
-          echo "skip=$skip" >>"$GITHUB_OUTPUT"
+          # One policy for every image. Only stable push tags may move latest.
+          alias=
+          if [[ "$EVENT_NAME" == push && "$RELEASE_REF" == refs/heads/main ]]; then
+            version="main-${GITHUB_SHA::7}"
+            alias=edge
+          else
+            version="$RELEASE_VERSION"
+            if [[ "$EVENT_NAME" == push && "$RELEASE_REF" == refs/tags/v* ]]; then
+              version="${RELEASE_REF#refs/tags/v}"
+              if [[ "$version" != *-* ]]; then alias=latest; fi
+            fi
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*)?$ ]] || {
+              echo 'expected a release version such as 1.2.3 or 1.2.3-rc.1' >&2
+              exit 2
+            }
+          fi
+          printf 'skip=%s\nversion=%s\nalias=%s\n' "$skip" "$version" "$alias" >>"$GITHUB_OUTPUT"
 
   quality:
     needs: [gate-policy]
@@ -221,36 +239,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Resolve version + tag list
-        id: ver
-        env:
-          MANUAL_VERSION: ${{ inputs.version }}
-        run: |
-          short_sha="${GITHUB_SHA::7}"
-          image='${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.image }}'
-          if [[ "${{ github.event_name }}" == "push" && "${GITHUB_REF}" == refs/tags/* ]]; then
-            version="${GITHUB_REF_NAME#v}"
-            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || {
-              echo "release tag must be semantic: $version" >&2
-              exit 2
-            }
-            promotion_tags="${image}:${version} ${image}:latest"
-          elif [[ "${{ github.event_name }}" == "push" && "${GITHUB_REF}" == refs/heads/main ]]; then
-            version="main-${short_sha}"
-            promotion_tags="${image}:edge ${image}:${version}"
-          else
-            version="$MANUAL_VERSION"
-            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || {
-              echo "manual version must be semantic: $version" >&2
-              exit 2
-            }
-            promotion_tags="${image}:${version}"
-          fi
-          candidate="${image}:candidate-${GITHUB_SHA}"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "candidate=${candidate}" >> "$GITHUB_OUTPUT"
-          echo "promotion_tags=${promotion_tags}" >> "$GITHUB_OUTPUT"
-
       - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4
 
       - uses: sigstore/cosign-installer@f713795cb21599bc4e5c4b58cbad1da852d7eeb9 # v3
@@ -269,7 +257,7 @@ jobs:
           file: ${{ matrix.dockerfile }}
           push: true
           platforms: linux/amd64,linux/arm64
-          tags: ${{ steps.ver.outputs.candidate }}
+          tags: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.image }}:candidate-${{ github.sha }}
           build-args: PLOYDOK_BUILD_VERSION=candidate-${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,scope=${{ matrix.image }},mode=max
@@ -507,7 +495,8 @@ jobs:
       - name: Promote the browser-tested candidate digest without rebuilding
         env:
           IMAGE: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.image }}
-          MANUAL_VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.gate-policy.outputs.version }}
+          ALIAS: ${{ needs.gate-policy.outputs.alias }}
         run: |
           set -Eeuo pipefail
           component='${{ matrix.image }}'
@@ -517,20 +506,9 @@ jobs:
           [[ "$tested_ref" == "$IMAGE@sha256:"* ]]
           [[ "${tested_ref##*@}" =~ ^sha256:[0-9a-f]{64}$ ]]
           digest="${tested_ref##*@}"
-          short_sha="${GITHUB_SHA::7}"
-          if [[ "${{ github.event_name }}" == "push" && "${GITHUB_REF}" == refs/tags/* ]]; then
-            version="${GITHUB_REF_NAME#v}"
-            promotion_tags="${IMAGE}:${version} ${IMAGE}:latest"
-          elif [[ "${{ github.event_name }}" == "push" && "${GITHUB_REF}" == refs/heads/main ]]; then
-            promotion_tags="${IMAGE}:edge ${IMAGE}:main-${short_sha}"
-          else
-            [[ "$MANUAL_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || {
-              echo "manual version must be semantic: $MANUAL_VERSION" >&2
-              exit 2
-            }
-            promotion_tags="${IMAGE}:${MANUAL_VERSION}"
-          fi
-          for target in $promotion_tags; do
+          targets=("$IMAGE:$VERSION")
+          if [[ -n "$ALIAS" ]]; then targets+=("$IMAGE:$ALIAS"); fi
+          for target in "${targets[@]}"; do
             current="$(
               docker buildx imagetools inspect "$target" 2>/dev/null |
                 awk '$1 == "Digest:" { print $2; exit }' || true
@@ -553,8 +531,8 @@ jobs:
 
   bootstrap-assets:
     name: signed-bootstrap-assets
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: promote
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [gate-policy, promote]
     runs-on: ubuntu-latest
     environment: image-release
     steps:
@@ -562,26 +540,73 @@ jobs:
 
       - uses: sigstore/cosign-installer@f713795cb21599bc4e5c4b58cbad1da852d7eeb9 # v3
 
-      - name: Build immutable bootstrap bundle
-        id: bundle
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-image-manifest-${{ github.sha }}
+          path: /tmp/ploydok-release
+
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Bundle only the browser-tested and signed images
+        env:
+          VERSION: ${{ needs.gate-policy.outputs.version }}
         run: |
           set -Eeuo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          bundle="ploydok-bootstrap-${version}.tar.gz"
-          mkdir -p /tmp/ploydok-bootstrap
+          manifest=/tmp/ploydok-release/release-images.env
+          assets="$RUNNER_TEMP/ploydok-assets"
+          mkdir "$assets"
+          install -m 0755 installer/get-ploydok.sh "$assets/get-ploydok.sh"
+          mkdir /tmp/ploydok-bootstrap
           install -m 0755 installer/bootstrap.sh /tmp/ploydok-bootstrap/bootstrap.sh
           printf '%s\n' "$GITHUB_SHA" >/tmp/ploydok-bootstrap/COMMIT
-          tar -C /tmp/ploydok-bootstrap -czf "$bundle" bootstrap.sh COMMIT
-          sha256sum "$bundle" >"${bundle}.sha256"
-          cosign sign-blob --yes --bundle "${bundle}.sigstore.json" "$bundle"
-          echo "bundle=${bundle}" >>"$GITHUB_OUTPUT"
+          tar -C /tmp/ploydok-bootstrap -czf "$assets/ploydok-bootstrap-$VERSION.tar.gz" bootstrap.sh COMMIT
+          while IFS='=' read -r key ref; do
+            [[ "$ref" =~ ^ghcr\.io/dev-toolings/ploydok-(api|web|agent|caddy|adminer)@sha256:[a-f0-9]{64}$ ]]
+            cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-images.yml@$GITHUB_REF" \
+              "$ref" >/dev/null
+          done <"$manifest"
+          for arch in amd64 arm64; do
+            while IFS='=' read -r key ref; do
+              docker image pull --platform "linux/$arch" "$ref"
+            done <"$manifest"
+            bash scripts/release-server/package.sh "$VERSION" "$arch" "$GITHUB_SHA" "$manifest" "$assets"
+          done
+          cd "$assets"
+          for file in get-ploydok.sh *.tar.gz; do
+            sha256sum "$file" >"$file.sha256"
+            cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
+          done
 
-      - name: Publish signed bootstrap after image gates
+      - name: Publish new signed release assets without overwriting existing releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BUNDLE: ${{ steps.bundle.outputs.bundle }}
+          VERSION: ${{ needs.gate-policy.outputs.version }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
-          gh release upload "$GITHUB_REF_NAME" --clobber \
-            "$BUNDLE" "$BUNDLE.sha256" "$BUNDLE.sigstore.json"
+          set -Eeuo pipefail
+          sha="$(cut -d' ' -f1 "$RUNNER_TEMP/ploydok-assets/get-ploydok.sh.sha256")"
+          [[ "$sha" =~ ^[0-9a-f]{64}$ ]]
+          notes="$(cat <<EOF
+          ### Install on a fresh Linux server
+
+          Point a hostname at the server first. Replace \`dashboard.example.org\` below.
+
+          \`\`\`bash
+          (
+            set -eu
+            launcher=\$(mktemp) || exit 1
+            trap 'rm -f -- "\$launcher"' EXIT
+            curl --proto '=https' --proto-redir '=https' -fsSL "https://github.com/dev-toolings/ploydok/releases/download/v$VERSION/get-ploydok.sh" -o "\$launcher" || exit 1
+            printf '%s  %s\\n' '$sha' "\$launcher" | sha256sum -c - || exit 1
+            sudo bash "\$launcher" install --version=$VERSION --public-host=dashboard.example.org
+          )
+          \`\`\`
+          EOF
+          )"
+          flags=(--verify-tag --generate-notes --notes "$notes")
+          if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" "$RUNNER_TEMP/ploydok-assets/"*
