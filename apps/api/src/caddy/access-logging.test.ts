@@ -166,8 +166,9 @@ it("preserves the default logger and adds its request-log exclusion only once", 
   }
 })
 
-it("serializes app-route writes so concurrent apps retain both logger mappings", async () => {
+it("keeps both concurrent apps and reconciles their routes without reloading Caddy", async () => {
   const originalFetch = globalThis.fetch
+  const writes: string[] = []
   const config: CaddyConfig = {
     apps: { http: { servers: { srv0: { routes: [] } } } },
   }
@@ -176,6 +177,7 @@ it("serializes app-route writes so concurrent apps retain both logger mappings",
     const server = config.apps!.http!.servers!.srv0!
     if (!options?.method)
       return Response.json(path.endsWith("/routes") ? server.routes : config)
+    writes.push(path)
     if (
       (path === "/config/logging" || path.endsWith("/logs")) &&
       options.method !== "POST"
@@ -208,6 +210,35 @@ it("serializes app-route writes so concurrent apps retain both logger mappings",
       "b.example.com",
     ])
     expect(config.logging?.logs?.default).toEqual({ exclude: [REQUEST_LOG_NAME] })
+
+    // The admin API returns objects in a different key order. The worker
+    // visits both apps each minute, even when neither has been redeployed.
+    server.routes = server.routes!.map(({ terminal, ...rest }) => ({
+      terminal: terminal!,
+      ...rest,
+    }))
+    const order = server.routes.map((route) => route["@id"])
+    const reconcile = () =>
+      client.upsertRoute({
+        appId: "a",
+        host: "a.example.com",
+        upstream: "a:8080",
+      })
+    writes.length = 0
+    await reconcile()
+    await client.upsertRoute({
+      appId: "b",
+      host: "b.example.com",
+      upstream: "b:8080",
+    })
+    await client.ensureRequestLogging(["b.example.com", "a.example.com"])
+    expect(writes).toEqual([])
+    expect(server.routes.map((route) => route["@id"])).toEqual(order)
+
+    delete server.logs!.logger_names!["a.example.com"]
+    await reconcile()
+    expect(writes).toEqual(["/config/apps/http/servers/srv0/logs"])
+    expect(server.logs!.logger_names!["a.example.com"]).toEqual([REQUEST_LOGGER])
   } finally {
     globalThis.fetch = originalFetch
   }

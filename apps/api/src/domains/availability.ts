@@ -4,8 +4,8 @@ import type { AnyColumn } from "drizzle-orm/column"
 import { apps, domains, services } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { env } from "../env"
+import { domainCollisionCandidates } from "./hostname"
 import {
-  domainCollisionCandidates,
   deriveDefaultAppDomainBase,
   normalizeAppHostname,
 } from "./app-domain"

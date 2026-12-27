@@ -226,16 +226,6 @@ export function classifyAppDomainWithInstanceBase(
   )
 }
 
-export function domainCollisionCandidates(hostname: string): string[] {
-  if (hostname.startsWith("*.")) return [hostname]
-  const candidates = new Set([hostname])
-  const labels = hostname.split(".")
-  if (labels.length > 2) {
-    candidates.add(`*.${labels.slice(1).join(".")}`)
-  }
-  return [...candidates]
-}
-
 function isIpv4Host(host: string): boolean {
   const parts = host.split(".")
   return (
