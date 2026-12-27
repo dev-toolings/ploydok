@@ -1056,9 +1056,15 @@ wait_health_swarm() {
     while IFS= read -r id; do
       [[ -n "$id" ]] || continue
       status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id" 2>/dev/null || true)"
-      [[ "$status" == "healthy" || "$status" == "running" ]] && healthy=$((healthy + 1))
+      # Docker probes /health for liveness. Gate installation on the same
+      # database, agent and ingress checks as the upgrade CLI.
+      [[ "$status" == "healthy" || "$status" == "running" ]] || continue
+      if docker exec "$id" bun -e \
+        "const r=await fetch('http://127.0.0.1:3335/health/ready');process.exit(r.ok?0:1)"; then
+        healthy=$((healthy + 1))
+      fi
     done <<<"$ids"
-    if [[ "$desired" -gt 0 && "$running" -ge "$desired" && "$healthy" -ge "$desired" ]]; then
+    if [[ "$desired" -gt 0 && "$running" -eq "$desired" && "$healthy" -eq "$desired" ]]; then
       log "Swarm API readiness OK ($healthy/$desired tasks)"
       wait_swarm_service_healthy prometheus
       wait_swarm_service_healthy alertmanager
@@ -1149,22 +1155,30 @@ db_migrate_compose() {
 
 db_migrate_swarm() {
   log "waiting for postgres task to be ready"
-  local pg_id=""
+  local pg_id="" pg_ready=0
   for _ in $(seq 1 60); do
     pg_id="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_postgres | head -n1)"
     if [[ -n "$pg_id" ]] && docker exec "$pg_id" pg_isready -U ploydok -d ploydok >/dev/null 2>&1; then
+      pg_ready=1
       break
     fi
     sleep 1
   done
-  [[ -n "$pg_id" ]] || die "postgres task did not appear in time" 1
+  [[ "$pg_ready" == 1 ]] || die "postgres did not accept connections in time" 1
   log "applying database migrations"
   local api_id
   api_id="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_api | head -n1)"
   [[ -n "$api_id" ]] || die "api task did not appear in time" 1
   docker exec "$api_id" bun run /app/packages/db/src/migrate.ts
   log "forcing api rolling restart after migrations"
-  run docker service update --force --detach ploydok_api
+  # A start-first update leaves the previous API healthy during rollout.
+  # A rollback can also leave a healthy API running on the old spec.
+  run docker service update --force --detach=false ploydok_api
+  [[ "$(docker service inspect --format '{{.UpdateStatus.State}}' ploydok_api)" == completed ]] ||
+    die "api rolling restart did not complete" 1
+  local replacement
+  replacement="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_api)"
+  [[ -n "$replacement" && "$replacement" != "$api_id" ]] || die "api task was not replaced" 1
 }
 
 main() {
