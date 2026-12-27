@@ -819,6 +819,9 @@ install_cli() {
   if [[ -f "$src" ]]; then
     install -D -m 0755 "$src" "$(real_path /usr/local/lib/ploydok/verify-restored-platform)"
   fi
+  if [[ "$RUNTIME" == swarm ]]; then
+    install -D -m 0755 "$(install_dir)/templates/ploydok-stop-stack.sh" "$(real_path /usr/local/lib/ploydok/stop-stack.sh)"
+  fi
   if [[ "$SERVER_INSTALL" == 1 ]]; then
     install -D -m 0755 "$(install_dir)/get-ploydok.sh" "$(real_path /usr/local/lib/ploydok/get-ploydok.sh)"
   fi
@@ -877,7 +880,6 @@ write_templates() {
     render_template Caddyfile | write_file "$INSTALL_DIR/Caddyfile" 0644 "$INSTALL_OWNER:$INSTALL_OWNER"
     render_template CaddyAdminProxyfile | write_file "$INSTALL_DIR/CaddyAdminProxyfile" 0644 "$INSTALL_OWNER:$INSTALL_OWNER"
     render_template ploydok-port-isolation.sh | write_file "/usr/local/lib/ploydok/port-isolation.sh" 0755
-    render_template ploydok-stop-stack.sh | write_file "/usr/local/lib/ploydok/stop-stack.sh" 0755
     render_template ploydok-update-stack.sh | write_file "/usr/local/lib/ploydok/update-stack.sh" 0755
     render_template ploydok-port-isolation.service | write_file "/etc/systemd/system/ploydok-port-isolation.service" 0644
     render_template ploydok.service | write_file "/etc/systemd/system/ploydok.service" 0644

@@ -15,7 +15,8 @@ fail() { echo "Ploydok release: $*" >&2; exit 2; }
 check_contents() {
   local key value component tag saved file
   for file in VERSION COMMIT ARCH images.tar image-ids.env \
-    installer/{install.sh,get-ploydok.sh,ploydok-cli,ploydok-dr,migrate-stack-descriptor,ingress-handoff,verify-release-images,verify-restored-platform,templates/docker-stack.yml}; do
+    installer/{install.sh,get-ploydok.sh,ploydok-cli,ploydok-dr,migrate-stack-descriptor,ingress-handoff,verify-release-images,verify-restored-platform} \
+    installer/templates/{docker-stack.yml,ploydok-stop-stack.sh}; do
     [[ -s "$file" && ! -L "$file" ]] || fail "missing $file"
   done
   commit="$(<COMMIT)"
