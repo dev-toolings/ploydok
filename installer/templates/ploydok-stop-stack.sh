@@ -17,10 +17,19 @@ wait_seconds="${PLOYDOK_STACK_REMOVE_TIMEOUT_SECONDS:-120}"
   exit 2
 }
 deadline=$((SECONDS + wait_seconds))
+busy='Error response from daemon: rpc error: code = FailedPrecondition desc = network [a-z0-9]+ is in use by task [a-z0-9]+'
 if [[ "$action" == remove ]]; then
   # A failed or timed-out stop must prevent the next deploy from racing it.
   touch "$marker"
-  docker stack rm ploydok
+  # Docker 29 can remove all services but reject networks held by Caddy.
+  # Keep progress on stdout. Errors on stderr may have no separating newline.
+  status=0
+  { errors="$(docker stack rm ploydok 2>&1 >&3)" || status=$?; } 3>&1
+  [[ -z "$errors" ]] || printf '%s\n' "$errors" >&2
+  if ((status != 0)); then
+    expected="^(Failed to remove network [a-z0-9]+: ${busy}[[:space:]]*)+$"
+    [[ "$errors" =~ $expected ]] || exit "$status"
+  fi
 fi
 while :; do
   services="$(docker service ls --filter label=com.docker.stack.namespace=ploydok --format '{{.Name}}')" || {
@@ -29,24 +38,37 @@ while :; do
   }
   # The agent must be gone before removing its standalone data plane, or its
   # reconciliation loop could recreate Caddy while the stack is stopping.
-  if ! grep -Fxq ploydok_agent <<<"$services" &&
-    [[ -z "$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_agent)" ]]; then
-    ingress_kind="$(docker inspect --format '{{index .Config.Labels "ploydok.component"}}' ploydok-caddy 2>/dev/null || true)"
-    if [[ "$ingress_kind" == "caddy" ]]; then
-      docker rm -f ploydok-caddy >/dev/null
-    fi
+  agents="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_agent)"
+  if [[ -z "$services" && -z "$agents" ]]; then
+    ingress="$(docker ps -aq --no-trunc --filter 'name=^/ploydok-caddy$' \
+      --filter label=ploydok.kind=infra --filter label=ploydok.component=caddy \
+      --filter label=ploydok.ingress.revision)"
+    [[ -z "$ingress" ]] || docker rm -f "$ingress" >/dev/null
   fi
-  networks="$(docker network ls --filter label=com.docker.stack.namespace=ploydok --format '{{.Name}}')" || {
+  networks="$(docker network ls --no-trunc --filter label=com.docker.stack.namespace=ploydok --format '{{.ID}} {{.Name}}')" || {
     echo '[ploydok-stop] could not inspect remaining stack networks' >&2
     exit 1
   }
-  if [[ -z "$services" && -z "$networks" ]]; then
-    rm -f -- "$marker"
-    exit 0
+  if [[ -z "$services" && -z "$agents" ]]; then
+    if [[ -z "$networks" ]]; then
+      rm -f -- "$marker"
+      exit 0
+    fi
+    # Retry only stack-labelled IDs. --force ignores already removed networks,
+    # it does not disconnect endpoints. Confirm disappearance on the next poll.
+    while read -r id name; do
+      if error="$(docker network rm --force "$id" 2>&1)"; then
+        continue
+      fi
+      if [[ ! "$error" =~ $busy ]]; then
+        printf '[ploydok-stop] could not remove %s: %s\n' "$name" "$error" >&2
+        exit 1
+      fi
+    done <<<"$networks"
   fi
   if ((SECONDS >= deadline)); then
-    printf '[ploydok-stop] timed out after %ss removing stack; services: %s; networks: %s\n' \
-      "$wait_seconds" "${services:-none}" "${networks:-none}" >&2
+    printf '[ploydok-stop] timed out after %ss removing stack; services: %s; agents: %s; networks: %s\n' \
+      "$wait_seconds" "${services:-none}" "${agents:-none}" "${networks:-none}" >&2
     exit 1
   fi
   sleep 1

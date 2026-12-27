@@ -1174,8 +1174,18 @@ db_migrate_swarm() {
   # A start-first update leaves the previous API healthy during rollout.
   # A rollback can also leave a healthy API running on the old spec.
   run docker service update --force --detach=false ploydok_api
-  [[ "$(docker service inspect --format '{{.UpdateStatus.State}}' ploydok_api)" == completed ]] ||
-    die "api rolling restart did not complete" 1
+  # The CLI can return before the Swarm manager finishes its monitor period.
+  local update_state remaining=90
+  while :; do
+    update_state="$(docker service inspect --format '{{.UpdateStatus.State}}' ploydok_api)"
+    case "$update_state" in
+      completed) break ;;
+      updating) ((remaining > 0)) || die "api rolling restart timed out" 1 ;;
+      *) die "api rolling restart did not complete (state=$update_state)" 1 ;;
+    esac
+    sleep 1
+    remaining=$((remaining - 1))
+  done
   local replacement
   replacement="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_api)"
   [[ -n "$replacement" && "$replacement" != "$api_id" ]] || die "api task was not replaced" 1
