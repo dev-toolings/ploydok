@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { isDeepStrictEqual } from "node:util"
+import { domainCollisionCandidates } from "../domains/hostname"
 import type {
   CaddyConfig,
   CaddyHandler,
@@ -52,11 +54,6 @@ export class CaddyClient {
     return body ?? {}
   }
 
-  /**
-   * Upsert a reverse-proxy route.
-   * - If a route with @id `ploydok-{appId}` already exists → PATCH to replace it.
-   * - Otherwise → POST to append it to srv0 routes.
-   */
   /**
    * Build the handler array for a route, injecting middlewares before reverse_proxy.
    * Order: rate_limit → ip_allowlist (subroute) → basicauth → reverse_proxy
@@ -265,29 +262,42 @@ export class CaddyClient {
       )
     }
     const routes = ((await res.json()) ?? []) as CaddyRoute[]
-    const nextRoutes = [
-      route,
-      ...routes.filter((candidate) => candidate["@id"] !== routeId),
-    ]
-    const patchRes = await fetch(
-      `${this.baseUrl}/config/apps/http/servers/srv0/routes`,
-      {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(nextRoutes),
-      }
-    )
-    if (patchRes.ok) {
-      if (accessLogs)
-        await this.writeRequestLogging(
-          route.match?.flatMap((m) => m.host ?? []) ?? [],
-          false
+    // Reordering unchanged apps on each reconciliation reloads Caddy and
+    // disconnects WebSockets. Keep the existing order within the leading
+    // group of managed host routes, ahead of the control-plane fallback.
+    const index = routes.findIndex((candidate) => candidate["@id"] === routeId)
+    const hosts = route.match?.flatMap((m) => m.host ?? []) ?? []
+    const conflicts = new Set(hosts.flatMap((h) => domainCollisionCandidates(h.toLowerCase())))
+    const inPlace =
+      isDeepStrictEqual(routes[index], route) &&
+      !routes.slice(index + 1).some((other) => other["@id"] === routeId) &&
+      routes.slice(0, index).every(
+        (other) =>
+          other["@id"]?.startsWith("ploydok-") &&
+          other.match?.length &&
+          other.match.every(
+            (m) => m.host?.length && m.host.every((h) => !conflicts.has(h.toLowerCase()))
+          )
+      )
+    if (!inPlace) {
+      const nextRoutes = [
+        route,
+        ...routes.filter((candidate) => candidate["@id"] !== routeId),
+      ]
+      const patchRes = await fetch(
+        `${this.baseUrl}/config/apps/http/servers/srv0/routes`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(nextRoutes),
+        }
+      )
+      if (!patchRes.ok)
+        throw new Error(
+          `CaddyClient.${label} PATCH routes failed: ${patchRes.status} ${await patchRes.text()}`
         )
-      return
     }
-    throw new Error(
-      `CaddyClient.${label} PATCH routes failed: ${patchRes.status} ${await patchRes.text()}`
-    )
+    if (accessLogs) await this.writeRequestLogging(hosts, false)
   }
 
   /** Rebuilt by ingress reconciliation after Caddy reloads its base Caddyfile. */
@@ -308,8 +318,8 @@ export class CaddyClient {
     const logs = config.logging?.logs ?? {}
     const defaultLog = requestDefaultLogOutput(logs.default)
     if (
-      JSON.stringify(logs[REQUEST_LOGGER]) !== JSON.stringify(requestLogOutput) ||
-      JSON.stringify(logs.default) !== JSON.stringify(defaultLog)
+      !isDeepStrictEqual(logs[REQUEST_LOGGER], requestLogOutput) ||
+      !isDeepStrictEqual(logs.default, defaultLog)
     ) {
       const next = {
         ...config.logging,
@@ -329,7 +339,7 @@ export class CaddyClient {
         ? hosts
         : [...new Set([...currentHosts, ...hosts])]
       const nextLogs = requestServerLogs(server, selected)
-      if (JSON.stringify(server.logs) !== JSON.stringify(nextLogs)) {
+      if (!isDeepStrictEqual(server.logs, nextLogs)) {
         await this.setRequestLogConfig(
           `/config/apps/http/servers/${name}/logs`,
           nextLogs
@@ -343,7 +353,7 @@ export class CaddyClient {
           ? withRequestId(route)
           : route
       )
-      if (JSON.stringify(nextRoutes) !== JSON.stringify(server.routes ?? [])) {
+      if (!isDeepStrictEqual(nextRoutes, server.routes ?? [])) {
         const res = await fetch(
           `${this.baseUrl}/config/apps/http/servers/${name}/routes`,
           {

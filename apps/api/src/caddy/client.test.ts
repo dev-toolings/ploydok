@@ -206,6 +206,44 @@ describe("CaddyClient", () => {
     ])
   })
 
+  test("upsertRoute repairs shadowed and duplicate routes without moving unrelated hosts", async () => {
+    const app = {
+      appId: "api",
+      host: "api.example.com",
+      upstream: "api:8080",
+      accessLogs: false,
+    }
+    const target = {
+      "@id": "ploydok-api",
+      match: [{ host: [app.host] }],
+      handle: client.buildHandlers(app.upstream),
+      terminal: true,
+    }
+    const wildcard = { "@id": "ploydok-other", match: [{ host: ["*.example.com"] }] }
+    const fallback = { terminal: true }
+    const path = "/config/apps/http/servers/srv0/routes"
+    let routes: unknown[] = []
+    let writes = 0
+    handler = (req) => {
+      if (req.path === "/config/")
+        return { status: 200, body: { apps: { http: { servers: { srv0: { routes } } } } } }
+      if (req.path !== path) return { status: 405, body: null }
+      if (req.method === "GET") return { status: 200, body: routes }
+      if (req.method !== "PATCH") return { status: 405, body: null }
+      writes++
+      routes = req.body as unknown[]
+      return { status: 200, body: null }
+    }
+    for (const prefix of [fallback, wildcard, target]) {
+      routes = [prefix, target]
+      writes = 0
+      await client.upsertRoute(app)
+      expect(routes).toEqual(prefix === target ? [target] : [target, prefix])
+      await client.upsertRoute(app)
+      expect(writes).toBe(1)
+    }
+  })
+
   test("upsertStaticRoute writes a file_server route with SPA fallback", async () => {
     const calls: MockRequest[] = []
     const existingConfig: CaddyConfig = {

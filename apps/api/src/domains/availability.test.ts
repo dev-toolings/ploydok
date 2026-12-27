@@ -10,7 +10,8 @@ import {
   isDomainInCandidates,
   isUniqueDomainConstraintError,
 } from "./availability"
-import { domainCollisionCandidates, normalizeAppHostname } from "./app-domain"
+import { normalizeAppHostname } from "./app-domain"
+import { domainCollisionCandidates } from "./hostname"
 
 type CollisionRows = {
   apps?: Array<{ id: string; hostname: string | null }>
