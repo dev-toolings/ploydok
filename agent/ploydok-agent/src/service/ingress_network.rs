@@ -246,19 +246,24 @@ pub async fn status(
         }))
         .await
         .map_err(|e| bollard_err("list_ingress_containers", e))?;
-    let containers: Vec<_> = containers
-        .into_iter()
-        .filter(|c| c.labels.as_ref().is_some_and(is_caddy))
-        .collect();
-    if containers.len() != 1 {
+    let standby = containers.iter().find(|c| {
+        c.names
+            .as_ref()
+            .is_some_and(|names| names.iter().any(|name| name == "/ploydok-caddy-handoff"))
+            && c.labels
+                .as_ref()
+                .and_then(|l| l.get("ploydok.component"))
+                .is_some_and(|component| component == "caddy-handoff")
+    });
+    let mut primaries = containers
+        .iter()
+        .filter(|c| c.labels.as_ref().is_some_and(is_caddy));
+    let primary = primaries.next();
+    if primaries.next().is_some() {
         return Err(Status::failed_precondition(
             "ingress_requires_one_running_caddy",
         ));
     }
-    let id = containers[0]
-        .id
-        .as_deref()
-        .ok_or_else(|| Status::failed_precondition("ingress_container_id_missing"))?;
     let networks = docker
         .list_networks(None)
         .await
@@ -271,6 +276,47 @@ pub async fn status(
     } else {
         Vec::new()
     };
+    let desired = services
+        .iter()
+        .filter_map(|s| s.spec.as_ref())
+        .find(|s| s.name.as_deref() == Some("ploydok_caddy"))
+        .map(super::caddy_runtime::runtime_config)
+        .transpose()?;
+    let revision = super::caddy_runtime::REVISION;
+    let pending = desired.as_ref().is_some_and(|config| {
+        primary
+            .and_then(|c| c.labels.as_ref())
+            .and_then(|l| l.get(revision))
+            != config.labels.as_ref().and_then(|l| l.get(revision))
+    });
+    // The short-lived replacement has its own health check gated on the
+    // serving marker. Never accept a merely running or wrong-image relay.
+    let mut healthy_standby = None;
+    if pending {
+        if let Some(id) = standby.and_then(|c| c.id.as_deref()) {
+            let relay = docker
+                .inspect_container(id, None)
+                .await
+                .map_err(|e| bollard_err("inspect_ingress_handoff", e))?;
+            if relay.config.as_ref().and_then(|c| c.image.as_ref())
+                == desired.as_ref().and_then(|c| c.image.as_ref())
+                && relay.state.as_ref().is_some_and(|s| {
+                    s.running == Some(true)
+                        && s.health.as_ref().and_then(|h| h.status)
+                            == Some(bollard::models::HealthStatusEnum::HEALTHY)
+                })
+            {
+                healthy_standby = standby;
+            }
+        }
+    }
+    let serving = healthy_standby
+        .or(primary)
+        .ok_or_else(|| Status::failed_precondition("ingress_requires_one_running_caddy"))?;
+    let id = serving
+        .id
+        .as_deref()
+        .ok_or_else(|| Status::failed_precondition("ingress_container_id_missing"))?;
     let mut issues = Vec::new();
     let mut project_overlays = Vec::new();
     for network in &networks {
@@ -307,22 +353,10 @@ pub async fn status(
     }
     // Report collisions even during migration. Once allocation is clean,
     // readiness also gates the asynchronous descriptor-to-runtime convergence.
-    if issues.is_empty() {
-        if let Some(spec) = services
-            .iter()
-            .filter_map(|s| s.spec.as_ref())
-            .find(|s| s.name.as_deref() == Some("ploydok_caddy"))
-        {
-            let desired = super::caddy_runtime::runtime_config(spec)?;
-            let revision = super::caddy_runtime::REVISION;
-            if containers[0].labels.as_ref().and_then(|l| l.get(revision))
-                != desired.labels.as_ref().and_then(|l| l.get(revision))
-            {
-                return Err(Status::failed_precondition(
-                    "ingress_runtime_revision_pending",
-                ));
-            }
-        }
+    if issues.is_empty() && pending && healthy_standby.is_none() {
+        return Err(Status::failed_precondition(
+            "ingress_runtime_revision_pending",
+        ));
     }
     Ok(IngressStatusResponse {
         container_id: id.into(),

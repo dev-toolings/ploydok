@@ -25,6 +25,7 @@ printf '#!/bin/sh\nexit 0\n' > "$root/bin/chown"
 printf '#!/bin/sh\necho copy >> "$events"\nexit 1\n' > "$root/bin/cp"
 printf '#!/bin/sh\nexit 0\n' > "$root/bin/sleep"
 export digest="sha256:$(printf 'a%.0s' {1..64})"
+export old_caddy="127.0.0.1:5000/ploydok-caddy@sha256:$(printf 'b%.0s' {1..64})"
 for component in api web agent caddy adminer; do
   echo "PLOYDOK_${component^^}_IMAGE=127.0.0.1:5000/ploydok-$component@$digest" >> "$root/images"
 done
@@ -73,6 +74,7 @@ case "$1 $2" in
   'service ps') ;;
   'service update')
     if [[ "${!#}" == ploydok_agent ]]; then
+      [[ "$*" == *'--update-order start-first --rollback-order start-first'* ]]
       [[ "$*" == *'--detach=false'* && "$*" == *"--image 127.0.0.1:5000/ploydok-agent@$digest"* ]]
       echo agent-update >> "$events"
       [[ "$FAIL" != agent-update ]]
@@ -91,7 +93,7 @@ case "$1 $2" in
     else
       [[ "$(grep -c "@$digest" <<<"$stack")" == 6 ]]
       echo deploy >> "$events"
-      [[ "$FAIL" != deploy ]]
+      [[ "$FAIL" != deploy && "$FAIL" != handoff-deploy ]]
     fi ;;
   'service inspect')
     if [[ "$*" == *Replicas* ]]; then echo 1; exit; fi
@@ -106,7 +108,12 @@ case "$1 $2" in
   'ps -q')
     if [[ "${!#}" == *ploydok_buildkitd && "$FAIL" == missing-worker ]]; then exit 0; fi
     echo "${!#}" ;;
+  'volume inspect') echo /test/admin ;;
   'inspect --format')
+    if [[ "${!#}" == ploydok-caddy && "$FAIL" == handoff-* ]] && ! grep -qx deploy "$events"; then
+      if [[ "$3" == *Labels* ]]; then echo "infra caddy true"; else echo "$old_caddy"; fi
+      exit
+    fi
     if [[ "${!#}" == *ploydok_buildkitd ]]; then
       if [[ "$FAIL" == wrong-worker ]]; then echo wrong; else echo buildkit-rootless@sha256:fixture; fi
       exit
@@ -183,6 +190,30 @@ for FAIL in config filtered-config missing-worker wrong-worker offline-worker em
     *) [[ "$(grep -cx rollback "$events")" == 1 ]]; grep -qx ready "$events" ;;
   esac
 done
+# A real digest change must warm the bridge and data plane before deployment.
+# On failure the relay stays until the active descriptor has been reapplied.
+cat > "$lib/ingress-handoff" <<'SH'
+handoff_bridge() { echo bridge >> "$events"; }
+handoff_start() {
+  [[ "$*" == "127.0.0.1:5000/ploydok-caddy@$digest ploydok-caddy /test/admin 80 443" ]]
+  handoff_dir=/test/admin/handoff
+  echo warm >> "$events"
+  [[ "$FAIL" != handoff-start ]]
+}
+handoff_wait() { echo primary >> "$events"; }
+handoff_finish() {
+  if [[ "$1" == "$old_caddy" ]]; then echo retired-old >> "$events"
+  elif [[ "$1" == "127.0.0.1:5000/ploydok-caddy@$digest" ]]; then echo retired-new >> "$events"
+  else return 1; fi
+  handoff_dir=
+}
+SH
+FAIL=handoff-start expect_failure
+grep -qx warm "$events"
+! grep -qx deploy "$events" || exit 1
+[[ "$(grep -E '^(rollback|retired-old|ready)$' "$events" | xargs)" == 'rollback retired-old ready' ]]
+FAIL=handoff-deploy expect_failure
+[[ "$(grep -E '^(bridge|warm|deploy|rollback|retired-old|ready)$' "$events" | xargs)" == 'bridge warm deploy rollback retired-old ready' ]]
 : > "$events"
 PLOYDOK_INSTALL_DRY_RUN=1 upgrade > "$root/preview" 2>&1
 grep -q 'stack deploy .*--detach=false' "$root/preview"
@@ -200,11 +231,11 @@ FAIL=unchanged upgrade
 ! grep -qx agent-update "$events" || exit 1
 sed -i "s/@$digest/:old/" "$active"
 : > "$events"
-FAIL=none upgrade
+FAIL=handoff-success upgrade
 grep -qx '    image: buildkit-rootless@sha256:fixture' "$active"
 [[ "$(grep -c "@$digest" "$active")" == 6 && "$(stat -c '%a' "$active")" == 640 ]]
 [[ "$(sha256sum "$data/.env")" == "$env_before" && ! -d "$data/backups" ]]
-[[ "$(tail -6 "$events" | xargs)" == 'validate migrate agent-update agent-check deploy ready' ]]
+[[ "$(tail -11 "$events" | xargs)" == 'validate migrate agent-update agent-check bridge warm deploy primary ready retired-new ready' ]]
 echo "Shuttle staging upgrade tests OK"
 
 # A signed, newly installed CI host must exercise the same rollout and

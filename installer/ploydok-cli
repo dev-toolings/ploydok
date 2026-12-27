@@ -330,7 +330,11 @@ runtime_kind() {
 migrate_stack_descriptor() {
   local descriptor="$1" helper
   local legacy_caddy
-  legacy_caddy="$(awk '/^  caddy:$/ { caddy=1; next } /^  [A-Za-z0-9_.-]+:/ { caddy=0 } caddy && /^      replicas: [1-9][0-9]*$/ { print }' "$descriptor")"
+  legacy_caddy="$(awk '
+  /^  [A-Za-z0-9_.-]+:$/ { svc = $1 }
+  svc == "caddy:" && /^      replicas: [1-9][0-9]*$/ { print }
+  (svc == "agent:" || svc == "caddy-admin:") && /^        order: stop-first$/ { print }
+' "$descriptor")"
   if [[ -z "$legacy_caddy" ]] && ! grep -qE "^    tmpfs:[[:space:]]*$|^        condition: on-failure[[:space:]]*$|127\.0\.0\.1:3335/health/ready'" "$descriptor"; then return 0; fi
   if [[ "$DRY_RUN" == "1" ]]; then
     echo "[ploydok-cli] dry-run: migrate legacy stack descriptor constructs in $descriptor"
@@ -351,12 +355,11 @@ migrate_stack_descriptor() {
 
 prepare_shuttle_agent() {
   local target="$1" current task
-  # The global agent stops before its replacement starts. A new API that
-  # opens its shared gRPC channel in that gap can get stuck on a TCP dial.
+  # Apply the overlap policy before changing the descriptor on older hosts.
   current="$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' ploydok_agent)"
   if [[ "$current" != "$target" ]]; then
     timeout 90 docker service update --detach=false --with-registry-auth \
-      --image "$target" ploydok_agent
+      --update-order start-first --rollback-order start-first --image "$target" ploydok_agent
   fi
   # Swarm may have rolled the update back to a healthy but older task.
   task="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_agent)"
@@ -402,13 +405,33 @@ deploy_stack() {
   fi
 }
 
+prepare_shuttle_ingress() {
+  local target="$1" admin helper
+  previous_ingress="$(docker inspect --format '{{.Config.Image}}' ploydok-caddy)"
+  [[ "$previous_ingress" != "$target" ]] || return 0
+  [[ "$previous_ingress" =~ ^127\.0\.0\.1:5000/ploydok-caddy@sha256:[a-f0-9]{64}$ &&
+     "$(docker inspect --format '{{index .Config.Labels "ploydok.kind"}} {{index .Config.Labels "ploydok.component"}} {{.State.Running}}' ploydok-caddy)" == "infra caddy true" ]] || return 1
+  admin="$(docker volume inspect -f '{{.Mountpoint}}' ploydok_caddy-admin-socket)"
+  helper="$(real_path /usr/local/lib/ploydok/ingress-handoff)"
+  [[ -f "$helper" && ! -L "$helper" ]] || { echo "missing Shuttle ingress helper" >&2; return 1; }
+  # shellcheck source=installer/ingress-handoff
+  source "$helper"
+  handoff_bridge "$target"
+  handoff_start "$target" ploydok-caddy "$admin" 80 443
+}
+
 finish_shuttle_upgrade() {
   local status=$?
   trap - EXIT
   rm -f -- "$descriptor"
   if [[ "$status" != 0 && "$rollout_started" == 1 ]]; then
     echo "staging upgrade failed, reapplying the active stack" >&2
-    if ! deploy_stack "$active_descriptor" || ! swarm_healthcheck || ! check_shuttle_buildkit "$active_descriptor"; then
+    local failed=0
+    deploy_stack "$active_descriptor" || failed=1
+    if [[ -n "${handoff_dir:-}" ]]; then
+      handoff_finish "$previous_ingress" || failed=1
+    fi
+    if [[ "$failed" == 1 ]] || ! swarm_healthcheck || ! check_shuttle_buildkit "$active_descriptor"; then
       echo "staging rollback did not reach readiness" >&2
       exit 1
     fi
@@ -783,6 +806,7 @@ EOF
         # place until the rollout, readiness and image checks have passed.
         active_descriptor="$descriptor"
         rollout_started=0
+        handoff_dir=
         descriptor="$(mktemp "$(dirname "$active_descriptor")/.shuttle-stack.XXXXXX")"
         trap finish_shuttle_upgrade EXIT
         sed -E "${patches[@]}" "$active_descriptor" > "$descriptor"
@@ -832,6 +856,9 @@ EOF
       rollout_started=1
       if [[ "$STAGED_UPGRADE" == 1 && "$DRY_RUN" != 1 ]]; then
         prepare_shuttle_agent "${resolved_images[agent]}"
+        if [[ "$SHUTTLE_STAGING" == 1 ]]; then
+          prepare_shuttle_ingress "${resolved_images[caddy]}"
+        fi
       fi
       if ! deploy_stack "$descriptor"; then
         [[ "$STAGED_UPGRADE" == 0 ]] || exit 1
@@ -839,6 +866,9 @@ EOF
         run cp "$backup_descriptor" "$descriptor"
         deploy_stack "$descriptor"
         exit 1
+      fi
+      if [[ -n "${handoff_dir:-}" ]]; then
+        handoff_wait handoff_ready ploydok-caddy "${resolved_images[caddy]}"
       fi
       run docker service update --force ploydok_prometheus
       run docker service update --force ploydok_alertmanager
@@ -874,6 +904,10 @@ EOF
         echo "Caddy admin bridge did not converge" >&2
         exit 1
       }
+      if [[ -n "$handoff_dir" ]]; then
+        handoff_finish "${resolved_images[caddy]}"
+        swarm_healthcheck
+      fi
       mv -f -- "$descriptor" "$active_descriptor"
       trap - EXIT
     fi

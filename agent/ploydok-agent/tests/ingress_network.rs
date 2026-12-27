@@ -130,6 +130,7 @@ struct State {
     spec: Value,
     version: u64,
     runtime: Option<Value>,
+    handoff: Option<Value>,
     attached: bool,
     collision: bool,
     dev: bool,
@@ -215,6 +216,14 @@ async fn fixture() -> (
                 } else if path.contains("/containers/runtime/start") {
                     s.runtime.as_mut().unwrap()["State"]["Running"] = json!(true);
                     (204, Value::Null)
+                } else if path.contains("/containers/runtime/stop") {
+                    s.runtime.as_mut().unwrap()["State"]["Running"] = json!(false);
+                    (204, Value::Null)
+                } else if line.starts_with("DELETE ") && path.contains("/containers/") {
+                    s.runtime = None;
+                    (204, Value::Null)
+                } else if path.contains("/containers/standby/json") {
+                    (200, s.handoff.clone().unwrap())
                 } else if path.contains("/containers/ploydok-caddy/json")
                     || path.contains("/containers/runtime/json")
                 {
@@ -231,10 +240,20 @@ async fn fixture() -> (
                     if path.contains("com.docker.swarm.service.name") {
                         (200, json!([]))
                     } else {
-                        (
-                            200,
-                            json!([{"Id": "runtime", "Labels": if s.dev { json!({"ploydok.service": "caddy"}) } else { s.runtime.as_ref().map(|r| r["Config"]["Labels"].clone()).unwrap_or_else(|| json!({"ploydok.component": "caddy"})) }}]),
-                        )
+                        let mut containers = Vec::new();
+                        if let Some(runtime) = &s.runtime {
+                            containers.push(
+                                json!({"Id": "runtime", "Labels": runtime["Config"]["Labels"]}),
+                            );
+                        } else if s.dev {
+                            containers.push(
+                                json!({"Id": "runtime", "Labels": {"ploydok.service":"caddy"}}),
+                            );
+                        }
+                        if s.handoff.is_some() {
+                            containers.push(json!({"Id": "standby", "Names": ["/ploydok-caddy-handoff"], "Labels": {"ploydok.component":"caddy-handoff"}}));
+                        }
+                        (200, Value::Array(containers))
                     }
                 } else if path.contains("/networks/") && path.contains("/disconnect") {
                     assert_eq!(body["Container"], "runtime");
@@ -416,6 +435,57 @@ async fn readiness_gates_runtime_image_convergence_without_mutation() {
         .calls
         .iter()
         .all(|c| c.starts_with("GET ")));
+    server.abort();
+}
+
+#[tokio::test]
+async fn handoff_requires_a_healthy_serving_container_on_the_requested_image() {
+    let (docker, state, server) = fixture().await;
+    reconcile_locked(&docker).await.unwrap();
+    {
+        let mut s = state.lock().unwrap();
+        s.spec["TaskTemplate"]["ContainerSpec"]["Image"] = json!("caddy@sha256:def");
+        s.handoff = Some(json!({
+            "Id":"standby", "Config":{"Image":"caddy@sha256:abc"},
+            "State":{"Running":true, "Health":{"Status":"healthy"}}
+        }));
+    }
+    assert!(status(&docker).await.is_err());
+    {
+        let mut s = state.lock().unwrap();
+        s.handoff.as_mut().unwrap()["Config"]["Image"] = json!("caddy@sha256:def");
+    }
+    assert_eq!(status(&docker).await.unwrap().container_id, "standby");
+    {
+        let mut s = state.lock().unwrap();
+        s.runtime = None;
+        s.handoff.as_mut().unwrap()["State"]["Health"]["Status"] = json!("starting");
+    }
+    assert!(status(&docker).await.is_err());
+    state.lock().unwrap().handoff.as_mut().unwrap()["State"]["Health"]["Status"] = json!("healthy");
+    assert_eq!(status(&docker).await.unwrap().container_id, "standby");
+    state.lock().unwrap().handoff.as_mut().unwrap()["State"]["Running"] = json!(false);
+    assert!(status(&docker).await.is_err());
+    server.abort();
+}
+
+#[tokio::test]
+async fn replacement_drains_the_exact_runtime_before_removing_it() {
+    let (docker, state, server) = fixture().await;
+    reconcile_locked(&docker).await.unwrap();
+    state.lock().unwrap().spec["TaskTemplate"]["ContainerSpec"]["Image"] =
+        json!("caddy@sha256:def");
+    state.lock().unwrap().calls.clear();
+    reconcile_locked(&docker).await.unwrap();
+    let calls = &state.lock().unwrap().calls;
+    let stop = calls
+        .iter()
+        .position(|c| c.contains("/containers/runtime/stop"))
+        .unwrap();
+    let delete = calls.iter().position(|c| c.starts_with("DELETE ")).unwrap();
+    assert!(stop < delete);
+    assert!(calls[delete].contains("/containers/runtime"));
+    assert!(!calls[delete].contains("force=true"));
     server.abort();
 }
 

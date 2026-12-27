@@ -22,7 +22,11 @@ legacy_restart='^        condition: on-failure[[:space:]]*$'
 legacy_probe="127\.0\.0\.1:3335/health/ready'"
 # Caddy is now a zero-replica runtime descriptor. The agent performs the
 # one-time managed-task to standalone migration.
-legacy_caddy="$(awk '/^  caddy:$/ { caddy=1; next } /^  [A-Za-z0-9_.-]+:/ { caddy=0 } caddy && /^      replicas: [1-9][0-9]*$/ { print }' "$descriptor")"
+legacy_caddy="$(awk '
+  /^  [A-Za-z0-9_.-]+:$/ { svc = $1 }
+  svc == "caddy:" && /^      replicas: [1-9][0-9]*$/ { print }
+  (svc == "agent:" || svc == "caddy-admin:") && /^        order: stop-first$/ { print }
+' "$descriptor")"
 if [[ -z "$legacy_caddy" ]] && ! grep -qE "$legacy_tmpfs|$legacy_restart|$legacy_probe" "$descriptor"; then exit 0; fi
 
 tmp="$(mktemp "$(dirname -- "$descriptor")/.migrate-stack.XXXXXX")"
@@ -65,6 +69,8 @@ awk '
     if (!inServices) next
     if ($0 ~ /^  [A-Za-z0-9_.-]+:[[:space:]]*$/) { svc = $1; sub(/:$/, "", svc); inTmpfs = 0; next }
     if ($0 ~ /^    volumes:[[:space:]]*$/) hasVolumes[svc] = 1
+    if ($0 ~ /^    healthcheck:$/) hasHealth[svc] = 1
+    if ($0 ~ /^      rollback_config:$/) hasRollback[svc] = 1
     if ($0 ~ /^    tmpfs:[[:space:]]*$/) { inTmpfs = 1; next }
     if (inTmpfs && $0 ~ /^      - /) {
       value = $0
@@ -93,6 +99,17 @@ awk '
       next
     }
     if (inServices && svc == "caddy" && $0 ~ /^      replicas: [0-9]+$/) $0 = "      replicas: 0"
+    if (inServices && (svc == "agent" || svc == "caddy-admin")) {
+      if ($0 == "    deploy:" && svc == "caddy-admin" && !hasHealth[svc]) {
+        print "    healthcheck:"
+        print "      test: [\"CMD-SHELL\", \"wget -q -T 2 -O /dev/null http://127.0.0.1:2019/config/\"]"
+        print "      interval: 3s\n      timeout: 3s\n      retries: 3"
+      }
+      if ($0 == "      update_config:" && !hasRollback[svc]) {
+        print "      rollback_config:\n        order: start-first"
+      }
+      if ($0 == "        order: stop-first") $0 = "        order: start-first"
+    }
     print
     if (inServices && $0 ~ /^    volumes:[[:space:]]*$/ && count[svc] > 0) printf "%s", mounts(svc)
   }

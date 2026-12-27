@@ -91,6 +91,31 @@ grep -Fq 'replicas: 0' "$TMP/caddy.yml" || fail "Caddy must have zero managed ta
 grep -Fq 'replicas: 2' "$TMP/caddy.yml" || fail "web replica count changed"
 [[ -z "$(bash "$MIGRATE" "$TMP/caddy.yml")" ]] || fail "Caddy migration must be idempotent"
 
+cat >"$TMP/ingress.yml" <<'YAML'
+services:
+  agent:
+    deploy:
+      update_config:
+        order: stop-first
+  caddy-admin:
+    deploy:
+      update_config:
+        order: stop-first
+      rollback_config:
+        order: stop-first
+  caddy:
+    deploy:
+      replicas: 0
+      update_config:
+        order: stop-first
+YAML
+[[ "$(bash "$MIGRATE" "$TMP/ingress.yml")" == migrated ]] || fail "old ingress orders not migrated"
+[[ "$(grep -c 'order: start-first' "$TMP/ingress.yml")" == 4 ]] || fail "start-first missing"
+[[ "$(grep -c 'order: stop-first' "$TMP/ingress.yml")" == 1 ]] || fail "descriptor service changed"
+[[ "$(grep -c 'rollback_config:' "$TMP/ingress.yml")" == 2 ]] || fail "duplicate rollback"
+[[ "$(grep -c '127.0.0.1:2019/config/' "$TMP/ingress.yml")" == 1 ]] || fail "bridge probe missing"
+[[ -z "$(bash "$MIGRATE" "$TMP/ingress.yml")" ]] || fail "ingress migration must be idempotent"
+
 cp "$ROOT/installer/templates/docker-stack.yml" "$TMP/current.yml"
 [[ -z "$(bash "$MIGRATE" "$TMP/current.yml")" ]] || fail "current template must not need migration"
 cmp -s "$ROOT/installer/templates/docker-stack.yml" "$TMP/current.yml" || fail "current template was rewritten"

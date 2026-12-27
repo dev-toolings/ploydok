@@ -7,7 +7,7 @@ use bollard::models::{
     RestartPolicy, RestartPolicyNameEnum, ServiceSpec,
 };
 use bollard::query_parameters::{
-    CreateContainerOptions, InspectServiceOptions, ListContainersOptions, RemoveContainerOptions,
+    CreateContainerOptions, InspectServiceOptions, ListContainersOptions,
 };
 use bollard::Docker;
 use sha2::{Digest, Sha256};
@@ -296,16 +296,19 @@ pub async fn reconcile_locked(docker: &Docker) -> Result<Option<String>, Status>
             }
             return Ok(Some(id));
         }
-    }
-    if existing.is_some() {
+        let id =
+            c.id.as_deref()
+                .ok_or_else(|| Status::failed_precondition("ingress_runtime_id_missing"))?;
+        // The upgrader diverts new connections first. Give Caddy the normal
+        // Docker stop grace period to finish requests already in flight.
+        if c.state.as_ref().and_then(|s| s.running) == Some(true) {
+            docker
+                .stop_container(id, None)
+                .await
+                .map_err(|e| bollard_err("drain_ingress_runtime", e))?;
+        }
         docker
-            .remove_container(
-                NAME,
-                Some(RemoveContainerOptions {
-                    force: true,
-                    ..Default::default()
-                }),
-            )
+            .remove_container(id, None)
             .await
             .map_err(|e| bollard_err("replace_ingress_runtime", e))?;
     }

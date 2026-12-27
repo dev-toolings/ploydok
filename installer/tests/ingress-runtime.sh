@@ -52,3 +52,38 @@ docker() {
 swarm_healthcheck
 [[ "$(cat "$TMP/probes")" == 2 ]]
 echo 'Swarm upgrade ingress readiness gate tests OK'
+
+# The admin marker and traffic rules must survive a failed rollback. Only
+# the exact rules added by this attempt may be removed, in reverse order.
+source "$ROOT/installer/ingress-handoff"
+handoff_dir="$TMP/handoff"
+handoff_primary=primary
+handoff_id=relay
+handoff_serving=1
+handoff_redirects=(iptables:PREROUTING:80:62880 ip6tables:OUTPUT:443:62881)
+handoff_guards=(iptables:62880 ip6tables:62881)
+mkdir "$handoff_dir"
+touch "$handoff_dir/serving"
+log="$TMP/handoff.log"
+handoff_wait() { "$@"; }
+handoff_ready() { [[ "$1 $2" == 'primary recovered' ]]; }
+handoff_transfer() {
+  [[ "$1" == "$TMP/handoff" && "$2" == "$TMP" && -f "$1/serving" ]] || return 1
+  echo transferred >>"$log"
+}
+docker() { echo "docker $*" >>"$log"; }
+iptables() { echo "iptables $*" >>"$log"; }
+ip6tables() { echo "ip6tables $*" >>"$log"; }
+if handoff_finish unavailable 2>/dev/null; then fail 'retired relay without a healthy primary'; fi
+[[ -f "$handoff_dir/serving" && ! -e "$log" ]]
+handoff_finish recovered
+handoff_finish recovered
+[[ ! -e "$TMP/handoff" && "$(wc -l <"$log")" -eq 7 ]]
+[[ "$(sed -n '1p' "$log")" == transferred ]]
+[[ "$(sed -n '2p' "$log")" == 'ip6tables -w 3 -t nat -D OUTPUT '*"--dport 443 "*"--to-ports 62881" ]]
+[[ "$(sed -n '3p' "$log")" == 'iptables -w 3 -t nat -D PREROUTING '*"--dport 80 "*"--to-ports 62880" ]]
+[[ "$(sed -n '4p' "$log")" == 'docker stop --time 30 relay' ]]
+[[ "$(sed -n '5p' "$log")" == 'docker rm -v relay' ]]
+[[ "$(sed -n '6p' "$log")" == 'ip6tables -w 3 -t raw -D PREROUTING '*"--dport 62881 "*'-j DROP' ]]
+[[ "$(sed -n '7p' "$log")" == 'iptables -w 3 -t raw -D PREROUTING '*"--dport 62880 "*'-j DROP' ]]
+echo 'Caddy handoff rollback and rule ownership tests OK'
