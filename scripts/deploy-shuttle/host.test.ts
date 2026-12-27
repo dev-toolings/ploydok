@@ -41,6 +41,28 @@ test("the deployment wrapper measures disk and cache with BSD-compatible flags",
   expect(result.stdout.toString().match(/disk/g)).toHaveLength(2)
 })
 
+test("the local release measures disk on macOS and cleans up a failed build", () => {
+  const { stub, run } = host()
+  stub("df", 'test "$1" = -kP && echo disk')
+  stub(
+    "docker",
+    `case "$*" in
+      "buildx build "*) exit 42 ;;
+      "buildx rm "*) echo cleaned ;;
+    esac`
+  )
+  const result = run(
+    "../release-local/release.sh",
+    "--version",
+    "0.1.0-rc.local",
+    "--platform",
+    "linux/amd64"
+  )
+  expect(result.exitCode).toBe(42)
+  expect(result.stdout.toString().match(/^disk$/gm)).toHaveLength(2)
+  expect(result.stdout.toString()).toContain("cleaned")
+})
+
 test("image verification uses the socket group inside the Docker engine", () => {
   const { stub, run } = host()
   stub("stat", "exit 1")

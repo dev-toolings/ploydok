@@ -68,15 +68,15 @@ cleanup() {
   ((trivy_new)) && docker image rm "$trivy"
   # Trivy runs as the invoking uid, so its cache remains removable.
   rm -rf "$tmp"
-  log 'Disk usage after cleanup (bytes)'
-  df -B1 "$root"
+  log 'Disk usage after cleanup (KiB)'
+  df -kP "$root"
   exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-log 'Disk usage before build (bytes)'
-df -B1 "$root"
+log 'Disk usage before build (KiB)'
+df -kP "$root"
 docker buildx create --name "$builder" --driver docker-container >/dev/null
 build_version="candidate-$(git -C "$root" rev-parse HEAD)"
 for image in "${images[@]}"; do
