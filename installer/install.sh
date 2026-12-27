@@ -240,7 +240,7 @@ detect_public_host() {
 
 build_public_origin() {
   local scheme="$1" host="$2" port="$3"
-  if [[ -n "$port" && !( "$scheme" == "http" && "$port" == "80" ) && !( "$scheme" == "https" && "$port" == "443" ) ]]; then
+  if [[ -n "$port" && ! ( "$scheme" == "http" && "$port" == "80" ) && ! ( "$scheme" == "https" && "$port" == "443" ) ]]; then
     printf '%s://%s:%s\n' "$scheme" "$host" "$port"
   else
     printf '%s://%s\n' "$scheme" "$host"
