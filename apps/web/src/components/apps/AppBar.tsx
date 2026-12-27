@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
-import { Link, useRouterState } from "@tanstack/react-router"
+import { Link } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 import { Button } from "@workspace/ui/components/button"
 import { RiExternalLinkLine, RiTerminalBoxLine } from "@remixicon/react"
-import { Tabs, TabsList, TabsTrigger } from "@workspace/ui/components/tabs"
+import { tabsListVariants } from "@workspace/ui/components/tabs"
 import { useTabShortcuts } from "../../lib/hooks/use-tab-shortcuts"
 import { resolveDisplayedAppState } from "../../lib/app-runtime"
 import { useMonitoring } from "../../lib/monitoring"
@@ -40,11 +40,13 @@ const NAV_ITEMS: Array<NavItem> = [
   { value: "advanced", labelKey: "nav.advanced", segment: "advanced" },
 ]
 
+const sectionClass =
+  "inline-flex h-7 flex-1 items-center justify-center whitespace-nowrap rounded-md border border-transparent px-1.5 py-0.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 aria-[current=page]:bg-background aria-[current=page]:text-foreground aria-[current=page]:shadow-sm dark:aria-[current=page]:border-input dark:aria-[current=page]:bg-input/30"
+
 export function AppBar({ app }: { app: AppDetail }): React.JSX.Element {
   const { t } = useTranslation("apps")
   const currentOrgSlug = useCurrentOrganizationSlug()
   useTabShortcuts(app.id, currentOrgSlug)
-  const pathname = useRouterState({ select: (s) => s.location.pathname })
   const { data: monitoring } = useMonitoring()
   const displayedState = resolveDisplayedAppState(app, monitoring?.containers)
   const displayedApp = React.useMemo(
@@ -64,11 +66,6 @@ export function AppBar({ app }: { app: AppDetail }): React.JSX.Element {
       }),
     [app.id, currentOrgSlug, displayedApp.status]
   )
-
-  const activeValue =
-    resolvedItems.find(
-      ({ to }) => pathname === to || pathname.startsWith(`${to}/`)
-    )?.value ?? "settings"
 
   const shellHref = currentOrgSlug
     ? organizationPath(currentOrgSlug, `apps/${app.id}/shell`)
@@ -117,28 +114,31 @@ export function AppBar({ app }: { app: AppDetail }): React.JSX.Element {
         />
       ) : null}
 
-      <Tabs value={activeValue}>
-        <TabsList>
-          {resolvedItems.map((item) =>
-            item.disabled ? (
-              <TabsTrigger
-                key={item.value}
-                value={item.value}
-                disabled
-                title={t("nav.availableWhenRunning", {
-                  status: displayedApp.status,
-                })}
-              >
-                {t(item.labelKey)}
-              </TabsTrigger>
-            ) : (
-              <TabsTrigger key={item.value} value={item.value} asChild>
-                <Link to={item.to as never}>{t(item.labelKey)}</Link>
-              </TabsTrigger>
-            )
-          )}
-        </TabsList>
-      </Tabs>
+      <nav aria-labelledby="app-detail-title" className={tabsListVariants()}>
+        {resolvedItems.map((item) =>
+          item.disabled ? (
+            <button
+              key={item.value}
+              type="button"
+              className={sectionClass}
+              disabled
+              title={t("nav.availableWhenRunning", {
+                status: displayedApp.status,
+              })}
+            >
+              {t(item.labelKey)}
+            </button>
+          ) : (
+            <Link
+              key={item.value}
+              to={item.to as never}
+              className={sectionClass}
+            >
+              {t(item.labelKey)}
+            </Link>
+          )
+        )}
+      </nav>
     </div>
   )
 }
@@ -216,7 +216,10 @@ function AppIdentity({
       <AppIcon name={app.name} src={app.iconUrl} className="size-10" />
       <div className="flex min-w-0 flex-col gap-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <h1 className="truncate text-base leading-tight font-medium text-foreground">
+          <h1
+            id="app-detail-title"
+            className="truncate text-base leading-tight font-medium text-foreground"
+          >
             {app.name}
           </h1>
           <AppStatusBadge status={app.status} health={health} />

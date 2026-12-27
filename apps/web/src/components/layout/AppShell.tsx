@@ -264,14 +264,14 @@ function TwoFactorPrompt(): React.JSX.Element {
       preload={false}
       className="mb-1 flex flex-col gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 transition-colors group-data-[sidebar-state=collapsed]/shell:hidden hover:bg-amber-500/15"
     >
-      <span className="flex items-center gap-2 text-xs font-semibold text-amber-700 dark:text-amber-400">
+      <span className="flex items-center gap-2 text-xs font-semibold text-amber-800 dark:text-amber-400">
         <RiShieldKeyholeLine className="size-4 shrink-0" aria-hidden="true" />
         {t("twoFactorPrompt.title")}
       </span>
       <span className="text-[11px] leading-4 text-muted-foreground">
         {t("twoFactorPrompt.body")}
       </span>
-      <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+      <span className="text-[11px] font-medium text-amber-800 dark:text-amber-400">
         {t("twoFactorPrompt.cta")}
       </span>
     </Link>

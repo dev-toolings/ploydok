@@ -166,20 +166,24 @@ export class GitLabProvider implements GitProvider {
   async listFiles(
     token: string,
     fullName: string,
-    ref: string
+    ref: string,
+    directory?: string
   ): Promise<string[]> {
     const files: string[] = []
     for (let page = 1; page <= 100; page++) {
       const query = new URLSearchParams({
         ref,
-        recursive: "true",
+        recursive: String(directory === undefined),
         per_page: "100",
         page: String(page),
       })
+      if (directory) query.set("path", directory)
       const res = await fetch(
         `${this.apiBase}/projects/${encodeURIComponent(fullName)}/repository/tree?${query}`,
         { headers: this.headers(token) }
       )
+      // Only a missing probe directory is equivalent to absent markers.
+      if (res.status === 404 && directory && page === 1) return []
       if (res.status !== 200)
         throw new Error(`GitLab repository tree returned ${res.status}`)
       const entries = (await res.json()) as {

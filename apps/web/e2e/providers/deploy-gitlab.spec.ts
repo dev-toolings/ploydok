@@ -284,6 +284,17 @@ test.describe("Deploy from GitLab", () => {
 
     await page.goto(`/orgs/${orgSlug!}/apps/${app.id}`)
     await expect(page.getByRole("main")).toBeVisible()
+    await expect(
+      page.getByRole("heading", { name: appName, level: 1, exact: true })
+    ).toBeVisible()
+    const navigation = page.getByRole("navigation", {
+      name: appName,
+      exact: true,
+    })
+    await expect(navigation.locator('a[aria-current="page"]')).toHaveAttribute(
+      "href",
+      `/orgs/${orgSlug!}/apps/${app.id}/settings`
+    )
     await expectNoSeriousViolations(page)
 
     // Chromium resolves wildcard localhost domains on a disposable runner.

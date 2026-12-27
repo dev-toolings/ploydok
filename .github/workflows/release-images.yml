@@ -119,6 +119,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -U ploydok -d ploydok_test"
           --health-interval 5s
           --health-timeout 5s
@@ -128,6 +129,7 @@ jobs:
         ports:
           - 6379:6379
         options: >-
+          --tmpfs /data
           --health-cmd "redis-cli ping"
           --health-interval 5s
           --health-timeout 5s
@@ -386,7 +388,10 @@ jobs:
       - name: Install dependencies and release browsers
         run: |
           bun install --frozen-lockfile
-          bunx playwright install --with-deps chromium firefox webkit
+          # Only the web workspace owns Playwright. Resolve exactly the same
+          # CLI for installation and tests to keep browser revisions aligned.
+          cd apps/web
+          bunx --no-install playwright install --with-deps chromium firefox webkit
 
       - name: Download the immutable release image manifest
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -446,12 +451,12 @@ jobs:
           fi
           # Playwright can include fill arguments on failure. The code just
           # minted by the API is not one of the secrets masked by Actions.
-          bunx playwright test e2e/providers/deploy-gitlab.spec.ts --project=chromium 2>&1 |
+          bunx --no-install playwright test e2e/providers/deploy-gitlab.spec.ts --project=chromium 2>&1 |
             sed -E 's/[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}/[redacted]/g'
 
       - name: WCAG and cross-browser public entrypoint gate
         working-directory: apps/web
-        run: bunx playwright test e2e/accessibility/public-entrypoints.spec.ts
+        run: bunx --no-install playwright test e2e/accessibility/public-entrypoints.spec.ts
 
       - name: Confirm the second candidate is still unclaimed
         if: env.PLOYDOK_E2E_HOSTED == 'true'

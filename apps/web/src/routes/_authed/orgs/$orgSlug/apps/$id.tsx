@@ -44,7 +44,7 @@ function AppDetailLayout(): React.JSX.Element {
     >
       {currentApp ? <AppBar app={currentApp} /> : null}
 
-      <main
+      <div
         className={
           fillsAvailableHeight
             ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
@@ -52,7 +52,7 @@ function AppDetailLayout(): React.JSX.Element {
         }
       >
         <Outlet />
-      </main>
+      </div>
     </div>
   )
 }

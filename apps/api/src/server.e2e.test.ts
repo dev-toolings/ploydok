@@ -113,6 +113,34 @@ describe("HTTP e2e", () => {
     });
   });
 
+  it("protège le suivi des projets GitLab avec l'auth applicative", async () => {
+    const res = await fetch(`${baseUrl}/gitlab/installations/cache-status`);
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({
+      error: { code: "UNAUTHENTICATED" },
+    });
+  });
+
+  it("vérifie le CSRF puis la session avant de synchroniser GitLab", async () => {
+    const url = `${baseUrl}/gitlab/installations/sync`;
+    const withoutCsrf = await fetch(url, { method: "POST" });
+    expect(withoutCsrf.status).toBe(403);
+    expect(await withoutCsrf.json()).toMatchObject({
+      error: { code: "CSRF_MISMATCH" },
+    });
+
+    const csrf = await fetch(`${baseUrl}/auth/csrf`);
+    const { token } = (await csrf.json()) as { token: string };
+    const withoutAuth = await fetch(url, {
+      method: "POST",
+      headers: { cookie: `csrf=${token}`, "x-csrf-token": token },
+    });
+    expect(withoutAuth.status).toBe(401);
+    expect(await withoutAuth.json()).toMatchObject({
+      error: { code: "UNAUTHENTICATED" },
+    });
+  });
+
   it("route inconnue retourne 404 JSON", async () => {
     const res = await fetch(`${baseUrl}/nope`);
     expect(res.status).toBe(404);

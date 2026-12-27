@@ -76,6 +76,13 @@ grep -q 'group: release-images-promotion' "$workflow" || {
   echo "release promotion must be serialized across SHAs and versions" >&2
   exit 1
 }
+# The root has no Playwright dependency. A transient CLI installs browser
+# revisions that the test suite locked in apps/web cannot launch.
+if ! grep -B1 -F 'bunx --no-install playwright install --with-deps' "$workflow" | grep -Fq 'cd apps/web' ||
+   grep -Fq 'bunx playwright ' "$workflow"; then
+  echo "release browsers and tests must use the installed web Playwright CLI" >&2
+  exit 1
+fi
 if grep -n '\${{ inputs\.version }}' "$workflow" | grep -q 'run:'; then
   echo "workflow input must not be interpolated directly into shell source" >&2
   exit 1
@@ -86,6 +93,39 @@ source <(sed -n '/^verify_or_pull_images() {$/,/^}$/p' "$ROOT/installer/install.
 run() { "$@"; }
 die() { echo "$1" >&2; exit "${2:-1}"; }
 warn() { echo "$*" >&2; }
+
+# Writing the history limit immediately after init can collide with Swarm's
+# own first manager update. Existing managers need a write only on drift.
+(
+  source <(sed -n '/^ensure_swarm() {$/,/^}$/p' "$ROOT/installer/install.sh")
+  log() { :; }
+  hostname() { echo 192.0.2.1; }
+  docker() {
+    case "$*" in
+      "info --format "*LocalNodeState*) echo "$node_state" ;;
+      "info --format "*TaskHistoryRetentionLimit*) echo "$history_limit" ;;
+      "node ls "*) echo one ;;
+      "swarm init "*) echo "$*" >>"$TMP/swarm-calls"; echo join-output ;;
+      "swarm update "*)
+        if [[ "$history_limit" == 2 ]]; then
+          echo "update out of sequence" >&2
+          return 1
+        fi
+        echo "$*" >>"$TMP/swarm-calls" ;;
+      *) return 2 ;;
+    esac
+  }
+  RUNTIME=swarm DRY_RUN=0 node_state=inactive history_limit=2
+  ensure_swarm >"$TMP/init-output"
+  [[ ! -s "$TMP/init-output" ]]
+  grep -q '^swarm init .*--task-history-limit 2' "$TMP/swarm-calls"
+  node_state=active
+  ensure_swarm
+  history_limit=5
+  ensure_swarm
+  [[ "$(grep -cx 'swarm update --task-history-limit 2' "$TMP/swarm-calls")" == 1 ]]
+)
+
 cat >"$TMP/bin/docker" <<'SH'
 #!/usr/bin/env bash
 set -Eeuo pipefail
@@ -118,5 +158,55 @@ for identity in '' '^https://github\.com/example/fork/\.github/workflows/release
   [[ "$(grep -Fc -- "--certificate-identity-regexp $expected_identity" "$FAKE_COSIGN_LOG")" -eq 5 ]]
   [[ "$PLOYDOK_API_IMAGE" == "ghcr.io/dev-toolings/ploydok-api@$digest" ]]
 done
+
+# Swarm can start removing a container between the cleanup inventory and rm.
+# In that case the next volume removal must still happen, but a surviving
+# container must fail the gate. Use only a disposable mock engine here.
+mock="$TMP/cleanup"
+mkdir -p "$mock/ploydok-gate"
+printf 'isolated\n' >"$mock/ploydok-gate/engine"
+touch "$mock/ploydok-gate/base-images" "$mock/ploydok-gate/base-networks"
+for cmd in sudo sleep; do
+  printf '#!/bin/sh\nexit 0\n' >"$mock/$cmd"
+done
+cat >"$mock/docker" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+  "info --format {{.ID}}") echo isolated ;;
+  "info --format {{.Swarm.LocalNodeState}}") echo inactive ;;
+  "ps -aq"*)
+    if [[ -f "$RUNNER_TEMP/container" ]]; then
+      echo abc123
+      if [[ -e "$RUNNER_TEMP/removing" && "$KEEP_CONTAINER" == no ]]; then
+        rm "$RUNNER_TEMP/container"
+      fi
+    fi ;;
+  "rm -fv abc123")
+    touch "$RUNNER_TEMP/removing"
+    echo "Error response from daemon: removal of container abc123 is already in progress" >&2
+    exit 1 ;;
+  "volume ls -q") if [[ -f "$RUNNER_TEMP/volume" ]]; then echo work; fi ;;
+  "volume rm work") test ! -f "$RUNNER_TEMP/container" && rm "$RUNNER_TEMP/volume" ;;
+  "network ls "*|"image ls "*|"system df") ;;
+  *) exit 2 ;;
+esac
+EOF
+chmod +x "$mock/docker" "$mock/sudo" "$mock/sleep"
+cleanup_fixture() {
+  touch "$mock/container" "$mock/volume"
+  PATH="$mock:$PATH" RUNNER_TEMP="$mock" KEEP_CONTAINER="$1" \
+    GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted RUNNER_OS=Linux \
+    PLOYDOK_E2E_HOSTED=true E2E_EXPECTED_PLATFORM_VERSION="candidate-$(printf 'a%.0s' {1..40})" \
+    E2E_WEB_URL=http://localhost:8080 E2E_API_URL=http://localhost:8080/api \
+    E2E_FRESH_WEB_URL=http://localhost:8081 bash "$ROOT/scripts/release-fixture/hosted.sh" cleanup
+}
+cleanup_fixture no >"$mock/result"
+grep -q 'No remaining test containers' "$mock/result"
+[[ ! -e "$mock/volume" ]]
+if cleanup_fixture yes >/dev/null 2>&1; then
+  echo "cleanup must fail if a container survives" >&2
+  exit 1
+fi
 
 echo "release image manifest tests OK"

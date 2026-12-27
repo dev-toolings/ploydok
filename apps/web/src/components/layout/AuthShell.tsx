@@ -72,7 +72,7 @@ export function AuthShell({
 
       <div className="flex flex-col items-center gap-2">
         <LanguageSwitcher compact />
-        <p className="text-center text-xs text-muted-foreground/80">
+        <p className="text-center text-xs text-muted-foreground">
           {t("footer.license")}
         </p>
       </div>

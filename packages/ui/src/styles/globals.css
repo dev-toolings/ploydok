@@ -128,10 +128,10 @@
   --secondary: #f7f7f7;
   --secondary-foreground: #262626;
   --muted: #f7f7f7;
-  --muted-foreground: #737373;
+  --muted-foreground: #666666;
   --accent: #f7f7f7;
   --accent-foreground: #171717;
-  --destructive: #fb2c36;
+  --destructive: #b2181e;
 
   --border: #ebebeb;
   --input: #ebebeb;

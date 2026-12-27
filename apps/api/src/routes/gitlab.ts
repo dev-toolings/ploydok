@@ -844,20 +844,39 @@ gitlabRouter.get("/repos/:fullName{.+}/files-exist", async (c) => {
   }
 
   try {
-    const entries = await Promise.all(
-      query.paths.map(
-        async (filePath) =>
-          [
-            filePath,
-            await ctx.provider.fileExists(
-              ctx.accessToken,
-              fullName,
-              filePath,
-              query.ref
-            ),
-          ] as const
-      )
-    )
+    // The classifier probes dozens of names in one folder. Read that
+    // directory once, without fetching the contents of every subtree.
+    const groups = new Map<string, string[]>()
+    for (const path of query.paths) {
+      const directory = path.split("/").slice(0, -1).join("/")
+      const group = groups.get(directory)
+      if (group) group.push(path)
+      else groups.set(directory, [path])
+    }
+
+    const entries: [string, boolean][] = []
+    for (const [directory, paths] of groups) {
+      if (paths.length === 1) {
+        const path = paths[0]!
+        const exists = await ctx.provider.fileExists(
+          ctx.accessToken,
+          fullName,
+          path,
+          query.ref
+        )
+        entries.push([path, exists])
+      } else {
+        const files = new Set(
+          await ctx.provider.listFiles(
+            ctx.accessToken,
+            fullName,
+            query.ref,
+            directory
+          )
+        )
+        for (const path of paths) entries.push([path, files.has(path)])
+      }
+    }
     return c.json({ files: Object.fromEntries(entries) })
   } catch (err) {
     log.error({ err, fullName }, "filesExist failed")
