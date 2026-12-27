@@ -206,8 +206,20 @@ test.describe("Deploy from GitLab", () => {
       .click()
     const wizard = page.getByRole("dialog", { name: "New application" })
     await expect(wizard).toBeVisible()
+    const gitLabTab = wizard.getByRole("tab", { name: /gitlab/i })
+    await expect(gitLabTab).toBeEnabled()
+    // Axe samples effective contrast, including the step's opening opacity.
+    // Wait for finite transitions only, since loading indicators may loop.
+    await wizard.evaluate(async (dialog) => {
+      const finite = dialog
+        .getAnimations({ subtree: true })
+        .filter((animation) =>
+          Number.isFinite(animation.effect?.getComputedTiming().endTime)
+        )
+      await Promise.allSettled(finite.map((animation) => animation.finished))
+    })
     await expectNoSeriousViolations(page)
-    await wizard.getByRole("tab", { name: /gitlab/i }).click()
+    await gitLabTab.click()
     const parts = repoFullName.split("/")
     const name = parts.pop()!
     const namespace = parts.join("/")
