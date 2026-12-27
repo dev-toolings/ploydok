@@ -85,3 +85,39 @@ sed 's/^PLOYDOK_AGENT_IMAGE=.*/PLOYDOK_AGENT_IMAGE=invalid/' image-ids.env >bad
 mv bad image-ids.env
 reject check
 echo 'Verified launcher and package refusal tests OK'
+
+# Docker with containerd drops a repository's digest when its last tag is
+# removed. A running task then prevents removal of the final bundle tag.
+(
+  # shellcheck source=installer/server-release
+  source "$root/installer/server-release"
+  components=(api)
+  action=upgrade arch=amd64 commit="$(<COMMIT)"
+  manifest="$tmp/images.env"
+  configs[api]="$(printf 'sha256:%064d' 2)"
+  bundle="ploydok-bundle/ploydok-api:$commit-$arch"
+  local_tag="$registry/ploydok-api:$commit-$arch"
+  published="$registry/ploydok-api@${configs[api]}"
+  curl() { printf '{"config":{"digest":"%s"}}\n' "${configs[api]}"; }
+  docker() {
+    case "$*" in
+      'image push --help'|'image ls --quiet '*) ;;
+      'image load --input images.tar') touch bundle-present ;;
+      'image inspect -f '*) echo linux/amd64 ;;
+      "image tag $bundle $local_tag") touch tag-present ;;
+      "image push $local_tag") echo "tag: digest: ${configs[api]}" ;;
+      "pull $published") touch digest-present ;;
+      "image inspect $local_tag") test -f tag-present ;;
+      "image inspect $bundle") test -f bundle-present ;;
+      "image rm $local_tag") rm -f tag-present digest-present ;;
+      "image rm $bundle")
+        [[ -f digest-present || -f tag-present ]] || return 1
+        rm bundle-present ;;
+      *) return 2 ;;
+    esac
+  }
+  stage_server_images
+  (cleanup_release)
+  [[ -f digest-present && ! -e bundle-present && ! -e tag-present ]]
+)
+echo 'Active digest retained after release cleanup'
