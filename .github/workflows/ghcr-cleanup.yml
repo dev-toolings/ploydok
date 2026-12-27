@@ -5,98 +5,49 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Ne supprime rien, log seulement"
+        description: "Preview the plan without deleting versions"
         required: false
-        default: "false"
+        default: "true"
       keep_main:
-        description: "Nombre de tags main-<sha> à conserver"
+        description: "Number of recent main versions to retain per package"
         required: false
-        default: "10"
+        default: "2"
+      expected_plan:
+        description: "For deletion, supply the plan digest from the dry run on this commit"
+        required: false
+        default: ""
 
 permissions:
+  contents: read
   packages: write
 
-env:
-  OWNER: dev-toolings
-  IMAGES: "ploydok-api ploydok-web ploydok-agent ploydok-caddy ploydok-adminer"
+# Do not race a release that is still publishing its indexes and signatures.
+concurrency:
+  group: release-images-promotion
+  cancel-in-progress: false
 
 jobs:
   prune:
+    if: github.repository == 'dev-toolings/ploydok' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - name: Prune old ghcr versions
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - name: Verify the retention policy
+        run: bun test scripts/ghcr-retention.test.ts scripts/ghcr-cleanup.test.ts
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
+        with:
+          registry: ghcr.io
+          username: github-actions[bot]
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Inspect manifests and apply only a matching plan
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
-          KEEP_MAIN: ${{ github.event.inputs.keep_main || '10' }}
-        run: |
-          set -euo pipefail
-
-          delete_version() {
-            local image="$1" id="$2" reason="$3" tags="$4"
-            if [[ "$DRY_RUN" == "true" ]]; then
-              echo "  [dry-run] would delete $image v$id ($reason) tags=[$tags]"
-            else
-              echo "  deleting $image v$id ($reason) tags=[$tags]"
-              gh api -X DELETE "users/${OWNER}/packages/container/${image}/versions/${id}" >/dev/null
-            fi
-          }
-
-          for image in $IMAGES; do
-            echo "=== $image ==="
-
-            # Toutes les versions, triées par date desc (récent en premier).
-            versions_json=$(gh api --paginate \
-              "users/${OWNER}/packages/container/${image}/versions" \
-              | jq -s 'add | sort_by(.created_at) | reverse')
-
-            # 1) Protège toutes les releases semver, edge/latest et les
-            # `keep_main` derniers manifests porteurs d'un tag main-<sha>.
-            protected_digests=$(echo "$versions_json" \
-              | jq -r --argjson n "$KEEP_MAIN" '
-                  (
-                    [ .[] | select(.metadata.container.tags | any(test("^main-"))) ][0:$n]
-                    +
-                    [ .[] | select(.metadata.container.tags | any(
-                      . == "edge" or . == "latest" or
-                      test("^v?[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z.-]+)?$")
-                    )) ]
-                  ) | unique_by(.name) | .[].name')
-
-            echo "  protected digests: $(echo "$protected_digests" | tr "\n" " ")"
-
-            # 2) Itère et décide.
-            echo "$versions_json" | jq -c '.[]' | while read -r v; do
-              id=$(echo "$v" | jq -r '.id')
-              name=$(echo "$v" | jq -r '.name')       # = sha256:<digest>
-              tags=$(echo "$v" | jq -r '.metadata.container.tags | join(",")')
-
-              # Toujours garder edge / latest.
-              if echo ",$tags," | grep -qE ",edge,|,latest,"; then
-                echo "  keep $id ($tags) — protected tag"
-                continue
-              fi
-
-              # Si c'est un main-<sha> dans la fenêtre de rétention, garder.
-              if echo "$protected_digests" | grep -qx "$name"; then
-                echo "  keep $id ($tags) — protected release/retention digest"
-                continue
-              fi
-
-              # Cosign signature ou attestation liée à un digest qu'on garde.
-              # Format des tags: sha256-<hex>.sig / .att / .sbom — on extrait le digest référencé.
-              referenced=$(echo "$tags" | grep -oE 'sha256-[a-f0-9]+' | head -1 | sed 's/sha256-/sha256:/' || true)
-              if [[ -n "$referenced" ]] && echo "$protected_digests" | grep -qx "$referenced"; then
-                echo "  keep $id ($tags) — sig/att for kept digest"
-                continue
-              fi
-
-              # Si arrivé ici: orphan untagged, vieux main-<sha>, ou .sig dont le parent est purgé.
-              reason="stale"
-              [[ -z "$tags" ]] && reason="untagged"
-              echo "$tags" | grep -qE '^main-' && reason="old-main"
-              echo "$tags" | grep -qE '\.sig$|\.att$|\.sbom$' && reason="orphan-sig-or-att"
-              delete_version "$image" "$id" "$reason" "$tags"
-            done
-          done
-          echo "=== cleanup done ==="
+          DRY_RUN: ${{ inputs.dry_run }}
+          KEEP_MAIN: ${{ inputs.keep_main }}
+          EXPECTED_PLAN: ${{ inputs.expected_plan }}
+        run: bun scripts/ghcr-cleanup.ts
