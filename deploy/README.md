@@ -5,11 +5,15 @@ Deploy Shuttle transfers the five locally built images to the VM's existing
 loopback registry, then calls Ploydok's upgrader with a digest-pinned manifest.
 No GitHub Actions publication is used for these deployments.
 
-The configuration is `deploy/shuttle-staging.json`. Its ED25519 key was verified
-on 2026-12-25 using `pvecli vm agent exec 235`, after the VM was recreated; it
-connects with the lab key that `pvecli` puts on its VMs.
-Shuttle only upgrades a host that already runs Ploydok: a blank VM is first
-installed with the playbook, see "Staging host with no published image" below.
+The configuration is `deploy/shuttle-staging.json`. The ED25519 host fingerprint
+was verified on 2026-12-27 using `pvecli vm agent exec 235` after rebuilding the
+VM. Verify the new fingerprint through the guest agent after each rebuild.
+Shuttle needs the lab identity configured for the deployment user.
+
+Shuttle only upgrades a host that already runs Ploydok. For a blank VM, use the
+playbook in "Staging host with no published image" below. A host initialized
+with the standalone server package already has the CLI and its helpers.
+Install the staging adapter described below before using Shuttle on VM 235.
 No VPS credentials or application secrets are stored locally by this workflow.
 
 Use the `shuttle` on your PATH, installed with `make install` from a Shuttle
