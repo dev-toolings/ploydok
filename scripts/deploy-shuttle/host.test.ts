@@ -29,6 +29,11 @@ function host() {
   return { stub, run }
 }
 
+test("Shuttle retains the current release and the previous Swarm images", async () => {
+  const config = await Bun.file(join(import.meta.dir, "../../deploy/shuttle-staging.json")).json()
+  expect(config.retention?.keep_releases).toBe(2)
+})
+
 test("the deployment wrapper measures disk and cache with BSD-compatible flags", () => {
   const { stub, run } = host()
   stub("shuttle", "exit 0")
