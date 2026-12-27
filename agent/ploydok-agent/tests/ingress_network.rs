@@ -131,6 +131,7 @@ struct State {
     version: u64,
     runtime: Option<Value>,
     handoff: Option<Value>,
+    drain_exit: i32,
     attached: bool,
     collision: bool,
     dev: bool,
@@ -178,6 +179,15 @@ async fn fixture() -> (
             }
             let line = header.lines().next().unwrap();
             let path = line.split_whitespace().nth(1).unwrap();
+            if path.contains("/exec/drain-check/start") {
+                stream
+                    .write_all(
+                        b"HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                continue;
+            }
             let body = if length > 0 {
                 serde_json::from_slice(&request[header_end..header_end + length]).unwrap()
             } else {
@@ -222,8 +232,19 @@ async fn fixture() -> (
                 } else if line.starts_with("DELETE ") && path.contains("/containers/") {
                     s.runtime = None;
                     (204, Value::Null)
-                } else if path.contains("/containers/standby/json") {
-                    (200, s.handoff.clone().unwrap())
+                } else if path.contains("/containers/standby/json")
+                    || path.contains("/containers/ploydok-caddy-handoff/json")
+                {
+                    s.handoff
+                        .clone()
+                        .map(|h| (200, h))
+                        .unwrap_or((404, json!({"message":"no handoff"})))
+                } else if path.contains("/containers/runtime/exec") {
+                    assert_eq!(body["Cmd"][0], "awk");
+                    assert!(body["Cmd"].to_string().contains("/proc/net/tcp6"));
+                    (201, json!({"Id":"drain-check"}))
+                } else if path.contains("/exec/drain-check/json") {
+                    (200, json!({"ExitCode":s.drain_exit, "Running":false}))
                 } else if path.contains("/containers/ploydok-caddy/json")
                     || path.contains("/containers/runtime/json")
                 {
@@ -466,6 +487,61 @@ async fn handoff_requires_a_healthy_serving_container_on_the_requested_image() {
     assert_eq!(status(&docker).await.unwrap().container_id, "standby");
     state.lock().unwrap().handoff.as_mut().unwrap()["State"]["Running"] = json!(false);
     assert!(status(&docker).await.is_err());
+    server.abort();
+}
+
+#[tokio::test]
+async fn serving_handoff_keeps_the_old_listener_until_its_last_stream_ends() {
+    let (docker, state, server) = fixture().await;
+    reconcile_locked(&docker).await.unwrap();
+    {
+        let mut s = state.lock().unwrap();
+        s.spec["TaskTemplate"]["ContainerSpec"]["Image"] = json!("caddy@sha256:def");
+        s.handoff = Some(json!({
+            "Id":"standby","Name":"/ploydok-caddy-handoff",
+            "Config":{"Image":"caddy@sha256:def","Labels":{
+                "ploydok.kind":"infra","ploydok.component":"caddy-handoff",
+                "ploydok.ingress.predecessor":"runtime"
+            }},
+            "State":{"Running":true,"Health":{"Status":"healthy"}}
+        }));
+        s.drain_exit = 10;
+        s.calls.clear();
+    }
+    assert_eq!(
+        reconcile_locked(&docker).await.unwrap().as_deref(),
+        Some("runtime")
+    );
+    assert_eq!(status(&docker).await.unwrap().container_id, "standby");
+    state.lock().unwrap().drain_exit = 2;
+    assert_eq!(
+        reconcile_locked(&docker).await.unwrap_err().message(),
+        "ingress_drain_probe_failed"
+    );
+    state.lock().unwrap().handoff.as_mut().unwrap()["State"]["Health"]["Status"] =
+        json!("unhealthy");
+    assert_eq!(
+        reconcile_locked(&docker).await.unwrap_err().message(),
+        "ingress_handoff_not_ready"
+    );
+    {
+        let mut s = state.lock().unwrap();
+        assert!(s
+            .calls
+            .iter()
+            .all(|c| !c.contains("/stop") && !c.starts_with("DELETE ")));
+        s.handoff.as_mut().unwrap()["State"]["Health"]["Status"] = json!("healthy");
+        s.drain_exit = 0;
+    }
+    reconcile_locked(&docker).await.unwrap();
+    let s = state.lock().unwrap();
+    assert_eq!(
+        s.calls
+            .iter()
+            .filter(|c| c.contains("/containers/runtime/stop"))
+            .count(),
+        1
+    );
     server.abort();
 }
 
