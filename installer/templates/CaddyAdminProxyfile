@@ -7,5 +7,16 @@
 # ploydok-management network. It forwards to the public Caddy process through
 # a Unix socket, so port 2019 is never open on ploydok-public.
 :2019 {
-	reverse_proxy unix//run/caddy-admin/admin.sock
+	# The upgrader switches both traffic and admin requests to the warm
+	# listener before letting the agent drain the old host bindings.
+	@handoff file {
+		root /run/caddy-admin
+		try_files /handoff/serving
+	}
+	handle @handoff {
+		reverse_proxy unix//run/caddy-admin/handoff/admin.sock
+	}
+	handle {
+		reverse_proxy unix//run/caddy-admin/admin.sock
+	}
 }

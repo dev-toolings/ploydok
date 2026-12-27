@@ -257,6 +257,7 @@
       loop:
         - { src: scripts/deploy-shuttle/upgrade-host.sh, dest: /usr/local/bin/ploydok-shuttle-upgrade }
         - { src: installer/verify-release-images, dest: /usr/local/lib/ploydok/verify-release-images }
+        - { src: installer/ingress-handoff, dest: /usr/local/lib/ploydok/ingress-handoff }
 
     - name: Copy the bootstrap script of this checkout
       when: not ploydok_local_images | bool

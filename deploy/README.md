@@ -26,10 +26,25 @@ reports under `~/.local/state/ploydok/shuttle-scans/` and refuses an image with 
 fixable critical vulnerability. Between runs it keeps the pinned scanner image,
 the Trivy cache under `~/.cache/ploydok/trivy` (layer analysis dropped above
 4 GiB) and Shuttle's `shuttle-ploydok-existing` builder, whose BuildKit cache is
-capped at 20 GiB. An unchanged image keeps its running digest, so its service is
-not restarted: Caddy publishes host ports and cannot restart without dropping
-traffic. Local application image tags are removed after the run. It never prunes
+capped at 20 GiB. An unchanged image keeps its running digest and avoids a
+service restart. Local application image tags are removed after the run. It never prunes
 shared builders, services or unrelated images.
+
+On VM 235 a changed Caddy digest starts a temporary `ploydok-caddy-handoff`
+on the same attachable overlays. The upgrader copies live routes over Unix
+sockets and tests the replacement before redirecting new connections. The
+agent drains the old process and restores direct host publishing. The upgrader
+transfers any route changes back and removes the relay and its rules after
+checking the requested image and the primary listener. During rollback the
+relay stays available until the previous primary can serve traffic again.
+
+This Shuttle path requires Docker's userland proxy, `ss`, IPv4 and IPv6
+iptables, wildcard TCP bindings and free temporary ports 62880 and 62881.
+Direct network access to the temporary ports is blocked before publishing.
+During the switch Docker can present a proxy address to Caddy. The handoff
+protects new HTTP requests and active HTTPS listeners. Long-lived connections
+can close at the end of the Docker stop grace period. The initial migration
+from managed tasks and upgrades outside Shuttle have separate behavior.
 
 The data plane is a standalone `ploydok-caddy` container managed by the agent.
 The zero-replica `ploydok_caddy` Swarm service is its deployment descriptor:
@@ -65,7 +80,9 @@ SNAT. The admin bridge continues using the shared Unix socket and management pla
 `/health/ready` now performs an uncached read-only agent inspection of every project
 overlay. `ingress.network_issues` reports `address_collision`, the network, address,
 and conflicting VIP/task endpoint. A collision makes ingress degraded and readiness
-non-green even if all routes exist. Inspection failure or a pending runtime revision makes ingress down. Upgrade
+non-green even if all routes exist. Inspection failure makes ingress down.
+A pending runtime revision requires the named handoff container to be healthy
+on the requested image, with its serving marker and live HTTP checks. Upgrade
 health gates on this readiness contract before verifying manifest digests. IPv4
 and IPv6 endpoints are checked against all service VIPs and local task endpoints
 under the supported single-node Swarm contract. Compose development is also supported.
@@ -76,10 +93,13 @@ implementation in b3ea587 is superseded by this lifecycle contract.
 
 The host must already contain the reviewed `installer/ploydok-cli`,
 `installer/migrate-stack-descriptor` at `/usr/local/lib/ploydok/migrate-stack-descriptor`,
+[`installer/ingress-handoff`](../installer/ingress-handoff) at `/usr/local/lib/ploydok/ingress-handoff`,
 `installer/templates/ploydok-stop-stack.sh` as `/usr/local/lib/ploydok/stop-stack.sh`,
 `installer/verify-release-images` at `/usr/local/lib/ploydok/verify-release-images`,
 and `scripts/deploy-shuttle/upgrade-host.sh` at
-`/usr/local/bin/ploydok-shuttle-upgrade` (root-owned, executable). The adapter is
+`/usr/local/bin/ploydok-shuttle-upgrade` (root-owned, executable). Install the
+[admin bridge configuration](../installer/templates/CaddyAdminProxyfile) at
+`/opt/ploydok/CaddyAdminProxyfile` before updating the bridge. The adapter is
 restricted to `ploydok-staging-01` and loopback registry images. Install the CLI
 before the adapter. The adapter runs `ploydok-cli upgrade --shuttle-staging` and
 leaves the setup policy and credentials untouched. The CLI validates the full

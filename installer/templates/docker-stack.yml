@@ -161,8 +161,10 @@ services:
       mode: global
       update_config:
         parallelism: 1
-        order: stop-first
+        order: start-first
         failure_action: rollback
+      rollback_config:
+        order: start-first
       restart_policy:
         condition: any
       labels:
@@ -224,12 +226,19 @@ services:
       - caddy-admin-socket:/run/caddy-admin
     networks:
       - ploydok-management
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 2 -O /dev/null http://127.0.0.1:2019/config/"]
+      interval: 3s
+      timeout: 3s
+      retries: 3
     deploy:
       replicas: 1
       update_config:
         parallelism: 1
-        order: stop-first
+        order: start-first
         failure_action: rollback
+      rollback_config:
+        order: start-first
       restart_policy:
         condition: any
       labels:
