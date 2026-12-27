@@ -196,7 +196,7 @@ Inspect and reconcile any partial stack before retrying that deployment.
 - HttpOnly access and refresh cookies.
 - mTLS between API and agent in production TCP mode.
 - Workflow-signed images, immutable digest manifests and promotion without
-  rebuilding; signed bootstrap bundles for Git tags.
+  rebuilding. Version tags also produce signed server and bootstrap bundles.
 - Host CLI for upgrade and uninstall. Fresh-host recovery is not yet certified.
 
 ## Supported Stacks
@@ -322,7 +322,13 @@ and verification commands.
 
 ### Install a prerelease
 
-The GHCR packages are private. On a host with Docker installed, authenticate
+For a version with server assets on the [releases page](https://github.com/dev-toolings/ploydok/releases),
+follow [Install on a VPS](#install-on-a-vps). A prerelease gets its own version
+and leaves `latest` unchanged. The `main` workflow publishes `edge` and
+`main-<sha>` images only.
+
+The following checkout-based path uses the private GHCR packages.
+On a host with Docker installed, authenticate
 in the root Docker credential context used by the installer. Use a token
 restricted to `read:packages` for a GitHub account granted access to the
 packages; never use a broad personal token:
@@ -368,7 +374,7 @@ only with `--push` after every scan passes. Use repeated `--image api`,
 matches CI (`linux/amd64,linux/arm64`). Publishing also requires skopeo and a
 caller-managed registry login with package-write permission. Version tags are
 immutable; versions without `-` require `--allow-stable`. A verification run
-without `--push` discards its artifacts. To make images available to a staging
+without `--push` discards its artifacts by default. To make images available to a staging
 host, authenticate the publisher with package-write access and rerun the same
 command with `--push`.
 
@@ -383,10 +389,53 @@ above, with `PLOYDOK_INSTALL_SKIP_COSIGN=1` added to the `sudo env` command.
 
 ## Install on a VPS
 
-Production releases publish a signed bootstrap bundle after every image and
-quality gate succeeds. Authenticate to the private registry as described
-in [Install a prerelease](#install-a-prerelease) before installing any channel.
-Replace `1.2.3` below with an existing release:
+### Signed server package
+
+This channel starts with the first [release](https://github.com/dev-toolings/ploydok/releases)
+that includes `get-ploydok.sh` and `ploydok-server-<version>-linux-<arch>.tar.gz`.
+It does not require Deploy Shuttle, Git, a GitHub account or a registry token.
+The host still needs network access to download the package, Docker and the
+public infrastructure images.
+
+1. Use a fresh systemd Linux server with Bash, curl, tar, sha256sum and flock.
+   The supported target is a single Docker Swarm manager on ARM64 or AMD64
+   with AVX2. Point a DNS name at the server and allow inbound TCP 80 and 443.
+   Keep port 5000 private.
+2. Select the version and copy the command from its release notes. Replace
+   `dashboard.example.org` with that DNS name. The command checks the launcher's
+   SHA-256 before invoking sudo. On an existing proxy, append `--mode=coexist`
+   and configure the proxy using the [install modes](#install-modes).
+3. Open the printed HTTPS address ending in `/setup`. Read the installation
+   code as root in `/var/lib/ploydok/secrets/setup-token` and enter it in the
+   masked field. The first owner consumes the code. Keep it out of URLs and logs.
+
+The [launcher](installer/get-ploydok.sh) verifies the package's Sigstore
+signature against the release workflow and the exact Git tag. The
+[installer](installer/server-release) checks all five application images
+against the signed configuration digests in the local registry. It refuses to
+overwrite an existing installation. On Debian and Ubuntu it can install
+missing host utilities with apt. On other distributions install jq, iproute2,
+iptables, gettext, OpenSSL and CA certificates first.
+
+Use the installed CLI to upgrade to another available package. Replace `1.2.3`
+with its version.
+
+```bash
+sudo ploydok-cli upgrade --version=1.2.3
+```
+
+An ingress change requires a single manager and direct Caddy bindings on
+ports 80 and 443. The CLI refuses an unsupported handoff before migration.
+The old Caddy or its relay can stay active until the last existing connection
+closes. The upgrade lock covers that drain. The packaged rollout does not
+take a database snapshot. Reapplying an active descriptor cannot undo a
+database migration or keep a replaced upstream process alive.
+
+### Source checkout and private registry
+
+For the signed bootstrap bundle, authenticate to the registry as described
+in [Install a prerelease](#install-a-prerelease). Replace `1.2.3` below with an
+existing release.
 
 Fork release verification uses `PLOYDOK_IMAGE_REGISTRY` to select the image
 registry and `PLOYDOK_COSIGN_IDENTITY_REGEXP` to select the trusted GitHub release
@@ -630,9 +679,11 @@ That URL needs no token. The first person to submit the form becomes the
 admin, then registration closes. Set `PLOYDOK_SETUP_TOKEN_REQUIRED=1` to lock
 the form behind a one-shot token. In that mode, outside production the page
 asks the API for a setup session and the token is handed over in an `HttpOnly`
-cookie. In production `make check` prints the token from `PLOYDOK_SETUP_TOKEN`
-(generated by `make secrets-init`) instead of the 30-minute one the API logs
-when the variable is unset.
+cookie. If the API cannot grant a session, `make check` prints the same
+`/setup` URL. Enter the configured `PLOYDOK_SETUP_TOKEN` in the form.
+For local development, `make secrets-init` writes it to `apps/api/.env.local`.
+With the lock enabled and no configured code, the API generates a temporary
+link that expires after 30 minutes.
 
 Run the development servers on an already-installed checkout:
 
