@@ -7,7 +7,16 @@ set -Eeuo pipefail
 # shellcheck source=installer/install.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../install.sh" --runtime=swarm --version=test
 DRY_RUN=0
-sleep() { :; }
+sleep() {
+  # Docker can return 0 while Swarm still monitors the replacement for 5s.
+  if [[ "$task" == new && "$update" == updating ]]; then
+    ticks=$((ticks + 1))
+    if [[ "$scenario" == monitoring && "$ticks" == 5 ]]; then update=completed; fi
+    if ((ticks > 90)); then echo 'unbounded update wait' >&2; exit 1; fi
+  elif [[ "$update" == paused || "$update" == rollback_completed ]]; then
+    echo 'waited on terminal update state' >&2; exit 1
+  fi
+}
 wait_swarm_service_healthy() { :; }
 wait_monitoring_pipeline_swarm() { :; }
 docker() {
@@ -41,6 +50,8 @@ docker() {
       if [[ "$*" == *"--detach=false"* ]]; then
         update=completed
         case "$scenario" in
+          monitoring|timeout) task=new update=updating ;;
+          paused) task=new update=paused ;;
           rollback) task=new update=rollback_completed ;;
           overlap) task=$'old\nnew' ;;
           stale) : ;;
@@ -59,15 +70,22 @@ wait_health
   echo "installer reported success with task=$task, migrated=$migrated, replacement probes=$checks" >&2
   exit 1
 }
-for scenario in initial-unready postgres-down rollback stale overlap unready; do
-  task=old update=updating checks=0 migrated=0
+scenario=monitoring task=old update=updating checks=0 migrated=0 ticks=0
+wait_health
+db_migrate
+[[ "$ticks" == 5 && "$update" == completed ]]
+wait_health
+[[ "$task" == new && "$migrated" == 1 && "$checks" == 2 ]]
+for scenario in initial-unready postgres-down rollback paused timeout stale overlap unready; do
+  task=old update=updating checks=0 migrated=0 ticks=0
   if output="$( { wait_health; db_migrate; wait_health; } 2>&1 )"; then
     echo "installer accepted $scenario" >&2
     exit 1
   fi
   case "$scenario" in
     initial-unready|postgres-down) [[ "$output" != *"applying database migrations"* ]] ;;
-    rollback) [[ "$output" == *"api rolling restart did not complete"* ]] ;;
+    rollback|paused) [[ "$output" == *"api rolling restart did not complete"* ]] ;;
+    timeout) [[ "$output" == *"api rolling restart timed out"* ]] ;;
     stale) [[ "$output" == *"api task was not replaced"* ]] ;;
     overlap|unready) [[ "$output" == *"Swarm API readiness timed out"* ]] ;;
   esac
