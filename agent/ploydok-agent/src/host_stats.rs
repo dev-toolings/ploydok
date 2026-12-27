@@ -294,12 +294,17 @@ fn statvfs_path(path: &str) -> Result<(u64, u64, u64, u64, u64), String> {
             std::io::Error::last_os_error()
         ));
     }
-    let block_size = stat.f_frsize as u64;
-    let total = stat.f_blocks as u64 * block_size;
-    let free = stat.f_bavail as u64 * block_size;
+    // Darwin uses 32-bit block and inode counters, Linux arm64 uses 64-bit counters.
+    fn counter(value: impl Into<u64>) -> u64 {
+        value.into()
+    }
+
+    let block_size = counter(stat.f_frsize);
+    let total = counter(stat.f_blocks) * block_size;
+    let free = counter(stat.f_bavail) * block_size;
     let used = total.saturating_sub(free);
-    let inodes_total = stat.f_files as u64;
-    let inodes_used = inodes_total.saturating_sub(stat.f_favail as u64);
+    let inodes_total = counter(stat.f_files);
+    let inodes_used = inodes_total.saturating_sub(counter(stat.f_favail));
     Ok((total, free, used, inodes_total, inodes_used))
 }
 
