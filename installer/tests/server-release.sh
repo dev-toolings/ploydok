@@ -56,7 +56,7 @@ rm ran
 
 cd data
 for file in install.sh get-ploydok.sh ploydok-cli ploydok-dr migrate-stack-descriptor \
-  ingress-handoff verify-release-images verify-restored-platform templates/docker-stack.yml; do
+  ingress-handoff verify-release-images verify-restored-platform templates/docker-stack.yml templates/ploydok-stop-stack.sh; do
   echo fixture >"installer/$file"
 done
 printf '%040d\n' 1 >COMMIT
@@ -74,6 +74,9 @@ check() (
   check_contents
 )
 check
+rm installer/templates/ploydok-stop-stack.sh
+reject check
+echo fixture >installer/templates/ploydok-stop-stack.sh
 sed 's/ploydok-web/ploydok-other/' manifest.json >bad
 mv bad manifest.json
 tar -cf images.tar manifest.json

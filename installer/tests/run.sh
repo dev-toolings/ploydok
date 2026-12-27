@@ -642,6 +642,12 @@ assert_contains "$TMP/swarm-root/usr/local/lib/ploydok/update-stack.sh" 'PLOYDOK
     done
   }
   main
+  # A package upgrade refreshes the host tools without rewriting host configuration.
+  stop_tool="$PLOYDOK_INSTALL_ROOT/usr/local/lib/ploydok/stop-stack.sh"
+  printf 'stale\n' >"$stop_tool"
+  install_cli
+  [[ -x "$stop_tool" ]]
+  cmp "$ROOT/installer/templates/ploydok-stop-stack.sh" "$stop_tool"
 ) >"$TMP/server.log" 2>&1
 setup_code="$TMP/server-root/var/lib/ploydok/secrets/setup-token"
 [[ "$(stat -c '%a' "$setup_code")" == 400 && "$(<"$setup_code")" =~ ^[a-f0-9]{64}$ ]]
