@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, test } from "bun:test"
 import {
-  buildSetupUrl,
   checkServices,
   checkSetupToken,
   parseComposePs,
   parseEnvFile,
+  setupInstructions,
   setupTokenRequired,
   summarize,
 } from "./check-stack"
@@ -127,21 +127,27 @@ describe("checkServices", () => {
   })
 })
 
-describe("buildSetupUrl", () => {
-  test("appends the token when nothing else can carry it", () => {
-    expect(buildSetupUrl("http://localhost:5173", true, "tok", false)).toBe(
-      "http://localhost:5173/setup?token=tok"
-    )
+describe("setupInstructions", () => {
+  test("never prints the configured code when a setup cookie is unavailable", () => {
+    const code = "setup-output-test-marker"
+    const detail = checkSetupToken(true, code).detail
+    for (const grant of [false, undefined]) {
+      const output = setupInstructions("http://localhost:5173", true, grant)
+      expect(output.split("\n")[0]).toBe("http://localhost:5173/setup")
+      expect(output).toContain("formulaire")
+      expect(detail).toContain("PLOYDOK_SETUP_TOKEN")
+      expect(`${detail}\n${output}`).not.toContain(code)
+    }
   })
 
   test("omits the query string when the gate is off", () => {
-    expect(buildSetupUrl("http://localhost:5173", false, "tok", false)).toBe(
+    expect(setupInstructions("http://localhost:5173", false, false)).toBe(
       "http://localhost:5173/setup"
     )
   })
 
   test("omits the token when the API grants a setup cookie", () => {
-    expect(buildSetupUrl("http://localhost:5173", true, "tok", true)).toBe(
+    expect(setupInstructions("http://localhost:5173", true, true)).toBe(
       "http://localhost:5173/setup"
     )
   })
