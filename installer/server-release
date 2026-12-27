@@ -109,6 +109,10 @@ stage_server_images() {
       jq -er '.config.digest')"
     [[ "$config" == "${configs[$component]}" ]] || fail "registry changed $component"
     ref="$registry/$repo@$digest"
+    # Removing a repository's last tag also drops its local digest on Docker
+    # with containerd. Remove it before pulling the immutable reference.
+    docker image rm "$target" >/dev/null
+    local_tags=()
     docker pull "$ref" >/dev/null
     server_images[$component]="$ref"
     printf -v "PLOYDOK_${component^^}_IMAGE" '%s' "$ref"
