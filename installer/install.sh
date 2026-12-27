@@ -17,6 +17,7 @@ PUBLIC_PORT="${PLOYDOK_PUBLIC_PORT:-}"
 DOMAIN_BASE="${PLOYDOK_DOMAIN_BASE:-}"
 PUBLIC_ORIGIN=""
 SETUP_TOKEN_REQUIRED="${PLOYDOK_SETUP_TOKEN_REQUIRED:-}"
+SERVER_INSTALL=0
 ALERT_WEBHOOK_URL="${PLOYDOK_ALERT_WEBHOOK_URL:-}"
 SKIP_DOCKER_INSTALL=0
 MANAGE_FIREWALL=0
@@ -818,6 +819,9 @@ install_cli() {
   if [[ -f "$src" ]]; then
     install -D -m 0755 "$src" "$(real_path /usr/local/lib/ploydok/verify-restored-platform)"
   fi
+  if [[ "$SERVER_INSTALL" == 1 ]]; then
+    install -D -m 0755 "$(install_dir)/get-ploydok.sh" "$(real_path /usr/local/lib/ploydok/get-ploydok.sh)"
+  fi
 }
 
 # Vérifie la signature keyless OIDC des images publiées par
@@ -1173,15 +1177,29 @@ main() {
   configure_binds
   resolve_public_endpoint
   log "installing Ploydok $VERSION in mode=$MODE install_dir=$INSTALL_DIR data_dir=$DATA_DIR origin=$PUBLIC_ORIGIN"
-  takeover_proxy
+  if [[ "$SERVER_INSTALL" == 1 ]]; then
+    # A fresh server package never takes a proxy away from its owner.
+    if [[ "$MODE" != coexist ]] && { has_port_conflict || [[ -n "$(active_proxy_services)" ]]; }; then
+      die "a proxy is already present. Configure --mode=coexist" 4
+    fi
+    stage_server_images
+  else
+    takeover_proxy
+  fi
   create_system_user
   create_directories
   generate_secrets
+  if [[ "$SERVER_INSTALL" == 1 ]]; then
+    local code
+    code="$(openssl rand -hex 32)"
+    write_file "$DATA_DIR/secrets/setup-token" 0400 root:root <<<"$code"
+    append_env_if_missing "$(real_path "$DATA_DIR/.env")" PLOYDOK_SETUP_TOKEN "$code"
+  fi
   generate_mtls
   generate_agent_pki
   prepare_runtime_transition
   ensure_swarm
-  verify_or_pull_images
+  if [[ "$SERVER_INSTALL" == 0 ]]; then verify_or_pull_images; fi
   write_templates
   configure_firewall
   install_cli
@@ -1190,11 +1208,13 @@ main() {
   db_migrate
   wait_health
   test_alert_receiver
-  if [[ "$SETUP_TOKEN_REQUIRED" == "1" ]]; then
+  if [[ "$SERVER_INSTALL" == 1 ]]; then
+    log "Open ${PUBLIC_ORIGIN}/setup. Read the setup code as root in $DATA_DIR/secrets/setup-token."
+  elif [[ "$SETUP_TOKEN_REQUIRED" == "1" ]]; then
     log "Ploydok installed. First admin is locked: open the URL printed in the API logs, or set PLOYDOK_SETUP_TOKEN."
   else
     log "Ploydok installed. Open ${PUBLIC_ORIGIN}/setup and create the first admin. The first person to submit the form owns the instance."
   fi
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi
