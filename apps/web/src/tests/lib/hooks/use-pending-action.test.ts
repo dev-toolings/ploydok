@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * Tests for use-pending-action.ts — the React-free timing core.
+ * Tests for the React-free timing core in use-pending-action.ts.
  */
 import { describe, expect, it, mock } from "bun:test"
 import { runPendingAction } from "../../../lib/hooks/use-pending-action"
@@ -17,12 +17,17 @@ describe("runPendingAction", () => {
   })
 
   it("adds nothing when the action is already slower than the floor", async () => {
-    const slow = (): Promise<string> =>
-      new Promise((resolve) => setTimeout(() => resolve("ok"), 80))
-    const start = Date.now()
-    await runPendingAction(slow, { minVisibleMs: 20 })
-
-    expect(Date.now() - start).toBeLessThan(160)
+    let finish!: (value: string) => void
+    const action = new Promise<string>((resolve) => {
+      finish = resolve
+    })
+    const pending = runPendingAction(() => action, { minVisibleMs: 20 })
+    // Let the floor elapse while the action is still pending. Once it
+    // finishes, its result must beat the next timer, even on a busy runner.
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    finish("ok")
+    const nextTimer = new Promise((resolve) => setTimeout(resolve, 0))
+    expect(await Promise.race([pending, nextTimer])).toBe("ok")
   })
 
   it("rejects immediately on error, without waiting out the floor", async () => {
