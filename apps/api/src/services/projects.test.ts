@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, mock, test } from "bun:test"
 import type { Db } from "@ploydok/db"
-import { ensureProjectDatabasesOnSwarmNetwork } from "./projects"
+import {
+  ensureProjectDatabasesOnSwarmNetwork,
+  projectSwarmNetworkName,
+} from "./projects"
 
 function dbWithDatabaseRows(
   rows: Array<{ id: string; host: string | null; container_id: string | null }>
@@ -22,6 +25,22 @@ function dbWithDatabaseRows(
 }
 
 describe("project swarm networks", () => {
+  test("keeps existing network names when a separator is internal", () => {
+    expect(projectSwarmNetworkName("ABC_d-E")).toBe("ploydok-swarm-proj-abc_d-e")
+  })
+
+  test("keeps distinct project IDs ending in separators valid for Swarm", () => {
+    const stem = "abcdefghijklmnopqrs-"
+    const ids = [stem + "_", stem + "-", stem + "a", "_".repeat(21)]
+    const names = ids.map(projectSwarmNetworkName)
+    expect(new Set(names).size).toBe(ids.length)
+    for (const name of names) {
+      expect(name).toMatch(/^ploydok-swarm-proj-[a-z0-9_-]*[a-z0-9]$/)
+      expect(name.length).toBeLessThanOrEqual(63)
+    }
+    expect(ids.map(projectSwarmNetworkName)).toEqual(names)
+  })
+
   test("attaches managed database containers with their DNS host alias", async () => {
     const networkConnect = mock(async () => undefined)
 
