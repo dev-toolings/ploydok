@@ -8,20 +8,35 @@ trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
 export PATH="$tmp/bin:$PATH" fixture="$tmp"
 mkdir -p bin data/installer/templates
-printf '#!/bin/sh\necho x86_64\n' >bin/uname
+printf '#!/bin/sh\nif [ "$1" = -s ]; then echo Linux; else echo x86_64; fi\n' >bin/uname
+printf '#!/bin/sh\nexec "$@"\n' >bin/sudo
+touch bin/flock
+export root expected_version=0.1.0-rc.2
 cat >bin/curl <<'SH'
 #!/usr/bin/env bash
 set -eu
 file="${@: -1}"
-[[ "$file" == ploydok-server-0.1.0-rc.2-linux-amd64.tar.gz* ]]
-[[ "$*" == *"https://github.com/dev-toolings/ploydok/releases/download/v0.1.0-rc.2/$file "* ]]
+repo=https://github.com/dev-toolings/ploydok
+if [[ "$file" == "$repo/releases/latest" ]]; then
+  [[ "$*" == *'%{redirect_url}'* ]]
+  echo "${redirect-$repo/releases/tag/v$expected_version}"
+  exit
+fi
+if [[ "$*" == *"$repo/releases/download/v$expected_version/get-ploydok.sh -o "* ]]; then
+  echo "$file" >"$fixture/launcher-path"
+  cat "$root/installer/get-ploydok.sh" >"$file"
+  if [[ -e "$fixture/tamper" ]]; then echo 'touch "$fixture/ran"' >>"$file"; fi
+  exit
+fi
+[[ "$file" == ploydok-server-"$expected_version"-linux-amd64.tar.gz* ]]
+[[ "$*" == *"$repo/releases/download/v$expected_version/$file "* ]]
 if [[ "$file" == *.json ]]; then echo bundle >"$file"; else cat "$fixture/archive" >"$file"; fi
 SH
 cat >bin/cosign <<'SH'
 #!/usr/bin/env bash
 set -eu
 [[ "$1" == verify-blob && -s "$2" && "$3" == --bundle && -s "$4" ]]
-[[ "$5" == --certificate-identity && "$6" == https://github.com/dev-toolings/ploydok/.github/workflows/release-images.yml@refs/tags/v0.1.0-rc.2 ]]
+[[ "$5" == --certificate-identity && "$6" == https://github.com/dev-toolings/ploydok/.github/workflows/release-images.yml@refs/tags/v"$expected_version" ]]
 [[ "$7" == --certificate-oidc-issuer && "$8" == https://token.actions.githubusercontent.com ]]
 [[ "${reject_signature:-0}" == 0 ]]
 SH
@@ -29,7 +44,7 @@ chmod +x bin/*
 cat >data/installer/server-release <<'SH'
 echo "$*" > "$fixture/ran"
 SH
-version=0.1.0-rc.2
+version="$expected_version"
 echo "$version" >data/VERSION
 echo amd64 >data/ARCH
 archive() { tar -C data -czf "$tmp/archive" VERSION ARCH installer; }
@@ -53,6 +68,31 @@ archive
 launch "$version"
 grep -Fxq "install --version=$version --public-host=dashboard.test" ran
 rm ran
+
+# Pipe the real entry point into Bash as shown in the quick start.
+(
+  export expected_version=1.2.3
+  echo "$expected_version" >data/VERSION
+  archive
+  quick() { bash -s -- --public-host=dashboard.test "$@" <"$root/installer/quickstart.sh"; }
+  redirect=https://github.com/dev-toolings/ploydok/releases reject quick
+  redirect=https://github.com/dev-toolings/ploydok/releases/tag/v1.2.3-rc.1 reject quick
+  redirect=https://example.org/releases/tag/v1.2.3 reject quick
+  reject quick --public-host=https://dashboard.test
+  reject quick --mode=takeover
+  [[ ! -e launcher-path ]]
+  touch tamper
+  reject quick
+  [[ ! -e "$(<launcher-path)" ]]
+  rm tamper
+  reject_signature=1 reject quick
+  quick --mode=coexist
+  grep -Fxq 'install --version=1.2.3 --public-host=dashboard.test --mode=coexist' ran
+  [[ ! -e "$(<launcher-path)" ]]
+  rm ran
+  echo 'Stable quick start and cleanup OK'
+)
+echo "$version" >data/VERSION
 
 cd data
 for file in install.sh get-ploydok.sh ploydok-cli ploydok-dr migrate-stack-descriptor \
