@@ -23,12 +23,12 @@ import {
 } from "../../i18n/dialog"
 import { useImportGitHubApp } from "../../../lib/github"
 import { apiBaseUrl } from "../../../lib/api/base"
+import { AddGitHubOrganizationApp } from "./AddGitHubOrganizationApp"
 import type { GitHubAppSummary, ImportGitHubAppPayload } from "../../../lib/github"
 
 interface GitHubAppSetupCardProps {
   isPending?: boolean
-  /** Receives the GitHub Enterprise address when one was entered. */
-  onCreate?: (baseUrl?: string) => void
+  onCreate?: (organization?: string, baseUrl?: string) => void
   onImported: () => void
   error?: string | null
   mode?: "setup" | "reconnect"
@@ -63,13 +63,14 @@ export function GitHubAppSetupCard({
       setEnterpriseUrlInvalid(true)
       return
     }
-    onCreate?.(baseUrl || undefined)
+    onCreate?.(undefined, baseUrl || undefined)
   }
   const [selectedAppId, setSelectedAppId] = React.useState("")
   const registeredApp =
     registeredApps?.length === 1
       ? registeredApps[0]
       : registeredApps?.find((app) => app.id === selectedAppId)
+  const [organizationOpen, setOrganizationOpen] = React.useState(false)
   const [showImport, setShowImport] = React.useState(mode === "reconnect")
   const [form, setForm] = React.useState<ImportGitHubAppPayload>({
     appId: "",
@@ -150,45 +151,39 @@ export function GitHubAppSetupCard({
           </div>
         </div>
       )}
-      {error && (
+      {compact && mode === "setup" && (
+        <p className="text-sm text-muted-foreground">
+          {t("github.notConfiguredHint")}
+        </p>
+      )}
+      {error && !organizationOpen && (
         <p className="text-sm text-destructive" role="alert">
           {error}
         </p>
       )}
-      <div className="flex w-full flex-wrap items-center gap-2">
-        {mode === "setup" && (
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              onClick={() => setShowImport((value) => !value)}
-              size="sm"
-              aria-expanded={showImport}
-              aria-controls={showImport ? importFormId : undefined}
-              disabled={isPending || importApp.isPending}
-              className="max-sm:min-h-11"
-            >
-              {t("github.reconnectExisting")}
-            </Button>
+      {mode === "setup" && !showImport && onCreate && (
+        <div className="flex w-full flex-wrap items-center gap-2">
+          {!organizationOpen && (
             <Button
               type="button"
               onClick={handleCreate}
               size="sm"
-              variant="outline"
               loading={isPending}
-              disabled={importApp.isPending}
               className="max-sm:min-h-11"
             >
               {isPending ? t("github.redirecting") : t("github.createApp")}
             </Button>
-          </div>
-        )}
-        <ReconnectGuide
-          appSlug={slug}
-          apiOrigin={reconnectUrls.apiOrigin}
-          webOrigin={reconnectUrls.webOrigin}
-        />
-      </div>
-      {mode === "setup" && (
+          )}
+          <AddGitHubOrganizationApp
+            onCreate={onCreate}
+            isPending={Boolean(isPending)}
+            error={error ?? null}
+            onOpenChange={setOrganizationOpen}
+            initialEnterpriseUrl={enterpriseUrl}
+          />
+        </div>
+      )}
+      {mode === "setup" && !organizationOpen && (
         <label className="flex w-full max-w-md flex-col gap-1.5 text-xs font-medium">
           {t("github.enterpriseUrl")}
           <Input
@@ -220,6 +215,31 @@ export function GitHubAppSetupCard({
               : t("github.enterpriseUrlHint")}
           </span>
         </label>
+      )}
+      {!organizationOpen && (
+        <div className="flex w-full flex-wrap items-center gap-2">
+          {mode === "setup" && (
+            <Button
+              type="button"
+              variant="link"
+              onClick={() => setShowImport((value) => !value)}
+              size="sm"
+              aria-expanded={showImport}
+              aria-controls={showImport ? importFormId : undefined}
+              disabled={isPending || importApp.isPending}
+              className="px-0 text-muted-foreground max-sm:min-h-11"
+            >
+              {showImport ? t("common:cancel") : t("github.reconnectExisting")}
+            </Button>
+          )}
+          {showImport && (
+            <ReconnectGuide
+              appSlug={slug}
+              apiOrigin={reconnectUrls.apiOrigin}
+              webOrigin={reconnectUrls.webOrigin}
+            />
+          )}
+        </div>
       )}
       {showImport && (
         <form

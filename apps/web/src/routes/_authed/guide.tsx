@@ -53,21 +53,21 @@ function GuidePage(): React.JSX.Element {
 
         <section className="grid gap-4 lg:grid-cols-3">
           <QuickCard
-            title="1. Create the App"
-            body="Use Settings > GitHub in Ploydok, then click Create GitHub App. Ploydok posts a manifest to GitHub."
-            ctaLabel="Open GitHub settings"
+            title={t("onboarding:guide.step1Title")}
+            body={t("onboarding:guide.step1Body")}
+            ctaLabel={t("onboarding:guide.step1Cta")}
             to="/settings/git-providers/$slug" params={{ slug: "github" }}
           />
           <QuickCard
-            title="2. Install the App"
-            body="From Settings > GitHub, use Install on GitHub. Ploydok now starts through the API with a signed state."
+            title={t("onboarding:guide.step2Title")}
+            body={t("onboarding:guide.step2Body")}
             href={installUrl}
-            ctaLabel="Open install flow"
+            ctaLabel={t("onboarding:guide.step2Cta")}
           />
           <QuickCard
-            title="3. Confirm the return"
-            body="After Install, GitHub must return to /github/app/setup, then Ploydok must land back on /settings/git-providers/github."
-            ctaLabel="Review expected URLs"
+            title={t("onboarding:guide.step3Title")}
+            body={t("onboarding:guide.step3Body")}
+            ctaLabel={t("onboarding:guide.step3Cta")}
             to="#expected"
           />
         </section>
@@ -88,7 +88,7 @@ function GuidePage(): React.JSX.Element {
           <WhatYouShouldSee
             title="What you should see in Ploydok"
             lines={[
-              "Settings > GitHub shows either an unconfigured state with Create GitHub App, or a configured state with the app name and install link.",
+              t("onboarding:guide.ownerChoice"),
               "If the app already exists but install return is broken, use this guide before assuming the frontend is at fault.",
             ]}
           />
@@ -101,7 +101,7 @@ function GuidePage(): React.JSX.Element {
         >
           <ol className="space-y-3 text-sm leading-6 text-foreground">
             <li>1. Open <Link to="/settings/git-providers/$slug" params={{ slug: "github" }} className="text-primary underline-offset-2 hover:underline">Settings {"->"} GitHub</Link>.</li>
-            <li>2. Click <strong>Create GitHub App</strong>.</li>
+            <li>2. {t("onboarding:guide.step1Body")}</li>
             <li>3. GitHub opens the App creation form with the manifest already injected.</li>
             <li>4. Confirm the creation on GitHub.</li>
             <li>5. GitHub redirects to the callback URL, and Ploydok stores the generated app credentials.</li>
@@ -128,7 +128,7 @@ function GuidePage(): React.JSX.Element {
           description="The install button should not send you straight to a static GitHub URL anymore. It should go through the API start route first."
         >
           <ol className="space-y-3 text-sm leading-6 text-foreground">
-            <li>1. From <Link to="/settings/git-providers/$slug" params={{ slug: "github" }} className="text-primary underline-offset-2 hover:underline">Settings {"->"} GitHub</Link>, click <strong>Install on GitHub</strong>.</li>
+            <li>1. {t("onboarding:guide.step2Body")}</li>
             <li>2. Ploydok redirects to <code>{installUrl}</code>.</li>
             <li>3. The API creates a signed state cookie, then redirects to GitHub <code>installations/new</code>.</li>
             <li>4. On GitHub, choose the target account or organization, then choose repository access.</li>

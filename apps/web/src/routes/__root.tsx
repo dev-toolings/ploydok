@@ -105,7 +105,12 @@ export const Route = createRootRoute({
     ],
     // The self-hosted control plane must render without leaking page visits to
     // a third-party font CDN. The design system uses its local/system fallbacks.
-    links: [{ rel: "stylesheet", href: appCss }],
+    links: [
+      { rel: "stylesheet", href: appCss },
+      { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
+      { rel: "apple-touch-icon", href: "/logo192.png" },
+      { rel: "manifest", href: "/manifest.json" },
+    ],
   }),
   shellComponent: RootDocument,
   errorComponent: RootErrorComponent,
@@ -222,7 +227,7 @@ function AuthSyncProvider({
     const unsubBroadcast = subscribeAuthEvents({
       onTokenRefreshed: () => {
         // A peer tab refreshed. The browser cookie store already has the new
-        // tokens — drop our cached /me so the next read picks them up.
+        // tokens. Drop our cached /me so the next read picks them up.
         invalidateGetCache()
       },
       onLoggedOut: () => {
