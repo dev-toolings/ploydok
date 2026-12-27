@@ -266,7 +266,7 @@ function stopServer(server: grpc.Server): Promise<void> {
 // Suite de tests
 // ---------------------------------------------------------------------------
 
-describe("Agent — containerCreate", () => {
+describe("Agent containerCreate", () => {
   let server: grpc.Server
   let socketPath: string
   let agent: Agent
@@ -350,7 +350,7 @@ describe("Agent — containerCreate", () => {
   })
 })
 
-describe("Agent — retry sur UNAVAILABLE", () => {
+describe("Agent retry sur UNAVAILABLE", () => {
   let server: grpc.Server
   let socketPath: string
   let agent: Agent
@@ -412,7 +412,48 @@ describe("Agent — retry sur UNAVAILABLE", () => {
   })
 })
 
-describe("Agent — timeout", () => {
+describe("Agent ingress inspection during a handoff", () => {
+  for (const scenario of [
+    { name: "reads the replacement agent", code: GrpcStatus.UNAVAILABLE, calls: 2, recover: true },
+    { name: "surfaces a persistent outage", code: GrpcStatus.UNAVAILABLE, calls: 2, recover: false },
+    { name: "does not retry a denied request", code: GrpcStatus.PERMISSION_DENIED, calls: 1, recover: false },
+  ]) {
+    it(scenario.name, async () => {
+      let calls = 0
+      const { server, socketPath } = await startMockServer({
+        ingressStatus: (_call, cb) => {
+          calls++
+          if (scenario.recover && calls === 2) {
+            cb(null, {
+              containerId: "replacement",
+              issues: [],
+              projectOverlays: [],
+              overlayInventoryComplete: true,
+            })
+            return
+          }
+          cb({ code: scenario.code, details: "agent handoff" }, null)
+        },
+      })
+      const agent = new Agent({ socketPath })
+      try {
+        const inspection = agent.ingressStatus(1_000)
+        if (scenario.recover) {
+          expect((await inspection).containerId).toBe("replacement")
+        } else {
+          await expect(inspection).rejects.toMatchObject({ code: scenario.code })
+        }
+        expect(calls).toBe(scenario.calls)
+      } finally {
+        agent.close()
+        await stopServer(server)
+        fs.rmSync(socketPath, { force: true })
+      }
+    })
+  }
+})
+
+describe("Agent timeout", () => {
   let server: grpc.Server
   let socketPath: string
   let agent: Agent
@@ -470,7 +511,7 @@ describe("Agent — timeout", () => {
   })
 })
 
-describe("Agent — containerLogs stream", () => {
+describe("Agent containerLogs stream", () => {
   let server: grpc.Server
   let socketPath: string
   let agent: Agent
