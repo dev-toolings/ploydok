@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //
-// ploydok-agent — entry point.
+// ploydok-agent entry point.
 //
 // Bootstraps tracing (JSON), connects to Docker, binds a Unix socket or TCP
 // listener, and serves the gRPC AgentService with mTLS.
@@ -13,7 +13,7 @@
 //                             precedence over PLOYDOK_AGENT_SOCKET.
 //   PLOYDOK_AGENT_PKI_DIR     PKI directory for mTLS certs
 //                             (default: /var/lib/ploydok/pki)
-//   PLOYDOK_AGENT_INSECURE    Set to "1" to disable mTLS (dev/CI only — DANGER)
+//   PLOYDOK_AGENT_INSECURE    Set to "1" to disable mTLS (dev/CI only)
 //   PLOYDOK_VALIDATOR_CONFIG  Path to a TOML/JSON validator config file
 //   DOCKER_HOST               Override Docker daemon endpoint
 
@@ -22,6 +22,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::net::{TcpListener, UnixListener};
+use tokio::signal::unix::{signal, SignalKind};
 use tokio_stream::wrappers::{TcpListenerStream, UnixListenerStream};
 use tonic::transport::Server;
 use tracing::{info, warn};
@@ -119,30 +120,35 @@ async fn main() -> anyhow::Result<()> {
     let host_sampler = host_stats::HostSampler::new();
     Arc::clone(&host_sampler).spawn_poll_task();
 
-    let make_svc = || {
-        AgentServer::new(AgentService::new(
-            docker.clone(),
-            Arc::clone(&validator),
-            Arc::clone(&audit_signer),
-            Arc::clone(&host_sampler),
-        ))
-    };
-
-    let tls = if insecure {
-        warn!("⚠️  mTLS DÉSACTIVÉ (PLOYDOK_AGENT_INSECURE=1) — NE JAMAIS UTILISER EN PRODUCTION");
-        None
+    let mut builder = Server::builder();
+    if insecure {
+        warn!("mTLS disabled (PLOYDOK_AGENT_INSECURE=1). Never use in production.");
     } else {
         let pki_dir =
             std::env::var("PLOYDOK_AGENT_PKI_DIR").unwrap_or_else(|_| DEFAULT_PKI_DIR.to_string());
         let pki = pki::ensure_pki(&pki_dir)?;
-        Some(
+        builder = builder.tls_config(
             tonic::transport::ServerTlsConfig::new()
                 .identity(tonic::transport::Identity::from_pem(
                     &pki.server_cert_pem,
                     &pki.server_key_pem,
                 ))
                 .client_ca_root(tonic::transport::Certificate::from_pem(&pki.ca_cert_pem)),
-        )
+        )?;
+    }
+
+    let server = builder.add_service(AgentServer::new(AgentService::new(
+        docker,
+        validator,
+        audit_signer,
+        host_sampler,
+    )));
+    // Swarm sends SIGTERM after starting the replacement. Let tonic send
+    // GOAWAY and finish in-flight RPCs within Docker's shutdown grace period.
+    let mut terminate = signal(SignalKind::terminate())?;
+    let shutdown = async move {
+        terminate.recv().await;
+        info!("draining agent RPCs");
     };
 
     if let Some(addr) = agent_addr {
@@ -150,19 +156,7 @@ async fn main() -> anyhow::Result<()> {
         let stream = TcpListenerStream::new(listener);
         info!(addr = %addr, "ploydok-agent listening");
 
-        let mut builder = Server::builder();
-        if let Some(tls) = tls {
-            builder
-                .tls_config(tls)?
-                .add_service(make_svc())
-                .serve_with_incoming(stream)
-                .await?;
-        } else {
-            builder
-                .add_service(make_svc())
-                .serve_with_incoming(stream)
-                .await?;
-        }
+        server.serve_with_incoming_shutdown(stream, shutdown).await?;
     } else if let Some(socket_path) = socket_path {
         let parent = socket_path
             .parent()
@@ -180,7 +174,7 @@ async fn main() -> anyhow::Result<()> {
 
         // Allow non-root host clients (e.g. the API running as the dev user) to
         // connect when the agent runs as root inside its container. We narrow
-        // the umask so the socket is born with mode 0o666 — eliminating the
+        // the umask so the socket is born with mode 0o666, eliminating the
         // race window before a post-bind chmod.
         //
         // SAFETY: umask() is process-global and not thread-safe. We call it
@@ -199,19 +193,7 @@ async fn main() -> anyhow::Result<()> {
         let stream = UnixListenerStream::new(listener);
         info!(socket = %socket_path.display(), "ploydok-agent listening");
 
-        let mut builder = Server::builder();
-        if let Some(tls) = tls {
-            builder
-                .tls_config(tls)?
-                .add_service(make_svc())
-                .serve_with_incoming(stream)
-                .await?;
-        } else {
-            builder
-                .add_service(make_svc())
-                .serve_with_incoming(stream)
-                .await?;
-        }
+        server.serve_with_incoming_shutdown(stream, shutdown).await?;
     }
 
     Ok(())

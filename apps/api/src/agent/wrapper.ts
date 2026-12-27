@@ -94,12 +94,17 @@ function callUnary<Req, Res>(
   ) => void,
   req: Req,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
-  retries: number = MAX_RETRIES
+  options?: { waitForReady: true }
 ): Promise<Res> {
   return new Promise<Res>((resolve, reject) => {
+    // Both readiness reads can outlive the retiring agent's channel. Allow
+    // reconnection and one fresh read within the original time budget.
+    const readDeadline = options?.waitForReady
+      ? new Date(Date.now() + timeoutMs)
+      : undefined
     const attempt = (remaining: number) => {
-      const deadline = new Date(Date.now() + timeoutMs)
-      fn(req, new grpc.Metadata(), { deadline }, (err, res) => {
+      const deadline = readDeadline ?? new Date(Date.now() + timeoutMs)
+      fn(req, new grpc.Metadata(options), { deadline }, (err, res) => {
         if (err) {
           const agentErr = toAgentError(err)
           if (agentErr.isTransient && remaining > 0) {
@@ -107,7 +112,6 @@ function callUnary<Req, Res>(
               { code: agentErr.code, remaining },
               "appel gRPC échoué, nouvelle tentative"
             )
-            // Retry immédiat — back-off plus sophistiqué peut être ajouté ici
             attempt(remaining - 1)
           } else {
             if (agentErr.isTransient) noteAgentUnavailable(agentErr)
@@ -119,7 +123,7 @@ function callUnary<Req, Res>(
         }
       })
     }
-    attempt(retries)
+    attempt(MAX_RETRIES)
   })
 }
 
@@ -336,7 +340,9 @@ export class Agent {
   ingressStatus(timeoutMs = 3_000): Promise<IngressStatusResponse> {
     return callUnary(
       (r, m, opts, cb) => this.client.ingressStatus(r, m, opts, cb),
-      {}, timeoutMs, 0
+      {},
+      timeoutMs,
+      { waitForReady: true }
     )
   }
 
@@ -348,7 +354,8 @@ export class Agent {
     return callUnary(
       (r, m, opts, cb) => this.client.hostStats(r, m, opts, cb),
       req,
-      timeoutMs
+      timeoutMs,
+      { waitForReady: true }
     )
   }
 
@@ -516,7 +523,7 @@ export class Agent {
   }
 
   // -------------------------------------------------------------------------
-  // RPC bidi-streaming — ContainerExec
+  // RPC bidi-streaming (ContainerExec)
   // -------------------------------------------------------------------------
 
   /**
@@ -606,7 +613,7 @@ export class Agent {
   }
 
   // -------------------------------------------------------------------------
-  // RPC server-streaming — DumpDatabase
+  // RPC server-streaming (DumpDatabase)
   // -------------------------------------------------------------------------
 
   /**
@@ -675,7 +682,7 @@ export class Agent {
   }
 
   // -------------------------------------------------------------------------
-  // RPC client-streaming — RestoreDatabase
+  // RPC client-streaming (RestoreDatabase)
   // -------------------------------------------------------------------------
 
   /**
