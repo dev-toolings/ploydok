@@ -2,14 +2,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 set -Eeuo pipefail
 
-# shellcheck source=installer/tests/shuttle-upgrade.sh
-source "$(dirname "${BASH_SOURCE[0]}")/shuttle-upgrade.sh"
+# shellcheck source=installer/tests/rollout.sh
+source "$(dirname "${BASH_SOURCE[0]}")/rollout.sh"
 export installer TEST_HOST=production PLOYDOK_INSTALL_SKIP_COSIGN=0 FAIL=guards
 launcher="$lib/get-ploydok.sh"
-mkdir -p "$root/var/lock"
 printf '#!/bin/sh\necho "$*" >> "$events"\n' > "$launcher"
 printf '#!/bin/sh\necho "${TEST_OWNER:-0:755}"\n' > "$root/bin/stat"
-printf '#!/bin/sh\ntest "$*" = "-n 9" && test "${FAIL}" != locked\n' > "$root/bin/flock"
 printf '#!/bin/sh\necho signed >> "$events"\nexit 1\n' > "$root/bin/cosign"
 chmod +x "$launcher" "$root/bin/"*
 for version in 1.0.0 0.1.0-rc.1 0.2.0-beta-test.1; do
@@ -57,25 +55,6 @@ if server_images='declare -A server_images=()' SERVER_UPGRADE=1 bash "$installer
   [[ "${handoff_ports[*]}" == '80:62880 443:62881' ]]
 )
 
-cat > "$root/server-release" <<'SH'
-#!/usr/bin/env bash
-set -Eeuo pipefail
-if [[ "$FAIL" != unlocked ]]; then exec 9>"$PLOYDOK_INSTALL_ROOT/var/lock/ploydok-shuttle-upgrade.lock"; fi
-if [[ "$FAIL" == wrong-lock ]]; then exec 9>"$PLOYDOK_INSTALL_ROOT/var/lock/other"; fi
-if [[ "$FAIL" != missing-array ]]; then
-  declare -A server_images
-  for component in api web agent caddy adminer; do
-    server_images[$component]="127.0.0.1:5000/ploydok-$component@$digest"
-  done
-  case "$FAIL" in
-    missing) unset 'server_images[agent]' ;;
-    altered) server_images[caddy]="$old_caddy" ;;
-    external) server_images[api]="example.test/ploydok-api@$digest" ;;
-  esac
-fi
-source "$installer/ploydok-cli" upgrade --version=0.1.0-rc.1 --image-manifest=/images --include-data-plane "$@"
-SH
-upgrade() { bash "$root/server-release" "$@"; }
 for FAIL in missing-array missing altered unlocked wrong-lock locked; do
   expect_failure
   [[ ! -s "$events" ]]
@@ -92,7 +71,7 @@ PLOYDOK_INSTALL_SKIP_COSIGN=1 expect_failure
 PLOYDOK_RELEASE_GATE=1 expect_failure
 TEST_NODES=2 expect_failure
 expect_failure --skip-migrations
-expect_failure --shuttle-staging
+expect_failure --unknown-upgrade-mode
 [[ ! -s "$events" ]]
 FAIL=handoff-unsupported expect_failure
 grep -qx preflight "$events"

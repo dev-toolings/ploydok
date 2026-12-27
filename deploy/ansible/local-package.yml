@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The package owns Docker, migration, ingress and readiness checks.
+- name: Identify the staging machine
+  ansible.builtin.command: hostname -s
+  check_mode: false
+  register: stage_hostname
+  changed_when: false
+
+- name: Restrict local unsigned upgrades to the lab
+  ansible.builtin.assert:
+    that:
+      - ansible_play_hosts_all | length == 1
+      - ploydok_local_platform in ['linux/amd64', 'linux/arm64']
+      - not ploydok_upgrade | bool or stage_hostname.stdout == 'ploydok-staging-01'
+      - ploydok_mode in ['takeover', 'coexist', 'bootstrap-http']
+
+- name: Check the source checkout before packaging
+  delegate_to: localhost
+  become: false
+  ansible.builtin.command:
+    chdir: "{{ ploydok_repo_root }}"
+    argv: [git, status, --porcelain=v1, --branch]
+  changed_when: false
+  check_mode: false
+  register: stage_checkout
+
+- name: Require a clean main branch
+  ansible.builtin.assert:
+    that:
+      - stage_checkout.stdout_lines | length == 1
+      - stage_checkout.stdout is match('^## main(?:\.\.\.|$)')
+    fail_msg: Build the staging package from a clean main checkout.
+
+- name: Install the exact package scanned on the controller
+  when: not ansible_check_mode
+  vars:
+    package_name: "ploydok-server-0.1.0-rc.local-linux-{{ ploydok_local_platform.split('/')[1] }}.tar.gz"
+    install_args: >-
+      {{ ['--public-host=' ~ public_host]
+         + (['--mode=' ~ ploydok_mode] if ploydok_mode != 'takeover' else [])
+         + (ploydok_extra_args | default([])) }}
+  block:
+    - name: Reserve a private local package directory
+      delegate_to: localhost
+      become: false
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: ploydok-local.
+      register: local_stage
+
+    - name: Build and scan all five images without publishing
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command:
+        chdir: "{{ ploydok_repo_root }}"
+        argv: [bash, scripts/release-local/release.sh, --version, 0.1.0-rc.local, --platform, "{{ ploydok_local_platform }}"]
+      environment:
+        PLOYDOK_LOCAL_BUNDLE_DIR: "{{ local_stage.path }}"
+      changed_when: true
+
+    - name: Measure the scanned package
+      delegate_to: localhost
+      become: false
+      ansible.builtin.stat:
+        path: "{{ local_stage.path }}/{{ package_name }}"
+        checksum_algorithm: sha256
+      register: local_archive
+
+    - name: Reserve a private directory on the target
+      ansible.builtin.tempfile:
+        state: directory
+        path: /var/tmp
+        prefix: ploydok-server.
+      register: remote_stage
+
+    - name: Transfer the server package over SSH
+      ansible.builtin.copy:
+        src: "{{ local_stage.path }}/{{ package_name }}"
+        dest: "{{ remote_stage.path }}/server.tar.gz"
+        mode: "0600"
+
+    - name: Measure the received package
+      ansible.builtin.stat:
+        path: "{{ remote_stage.path }}/server.tar.gz"
+        checksum_algorithm: sha256
+      register: received_archive
+
+    - name: Reject a different package before extracting it
+      ansible.builtin.assert:
+        that: received_archive.stat.checksum == local_archive.stat.checksum
+
+    - name: Extract the server package
+      ansible.builtin.unarchive:
+        src: "{{ remote_stage.path }}/server.tar.gz"
+        remote_src: true
+        dest: "{{ remote_stage.path }}"
+
+    - name: Apply the package using the Ploydok installer
+      ansible.builtin.command:
+        chdir: "{{ remote_stage.path }}"
+        argv: >-
+          {{ ['bash', 'installer/server-release',
+              'upgrade' if ploydok_upgrade | bool else 'install',
+              '--version=0.1.0-rc.local']
+             + ([] if ploydok_upgrade | bool else install_args) }}
+      changed_when: true
+
+  always:
+    - name: Remove the controller package even when deployment fails
+      delegate_to: localhost
+      become: false
+      ansible.builtin.file:
+        path: "{{ local_stage.path }}"
+        state: absent
+      when: local_stage.path is defined
+
+    - name: Remove the remote archive and extracted files
+      ansible.builtin.file:
+        path: "{{ remote_stage.path }}"
+        state: absent
+      when: remote_stage.path is defined

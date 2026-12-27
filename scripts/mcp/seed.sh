@@ -6,7 +6,7 @@
 # to it. Re-runnable: existing demo apps are reused, previous seed tokens are
 # revoked and replaced.
 #
-#   bash scripts/mcp/seed.sh                  # staging (deploy/shuttle-staging.json)
+#   bash scripts/mcp/seed.sh                  # staging (deploy/ansible/staging.json)
 #   bash scripts/mcp/seed.sh --target local   # local dev stack (API :3335)
 #   bash scripts/mcp/seed.sh --org inopan     # another organization (default claude-agent)
 #   bash scripts/mcp/seed.sh --no-apps        # tokens and .mcp.json only
@@ -50,15 +50,15 @@ die() { log "error: $*"; exit 1; }
 
 case "$target" in
   staging)
-    cfg=deploy/shuttle-staging.json
-    ssh_host="$(jq -r '.server.user + "@" + .server.host' "$cfg")"
-    ssh_port="$(jq -r '.server.port' "$cfg")"
-    ssh_key="$(jq -r '.server.identity_file' "$cfg")"
-    ssh_key="${ssh_key/#\~/$HOME}"
-    api_url="${PLOYDOK_STAGING_URL:-http://192-168-1-235.sslip.io}/api"
+    cfg=deploy/ansible/staging.json
+    ssh_host="$(jq -r '.all.hosts.staging | .ansible_user + "@" + .ansible_host' "$cfg")"
+    ssh_port="$(jq -r '.all.hosts.staging.ansible_port' "$cfg")"
+    ssh_args=(-o BatchMode=yes -p "$ssh_port")
+    if [[ -n "${ANSIBLE_PRIVATE_KEY_FILE:-}" ]]; then ssh_args+=(-i "$ANSIBLE_PRIVATE_KEY_FILE"); fi
+    api_url="${PLOYDOK_STAGING_URL:-$(jq -r '.all.hosts.staging.ploydok_public_url' "$cfg")}/api"
     name_prefix=ploydok-staging
     psql() {
-      ssh -o BatchMode=yes -p "$ssh_port" -i "$ssh_key" "$ssh_host" \
+      ssh "${ssh_args[@]}" "$ssh_host" \
         'c=$(sudo docker ps -qf name=ploydok_postgres) && sudo docker exec -i "$c" psql -U ploydok -d ploydok -v ON_ERROR_STOP=1 -qAt'
     }
     ;;

@@ -1,4 +1,4 @@
-# Reference app for the post-deploy smoke test (scripts/deploy-shuttle/smoke.ts).
+# Reference app for the post-deploy smoke test (scripts/staging/smoke.ts).
 # It reproduces what broke real deploys: a slim image without curl or wget, a
 # Dockerfile ARG without default that must come from a build variable, and a
 # non-root process that writes to /tmp.

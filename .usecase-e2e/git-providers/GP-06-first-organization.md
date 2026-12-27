@@ -17,7 +17,7 @@ Use the isolated staging instance on VM 235, an instance administrator and a Git
 | 3 | Choose `Connect a GitHub organization`, enter `dev-toolings` and check the owner returned by GitHub. Click `Create the App for this organization`. | GitHub offers creation for `dev-toolings` directly. |
 | 4 | Confirm the owner and create the App. | Ploydok displays the new private App with an Install action. No file download or manual credentials are required. |
 | 5 | Verify the approved test permissions before installation. Click Install in Ploydok and select only `dev-toolings/ploydok` on GitHub. Complete the return and grant the installation to the test workspace if required. | The repository picker lists the authorized repository and its branches. |
-| 6 | Deploy `main` from `scripts/deploy-shuttle/smoke-app` with Dockerfile, port 8080, automatic redeploy disabled and a non-secret build-only marker in `SMOKE_BUILD_TOKEN`. | The build resolves the expected commit and the public URL returns HTTP 200 with `ploydok-smoke` followed by the marker. |
+| 6 | Deploy `main` from `scripts/staging/smoke-app` with Dockerfile, port 8080, automatic redeploy disabled and a non-secret build-only marker in `SMOKE_BUILD_TOKEN`. | The build resolves the expected commit and the public URL returns HTTP 200 with `ploydok-smoke` followed by the marker. |
 
 ## Side effects
 

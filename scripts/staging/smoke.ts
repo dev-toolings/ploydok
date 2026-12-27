@@ -5,7 +5,7 @@
 // ~/.config/ploydok/smoke.env (mode 0600) or the environment, which wins:
 //   PLOYDOK_SMOKE_URL      instance origin, e.g. http://192-168-1-235.sslip.io
 //   PLOYDOK_SMOKE_TOKEN    API token with apps:read and apps:deploy
-//   PLOYDOK_SMOKE_APP_ID   id of the app deployed from scripts/deploy-shuttle/smoke-app
+//   PLOYDOK_SMOKE_APP_ID   id of the app deployed from scripts/staging/smoke-app
 // The smoke app is a normal app that anyone can delete from the UI. With the
 // keys below (and apps:write on the token) the script finds it by name in the
 // organization and recreates it when it is gone, instead of failing on 404:
