@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Entry point inside the archive authenticated by get-ploydok.sh.
+set -Eeuo pipefail
+umask 077
+
+components=(api web agent adminer caddy)
+declare -A configs=() server_images=()
+loaded=() local_tags=() seed='' volume_created=0
+registry=127.0.0.1:5000
+volume=ploydok_registry-data
+
+fail() { echo "Ploydok release: $*" >&2; exit 2; }
+
+check_contents() {
+  local key value component tag saved file
+  for file in VERSION COMMIT ARCH images.tar image-ids.env \
+    installer/{install.sh,get-ploydok.sh,ploydok-cli,ploydok-dr,migrate-stack-descriptor,ingress-handoff,verify-release-images,verify-restored-platform,templates/docker-stack.yml}; do
+    [[ -s "$file" && ! -L "$file" ]] || fail "missing $file"
+  done
+  commit="$(<COMMIT)"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ && "$(<VERSION)" == "$version" && "$(<ARCH)" == "$arch" ]] ||
+    fail 'wrong build, version or architecture'
+  while IFS='=' read -r key value || [[ -n "$key" ]]; do
+    [[ "$key" =~ ^PLOYDOK_(API|WEB|AGENT|ADMINER|CADDY)_IMAGE$ ]] || fail 'unknown image key'
+    component="${BASH_REMATCH[1],,}"
+    [[ "$value" =~ ^sha256:[0-9a-f]{64}$ && -z "${configs[$component]:-}" ]] ||
+      fail "invalid or duplicate $component"
+    configs[$component]="$value"
+  done <image-ids.env
+  # Docker's local ID may be an OCI index. Bind each tag to the platform
+  # config in the signed archive and check that config again after push.
+  saved="$(tar -xOf images.tar manifest.json)"
+  for component in "${components[@]}"; do
+    tag="ploydok-bundle/ploydok-$component:$commit-$arch"
+    [[ -n "${configs[$component]:-}" ]] || fail "missing $component"
+    jq -e --arg tag "$tag" --arg digest "${configs[$component]#sha256:}" '
+      length == 5 and ([.[] | select(.RepoTags == [$tag]) | .Config] |
+        . == ["blobs/sha256/" + $digest] or . == [$digest + ".json"])
+    ' <<<"$saved" >/dev/null || fail "missing or changed $component image"
+  done
+}
+
+stop_seed() {
+  if [[ -n "$seed" ]]; then
+    docker stop "$seed" >/dev/null
+    seed=
+  fi
+}
+
+cleanup_release() {
+  local status=$? tag
+  trap - EXIT
+  stop_seed || status=1
+  for tag in "${local_tags[@]}" "${loaded[@]}"; do
+    if docker image inspect "$tag" >/dev/null 2>&1; then
+      docker image rm "$tag" >/dev/null || status=1
+    fi
+  done
+  if [[ "$volume_created" == 1 ]]; then docker volume rm "$volume" >/dev/null || status=1; fi
+  rm -f -- "$manifest"
+  exit "$status"
+}
+
+start_seed() {
+  local image existing listeners
+  image="$(awk '$1 == "image:" && $2 ~ /^registry:2@sha256:/ {print $2}' installer/templates/docker-stack.yml)"
+  [[ "$image" =~ ^registry:2@sha256:[a-f0-9]{64}$ ]] || fail 'expected a pinned registry image'
+  existing="$(docker volume ls -q --filter "name=^$volume$")"
+  [[ -z "$existing" ]] || fail 'registry volume already exists'
+  listeners="$(ss -lntH 'sport = :5000')"
+  [[ -z "$listeners" ]] || fail 'port 5000 is already occupied'
+  docker volume create --label com.docker.stack.namespace=ploydok "$volume" >/dev/null
+  volume_created=1
+  # The permanent Swarm registry mounts this same volume after the seed
+  # process exits. No published port or temporary firewall rule is needed.
+  seed="$(docker run --rm -d --network host --env REGISTRY_HTTP_ADDR="$registry" \
+    --mount "type=volume,source=$volume,target=/var/lib/registry" "$image")"
+  curl -q --noproxy '*' -fsS --retry 10 --retry-connrefused --retry-delay 1 \
+    "http://$registry/v2/" >/dev/null
+}
+
+stage_server_images() {
+  local component tag repo digest ref config target present
+  local accept='Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
+  local -a push=(docker image push)
+  if docker image push --help | grep -q -- '--platform'; then push+=(--platform "linux/$arch"); fi
+  for component in "${components[@]}"; do
+    tag="ploydok-bundle/ploydok-$component:$commit-$arch"
+    present="$(docker image ls --quiet "$tag")"
+    [[ -z "$present" ]] || fail "staging tag already exists: $tag"
+    loaded+=("$tag")
+  done
+  docker image load --input images.tar
+  if [[ "$action" == install ]]; then start_seed; fi
+  for component in "${components[@]}"; do
+    tag="ploydok-bundle/ploydok-$component:$commit-$arch"
+    repo="ploydok-$component"
+    target="$registry/$repo:$commit-$arch"
+    present="$(docker image ls --quiet "$target")"
+    [[ -z "$present" ]] || fail "local tag already exists: $target"
+    [[ "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$tag")" == "linux/$arch" ]] ||
+      fail "wrong platform for $component"
+    docker image tag "$tag" "$target"
+    local_tags+=("$target")
+    digest="$("${push[@]}" "$target" | awk '/digest: sha256:/ {print $3}')"
+    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "missing registry digest for $component"
+    config="$(curl -q --noproxy '*' -fsS -H "$accept" "http://$registry/v2/$repo/manifests/$digest" |
+      jq -er '.config.digest')"
+    [[ "$config" == "${configs[$component]}" ]] || fail "registry changed $component"
+    ref="$registry/$repo@$digest"
+    docker pull "$ref" >/dev/null
+    server_images[$component]="$ref"
+    printf -v "PLOYDOK_${component^^}_IMAGE" '%s' "$ref"
+    printf 'PLOYDOK_%s_IMAGE=%s\n' "${component^^}" "$ref" >>"$manifest"
+    echo "Verified $component $digest"
+  done
+  stop_seed
+  volume_created=0
+}
+
+server_release() {
+  [[ "$EUID" == 0 ]] || fail 'run the verified installer as root'
+  [[ ( "${1:-}" == install || "${1:-}" == upgrade ) && "${2:-}" == --version=* ]] ||
+    fail 'expected install or upgrade and a pinned version'
+  action="$1" version="${2#--version=}"
+  shift 2
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*)?$ ]] ||
+    fail 'invalid release version'
+  case "$(uname -m)" in
+    x86_64) arch=amd64; grep -qw avx2 /proc/cpuinfo || fail 'enable AVX2 for x86-64' ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) fail 'unsupported architecture' ;;
+  esac
+  cd "$(dirname "${BASH_SOURCE[0]}")/.."
+  [[ -z "${PLOYDOK_INSTALL_ROOT:-}" && "${PLOYDOK_INSTALL_DRY_RUN:-0}" == 0 &&
+     "${PLOYDOK_INSTALL_SKIP_COSIGN:-0}" == 0 && "${PLOYDOK_RELEASE_GATE:-0}" == 0 ]] ||
+    fail 'test overrides are not supported for server packages'
+  for cmd in flock curl; do command -v "$cmd" >/dev/null || fail "install $cmd first"; done
+  exec 9>/var/lock/ploydok-shuttle-upgrade.lock
+  flock -n 9 || fail 'a Ploydok installation or upgrade is already running'
+  if [[ "$action" == install ]]; then
+    if [[ -e /opt/ploydok/docker-stack.yml || -e /opt/ploydok/docker-compose.yml ||
+          -e /var/lib/ploydok/.env || -e /var/lib/ploydok/master.key ]]; then
+      fail 'existing installation preserved. Use ploydok-cli upgrade --version=X.Y.Z'
+    fi
+    for option in "$@"; do
+      case "$option" in
+        --mode=coexist|--public-host=*|--public-scheme=http|--public-scheme=https|--public-port=*|--domain-base=*|--skip-docker-install) ;;
+        *) fail "unsupported server install option: ${option%%=*}" ;;
+      esac
+    done
+    for cmd in jq ss iptables envsubst openssl; do
+      command -v "$cmd" >/dev/null && continue
+      command -v apt-get >/dev/null || fail "install $cmd first"
+      apt-get update
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        jq iproute2 iptables gettext-base openssl ca-certificates
+      break
+    done
+  else
+    [[ $# == 0 && -f /opt/ploydok/docker-stack.yml && -f /var/lib/ploydok/.env &&
+       -x /usr/local/lib/ploydok/get-ploydok.sh &&
+       "$(docker info --format '{{.Swarm.Nodes}}')" == 1 &&
+       "$(docker service inspect --format '{{index .Spec.Labels "com.docker.stack.namespace"}}' ploydok_registry)" == ploydok ]] ||
+      fail 'expected a packaged single-node installation'
+  fi
+
+  check_contents
+  # Use the same binaries and templates for local staging and signed releases.
+  # shellcheck source=installer/install.sh
+  source installer/install.sh --version="$version" --yes "$@"
+  SERVER_INSTALL=1 INSTALL_OWNER=root IMAGE_REGISTRY="$registry" SETUP_TOKEN_REQUIRED=1 RUNTIME=swarm
+  manifest="$(mktemp)"
+  trap cleanup_release EXIT
+  if [[ "$action" == install ]]; then
+    [[ "$PUBLIC_HOST" =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ ]] ||
+      fail 'set --public-host=dashboard.example.org'
+    main
+    bash installer/verify-release-images "$manifest"
+  else
+    stage_server_images
+    install_cli
+    # Keep errexit active. The rollout trap lives in the subshell only.
+    # shellcheck source=installer/ploydok-cli
+    (source installer/ploydok-cli upgrade "--version=$version" "--image-manifest=$manifest" --include-data-plane)
+  fi
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then server_release "$@"; fi

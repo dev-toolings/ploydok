@@ -51,6 +51,13 @@ fi
 for command in docker; do command -v "$command" >/dev/null || die "$command is required"; done
 if ((push)); then command -v skopeo >/dev/null || die 'skopeo is required for --push'; fi
 root="$(cd "$root" && pwd)"
+preview="${PLOYDOK_LOCAL_BUNDLE_DIR:-}"
+if [[ -n "$preview" ]]; then
+  [[ "$push" == 0 && "$version" == 0.1.0-rc.local && ${#platforms[@]} == 1 &&
+     "${images[*]}" == "api web agent caddy adminer" && "$preview" == /* ]] ||
+    die 'local bundles require all five images, one platform, 0.1.0-rc.local, an absolute output directory and no push'
+  command -v jq >/dev/null || die 'jq is required for server bundles'
+fi
 tmp="$(mktemp -d)"
 builder="ploydok-release-$(date +%s)-$$"
 trivy=aquasec/trivy:0.67.2
@@ -68,15 +75,15 @@ cleanup() {
   ((trivy_new)) && docker image rm "$trivy"
   # Trivy runs as the invoking uid, so its cache remains removable.
   rm -rf "$tmp"
-  log 'Disk usage after cleanup (bytes)'
-  df -B1 "$root"
+  log 'Disk usage after cleanup (KiB)'
+  df -kP "$root"
   exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-log 'Disk usage before build (bytes)'
-df -B1 "$root"
+log 'Disk usage before build (KiB)'
+df -kP "$root"
 docker buildx create --name "$builder" --driver docker-container >/dev/null
 build_version="candidate-$(git -C "$root" rev-parse HEAD)"
 for image in "${images[@]}"; do
@@ -124,6 +131,18 @@ for image in "${images[@]}"; do
       process.exit(0);'
   fi
 done
+if [[ -n "$preview" ]]; then
+  # Load exactly the scanned archives. Never overwrite an existing local tag.
+  for image in "${images[@]}"; do
+    target="ghcr.io/dev-toolings/ploydok-$image:$version"
+    [[ -z "$(docker image ls --quiet "$target")" ]] || die "local tag already exists: $target"
+    docker image load --input "$tmp/$image.tar"
+    local_tags+=("$target")
+    printf 'PLOYDOK_%s_IMAGE=%s\n' "${image^^}" "$target" >>"$tmp/sources.env"
+  done
+  bash "$root/scripts/release-server/package.sh" "$version" "${platform_csv#linux/}" \
+    "${build_version#candidate-}" "$tmp/sources.env" "$preview"
+fi
 if ((push)); then
   # Preflight every immutable tag before publishing any image. Registry reads
   # fail closed except for an explicit manifest-not-found response.

@@ -127,7 +127,9 @@ resolve_verified_image() {
     echo "could not resolve an immutable digest for $image" >&2
     exit 5
   }
-  verify_image "$resolved" >&2 || return 1
+  # A packaged release authenticates the image contents before seeding the
+  # local registry. A re-published digest has no independent GHCR signature.
+  if [[ "$SERVER_UPGRADE" == 0 ]]; then verify_image "$resolved" >&2 || return 1; fi
   printf '%s\n' "$resolved"
 }
 
@@ -413,9 +415,16 @@ prepare_shuttle_ingress() {
      "$(docker inspect --format '{{index .Config.Labels "ploydok.kind"}} {{index .Config.Labels "ploydok.component"}} {{.State.Running}}' ploydok-caddy)" == "infra caddy true" ]] || return 1
   admin="$(docker volume inspect -f '{{.Mountpoint}}' ploydok_caddy-admin-socket)"
   helper="$(real_path /usr/local/lib/ploydok/ingress-handoff)"
-  [[ -f "$helper" && ! -L "$helper" ]] || { echo "missing Shuttle ingress helper" >&2; return 1; }
+  [[ -f "$helper" && ! -L "$helper" ]] || { echo "missing ingress helper" >&2; return 1; }
   # shellcheck source=installer/ingress-handoff
   source "$helper"
+  if [[ "${2:-}" == preflight ]]; then
+    handoff_preflight ploydok-caddy "$admin" 80 443 || {
+      echo "Caddy handoff unavailable. Check public ports 80/443, relay ports, firewall and admin socket." >&2
+      return 1
+    }
+    return
+  fi
   handoff_bridge "$target"
   handoff_start "$target" ploydok-caddy "$admin" 80 443
 }
@@ -638,6 +647,35 @@ EOF
     [[ -n "$VERSION" ]] || { echo "--version is required" >&2; exit 1; }
     runtime="$(runtime_kind)"
     STAGED_UPGRADE="$SHUTTLE_STAGING"
+    SERVER_UPGRADE=0
+    launcher="$(real_path /usr/local/lib/ploydok/get-ploydok.sh)"
+    if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+      # Only the verified package sources this CLI, in a subshell holding
+      # the rollout lock. An environment variable cannot supply a Bash map.
+      [[ ${#BASH_SOURCE[@]} -ge 2 && "${BASH_SOURCE[1]##*/}" == server-release &&
+         "$(declare -p server_images 2>/dev/null)" == 'declare -A server_images='* &&
+         ${#server_images[@]} == 5 && $# == 3 && "$SHUTTLE_STAGING" == 0 &&
+         "$runtime" == swarm && "$DRY_RUN" == 0 && "$IMAGE_MANIFEST" == /* &&
+         "$INCLUDE_DATA_PLANE" == 1 && "${PLOYDOK_RELEASE_GATE:-0}" == 0 &&
+         "${PLOYDOK_INSTALL_SKIP_COSIGN:-0}" == 0 &&
+         /dev/fd/9 -ef "$(real_path /var/lock/ploydok-shuttle-upgrade.lock)" ]] && flock -n 9 || {
+        echo "server upgrade requires a verified package and the active upgrade lock" >&2
+        exit 2
+      }
+      SERVER_UPGRADE=1
+      STAGED_UPGRADE=1
+      declare -gA server_images
+    elif [[ $# == 1 && "$DRY_RUN" == 0 && "${PLOYDOK_RELEASE_GATE:-0}" == 0 &&
+            ( -e "$launcher" || -L "$launcher" ) ]]; then
+      [[ -f "$launcher" && -x "$launcher" && ! -L "$launcher" &&
+         "$(stat -c '%u:%a' "$launcher")" =~ ^0:[0-7][0145][0145]$ &&
+         "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*)?$ &&
+         "$VERSION" != *-rc.local ]] || {
+        echo "server upgrade requires a root-owned launcher and an exact release version" >&2
+        exit 2
+      }
+      exec "$launcher" upgrade "--version=$VERSION"
+    fi
     # The release job exercises an upgrade immediately after installing on a
     # disposable runner. Only an unclaimed, signed instance can use this path.
     if [[ "${PLOYDOK_RELEASE_GATE:-0}" == 1 ]]; then
@@ -702,13 +740,6 @@ EOF
     require_monitoring_assets "$descriptor"
     require_local_backup_mount "$descriptor"
     if [[ "$runtime" == "swarm" ]]; then require_rootless_buildkit "$descriptor"; fi
-    run chmod 0400 \
-      "$(real_path "$DATA_DIR/secrets/metrics-token")" \
-      "$(real_path "$DATA_DIR/secrets/alert-webhook-url")"
-    run chown 65534:65534 \
-      "$(real_path "$DATA_DIR/secrets/metrics-token")" \
-      "$(real_path "$DATA_DIR/secrets/alert-webhook-url")"
-
     if [[ -z "$REGISTRY" && -z "$IMAGE_MANIFEST" ]]; then
       REGISTRY="$(grep -E 'image: .*/ploydok-api(:|@)' "$descriptor" | head -n1 | sed -E 's#^.*image: (.*)/ploydok-api(:|@).*$#\1#')"
     fi
@@ -741,8 +772,12 @@ EOF
           echo "image manifest must pin ploydok-$service by sha256 digest" >&2
           exit 1
         }
-        if [[ "$SHUTTLE_STAGING" == 1 && "$value" != "127.0.0.1:5000/ploydok-$service@"* ]]; then
-          echo "staging images must come from the loopback registry" >&2
+        if [[ ( "$SHUTTLE_STAGING" == 1 || "$SERVER_UPGRADE" == 1 ) && "$value" != "127.0.0.1:5000/ploydok-$service@"* ]]; then
+          echo "local images must come from the loopback registry" >&2
+          exit 2
+        fi
+        if [[ "$SERVER_UPGRADE" == 1 && "$value" != "${server_images[$service]:-}" ]]; then
+          echo "manifest differs from the verified server package for $service" >&2
           exit 2
         fi
         if [[ "${PLOYDOK_RELEASE_GATE:-0}" == 1 && "$value" != "ghcr.io/dev-toolings/ploydok-$service@"* ]]; then
@@ -766,6 +801,16 @@ EOF
         resolved_images[$service]="$(resolve_verified_image "$REGISTRY/ploydok-$service:$VERSION")"
       done
     fi
+
+    if [[ "$SERVER_UPGRADE" == 1 ]]; then
+      prepare_shuttle_ingress "${resolved_images[caddy]}" preflight
+    fi
+    run chmod 0400 \
+      "$(real_path "$DATA_DIR/secrets/metrics-token")" \
+      "$(real_path "$DATA_DIR/secrets/alert-webhook-url")"
+    run chown 65534:65534 \
+      "$(real_path "$DATA_DIR/secrets/metrics-token")" \
+      "$(real_path "$DATA_DIR/secrets/alert-webhook-url")"
 
     if [[ "$STAGED_UPGRADE" == 0 ]]; then
       backup_descriptor="$(real_path "$DATA_DIR/backups/$(basename "$descriptor").pre-upgrade-$VERSION.yml")"
@@ -857,7 +902,7 @@ EOF
       rollout_started=1
       if [[ "$STAGED_UPGRADE" == 1 && "$DRY_RUN" != 1 ]]; then
         prepare_shuttle_agent "${resolved_images[agent]}"
-        if [[ "$SHUTTLE_STAGING" == 1 ]]; then
+        if [[ "$SHUTTLE_STAGING" == 1 || "$SERVER_UPGRADE" == 1 ]]; then
           prepare_shuttle_ingress "${resolved_images[caddy]}"
         fi
       fi
@@ -903,8 +948,14 @@ EOF
         # The last stream may have ended while monitoring was updated.
         handoff_release_id="$(handoff_wait handoff_rollout_ready "${resolved_images[caddy]}")"
       fi
-      bash "$(real_path /usr/local/lib/ploydok/verify-release-images)" "$manifest_path" \
-        "$(real_path "$INSTALL_DIR")" "$(real_path "$DATA_DIR")" "$handoff_release_id"
+      verifier="$(real_path /usr/local/lib/ploydok/verify-release-images)"
+      verify_args=("$manifest_path" "$(real_path "$INSTALL_DIR")" "$(real_path "$DATA_DIR")" "$handoff_release_id")
+      if [[ "$SERVER_UPGRADE" == 1 ]]; then
+        # shellcheck source=installer/verify-release-images
+        (source "$verifier" "${verify_args[@]}")
+      else
+        bash "$verifier" "${verify_args[@]}"
+      fi
       [[ "$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' ploydok_caddy-admin)" == "${resolved_images[caddy]}" ]] || {
         echo "Caddy admin bridge did not converge" >&2
         exit 1

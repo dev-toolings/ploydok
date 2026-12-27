@@ -35,7 +35,22 @@ for the same version. Uploads can partially succeed if the registry fails.
 No Git tag, branch push, release promotion or signing is performed.
 
 Locally built images are not signed by the GitHub workflow identity.
-Install them only in staging with `PLOYDOK_INSTALL_SKIP_COSIGN=1`.
+Use them only in staging. The direct registry installer requires
+`PLOYDOK_INSTALL_SKIP_COSIGN=1` for unsigned images.
+
+To build a private server package for a clean staging host, select one
+platform and all five images. This path requires Bash 4+, jq and a Docker
+image store that loads OCI archives and supports `image save --platform`.
+
+```bash
+PLOYDOK_LOCAL_BUNDLE_DIR="$(mktemp -d)" \
+  scripts/release-local/release.sh --version 0.1.0-rc.local --platform linux/amd64
+```
+
+The script prints the path of the retained package. It refuses to overwrite
+local tags or an existing package. Keep this archive private, authenticate it
+independently before using it on a lab host and delete it after validation.
+The [public launcher](../../installer/get-ploydok.sh) rejects local versions.
 
 `--root PATH` builds another checkout without copying this script there.
 `--smoke-api` also loads a temporary amd64 API image and checks Bun, runtime

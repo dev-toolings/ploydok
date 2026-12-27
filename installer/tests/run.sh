@@ -60,6 +60,7 @@ assert_file "$TMP/root/usr/local/lib/ploydok/ploydok-dr"
 assert_file "$TMP/root/usr/local/lib/ploydok/verify-restored-platform"
 assert_file "$TMP/root/usr/local/lib/ploydok/migrate-stack-descriptor"
 assert_file "$TMP/root/usr/local/lib/ploydok/ingress-handoff"
+assert_file "$TMP/root/usr/local/lib/ploydok/verify-release-images"
 assert_not_exists "$TMP/root/var/lib/ploydok/docker-compose.yml"
 assert_not_exists "$TMP/root/var/lib/ploydok/postgres"
 assert_not_exists "$TMP/root/var/lib/ploydok/redis"
@@ -627,11 +628,41 @@ assert_text_contains "$preloaded_output" "using the preloaded image 127.0.0.1:50
 assert_text_not_contains "$preloaded_output" "docker pull"
 assert_contains "$TMP/swarm-root/usr/local/lib/ploydok/update-stack.sh" 'PLOYDOK_COSIGN_IDENTITY_REGEXP:-$IDENTITY_REGEX'
 
+# A packaged first install uses the existing form with a root-held code.
+# Simulate an existing proxy and keep a real rendered Swarm descriptor.
+(
+  export PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_INSTALL_ROOT="$TMP/server-root"
+  source "$ROOT/installer/install.sh" --version=0.1.0-rc.2 --public-host=dashboard.test --mode=coexist --yes
+  SERVER_INSTALL=1 SETUP_TOKEN_REQUIRED=1 IMAGE_REGISTRY=127.0.0.1:5000
+  active_proxy_services() { echo nginx; }
+  stage_server_images() {
+    local service
+    for service in api web agent caddy adminer; do
+      printf -v "PLOYDOK_${service^^}_IMAGE" "127.0.0.1:5000/ploydok-$service@sha256:%064d" 3
+    done
+  }
+  main
+) >"$TMP/server.log" 2>&1
+setup_code="$TMP/server-root/var/lib/ploydok/secrets/setup-token"
+[[ "$(stat -c '%a' "$setup_code")" == 400 && "$(<"$setup_code")" =~ ^[a-f0-9]{64}$ ]]
+assert_contains "$TMP/server-root/var/lib/ploydok/.env" PLOYDOK_SETUP_TOKEN_REQUIRED=1
+[[ "$(sed -n 's/^PLOYDOK_SETUP_TOKEN=//p' "$TMP/server-root/var/lib/ploydok/.env")" == "$(<"$setup_code")" ]]
+assert_contains "$TMP/server.log" "https://dashboard.test/setup"
+if grep -Fq -f "$setup_code" "$TMP/server.log" || grep -qE 'systemctl (stop|disable) nginx|docker pull|/setup\?' "$TMP/server.log"; then
+  echo 'packaged install exposed a code, stopped a proxy or bypassed local images' >&2
+  exit 1
+fi
+assert_file "$TMP/server-root/usr/local/lib/ploydok/get-ploydok.sh"
+[[ "$(grep -c 'image: 127.0.0.1:5000/ploydok-.*@sha256:' "$TMP/server-root/opt/ploydok/docker-stack.yml")" == 6 ]]
+
 bash "$ROOT/installer/tests/migrate-stack-descriptor.sh"
 bash "$ROOT/installer/tests/bootstrap.sh"
 bash "$ROOT/installer/tests/disaster-recovery.sh"
 bash "$ROOT/installer/tests/release-images.sh"
+bash "$ROOT/installer/tests/server-package.sh"
+bash "$ROOT/installer/tests/server-release.sh"
 bash "$ROOT/installer/tests/shuttle-upgrade.sh"
+bash "$ROOT/installer/tests/server-upgrade.sh"
 bash "$ROOT/installer/tests/stack-stop.sh"
 bash "$ROOT/installer/tests/ingress-runtime.sh"
 

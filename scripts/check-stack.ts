@@ -26,9 +26,8 @@ const REQUIRED_ENV_KEYS = [
   "SESSION_SECRET",
 ]
 
-// apps/api/src/auth/setup-token.ts ignore silencieusement un
-// PLOYDOK_SETUP_TOKEN plus court et retombe sur un token aléatoire de 30 min :
-// la même borne doit être vérifiée ici, sinon l'URL affichée est fausse.
+// En dessous de cette borne, apps/api/src/auth/setup-token.ts remplace
+// PLOYDOK_SETUP_TOKEN par un code aléatoire de 30 minutes.
 const MIN_SETUP_TOKEN_LENGTH = 16
 
 const READY_TIMEOUT_MS = 30_000
@@ -95,7 +94,10 @@ export function checkSetupToken(
       detail: `PLOYDOK_SETUP_TOKEN fait ${value.length} caractères, minimum ${MIN_SETUP_TOKEN_LENGTH}. L'API l'ignorerait`,
     }
   }
-  return { level: "ok", detail: "PLOYDOK_SETUP_TOKEN permanent, URL stable" }
+  return {
+    level: "ok",
+    detail: `PLOYDOK_SETUP_TOKEN configuré dans ${ENV_FILE}`,
+  }
 }
 
 export function parseComposePs(stdout: string): Map<string, ComposeStatus> {
@@ -166,17 +168,15 @@ export function checkServices(
   return { level: "ok", detail: `${required.join(", ")} (running)` }
 }
 
-// Quand l'API accorde des sessions de setup (hors prod), /setup nu suffit :
-// elle dépose le token dans un cookie. La query string ne sert que si ce
-// mécanisme est coupé, ou si l'API n'a pas pu être interrogée.
-export function buildSetupUrl(
+// Le code reste dans le formulaire, jamais dans l'URL ni dans le terminal.
+export function setupInstructions(
   webOrigin: string,
   required: boolean,
-  token: string | undefined,
-  grantAllowed: boolean
+  grantAllowed: boolean | undefined
 ): string {
-  if (!required || grantAllowed || !token) return `${webOrigin}/setup`
-  return `${webOrigin}/setup?token=${token}`
+  const url = `${webOrigin}/setup`
+  if (!required || grantAllowed) return url
+  return `${url}\n  Si un code d’installation est demandé, saisis-le dans le formulaire.`
 }
 
 export function summarize(checks: Array<Check>): {
@@ -314,8 +314,10 @@ async function main(): Promise<void> {
   const tokenRequired = setupTokenRequired(
     env.get("PLOYDOK_SETUP_TOKEN_REQUIRED")
   )
-  const setupToken = env.get("PLOYDOK_SETUP_TOKEN")
-  report("setup-token", checkSetupToken(tokenRequired, setupToken))
+  report(
+    "setup-token",
+    checkSetupToken(tokenRequired, env.get("PLOYDOK_SETUP_TOKEN"))
+  )
 
   const composeArgs = [
     "docker",
@@ -519,7 +521,7 @@ async function main(): Promise<void> {
 
   // L'API lit PLOYDOK_SETUP_TOKEN une seule fois, au boot. Si elle tournait déjà
   // quand secrets-init a écrit la clé, elle sert encore un token aléatoire et
-  // l'URL ci-dessous serait rejetée en 403.
+  // le code configuré serait rejeté en 403.
   if (
     tokenRequired &&
     instanceState &&
@@ -542,11 +544,10 @@ async function main(): Promise<void> {
       bold("Aucun administrateur en base. Ouvre l’assistant de configuration.")
     )
     console.log(
-      `  ${buildSetupUrl(
+      `  ${setupInstructions(
         webOrigin,
         tokenRequired,
-        setupToken,
-        instanceState?.setup_session_grant_allowed ?? false
+        instanceState?.setup_session_grant_allowed
       )}`
     )
   } else if (userCount !== null && userCount > 0) {

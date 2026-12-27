@@ -4,7 +4,7 @@ import type { Db } from "@ploydok/db"
 import { users } from "@ploydok/db"
 import { env } from "../env"
 
-// 30 minutes — long enough for a human to spot the URL in logs, short enough
+// 30 minutes, long enough for a human to spot the URL in logs, short enough
 // to bound the exposure window if logs leak.
 const TOKEN_TTL_MS = 30 * 60 * 1000
 
@@ -32,10 +32,6 @@ function hasActiveToken(): boolean {
 
 function newRandom(): string {
   return randomBytes(32).toString("hex")
-}
-
-function buildSetupUrl(token: string): string {
-  return `${env.WEB_ORIGIN}/setup?token=${token}`
 }
 
 export async function bootstrapSetupToken(db: Db): Promise<void> {
@@ -66,7 +62,7 @@ export async function bootstrapSetupToken(db: Db): Promise<void> {
   if (presented && presented.length < MIN_ENV_TOKEN_LENGTH) {
     // eslint-disable-next-line no-console
     console.warn(
-      `[setup-token] PLOYDOK_SETUP_TOKEN is ${presented.length} chars, minimum ${MIN_ENV_TOKEN_LENGTH} — falling back to a generated token`
+      `[setup-token] PLOYDOK_SETUP_TOKEN is ${presented.length} chars, minimum ${MIN_ENV_TOKEN_LENGTH}. Falling back to a generated token`
     )
   }
   const fromEnv =
@@ -78,17 +74,18 @@ export async function bootstrapSetupToken(db: Db): Promise<void> {
     permanent: fromEnv !== null,
   }
 
-  const url = buildSetupUrl(value)
-  const expiry = fromEnv
-    ? "source: PLOYDOK_SETUP_TOKEN (no expiry)"
-    : "expires in 30 min — restart api to regenerate"
+  // Only legacy, short-lived links need the generated value in the banner.
+  const url = `${env.WEB_ORIGIN}/setup${fromEnv ? "" : `?token=${value}`}`
+  const guidance = fromEnv
+    ? "Enter the setup code configured in PLOYDOK_SETUP_TOKEN."
+    : "Expires in 30 minutes. Restart the API to regenerate."
   // eslint-disable-next-line no-console
   console.warn(
     [
       "",
       "┌─ Ploydok first boot ─────────────────────────────────────────────────────────┐",
       `│ Open: ${url}`,
-      `│ ${expiry}`,
+      `│ ${guidance}`,
       "└──────────────────────────────────────────────────────────────────────────────┘",
       "",
     ].join("\n")
@@ -156,7 +153,7 @@ export function clearSetupToken(): void {
   current = null
 }
 
-// Test-only — never call from production code.
+// Test-only. Never call from production code.
 export function __resetSetupTokenForTest(): void {
   current = null
   tokenlessBannerPrinted = false

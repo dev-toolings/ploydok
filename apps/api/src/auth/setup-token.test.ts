@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { describe, expect, test, beforeEach, afterEach } from "bun:test"
+import { describe, expect, test, beforeEach, afterEach, spyOn } from "bun:test"
 import { env } from "../env"
 import {
   __resetSetupTokenForTest,
@@ -65,6 +65,22 @@ describe("setup-token", () => {
     await bootstrapSetupToken(makeDb(0))
     clearSetupToken()
     expect(getSetupTokenState().active).toBe(false)
+  })
+
+  test("the first boot banner never prints an operator-provided setup code", async () => {
+    const code = "operator-provided-test-code"
+    Bun.env["PLOYDOK_SETUP_TOKEN"] = code
+    const banner = spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      await bootstrapSetupToken(makeDb(0))
+      const output = banner.mock.calls.flat().join("\n")
+      expect(output.includes(code)).toBe(false)
+      expect(output.includes("/setup?")).toBe(false)
+      expect(output).toContain(`${env.WEB_ORIGIN}/setup`)
+      expect(consumeSetupToken(code)).toBe(true)
+    } finally {
+      banner.mockRestore()
+    }
   })
 
   test("env override has no expiry but is consumed once", async () => {

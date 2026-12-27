@@ -176,6 +176,39 @@ expect_failure() {
   ! grep -Eq '^(dump|copy|early-promotion|unexpected|worker-redeployed)$' "$events" || exit 1
   if grep -qx rollback "$events"; then grep -qx worker-recovered "$events"; fi
 }
+# A real digest change must warm the bridge and data plane before deployment.
+# On failure the relay stays until the active descriptor has been reapplied.
+cat > "$lib/ingress-handoff" <<'SH'
+handoff_preflight() {
+  [[ "$*" == "ploydok-caddy /test/admin 80 443" ]] || return 1
+  echo preflight >> "$events"
+  [[ "$FAIL" != handoff-unsupported ]]
+}
+handoff_bridge() { echo bridge >> "$events"; }
+handoff_start() {
+  [[ "$*" == "127.0.0.1:5000/ploydok-caddy@$digest ploydok-caddy /test/admin 80 443" ]]
+  handoff_dir=/test/admin/handoff
+  echo warm >> "$events"
+  [[ "$FAIL" != handoff-start ]]
+}
+handoff_wait() {
+  [[ "$1" == handoff_rollout_ready ]]
+  if [[ "$FAIL" == handoff-drain ]]; then
+    echo "${digest#sha256:}"
+  fi
+  echo primary >> "$events"
+}
+handoff_finish() {
+  if [[ "$1" == "$old_caddy" ]]; then echo retired-old >> "$events"
+  elif [[ "$1" == "127.0.0.1:5000/ploydok-caddy@$digest" ]]; then echo retired-new >> "$events"
+  else return 1; fi
+  handoff_dir=
+}
+SH
+
+# server-upgrade.sh reuses this isolated engine, stack and handoff.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+
 export FAIL=guards
 TEST_HOST=production expect_failure
 [[ ! -s "$events" ]]
@@ -199,30 +232,6 @@ for FAIL in config filtered-config missing-worker wrong-worker offline-worker em
     *) [[ "$(grep -cx rollback "$events")" == 1 ]]; grep -qx ready "$events" ;;
   esac
 done
-# A real digest change must warm the bridge and data plane before deployment.
-# On failure the relay stays until the active descriptor has been reapplied.
-cat > "$lib/ingress-handoff" <<'SH'
-handoff_bridge() { echo bridge >> "$events"; }
-handoff_start() {
-  [[ "$*" == "127.0.0.1:5000/ploydok-caddy@$digest ploydok-caddy /test/admin 80 443" ]]
-  handoff_dir=/test/admin/handoff
-  echo warm >> "$events"
-  [[ "$FAIL" != handoff-start ]]
-}
-handoff_wait() {
-  [[ "$1" == handoff_rollout_ready ]]
-  if [[ "$FAIL" == handoff-drain ]]; then
-    echo "${digest#sha256:}"
-  fi
-  echo primary >> "$events"
-}
-handoff_finish() {
-  if [[ "$1" == "$old_caddy" ]]; then echo retired-old >> "$events"
-  elif [[ "$1" == "127.0.0.1:5000/ploydok-caddy@$digest" ]]; then echo retired-new >> "$events"
-  else return 1; fi
-  handoff_dir=
-}
-SH
 FAIL=handoff-start expect_failure
 grep -qx warm "$events"
 ! grep -qx deploy "$events" || exit 1
