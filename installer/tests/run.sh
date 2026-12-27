@@ -663,6 +663,7 @@ bash "$ROOT/installer/tests/server-package.sh"
 bash "$ROOT/installer/tests/server-release.sh"
 bash "$ROOT/installer/tests/shuttle-upgrade.sh"
 bash "$ROOT/installer/tests/server-upgrade.sh"
+bash "$ROOT/installer/tests/swarm-first-readiness.sh"
 bash "$ROOT/installer/tests/stack-stop.sh"
 bash "$ROOT/installer/tests/ingress-runtime.sh"
 
