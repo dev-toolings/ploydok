@@ -129,8 +129,11 @@ jobs:
           context: infra/caddy
           tags: ploydok-caddy:local
           load: true
-          cache-from: type=gha,scope=ploydok-caddy
-          cache-to: type=gha,mode=max,scope=ploydok-caddy
+          # Reuse release layers without dropping ARM64 from the release index.
+          cache-from: |
+            type=gha,scope=ci-ploydok-caddy
+            type=gha,scope=ploydok-caddy
+          cache-to: type=gha,mode=max,scope=ci-ploydok-caddy
 
       # The compose file refuses to start Caddy without the host folder it
       # serves static sites from (`make secrets-init` sets it in dev). The API
