@@ -18,6 +18,13 @@ github() {
 }
 launch() {
   echo "$*" >>"$tmp/actions"
+  if [[ "${during_rollback:-0}" == 1 ]]; then
+    [[ "$(tail -1 "$tmp/units")" == 'stop ploydok-refresh.timer' ]]
+    # A timer tick queued before stop may still reach the lock.
+    before="$(status_json)"
+    ( flock() { [[ "$*" == '-n -E 75 8' ]] || return 64; return 75; }; change refresh )
+    [[ "$(status_json)" == "$before" ]]
+  fi
   if [[ "${reject:-0}" == 1 ]]; then return 1; fi
   if [[ "$1" == upgrade ]]; then record "${2#*=}" "$legacy_commit" "$current"; fi
 }
@@ -47,7 +54,8 @@ run_change refresh
 assert_state '.current=="0.1.10" and .previous=="0.1.9" and .phase=="idle"'
 run_change update
 assert_state '.phase=="idle" and .latest=="0.1.10"'
-run_change rollback
+during_rollback=1 run_change rollback
+[[ "$(tail -1 "$tmp/units")" == 'start ploydok-refresh.timer' ]]
 assert_state '.current=="0.1.9" and (.auto|not)'
 for option in --version=0.1.8 --version=0.1.9 --version=0.1.10-rc.1 --version=edge; do
   if run_change upgrade "$option" 2>/dev/null; then exit 1; fi
@@ -77,4 +85,25 @@ run_change apply 0.1.10
 assert_state '.current=="0.1.10"'
 run_change upgrade --version=0.2.0
 assert_state '.current=="0.2.0"'
+set +e
+( set -e; reject=1 change rollback ) 2>/dev/null
+rc=$?
+set -e
+[[ "$rc" != 0 && "$(tail -1 "$tmp/units")" == 'start ploydok-refresh.timer' ]]
+assert_state '.phase=="failed" and .reason=="install" and .current=="0.2.0"'
+before="$(status_json)"
+if ( flock() { return 64; }; change refresh ) 2>/dev/null; then exit 1; fi
+if command -v flock >/dev/null && ! declare -F flock >/dev/null; then
+  (
+    exec 7>"$lock"
+    flock -n 7
+    run_change refresh
+    for action in update upgrade apply rollback; do
+      if run_change "$action" 2>/dev/null; then exit 1; fi
+    done
+  )
+fi
+[[ "$(status_json)" == "$before" ]]
+run_change refresh
+assert_state '.phase=="idle" and .current=="0.2.0"'
 echo 'Server updates, idle policy and rollback OK'

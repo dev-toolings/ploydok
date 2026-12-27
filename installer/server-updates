@@ -110,7 +110,15 @@ apply_release() {
   if [[ "$mode" == auto && ! -f "$state/auto" ]]; then return; fi
   reason=install
   phase installing
-  "$launcher" upgrade "--version=$target"
+  (
+    # A downgrade replaces this script before the rollout finishes. Keep
+    # the timer from invoking an older lock handler during that window.
+    if [[ "$mode" == rollback ]] && systemctl is-active --quiet ploydok-refresh.timer; then
+      trap 'systemctl start ploydok-refresh.timer' EXIT
+      systemctl stop ploydok-refresh.timer
+    fi
+    "$launcher" upgrade "--version=$target"
+  )
   if [[ "$target" == 0.1.0 ]]; then
     matches_release api "$legacy_commit" || fail 'unexpected legacy release'
     rm -f "$state/auto"
@@ -128,7 +136,15 @@ ready() {
 # One writer. A second lock in server-release also protects old CLI callers.
 change() {
   exec 8>"$lock"
-  flock -n 8 || fail 'another update is in progress'
+  # Reserve a distinct exit code for contention. Only a scheduled check
+  # can safely defer work to the next tick without changing the receipt.
+  flock -n -E 75 8 || {
+    local rc=$?
+    [[ "$rc" == 75 ]] || fail "cannot acquire update lock (flock exit $rc)"
+    [[ "$1" == refresh ]] || fail 'another update is in progress'
+    echo 'Skipping refresh: another update is in progress'
+    return 0
+  }
   current="$(current_version)"
   [[ "$current" =~ $stable ]] || fail 'no confirmed release'
   target='' reason=''
@@ -171,7 +187,7 @@ change() {
       newer "$current" "$target" || fail 'no earlier confirmed release'
       rm -f "$state/auto"
       echo 'Rolling back server software only. Database migrations remain in place.'
-      apply_release manual
+      apply_release rollback
       ;;
   esac
 }
