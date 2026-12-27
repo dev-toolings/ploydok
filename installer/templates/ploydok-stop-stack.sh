@@ -27,6 +27,8 @@ if [[ "$action" == remove ]]; then
   { errors="$(docker stack rm ploydok 2>&1 >&3)" || status=$?; } 3>&1
   [[ -z "$errors" ]] || printf '%s\n' "$errors" >&2
   if ((status != 0)); then
+    # Docker 29 appends this summary directly to the final task ID.
+    errors="${errors%'failed to remove some resources from stack: ploydok'}"
     expected="^(Failed to remove network [a-z0-9]+: ${busy}[[:space:]]*)+$"
     [[ "$errors" =~ $expected ]] || exit "$status"
   fi
@@ -60,7 +62,9 @@ while :; do
       if error="$(docker network rm --force "$id" 2>&1)"; then
         continue
       fi
-      if [[ ! "$error" =~ $busy ]]; then
+      # Unlike stack rm, network rm reports the command status on its own line.
+      error="${error%$'\nexit status 1'}"
+      if [[ ! "$error" =~ ^${busy}$ ]]; then
         printf '[ploydok-stop] could not remove %s: %s\n' "$name" "$error" >&2
         exit 1
       fi
