@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=Check for stable Ploydok releases
+[Timer]
+OnActiveSec=2min
+OnUnitActiveSec=15min
+RandomizedDelaySec=30s
+[Install]
+WantedBy=timers.target

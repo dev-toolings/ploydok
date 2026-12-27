@@ -1,4 +1,40 @@
 {
+  "serverUpdates": {
+    "title": "Ploydok updates",
+    "short": "Updates",
+    "description": "The server checks for stable releases every 15 minutes and verifies the signed package before installation.",
+    "available": "Ploydok v{{version}} is ready",
+    "lastCheck": "Last checked {{time}}",
+    "notes": "What’s new in v{{version}}",
+    "automatic": "Install when idle",
+    "policy": "When enabled, Ploydok installs prepared releases after 10 minutes without a running or queued build.",
+    "enable": "Enable",
+    "disable": "Disable",
+    "check": "Check for updates",
+    "review": "Review update",
+    "confirm": "Install v{{version}} now? Save your changes first. The dashboard may disconnect briefly and will reload when the server is ready.",
+    "install": "Install now",
+    "reload": "Reload dashboard",
+    "unavailable": "This server has no update service. Install the signed server package to manage updates here. For v0.1.0, run sudo ploydok-cli upgrade --version=0.1.1 on the host.",
+    "error": "Couldn’t reach the update service. Run sudo ploydok doctor on the server.",
+    "phase": {
+      "idle": "Up to date",
+      "checking": "Checking for updates",
+      "preparing": "Downloading and verifying the signature",
+      "ready": "Verified and ready to install",
+      "installing": "Installing update",
+      "reconnecting": "Waiting for the server to restart",
+      "failed": "Update paused",
+      "unchecked": "Waiting for the first check",
+      "complete": "Update installed"
+    },
+    "reason": {
+      "busy": "A deployment is active or could not be checked. Try again when it finishes.",
+      "check": "Couldn’t check GitHub for a stable release.",
+      "prepare": "Couldn’t download or verify the package. Check for updates again.",
+      "install": "The update did not finish. Check the server with sudo ploydok doctor."
+    }
+  },
   "close": "Close",
   "cancel": "Cancel",
   "save": "Save",

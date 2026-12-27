@@ -26,10 +26,8 @@ a GitLab project or an OCI image. Configure its domain, database and resource
 limits, then follow the rollout and inspect logs in the same workspace.
 
 > [!IMPORTANT]
-> **Pre-release.** Use Ploydok for development and controlled staging.
-> Until the first stable [server package](https://github.com/dev-toolings/ploydok/releases)
-> is published, use [local development](#local-development) or the
-> [staging playbook](deploy/README.md#staging-host-with-no-published-image).
+> Use the [signed server packages](https://github.com/dev-toolings/ploydok/releases)
+> for development and controlled staging.
 > [Production readiness](PRD-PLAN.md) is still in progress.
 
 ## Install on a VPS
@@ -135,11 +133,38 @@ change the existing callback URLs: keep the App's `/github/app/callback` and
 
 ## Upgrade a packaged server
 
-Replace `1.2.3` with the exact published version you want.
+On v0.1.0, use the installed CLI once to get the new controls.
 
 ```bash
-sudo ploydok-cli upgrade --version=1.2.3
+sudo ploydok-cli upgrade --version=0.1.1
 ```
+
+From v0.1.1, instance administrators can open **Ploydok updates** in the
+dashboard header. The host checks GitHub every 15 minutes and prepares the
+latest stable package in the background. Review the changes, confirm the
+version and keep the panel open to follow the restart. Save edits first.
+The dashboard offers a manual reload if it detects input.
+
+The same controls are available on the host. For a fresh install, save the
+[quick start](installer/quickstart.sh) as an executable named `ploydok` and
+run `./ploydok install --public-host=dashboard.example.org`, or use the
+[one-line installer](#install-on-a-vps).
+
+| Command | Effect |
+| --- | --- |
+| `ploydok version` | Print the installed release. |
+| `ploydok status [--json]` | Show the previous, installed and latest versions and the last check. |
+| `ploydok doctor` | Compare the five Swarm images with the release and check the updater and API readiness. |
+| `ploydok update` | Check for a newer stable release, download it and verify its signature without installing. |
+| `ploydok upgrade` | Apply the latest stable release. Use `--version=X.Y.Z` to select a newer release explicitly. |
+| `ploydok auto on` / `ploydok auto off` | Enable or disable installation after ten minutes without build activity. |
+| `ploydok rollback` | Reinstall the previous signed server package and disable automatic installation. Database migrations remain in place. |
+
+Automatic installation is **off by default**. A pending or running build
+blocks installation. The host verifies the package again before applying it.
+If installation fails, inspect `ploydok status` and `ploydok doctor` before
+retrying. The API only sends limited requests to a host service over a Unix
+socket. The service keeps running while the API restarts.
 
 An ingress change requires a single manager and direct Caddy bindings on
 ports 80 and 443. The CLI refuses an unsupported handoff before migration.

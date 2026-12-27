@@ -102,6 +102,7 @@ import { CommandBar, detectMac } from "./CommandBar"
 import { CommandPaletteRoot } from "./CommandPalette"
 import { AppActivityIndicator } from "./AppActivityIndicator"
 import { BuildActivityIndicator } from "./BuildActivityIndicator"
+import { ServerUpdates } from "./ServerUpdates"
 import { NotificationBell } from "./NotificationBell"
 import {
   extractAppId,
@@ -1337,6 +1338,7 @@ export function AppShell({
             </div>
             <div className="flex shrink-0 items-center gap-1 md:min-w-0 md:flex-1 md:justify-end">
               <MobileSearchButton />
+              {me?.is_instance_admin && <ServerUpdates />}
               <BuildActivityIndicator />
               <AppActivityIndicator />
               <NotificationBell />

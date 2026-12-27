@@ -61,6 +61,7 @@ import { createOrgMonitoringRouter } from "./routes/org-monitoring"
 import { createHostStatsRouter } from "./routes/host-stats"
 import { createDiskRouter } from "./routes/disk"
 import { createAdvisoriesRouter } from "./routes/advisories"
+import { createServerUpdatesRouter } from "./routes/server-updates"
 import { auditPubkeyRouter } from "./routes/audit-pubkey"
 import { getDefaultOrganizationForUser } from "./services/organizations"
 import {
@@ -623,6 +624,7 @@ app.route("/organizations", createOrgMonitoringRouter(db))
 
 // CVE/advisory scanner — admin platform + app-scoped org endpoints.
 app.use("/admin/*", requireAuth(db))
+app.route("/admin/server-updates", createServerUpdatesRouter(db))
 app.use("/organizations/*/apps/*/advisories", requireAuth(db))
 app.route("/", createAdvisoriesRouter(db))
 

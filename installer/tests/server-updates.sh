@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+set -Eeuo pipefail
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=installer/server-updates
+source "$root/installer/server-updates"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+state="$tmp/state" cache="$tmp/cache" lock="$tmp/lock"
+launcher=launch
+if ! command -v flock >/dev/null; then flock() { :; }; fi
+github() {
+  case "$1" in
+    releases/latest) printf '{"draft":false,"prerelease":false,"tag_name":"%s"}' "${tag:-v0.1.10}" ;;
+    compare/*) echo '{"commits":[{"commit":{"message":"Fix test\nMore detail"}}]}' ;;
+    *) return 1 ;;
+  esac
+}
+launch() {
+  echo "$*" >>"$tmp/actions"
+  if [[ "${reject:-0}" == 1 ]]; then return 1; fi
+  if [[ "$1" == upgrade ]]; then record "${2#*=}" "$legacy_commit" "$current"; fi
+}
+idle() { [[ "${active:-0}" == 0 && ( "$1" != auto || "${recent:-0}" == 0 ) ]]; }
+systemctl() { echo "$*" >>"$tmp/units"; }
+matches_release() { [[ "$2" == "$legacy_commit" ]]; }
+run_change() ( change "$@" )
+assert_state() { status_json | jq -e "$1" >/dev/null; }
+[[ "$(current_version)" == 0.1.0 ]]
+record 0.1.9 "$legacy_commit" 0.1.0
+assert_state '.current=="0.1.9" and .previous=="0.1.0" and (.auto|not)'
+run_change update
+assert_state '.phase=="ready" and .changes==["Fix test"] and .latest=="0.1.10"'
+[[ "$(<"$tmp/actions")" == 'prepare --version=0.1.10' ]]
+serve <<< 'install 0.1.9' | jq -e '.error=="not_ready"' >/dev/null
+serve <<< 'install 0.1.10 xyz' | jq -e '.error=="not_ready"' >/dev/null
+serve <<< 'auto yes' | jq -e '.error=="invalid_action"' >/dev/null
+[[ ! -e "$tmp/units" ]]
+serve <<< 'install 0.1.10' >/dev/null
+[[ "$(<"$tmp/units")" == 'start --no-block ploydok-apply@0.1.10.service' ]]
+run_change refresh
+serve <<< 'auto on' | jq -e .auto >/dev/null
+recent=1 run_change refresh
+active=1 run_change refresh
+[[ "$(wc -l <"$tmp/actions")" -eq 1 ]]
+run_change refresh
+assert_state '.current=="0.1.10" and .previous=="0.1.9" and .phase=="idle"'
+run_change update
+assert_state '.phase=="idle" and .latest=="0.1.10"'
+run_change rollback
+assert_state '.current=="0.1.9" and (.auto|not)'
+for option in --version=0.1.8 --version=0.1.9 --version=0.1.10-rc.1 --version=edge; do
+  if run_change upgrade "$option" 2>/dev/null; then exit 1; fi
+done
+# Run failures outside conditional command lists so Bash keeps errexit.
+set +e
+( set -e; tag=v1.0.0-rc.1 change update ) 2>/dev/null
+rc=$?
+set -e
+[[ "$rc" != 0 ]]
+assert_state '.phase=="failed" and .reason=="check" and .target==null'
+set +e
+( set -e; reject=1 change update ) 2>/dev/null
+rc=$?
+set -e
+[[ "$rc" != 0 ]]
+assert_state '.phase=="failed" and .reason=="prepare" and .current=="0.1.9"'
+run_change update
+set +e
+( set -e; active=1 change apply 0.1.10 ) 2>/dev/null
+rc=$?
+set -e
+[[ "$rc" != 0 ]]
+assert_state '.phase=="failed" and .reason=="busy" and .current=="0.1.9"'
+run_change update
+run_change apply 0.1.10
+assert_state '.current=="0.1.10"'
+run_change upgrade --version=0.2.0
+assert_state '.current=="0.2.0"'
+echo 'Server updates, idle policy and rollback OK'

@@ -15,8 +15,9 @@ fail() { echo "Ploydok release: $*" >&2; exit 2; }
 check_contents() {
   local key value component tag saved file
   for file in VERSION COMMIT ARCH images.tar image-ids.env \
-    installer/{install.sh,get-ploydok.sh,ploydok-cli,ploydok-dr,migrate-stack-descriptor,ingress-handoff,verify-release-images,verify-restored-platform} \
-    installer/templates/{docker-stack.yml,ploydok-stop-stack.sh}; do
+    installer/{install.sh,get-ploydok.sh,quickstart.sh,server-updates,ploydok-cli,ploydok-dr,migrate-stack-descriptor,ingress-handoff,verify-release-images,verify-restored-platform} \
+    installer/templates/{docker-stack.yml,ploydok-stop-stack.sh} \
+    installer/templates/ploydok-{updates.socket,updates@.service,check.service,refresh.timer,refresh.service,apply@.service}; do
     [[ -s "$file" && ! -L "$file" ]] || fail "missing $file"
   done
   commit="$(<COMMIT)"
@@ -172,6 +173,10 @@ server_release() {
   fi
 
   check_contents
+  local previous=''
+  if [[ "$action" == upgrade ]]; then
+    previous="$(bash installer/server-updates current)"
+  fi
   # Use the same binaries and templates for local staging and signed releases.
   # shellcheck source=installer/install.sh
   source installer/install.sh --version="$version" --yes "$@"
@@ -189,6 +194,11 @@ server_release() {
     # Keep errexit active. The rollout trap lives in the subshell only.
     # shellcheck source=installer/ploydok-cli
     (source installer/ploydok-cli upgrade "--version=$version" "--image-manifest=$manifest" --include-data-plane)
+  fi
+  if [[ "$version" != *-* ]]; then
+    bash installer/server-updates record "$version" "$commit" "$previous"
+    systemctl daemon-reload
+    systemctl enable --now ploydok-updates.socket ploydok-refresh.timer
   fi
 }
 
