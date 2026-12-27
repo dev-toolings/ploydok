@@ -76,6 +76,14 @@ grep -q 'group: release-images-promotion' "$workflow" || {
   echo "release promotion must be serialized across SHAs and versions" >&2
   exit 1
 }
+# DinD exports only the runner platform. Its index must not replace the
+# multi-platform Caddy index used on the next release.
+integration="$ROOT/.github/workflows/ci-integration.yml"
+if ! grep -Fq 'cache-to: type=gha,mode=max,scope=ci-ploydok-caddy' "$integration" ||
+   grep -Eq 'cache-to:.*scope=ploydok-caddy(,|$)' "$integration"; then
+  echo "DinD must write its own Caddy cache, separate from release images" >&2
+  exit 1
+fi
 # The root has no Playwright dependency. A transient CLI installs browser
 # revisions that the test suite locked in apps/web cannot launch.
 if ! grep -B1 -F 'bunx --no-install playwright install --with-deps' "$workflow" | grep -Fq 'cd apps/web' ||
