@@ -14,7 +14,8 @@ RUN apt-get update \
       build-essential \
  && rm -rf /var/lib/apt/lists/*
 
-COPY package.json bun.lock ./
+# Swarm can override USER bun with a host UID. Ignore owner-only checkout modes.
+COPY --chmod=0644 package.json bun.lock ./
 COPY apps/api ./apps/api
 COPY apps/web/package.json ./apps/web/package.json
 COPY packages ./packages
@@ -73,5 +74,6 @@ EXPOSE 3335
 
 WORKDIR /app/apps/api
 USER bun
+RUN cat /app/package.json /app/bun.lock >/dev/null
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["bun", "run", "src/index.ts"]

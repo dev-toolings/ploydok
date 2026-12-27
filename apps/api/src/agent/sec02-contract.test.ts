@@ -32,6 +32,20 @@ describe("SEC-02 agent contract", () => {
     expect(dockerfile).toContain("USER bun")
   })
 
+  it("keeps the API root manifests readable for arbitrary Swarm UIDs", async () => {
+    const dockerfile = await readFile(
+      new URL("apps/api/Dockerfile", repoRoot),
+      "utf8"
+    )
+    const manifests = dockerfile
+      .split("\n")
+      .find((line) => line.startsWith("COPY ") && line.includes("bun.lock"))
+    expect(manifests).toBe("COPY --chmod=0644 package.json bun.lock ./")
+    expect(dockerfile).toContain(
+      "USER bun\nRUN cat /app/package.json /app/bun.lock >/dev/null"
+    )
+  })
+
   it("runs the production web image as a non-root user", async () => {
     const dockerfile = await readFile(
       new URL("apps/web/Dockerfile", repoRoot),
