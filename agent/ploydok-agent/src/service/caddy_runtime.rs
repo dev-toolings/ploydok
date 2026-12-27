@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The zero-replica Swarm service is a deployment descriptor, not a data plane.
 // Standalone overlay endpoints use manager AttachNetwork and support live joins.
-use super::{bollard_err, current_spec_update};
+use super::{bollard_err, current_spec_update, exec_capture};
 use bollard::models::{
     ContainerCreateBody, EndpointSettings, HostConfig, NetworkingConfig, PortBinding,
     RestartPolicy, RestartPolicyNameEnum, ServiceSpec,
@@ -130,6 +130,68 @@ pub fn runtime_config(spec: &ServiceSpec) -> Result<ContainerCreateBody, Status>
     labels.insert("ploydok.component".into(), "caddy".into());
     labels.insert(REVISION.into(), revision);
     Ok(config)
+}
+
+// A Caddy shutdown closes upgraded streams immediately, regardless of the
+// Docker grace period. A verified Shuttle handoff owns all new connections.
+// Leave the predecessor running and let the next reconcile tick check again.
+async fn draining_predecessor(
+    docker: &Docker,
+    id: &str,
+    target: Option<&str>,
+) -> Result<bool, Status> {
+    let relay = match docker
+        .inspect_container("ploydok-caddy-handoff", None)
+        .await
+    {
+        Ok(relay) => relay,
+        Err(bollard::errors::Error::DockerResponseServerError {
+            status_code: 404, ..
+        }) => return Ok(false),
+        Err(e) => return Err(bollard_err("inspect_ingress_handoff", e)),
+    };
+    let config = relay.config.as_ref();
+    let label = |key: &str| {
+        config
+            .and_then(|c| c.labels.as_ref())
+            .and_then(|labels| labels.get(key))
+            .map(String::as_str)
+    };
+    if label("ploydok.ingress.predecessor") != Some(id) {
+        return Ok(false);
+    }
+    if label("ploydok.kind") != Some("infra")
+        || label("ploydok.component") != Some("caddy-handoff")
+        || config.and_then(|c| c.image.as_deref()) != target
+        || !relay.state.as_ref().is_some_and(|s| {
+            s.running == Some(true)
+                && s.health.as_ref().and_then(|h| h.status)
+                    == Some(bollard::models::HealthStatusEnum::HEALTHY)
+        })
+    {
+        return Err(Status::failed_precondition("ingress_handoff_not_ready"));
+    }
+    // Same inbound ESTABLISHED/SYN_RECV check as installer/ingress-handoff.
+    // Never equate a failed inspection with an empty socket table.
+    let (_, code) = exec_capture(
+        docker,
+        id,
+        vec![
+            "awk",
+            r"FNR == 1 { tables++; next }
+              $4 ~ /^(01|03)$/ && $2 ~ /:(0050|01BB)$/ { busy=1 }
+              END { if (tables != 2) exit 2; exit busy ? 10 : 0 }",
+            "/proc/net/tcp",
+            "/proc/net/tcp6",
+        ],
+        Some(3),
+    )
+    .await?;
+    match code {
+        0 => Ok(false),
+        10 => Ok(true),
+        _ => Err(Status::failed_precondition("ingress_drain_probe_failed")),
+    }
 }
 
 pub async fn reconcile_locked(docker: &Docker) -> Result<Option<String>, Status> {
@@ -299,9 +361,10 @@ pub async fn reconcile_locked(docker: &Docker) -> Result<Option<String>, Status>
         let id =
             c.id.as_deref()
                 .ok_or_else(|| Status::failed_precondition("ingress_runtime_id_missing"))?;
-        // The upgrader diverts new connections first. Give Caddy the normal
-        // Docker stop grace period to finish requests already in flight.
         if c.state.as_ref().and_then(|s| s.running) == Some(true) {
+            if draining_predecessor(docker, id, config.image.as_deref()).await? {
+                return Ok(Some(id.to_owned()));
+            }
             docker
                 .stop_container(id, None)
                 .await

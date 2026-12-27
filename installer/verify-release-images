@@ -44,8 +44,21 @@ if [[ -f "$install_dir/docker-stack.yml" ]]; then
     }
   done
   # A zero-replica descriptor does not prove that the data plane was updated.
-  active="$(docker inspect --format '{{.Config.Image}}' ploydok-caddy)"
-  running="$(docker inspect --format '{{.State.Running}}' ploydok-caddy)"
+  listener=ploydok-caddy
+  # During a Shuttle drain the CLI verifies the redirects and supplies the
+  # exact serving relay ID. Keep the primary requirement on all other hosts.
+  if [[ -n "${4:-}" ]]; then
+    [[ "$(hostname -s)" == ploydok-staging-01 && "$4" =~ ^[0-9a-f]{64}$ &&
+       "${expected[caddy]}" == 127.0.0.1:5000/ploydok-caddy@sha256:* ]] || exit 2
+    identity="$(docker inspect --format '{{.Name}} {{index .Config.Labels "ploydok.kind"}} {{index .Config.Labels "ploydok.component"}} {{.State.Health.Status}}' "$4")"
+    [[ "$identity" == '/ploydok-caddy-handoff infra caddy-handoff healthy' ]] || {
+      echo "invalid serving Caddy handoff" >&2
+      exit 1
+    }
+    listener="$4"
+  fi
+  active="$(docker inspect --format '{{.Config.Image}}' "$listener")"
+  running="$(docker inspect --format '{{.State.Running}}' "$listener")"
   [[ "$active" == "${expected[caddy]}" && "$running" == "true" ]] || {
     echo "standalone Caddy is not running the manifest digest: $active" >&2
     exit 1

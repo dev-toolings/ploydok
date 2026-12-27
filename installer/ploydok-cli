@@ -807,6 +807,7 @@ EOF
         active_descriptor="$descriptor"
         rollout_started=0
         handoff_dir=
+        handoff_release_id=
         descriptor="$(mktemp "$(dirname "$active_descriptor")/.shuttle-stack.XXXXXX")"
         trap finish_shuttle_upgrade EXIT
         sed -E "${patches[@]}" "$active_descriptor" > "$descriptor"
@@ -868,7 +869,7 @@ EOF
         exit 1
       fi
       if [[ -n "${handoff_dir:-}" ]]; then
-        handoff_wait handoff_ready ploydok-caddy "${resolved_images[caddy]}"
+        handoff_wait handoff_rollout_ready "${resolved_images[caddy]}" >/dev/null
       fi
       run docker service update --force ploydok_prometheus
       run docker service update --force ploydok_alertmanager
@@ -898,8 +899,12 @@ EOF
     test_alert_receiver || { echo "alert receiver test notification failed" >&2; exit 1; }
     if [[ "$STAGED_UPGRADE" == 1 && "$DRY_RUN" != 1 ]]; then
       check_shuttle_buildkit "$descriptor"
+      if [[ -n "$handoff_dir" ]]; then
+        # The last stream may have ended while monitoring was updated.
+        handoff_release_id="$(handoff_wait handoff_rollout_ready "${resolved_images[caddy]}")"
+      fi
       bash "$(real_path /usr/local/lib/ploydok/verify-release-images)" "$manifest_path" \
-        "$(real_path "$INSTALL_DIR")" "$(real_path "$DATA_DIR")"
+        "$(real_path "$INSTALL_DIR")" "$(real_path "$DATA_DIR")" "$handoff_release_id"
       [[ "$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' ploydok_caddy-admin)" == "${resolved_images[caddy]}" ]] || {
         echo "Caddy admin bridge did not converge" >&2
         exit 1
