@@ -27,13 +27,18 @@ export const PLOYDOK_PUBLIC_NETWORK = "ploydok-public";
 
 /** Derive the per-project private network name from a project id. */
 export function projectNetworkName(projectId: string): string {
-  // Docker network names: [a-zA-Z0-9][a-zA-Z0-9_.-]+ — our nanoid() ids are
-  // safe by construction, but we lowercase defensively.
+  // The bridge driver accepts all characters in a Nano ID.
   return `ploydok-proj-${projectId.toLowerCase()}`;
 }
 
 export function projectSwarmNetworkName(projectId: string): string {
-  return `ploydok-swarm-proj-${projectId.toLowerCase()}`;
+  // Swarm requires an alphanumeric last character. Encode only rejected IDs
+  // so existing overlays retain their names and distinct suffixes stay distinct.
+  // A 21-byte Nano ID in hex fits the 63-character limit with the prefix.
+  const suffix = /[-_]$/.test(projectId)
+    ? Buffer.from(projectId).toString("hex")
+    : projectId.toLowerCase();
+  return `ploydok-swarm-proj-${suffix}`;
 }
 
 /**
