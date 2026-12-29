@@ -255,10 +255,12 @@ export async function waitForServiceHealthy(opts: {
       ? state === "rollback_completed"
       : state === "completed" || (!opts.expectUpdate && state === "")
     if (completed && healthy.size >= opts.replicas) return last
-    // Swarm can lose the service binding while a health check is starting.
-    // Only the deployment owns task replacement. Require two positive reports
-    // for the same unadvertised endpoint, never a DNS timeout or a stale slot.
-    if (opts.repairBinding && !opts.nativeRollback) {
+    // Swarm treats a stopped task during its update monitor as a rollout
+    // failure and may roll back the entire service. Require two consecutive
+    // missing reports for the same task after that monitor has finished.
+    if (!completed) {
+      unbound.clear()
+    } else if (opts.repairBinding && !opts.nativeRollback) {
       const missing = last.tasks.filter((task) =>
         task.serviceBinding === "missing" && task.running && task.healthStatus === "healthy" &&
         task.matchesServiceSpec && task.desiredState === "running" &&
