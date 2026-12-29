@@ -824,6 +824,7 @@ message SwarmTaskSnapshot {
   optional string health_status = 12;   // "healthy", "unhealthy", "starting", or "none".
   optional string state = 13;           // Docker State.Status.
   optional bool matches_service_spec = 14; // Task.Spec matches the inspected service TaskTemplate.
+  optional string service_binding = 15; // Managed app overlay: "pending", "ready", or "missing".
 }
 
 message ListServiceTasksRequest {

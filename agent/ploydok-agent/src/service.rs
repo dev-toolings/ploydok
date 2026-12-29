@@ -585,6 +585,49 @@ fn task_matches_service_spec(
     normalize(template) == normalize(spec)
 }
 
+// A healthy process can still be absent from Swarm DNS and the service VIP.
+// Only the app runner owns this single-overlay service layout.
+fn app_overlay_target(service: &serde_json::Value) -> Option<&str> {
+    let spec = &service["Spec"];
+    if spec["Labels"]["ploydok.kind"] != "app" || spec["Labels"]["ploydok.runtime"] != "swarm" {
+        return None;
+    }
+    let [network] = spec["TaskTemplate"]["Networks"].as_array()?.as_slice() else {
+        return None;
+    };
+    network["Target"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+}
+
+fn app_service_binding(
+    network: &serde_json::Value,
+    service_name: &str,
+    container_id: &str,
+) -> &'static str {
+    let endpoint = network["Containers"][container_id]["EndpointID"].as_str();
+    let Some(endpoint) = endpoint.filter(|id| !id.is_empty()) else {
+        return "pending";
+    };
+    // Missing inspection data is not evidence that a task needs replacing.
+    let Some(services) = network["Services"].as_object() else {
+        return "pending";
+    };
+    let Some(service) = services.get(service_name) else {
+        return "missing";
+    };
+    let Some(tasks) = service["Tasks"].as_array() else {
+        return "pending";
+    };
+    if tasks.iter().any(|task| task["EndpointID"] == endpoint) {
+        "ready"
+    } else if tasks.iter().all(|task| task["EndpointID"].is_string()) {
+        "missing"
+    } else {
+        "pending"
+    }
+}
+
 async fn docker_swarm_json(request: reqwest::RequestBuilder) -> Result<serde_json::Value, Status> {
     let body = request
         .send()
@@ -600,6 +643,35 @@ async fn docker_swarm_json(request: reqwest::RequestBuilder) -> Result<serde_jso
 #[cfg(test)]
 mod rollout_spec_tests {
     use super::*;
+
+    #[test]
+    fn only_managed_single_overlay_apps_require_discovery() {
+        let mut service = serde_json::json!({"Spec": {
+            "Labels": {"ploydok.kind": "app", "ploydok.runtime": "swarm"},
+            "TaskTemplate": {"Networks": [{"Target": "netid"}]}
+        }});
+        assert_eq!(app_overlay_target(&service), Some("netid"));
+        service["Spec"]["Labels"]["ploydok.kind"] = "database".into();
+        assert_eq!(app_overlay_target(&service), None);
+        service["Spec"]["Labels"]["ploydok.kind"] = "app".into();
+        service["Spec"]["TaskTemplate"]["Networks"] =
+            serde_json::json!([{"Target":"a"},{"Target":"b"}]);
+        assert_eq!(app_overlay_target(&service), None);
+    }
+
+    #[test]
+    fn requires_the_actual_container_endpoint_in_the_right_service() {
+        let network = serde_json::json!({
+            "Containers": {"one": {"EndpointID":"a"}, "two":{"EndpointID":"b"}},
+            "Services": {"app":{"Tasks":[{"EndpointID":"a"}]}, "other":{"Tasks":[{"EndpointID":"b"}]}}
+        });
+        assert_eq!(app_service_binding(&network, "app", "one"), "ready");
+        assert_eq!(app_service_binding(&network, "app", "two"), "missing");
+        assert_eq!(app_service_binding(&network, "lost", "two"), "missing");
+        assert_eq!(app_service_binding(&network, "app", "new"), "pending");
+        let incomplete = serde_json::json!({"Containers":network["Containers"]});
+        assert_eq!(app_service_binding(&incomplete, "app", "one"), "pending");
+    }
 
     #[test]
     fn first_service_update_does_not_require_a_rollback_spec() {
@@ -2901,12 +2973,36 @@ impl Agent for AgentService {
         let raw_tasks = response
             .as_array()
             .ok_or_else(|| Status::internal("swarm tasks are not an array"))?;
+        // Inspect once per snapshot, after the overlay exists locally. Do not
+        // treat an old slot still present in the VIP as proof of the new one.
+        let overlay = app_overlay_target(&service);
+        let network = match overlay {
+            Some(id) if raw_tasks.iter().any(|t| t["Status"]["State"] == "running") => {
+                let info = docker_swarm_json(client.get(format!(
+                    "http://localhost/v1.45/networks/{id}?verbose=true&scope=swarm"
+                )))
+                .await?;
+                Some(info)
+            }
+            _ => None,
+        };
+        let network = network.as_ref();
         let mut manager_tasks = raw_tasks
             .iter()
             .map(|raw| {
                 let task: bollard::models::Task = serde_json::from_value(raw.clone())
                     .map_err(|e| Status::internal(format!("decode swarm task: {e}")))?;
-                Ok((task, task_matches_service_spec(raw, template)))
+                let binding = overlay.map(|_| {
+                    if raw["Status"]["State"] != "running" {
+                        return "pending";
+                    }
+                    let id = raw["Status"]["ContainerStatus"]["ContainerID"].as_str();
+                    match (network, id) {
+                        (Some(info), Some(id)) => app_service_binding(info, &req.service_name, id),
+                        _ => "pending",
+                    }
+                });
+                Ok((task, task_matches_service_spec(raw, template), binding))
             })
             .collect::<Result<Vec<_>, Status>>()?;
         // Keep the most recent failure first for rollout diagnostics.
@@ -2914,11 +3010,11 @@ impl Agent for AgentService {
         if !req.include_history.unwrap_or(false) {
             // Preserve the latest-per-slot view used by Compose dependency waits.
             let mut slots = std::collections::HashSet::new();
-            manager_tasks.retain(|(task, _)| slots.insert(task.slot.unwrap_or(0)));
+            manager_tasks.retain(|(task, _, _)| slots.insert(task.slot.unwrap_or(0)));
         }
         let service_name = &req.service_name;
         let tasks = futures::future::join_all(manager_tasks.into_iter().map(
-            |(task, matches_service_spec)| async move {
+            |(task, matches_service_spec, binding)| async move {
                 let status = task.status.as_ref();
                 let container_id = status
                     .and_then(|status| status.container_status.as_ref())
@@ -3003,6 +3099,7 @@ impl Agent for AgentService {
                     health_status: Some(health_status),
                     state: Some(state_name),
                     matches_service_spec: Some(matches_service_spec),
+                    service_binding: binding.filter(|_| running).map(str::to_string),
                 }
             },
         ))

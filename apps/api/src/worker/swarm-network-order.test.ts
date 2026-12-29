@@ -193,3 +193,29 @@ test("runtime reads select the serving task per slot after an automatic rollback
     list.mockRestore()
   }
 })
+
+test("runtime health reflects discovery without exporting private agent fields", async () => {
+  const taskDb = {
+    select: () => ({ from: () => ({ where: () => ({
+      limit: async () => [{ service: "web" }],
+    }) }) }),
+  } as unknown as Db
+  const list = spyOn(agent, "listServiceTasks").mockImplementation((_req, callback) => {
+    callback(null, {
+      updateState: "completed",
+      tasks: ["missing", "ready", "pending"].map((serviceBinding, i) => ({
+        id: "worker-" + i, slot: i + 1, desiredState: "running", running: true,
+        matchesServiceSpec: true, healthStatus: "healthy", serviceBinding, error: "",
+      })),
+    })
+    return {}
+  })
+  try {
+    const tasks = await listSwarmTasks("app-1", taskDb)
+    expect(tasks.map((task) => task.healthStatus)).toEqual(["unhealthy", "healthy", "starting"])
+    expect(tasks[0]?.error).toContain("service discovery")
+    expect(tasks.some((task) => "serviceBinding" in task)).toBe(false)
+  } finally {
+    list.mockRestore()
+  }
+})

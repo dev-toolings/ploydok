@@ -951,7 +951,11 @@ export interface SwarmTaskSnapshot {
     | string
     | undefined;
   /** Task.Spec matches the inspected service TaskTemplate. */
-  matchesServiceSpec?: boolean | undefined;
+  matchesServiceSpec?:
+    | boolean
+    | undefined;
+  /** Managed app overlay: "pending", "ready", or "missing". */
+  serviceBinding?: string | undefined;
 }
 
 export interface ListServiceTasksRequest {
@@ -11459,6 +11463,7 @@ function createBaseSwarmTaskSnapshot(): SwarmTaskSnapshot {
     healthStatus: undefined,
     state: undefined,
     matchesServiceSpec: undefined,
+    serviceBinding: undefined,
   };
 }
 
@@ -11505,6 +11510,9 @@ export const SwarmTaskSnapshot: MessageFns<SwarmTaskSnapshot> = {
     }
     if (message.matchesServiceSpec !== undefined) {
       writer.uint32(112).bool(message.matchesServiceSpec);
+    }
+    if (message.serviceBinding !== undefined) {
+      writer.uint32(122).string(message.serviceBinding);
     }
     return writer;
   },
@@ -11628,6 +11636,14 @@ export const SwarmTaskSnapshot: MessageFns<SwarmTaskSnapshot> = {
           message.matchesServiceSpec = reader.bool();
           continue;
         }
+        case 15: {
+          if (tag !== 122) {
+            break;
+          }
+
+          message.serviceBinding = reader.string();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -11681,6 +11697,11 @@ export const SwarmTaskSnapshot: MessageFns<SwarmTaskSnapshot> = {
         : isSet(object.matches_service_spec)
         ? globalThis.Boolean(object.matches_service_spec)
         : undefined,
+      serviceBinding: isSet(object.serviceBinding)
+        ? globalThis.String(object.serviceBinding)
+        : isSet(object.service_binding)
+        ? globalThis.String(object.service_binding)
+        : undefined,
     };
   },
 
@@ -11728,6 +11749,9 @@ export const SwarmTaskSnapshot: MessageFns<SwarmTaskSnapshot> = {
     if (message.matchesServiceSpec !== undefined) {
       obj.matchesServiceSpec = message.matchesServiceSpec;
     }
+    if (message.serviceBinding !== undefined) {
+      obj.serviceBinding = message.serviceBinding;
+    }
     return obj;
   },
 
@@ -11750,6 +11774,7 @@ export const SwarmTaskSnapshot: MessageFns<SwarmTaskSnapshot> = {
     message.healthStatus = object.healthStatus ?? undefined;
     message.state = object.state ?? undefined;
     message.matchesServiceSpec = object.matchesServiceSpec ?? undefined;
+    message.serviceBinding = object.serviceBinding ?? undefined;
     return message;
   },
 };
