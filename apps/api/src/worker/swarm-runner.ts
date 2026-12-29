@@ -926,17 +926,17 @@ export async function rollbackSwarmApp(
 
 export async function listSwarmTasks(appId: string, db: Db) {
   const rows = await db
-    .select({ service: apps.swarm_service_name })
+    .select({ service: apps.swarm_service_name, replicas: apps.replicas })
     .from(apps)
     .where(eq(apps.id, appId))
     .limit(1)
-  const service = rows[0]?.service
-  if (!service) return []
+  const app = rows[0]
+  if (!app?.service) return []
   const agent = createAgentClient()
   try {
     const result = await grpcUnary<ListServiceTasksResponse>(
       agent.listServiceTasks.bind(agent),
-      { serviceName: service, includeHistory: true }
+      { serviceName: app.service, includeHistory: true }
     )
     // The agent returns newest first. After rollback, the newest task in a
     // slot may be the stopped replacement, with the original still serving.
@@ -947,8 +947,15 @@ export async function listSwarmTasks(appId: string, db: Db) {
       const latest = slots.get(task.slot)
       if (!latest || (!active(latest) && active(task))) slots.set(task.slot, task)
     }
+    // Swarm retains failed tasks even for slots removed by a scale-down.
+    // Keep failures visible while the service is short of active replicas.
+    const current = [...slots.values()]
+    const represented = current.filter(active).length >= app.replicas
+    const visible = represented
+      ? current.filter((task) => task.running || task.desiredState !== "shutdown")
+      : current
     // Keep the agent-only binding state off the public runtime response.
-    return [...slots.values()].map(({ serviceBinding, ...task }) => {
+    return visible.map(({ serviceBinding, ...task }) => {
       if (serviceBinding === "missing") return {
         ...task, healthStatus: "unhealthy",
         error: task.error || "Swarm endpoint missing from service discovery",

@@ -157,7 +157,7 @@ test("a Swarm automatic rollback fails deploy without toggling the service back 
 test("runtime reads select the serving task per slot after an automatic rollback", async () => {
   const taskDb = {
     select: () => ({ from: () => ({ where: () => ({
-      limit: async () => [{ service: "web" }],
+      limit: async () => [{ service: "web", replicas: 3 }],
     }) }) }),
   } as unknown as Db
   const serving = {
@@ -194,10 +194,39 @@ test("runtime reads select the serving task per slot after an automatic rollback
   }
 })
 
+test("runtime drops a failed slot after scale-down only when all requested replicas are present", async () => {
+  let replicas = 3
+  const taskDb = {
+    select: () => ({ from: () => ({ where: () => ({
+      limit: async () => [{ service: "web", replicas }],
+    }) }) }),
+  } as unknown as Db
+  const active = { desiredState: "running", running: true, matchesServiceSpec: true }
+  const list = spyOn(agent, "listServiceTasks").mockImplementation((_req, callback) => {
+    callback(null, {
+      updateState: "",
+      tasks: [
+        { id: "removed", slot: 3, desiredState: "shutdown", running: false, status: "failed", matchesServiceSpec: true },
+        { ...active, slot: 2, id: "second" },
+        { ...active, slot: 1, id: "first" },
+      ],
+    })
+    return {}
+  })
+  try {
+    const ids = async () => (await listSwarmTasks("app-1", taskDb)).map((task) => task.id)
+    expect(await ids()).toEqual(["removed", "second", "first"])
+    replicas = 2
+    expect(await ids()).toEqual(["second", "first"])
+  } finally {
+    list.mockRestore()
+  }
+})
+
 test("runtime health reflects discovery without exporting private agent fields", async () => {
   const taskDb = {
     select: () => ({ from: () => ({ where: () => ({
-      limit: async () => [{ service: "web" }],
+      limit: async () => [{ service: "web", replicas: 3 }],
     }) }) }),
   } as unknown as Db
   const list = spyOn(agent, "listServiceTasks").mockImplementation((_req, callback) => {
