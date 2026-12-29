@@ -401,6 +401,30 @@ const CreateAppBody = CreateAppBodyBase.extend({
   applicationEnvironmentId: z.string().min(1).optional(),
 })
 
+// Zod 4 applies defaults even inside partial objects. A PATCH must leave
+// omitted settings alone, including replicas and the readiness path.
+const runtimeFields = AppRuntimeSettingsSchema.shape
+const RuntimePatchBody = z.object({
+  runtimeMode: runtimeFields.runtimeMode.removeDefault(),
+  replicas: runtimeFields.replicas.removeDefault(),
+  updateOrder: runtimeFields.updateOrder.removeDefault(),
+  updateParallelism: runtimeFields.updateParallelism.removeDefault(),
+  updateDelayS: runtimeFields.updateDelayS.removeDefault(),
+  updateMonitorS: runtimeFields.updateMonitorS.removeDefault(),
+  failureAction: runtimeFields.failureAction.removeDefault(),
+  stopGracePeriodS: runtimeFields.stopGracePeriodS.removeDefault(),
+}).partial()
+
+const healthFields = HealthcheckConfigSchema.shape
+const HealthcheckPatchBody = z.object({
+  path: healthFields.path.removeDefault(),
+  port: healthFields.port,
+  intervalS: healthFields.intervalS.removeDefault(),
+  timeoutS: healthFields.timeoutS.removeDefault(),
+  retries: healthFields.retries.removeDefault(),
+  startPeriodS: healthFields.startPeriodS.removeDefault(),
+}).partial()
+
 // PATCH accepts the same fields except name and projectId are not updatable here
 const PatchAppBody = CreateAppBodyBase.omit({
   name: true,
@@ -411,6 +435,8 @@ const PatchAppBody = CreateAppBodyBase.omit({
   idempotencyKey: true,
 })
   .extend({
+    runtime: RuntimePatchBody,
+    healthcheck: HealthcheckPatchBody,
     auto_deploy_enabled: z.boolean().optional(),
     post_commit_status: z.boolean().optional(),
     coalesce_pushes: z.boolean().optional(),
@@ -2981,7 +3007,6 @@ export function createAppsRouter(db: Db): Hono {
   // [M3.2 logs — END]
 
   // [M3.3 lifecycle — BEGIN]
-  const RuntimePatchBody = AppRuntimeSettingsSchema.partial()
   const ScaleBody = z.object({ replicas: z.number().int().min(1).max(10) })
 
   router.get("/:id/runtime", appsRead, async (c) => {
