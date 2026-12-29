@@ -107,3 +107,39 @@ fi
 run_change refresh
 assert_state '.phase=="idle" and .current=="0.2.0"'
 echo 'Server updates, idle policy and rollback OK'
+
+# The PVE playbook uses one prerelease version across incremental packages.
+# The receipt must distinguish their commits without enabling the stable channel.
+(
+  local_commit=1111111111111111111111111111111111111111
+  state="$tmp/local"
+  record 0.1.0-rc.local "$local_commit" ''
+  [[ "$(current_version)" == 0.1.0-rc.local ]]
+  assert_state '.current=="0.1.0-rc.local" and .previous==null and .auto==false and .phase=="idle"'
+  record 0.1.0-rc.local "$legacy_commit" 0.1.0-rc.local
+  [[ "$(status_json | jq -r .commit)" == "$legacy_commit" ]]
+  assert_state '.previous==null'
+  if (set_auto on) 2>/dev/null; then exit 1; fi
+  for action in update upgrade refresh rollback; do
+    if run_change "$action" 2>/dev/null; then exit 1; fi
+  done
+  [[ ! -e "$state/auto" && ! -e "$state/progress" ]]
+  systemctl() { exit 7; }
+  docker() {
+    case "$*" in
+      'ps '*ploydok_api*) echo api-id ;;
+      'exec api-id bun '*health/ready*) return 0 ;;
+      'exec api-id sh '*buildctl*workers*) [[ "${worker:-1}" == 0 ]] || echo worker-id ;;
+      *) return 8 ;;
+    esac
+  }
+  doctor >"$tmp/local-result"
+  grep -Fxq 'BuildKit worker OK' "$tmp/local-result"
+  grep -Fq '0.1.0-rc.local' "$tmp/local-result"
+  if (worker=0 doctor) >/dev/null 2>&1; then exit 1; fi
+  if (matches_release() { return 1; }; doctor) >/dev/null 2>&1; then exit 1; fi
+  if (record 0.1.0-untrusted/path "$legacy_commit" '') 2>/dev/null; then exit 1; fi
+  record 0.2.1 "$legacy_commit" 0.1.0-rc.local
+  assert_state '.current=="0.2.1" and .previous==null and (.auto|not)'
+)
+echo 'Prerelease receipt, diagnostics and stable channel isolation OK'

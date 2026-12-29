@@ -152,9 +152,9 @@ run `./ploydok install --public-host=dashboard.example.org`, or use the
 
 | Command | Effect |
 | --- | --- |
-| `ploydok version` | Print the installed release. |
-| `ploydok status [--json]` | Show the previous, installed and latest versions and the last check. |
-| `ploydok doctor` | Compare the five Swarm images with the release and check the updater and API readiness. |
+| `ploydok version` | Print the installed package version. |
+| `ploydok status [--json]` | Show the installed version, update state and last check. Prerelease packages show the deployed commit. |
+| `ploydok doctor` | Verify five image digests, API readiness and BuildKit access from the API. Stable releases also check the updater. |
 | `ploydok update` | Check for a newer stable release, download it and verify its signature without installing. |
 | `ploydok upgrade` | Apply the latest stable release. Use `--version=X.Y.Z` to select a newer release explicitly. |
 | `ploydok auto on` / `ploydok auto off` | Enable or disable installation after ten minutes without build activity. |
