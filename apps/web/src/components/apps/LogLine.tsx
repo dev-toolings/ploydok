@@ -4,6 +4,7 @@ import {
   lineLevel,
   parseStructuredLine,
   postgresLogPrefix,
+  timestampedLevel,
 } from "../../lib/hooks/use-log-stream"
 import type {
   LogLine as LogLineData,
@@ -199,7 +200,10 @@ export const LogLine = React.memo(function LogLineRow({
   const isDebug = level === "debug"
   const isStackTrace = STACK_TRACE_RE.test(line.text)
 
-  const inlineMatch = TIMESTAMP_PREFIX_RE.exec(line.text)
+  const timed = line.t !== undefined && !line.request
+    ? timestampedLevel.exec(line.text)
+    : null
+  const inlineMatch = timed ?? TIMESTAMP_PREFIX_RE.exec(line.text)
   const bodyText = postgres
     ? `${postgres.pid} ${postgres.waiting ? postgres.waiting.trimEnd() + " " : ""}${line.text.slice(postgres.length)}`
     : inlineMatch
@@ -237,7 +241,7 @@ export const LogLine = React.memo(function LogLineRow({
       {showTimestamps && (
         <span
           className="w-[7.5rem] shrink-0 text-right text-white/55 tabular-nums select-none @max-[28rem]/runtime:w-[8ch] @max-[28rem]/runtime:overflow-hidden @max-[28rem]/runtime:text-left @max-[28rem]/runtime:whitespace-nowrap @min-[28rem]/runtime:w-[12ch]"
-          title={postgres?.timestamp}
+          title={postgres?.timestamp ?? timed?.[1]}
           aria-hidden="true"
         >
           {line.t !== undefined
@@ -254,7 +258,7 @@ export const LogLine = React.memo(function LogLineRow({
         aria-hidden="true"
       >
         <span className={level === "info" ? "text-white/50" : undefined}>
-          {postgres?.label ?? levelLabel(level)}
+          {postgres?.label ?? timed?.[2] ?? levelLabel(level)}
         </span>
       </span>
 

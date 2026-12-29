@@ -31,6 +31,8 @@ export interface LogLine {
   request?: HttpRequestLog
   id: number
   text: string
+  /** Original styled line for download and exact replay matching. */
+  rawText?: string
   t?: number
   stream?: "stdout" | "stderr"
 }
@@ -65,6 +67,11 @@ const DEBUG_PATTERNS = [/\[DEBUG\]/i, /DEBUG:/i, /\bdebug\b/i]
 
 const INFO_PATTERNS = [/\[INFO\]/i, /INFO:/i, /\binfo\b/i]
 
+// Color and text style sequences are terminal metadata, not visible text.
+const SGR = new RegExp(String.fromCharCode(27) + "\\[[0-9;:]*m", "g")
+export const timestampedLevel =
+  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\s+(DEBUG|INFO|WARN|WARNING|ERROR|FATAL|TRACE)\s+/
+
 // PostgreSQL's default stderr prefix. A SQL statement or a detail mentioning
 // "error" belongs to the preceding record, not a second error.
 // pg_ctl writes a waiting message without a newline on start and stop.
@@ -90,14 +97,16 @@ function detectExplicitLevel(text: string): LogSeverity | null {
   const postgres = postgresLogPrefix(text)
   if (postgres) return postgres.level
   const match = EXPLICIT_LEVEL_RE.exec(text.trim())
-  const marker = (match?.[1] ?? match?.[2])?.toLowerCase()
+  const marker = (match?.[1] ?? match?.[2] ?? timestampedLevel.exec(text)?.[2])?.toLowerCase()
   switch (marker) {
+    case "trace":
     case "debug":
       return "debug"
     case "warn":
     case "warning":
       return "warn"
     case "error":
+    case "fatal":
     case "critical":
     case "alert":
     case "emergency":
@@ -735,7 +744,7 @@ function replayFilter(previous: Array<LogLine>) {
       entry.t,
       entry.stream,
       entry.request?.requestId,
-      entry.text,
+      entry.rawText ?? entry.text,
     ])
   for (const entry of previous) {
     if (entry.t === undefined) continue
@@ -809,10 +818,14 @@ export function useLogStream({
           ? timestamp
           : Date.now()
       )
-      const entries = fresh.map((parsed) => ({
-        ...parsed,
-        id: ++counterRef.current,
-      }))
+      const entries = fresh.map((parsed) => {
+        const text = parsed.request ? parsed.text : parsed.text.replace(SGR, "")
+        return {
+          ...parsed,
+          ...(text !== parsed.text ? { rawText: parsed.text, text } : {}),
+          id: ++counterRef.current,
+        }
+      })
       const next = [...retained.current, ...entries]
       setLines(next.length > cap ? next.slice(next.length - cap) : next)
     },
