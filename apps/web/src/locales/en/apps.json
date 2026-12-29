@@ -102,6 +102,8 @@
     "domainInvalid": "Enter a valid hostname such as app.example.com.",
     "domainCollision": "This hostname is already used by another resource.",
     "generatedDomainBaseHint": "The generated hostname uses the shared instance domain base. Its route and certificate are applied after the runtime is healthy.",
+    "generatedHttpHint": "Use this HTTP address on a trusted network. For public access over HTTPS, choose a custom domain and point it to your server.",
+    "httpHint": "This address uses plain HTTP. Do not send sensitive data over this connection.",
     "customDomainDnsHint": "DNS is not marked ready until the server observes the expected records.",
     "dnsState": "DNS state",
     "dnsReady": "Ready",

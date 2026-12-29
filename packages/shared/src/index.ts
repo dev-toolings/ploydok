@@ -3,6 +3,7 @@
 export const VERSION = "0.0.1"
 
 export * from "./api-tokens"
+export * from "./app-endpoint"
 export * from "./app-metadata"
 export * from "./apps"
 export * from "./audit"

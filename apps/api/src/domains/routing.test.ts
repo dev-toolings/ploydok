@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from "bun:test"
+import { env } from "../env"
 import {
   expectedDnsRecords,
   inspectDomainDns,
@@ -27,6 +28,33 @@ describe("expectedDnsRecords", () => {
 })
 
 describe("inspectDomainDns", () => {
+  it("checks a generated LAN record and keeps TLS on external domains", async () => {
+    const saved = { ...env }
+    const host = "192.168.10.8"
+    const base = "192-168-10-8.sslip.io"
+    const name = `shop.${base}`
+    try {
+      Object.assign(env, {
+        PLOYDOK_PUBLIC_HOST: host,
+        PLOYDOK_DOMAIN_BASE: base,
+        PLOYDOK_PUBLIC_SCHEME: "https",
+      })
+      const inspect = (address: string) => inspectDomainDns(name, {
+        functions: {
+          resolve4: async () => [address],
+          resolve6: notFound,
+          resolveCname: notFound,
+        },
+      })
+      expect((await inspect(host)).status).toBe("valid")
+      expect((await inspect("192.168.10.9")).status).toBe("mismatch")
+      expect((await inspectDomainTls(name)).status).toBe("not_required")
+      expect((await inspectDomainTls("shop.example.org")).status).toBe("pending")
+    } finally {
+      Object.assign(env, saved)
+    }
+  })
+
   it("reports missing DNS without claiming that the hostname is ready", async () => {
     const result = await inspectDomainDns("app.example.com", {
       publicHost: "203.0.113.10",
