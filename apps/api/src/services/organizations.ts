@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { and, asc, eq, isNotNull } from "drizzle-orm"
+import { and, asc, eq, inArray, isNotNull } from "drizzle-orm"
+import type { DeleteOrganizationBody } from "@ploydok/shared"
 import { nanoid } from "nanoid"
 import {
+  application_projects,
   apps,
+  cloudflare_connections,
+  cloudflare_tunnels,
   databases,
   eventWebhooks,
   memberships,
@@ -13,7 +17,9 @@ import {
   sso_configs,
 } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
-import { projectHasRemainingNetworkConsumers, removeProjectNetworks } from "../caddy/attachment.js"
+import { removeProjectNetworks } from "../caddy/attachment.js"
+import { deletionPreview } from "./organization-deletion-preview"
+import { childLogger } from "../logger"
 import { getSharedAgent } from "../debug/singletons.js"
 import { setOrgSubscription } from "@ploydok/db/queries"
 
@@ -494,61 +500,139 @@ export async function getDefaultOrganizationForUser(
 
 export type DeleteOrganizationResult =
   | { ok: true }
-  | { ok: false; reason: "not_found" | "forbidden" | "not_empty" }
+  | {
+      ok: false
+      reason:
+        | "not_found"
+        | "forbidden"
+        | "changed"
+        | "busy"
+        | "cleanup_failed"
+        | "second_factor"
+    }
 
-/**
- * Hard-delete a workspace (project) the user owns.
- *
- * Authorization: the user must either be the project's `owner_id` or hold an
- * `owner` membership. Refuse deletion while runtime resources exist: schema
- * cascades cannot remove Docker resources. Empty workspaces tear down networks.
- * Caller is expected to redirect to another workspace afterwards (or `/dashboard`, which lazily provisions a
- * default).
- */
-export async function deleteOrganizationForUser(
+export async function deletionPreviewForOwner(
   db: Db,
   userId: string,
   slug: string
-): Promise<DeleteOrganizationResult> {
-  const rows = await db
-    .select()
+) {
+  const [row] = await db
+    .select({ project: projects })
     .from(projects)
-    .where(eq(projects.slug, slug))
+    .innerJoin(memberships, eq(memberships.org_id, projects.id))
+    .where(
+      and(
+        eq(projects.slug, slug),
+        eq(memberships.user_id, userId),
+        eq(memberships.role, "owner"),
+        isNotNull(memberships.accepted_at)
+      )
+    )
     .limit(1)
-  const project = rows[0]
-  if (!project) return { ok: false, reason: "not_found" }
+  if (!row) return null
+  return deletionPreview(db, toSummary(row.project), userId)
+}
 
-  if (project.owner_id !== userId) {
-    let isOwnerMember = false
-    try {
-      const member = await db
-        .select({ role: memberships.role })
-        .from(memberships)
-        .where(
-          and(
-            eq(memberships.org_id, project.id),
-            eq(memberships.user_id, userId),
-            isNotNull(memberships.accepted_at)
+/** Recheck both ownership and the exact inventory before the first side effect. */
+export async function deleteOrganizationForUser(
+  db: Db,
+  userId: string,
+  slug: string,
+  confirmation: DeleteOrganizationBody,
+  hasSecondFactor: () => Promise<boolean>
+): Promise<DeleteOrganizationResult> {
+  try {
+    return await db.transaction(
+      async (tx): Promise<DeleteOrganizationResult> => {
+        // The parent row and the workload parents fence new FK references
+        // while their runtime resources are being removed.
+        const [project] = await tx
+          .select()
+          .from(projects)
+          .where(eq(projects.slug, slug))
+          .for("update")
+        if (!project) return { ok: false, reason: "not_found" }
+        const [membership] = await tx
+          .select({ role: memberships.role })
+          .from(memberships)
+          .where(
+            and(
+              eq(memberships.org_id, project.id),
+              eq(memberships.user_id, userId),
+              isNotNull(memberships.accepted_at)
+            )
           )
-        )
-        .limit(1)
-      isOwnerMember = member[0]?.role === "owner"
-    } catch {
-      // memberships table missing: owner_id check above already failed.
-    }
-    if (!isOwnerMember) return { ok: false, reason: "forbidden" }
-  }
+          .for("update")
+        if (membership?.role !== "owner")
+          return { ok: false, reason: "forbidden" }
+        if (project.name !== confirmation.confirm)
+          return { ok: false, reason: "changed" }
+        const workloads = await tx
+          .select({ id: apps.id })
+          .from(apps)
+          .where(eq(apps.project_id, project.id))
+          .for("update")
+        await tx
+          .select({ id: services.id })
+          .from(services)
+          .where(eq(services.project_id, project.id))
+          .for("update")
+        await tx
+          .select({ id: databases.id })
+          .from(databases)
+          .where(eq(databases.project_id, project.id))
+          .for("update")
+        await tx
+          .select({ id: application_projects.id })
+          .from(application_projects)
+          .where(eq(application_projects.org_id, project.id))
+          .for("update")
+        const preview = await deletionPreview(tx, toSummary(project), userId)
+        if (preview.revision !== confirmation.revision)
+          return { ok: false, reason: "changed" }
+        if (preview.busy) return { ok: false, reason: "busy" }
+        if (workloads.length && !(await hasSecondFactor()))
+          return { ok: false, reason: "second_factor" }
 
-  return db.transaction(async (tx): Promise<DeleteOrganizationResult> => {
-    // A project row lock also blocks new resource FK inserts until deletion commits.
-    const [locked] = await tx.select({ id: projects.id }).from(projects)
-      .where(eq(projects.id, project.id)).for("update")
-    if (!locked) return { ok: false, reason: "not_found" }
-    if (await projectHasRemainingNetworkConsumers(tx, project.id)) {
-      return { ok: false, reason: "not_empty" }
-    }
-    await removeProjectNetworks(getSharedAgent(), tx, project.id)
-    await tx.delete(projects).where(eq(projects.id, project.id))
-    return { ok: true }
-  })
+        if (
+          preview.groups.some(
+            ({ kind }) =>
+              kind === "apps" || kind === "services" || kind === "databases"
+          )
+        ) {
+          const { removeOrganizationRuntime } =
+            await import("./organization-runtime")
+          await removeOrganizationRuntime(
+            tx as unknown as Db,
+            project.id,
+            userId
+          )
+        }
+        await removeProjectNetworks(getSharedAgent(), tx, project.id)
+        // Tunnels use a restrictive FK. Remove only local bindings for this
+        // workspace; remote provider accounts and credentials are not revoked.
+        await tx
+          .delete(cloudflare_tunnels)
+          .where(
+            inArray(
+              cloudflare_tunnels.connection_id,
+              tx
+                .select({ id: cloudflare_connections.id })
+                .from(cloudflare_connections)
+                .where(eq(cloudflare_connections.org_id, project.id))
+            )
+          )
+        await tx.delete(projects).where(eq(projects.id, project.id))
+        return { ok: true }
+      }
+    )
+  } catch (error) {
+    // Infrastructure operations cannot be rolled back. Preserve the records
+    // and let the owner inspect and retry rather than reporting false success.
+    childLogger("organization-delete").error(
+      { slug, errorType: error instanceof Error ? error.name : "unknown" },
+      "Workspace cleanup did not complete"
+    )
+    return { ok: false, reason: "cleanup_failed" }
+  }
 }

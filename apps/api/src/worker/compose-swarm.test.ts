@@ -9,12 +9,19 @@ import { singleNodeSwarmRequest } from "../agent/swarm-init"
 import {
   deployPlannedComposeStack,
   planComposeSwarmDeploy,
+  removeComposeSwarmServices,
   swarmAgentFromGrpc,
   swarmComposeServiceName,
   waitForDockerContainerCondition,
   waitForSwarmServiceCondition,
   type PlannedSwarmService,
 } from "./compose-swarm"
+
+it("reports a refused Swarm teardown to workspace deletion", async () => {
+  const serviceRemove = mock(async () => { throw new Error("not removed") })
+  await expect(removeComposeSwarmServices({ serviceRemove }, ["one"], true)).rejects.toThrow("not removed")
+  expect(serviceRemove).toHaveBeenCalledTimes(1)
+})
 
 it("sends the single-node address over gRPC when Compose initializes Swarm", async () => {
   const client = {

@@ -132,6 +132,7 @@ jobs:
             apps/api/src/routes/apps-domains.test.ts
             apps/api/src/routes/invitations.test.ts
             apps/api/src/routes/memberships.test.ts
+            apps/api/src/services/organization-deletion.pg.test.ts
             apps/api/src/security/invitations-rate-limit.test.ts
             apps/api/src/worker/outbox-dispatcher.test.ts
             apps/api/src/worker/queue-outbox.e2e.test.ts

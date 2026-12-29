@@ -10,7 +10,9 @@ const fakeUser = {
   session_id: "session-1",
 }
 
-let deleteImpl: () => Promise<Record<string, unknown>> = async () => ({ ok: true })
+let deleteImpl: () => Promise<Record<string, unknown>> = async () => ({
+  ok: true,
+})
 
 let createCalls = 0
 let createOrganizationImpl: (
@@ -46,6 +48,11 @@ mock.module("../services/organizations", () => ({
   }),
   getOrganizationBySlugForUser: async () => null,
   deleteOrganizationForUser: async () => deleteImpl(),
+  deletionPreviewForOwner: async () => ({
+    groups: [],
+    revision: "a".repeat(64),
+    busy: false,
+  }),
   renameOrganizationForUser: async (
     _db: Db,
     slug: string,
@@ -287,15 +294,77 @@ describe("PATCH /organizations/:slug", () => {
   })
 })
 
+describe("workspace deletion contract", () => {
+  async function request(method: "GET" | "DELETE", body?: unknown) {
+    const { createOrganizationsRouter } = await import("./organizations")
+    const app = buildApp(createOrganizationsRouter({} as Db))
+    return app.request(
+      "/organizations/test-user" +
+        (method === "GET" ? "/deletion-preview" : ""),
+      {
+        method,
+        ...(body === undefined
+          ? {}
+          : {
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(body),
+            }),
+      }
+    )
+  }
+  const input = { confirm: "Test User", revision: "a".repeat(64) }
 
-it("returns 409 when deleting an organization that still has runtime resources", async () => {
-  membershipRole = "owner"
-  deleteImpl = async () => ({ ok: false, reason: "not_empty" })
-  const { createOrganizationsRouter } = await import("./organizations")
-  const app = buildApp(createOrganizationsRouter({} as Db))
-  const response = await app.request("/organizations/test-user", { method: "DELETE" })
-  expect(response.status).toBe(409)
-  expect(await response.json()).toMatchObject({
-    error: { code: "ORGANIZATION_NOT_EMPTY" },
+  it("limits both operations to the owner", async () => {
+    membershipRole = "member"
+    try {
+      expect((await request("GET")).status).toBe(403)
+      expect((await request("DELETE", input)).status).toBe(403)
+    } finally {
+      membershipRole = "owner"
+    }
   })
+  it("does not let a read-only token inspect or remove a workspace", async () => {
+    const user = fakeUser as typeof fakeUser & { token_scopes?: string[] }
+    user.token_scopes = ["apps:read"]
+    try {
+      expect((await request("GET")).status).toBe(403)
+      expect((await request("DELETE", input)).status).toBe(403)
+    } finally {
+      delete user.token_scopes
+    }
+  })
+  it("requires the name and a valid inventory revision", async () => {
+    let calls = 0
+    deleteImpl = async () => {
+      calls++
+      return { ok: true }
+    }
+    for (const body of [
+      undefined,
+      {},
+      { confirm: "Test User" },
+      { ...input, revision: "bad" },
+    ]) {
+      expect((await request("DELETE", body)).status).toBe(400)
+    }
+    expect(calls).toBe(0)
+    const preview = await request("GET")
+    expect(preview.headers.get("cache-control")).toContain("no-store")
+    expect((await request("DELETE", input)).status).toBe(204)
+    expect(calls).toBe(1)
+  })
+  it.each([
+    ["changed", 409, "ORGANIZATION_CHANGED"],
+    ["busy", 409, "ORGANIZATION_BUSY"],
+    ["cleanup_failed", 502, "ORGANIZATION_CLEANUP_FAILED"],
+    ["second_factor", 403, "SECOND_FACTOR_REQUIRED"],
+  ] as const)(
+    "returns the right state for %s",
+    async (reason, status, code) => {
+      deleteImpl = async () => ({ ok: false, reason })
+      const response = await request("DELETE", input)
+      expect(response.status).toBe(status)
+      expect(await response.json()).toMatchObject({ error: { code } })
+    }
+  )
 })

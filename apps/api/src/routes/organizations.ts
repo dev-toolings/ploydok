@@ -3,13 +3,17 @@ import { Hono } from "hono"
 import type { Db } from "@ploydok/db"
 import {
   CreateOrganizationBodySchema,
+  DeleteOrganizationBodySchema,
   UpdateOrganizationBodySchema,
 } from "@ploydok/shared"
 import type { AuthUser } from "../auth/middleware"
+import { requireSecondFactor } from "../auth/middleware"
 import { requireRole } from "../auth/require-role"
+import { requireScope } from "../auth/require-scope"
 import {
   createOrganizationForUser,
   deleteOrganizationForUser,
+  deletionPreviewForOwner,
   getDefaultOrganizationForUser,
   getOrganizationBySlugForUser,
   listOrganizationsForUser,
@@ -130,38 +134,74 @@ export function createOrganizationsRouter(db: Db): Hono {
     })
   })
 
-  router.delete("/:slug", requireRole(db, ["owner"]), async (c) => {
-    const user = getUser(c)
-    const result = await deleteOrganizationForUser(
+  const owner = requireRole(db, ["owner"])
+  const admin = requireScope("admin:*")
+  router.get("/:slug/deletion-preview", admin, owner, async (c) => {
+    c.header("Cache-Control", "private, no-store")
+    const preview = await deletionPreviewForOwner(
       db,
-      user.id,
+      getUser(c).id,
       c.req.param("slug")!
     )
-    if (!result.ok) {
-      if (result.reason === "not_empty") {
-        return c.json(
-          {
-            error: {
-              code: "ORGANIZATION_NOT_EMPTY",
-              message:
-                "Delete all apps, services and databases before deleting the organization",
-            },
-          },
-          409
-        )
-      }
-      if (result.reason === "not_found") {
-        return c.json(
-          { error: { code: "NOT_FOUND", message: "Organization not found" } },
-          404
-        )
-      }
+    if (!preview) {
       return c.json(
-        { error: { code: "FORBIDDEN", message: "Owner role required" } },
-        403
+        { error: { code: "NOT_FOUND", message: "Workspace not found" } },
+        404
       )
     }
-    return c.body(null, 204)
+    return c.json(preview)
+  })
+
+  router.delete("/:slug", admin, owner, async (c) => {
+    const body = DeleteOrganizationBodySchema.safeParse(
+      await c.req.json().catch(() => null)
+    )
+    if (!body.success) {
+      return c.json(
+        {
+          error: {
+            code: "CONFIRM_REQUIRED",
+            message: "Review the inventory and confirm the workspace name",
+          },
+        },
+        400
+      )
+    }
+
+    const result = await deleteOrganizationForUser(
+      db,
+      getUser(c).id,
+      c.req.param("slug")!,
+      body.data,
+      async () => !(await requireSecondFactor(db)(c, async () => {}))
+    )
+    if (result.ok) return c.body(null, 204)
+    const errors = {
+      not_found: [404, "NOT_FOUND", "Workspace not found"],
+      forbidden: [403, "FORBIDDEN", "Owner role required"],
+      second_factor: [
+        403,
+        "SECOND_FACTOR_REQUIRED",
+        "A second factor is required",
+      ],
+      busy: [
+        409,
+        "ORGANIZATION_BUSY",
+        "A resource operation is still in progress",
+      ],
+      changed: [
+        409,
+        "ORGANIZATION_CHANGED",
+        "Review the updated workspace inventory",
+      ],
+      cleanup_failed: [
+        502,
+        "ORGANIZATION_CLEANUP_FAILED",
+        "Workspace cleanup did not complete",
+      ],
+    } as const
+    const [status, code, message] = errors[result.reason]
+    return c.json({ error: { code, message } }, status)
   })
 
   return router

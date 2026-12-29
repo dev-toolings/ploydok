@@ -21,6 +21,55 @@ export const OrganizationsResponseSchema = z.object({
 })
 export type OrganizationsResponse = z.infer<typeof OrganizationsResponseSchema>
 
+// Names are safe display labels. Credentials, variables and member accounts
+// are represented by counts only.
+export const organizationDeletionKinds = [
+  "apps",
+  "services",
+  "databases",
+  "externalDatabases",
+  "projects",
+  "environments",
+  "domains",
+  "volumes",
+  "previews",
+  "deployments",
+  "variables",
+  "secrets",
+  "backups",
+  "destinations",
+  "memberships",
+  "invites",
+  "jobs",
+  "webhooks",
+  "channels",
+  "tokens",
+  "integrations",
+] as const
+export type OrganizationDeletionKind =
+  (typeof organizationDeletionKinds)[number]
+
+export const DeleteOrganizationBodySchema = z
+  .object({
+    confirm: z.string().min(1).max(100),
+    revision: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict()
+export type DeleteOrganizationBody = z.infer<
+  typeof DeleteOrganizationBodySchema
+>
+
+export interface OrganizationDeletionPreview {
+  organization: OrganizationSummary
+  revision: string
+  busy: boolean
+  groups: Array<{
+    kind: OrganizationDeletionKind
+    names: string[]
+    count: number
+  }>
+}
+
 export const CreateOrganizationBodySchema = z.object({
   name: z.string().trim().min(1).max(100),
 })

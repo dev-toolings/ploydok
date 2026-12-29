@@ -99,6 +99,139 @@ export function failedDeleteSteps(result: DeleteAppResult): string[] {
     .map(([name]) => name)
 }
 
+/** Both single-app jobs and workspace deletion clean up the same runtime.
+ * The caller owns the database transaction and project network teardown. */
+export async function removeAppRuntime(
+  db: Db,
+  opts: DeleteAppOptions,
+  strict = false
+): Promise<DeleteAppResult> {
+  const { appId } = opts
+  const deleteImages = opts.deleteImages ?? true
+  const dockerCleanup = opts.dockerCleanup ?? true
+  const deleteBuildArtifacts = opts.deleteBuildArtifacts ?? true
+  const deleteCaddyRoutes = opts.deleteCaddyRoutes ?? true
+
+  const result: DeleteAppResult = {
+    appId,
+    steps: {
+      containers: { ok: true },
+      registry: { ok: true, tagsDeleted: 0 },
+      localImages: { ok: true },
+      caddy: { ok: true },
+      buildArtifacts: { ok: true },
+      staticArtifacts: { ok: true },
+      appVolumes: { ok: true },
+      dbCascade: { ok: true },
+    },
+  }
+
+  // 1. Stop + remove Swarm services and leftover blue/green containers.
+  if (dockerCleanup) {
+    try {
+      const { stopSwarmApp } = await import("../swarm-runner.js")
+      await stopSwarmApp(appId, db)
+    } catch (err) {
+      result.steps.containers = { ok: false, error: errToString(err) }
+      log.warn({ appId, err }, "swarm service cleanup failed (continuing)")
+    }
+    try {
+      const { stopApp } = await import("../runner.js")
+      await stopApp(appId, db, {})
+    } catch (err) {
+      const previous = result.steps.containers.error
+      result.steps.containers = {
+        ok: false,
+        error: [previous, errToString(err)].filter(Boolean).join("; "),
+      }
+      log.warn({ appId, err }, "container cleanup failed (continuing)")
+    }
+  }
+
+  if (strict && !result.steps.containers.ok) {
+    throw new Error("Unable to stop application workloads")
+  }
+
+  // 2. Wipe only this app's normal and preview repositories. Retention GC
+  // protects rollback images, so it must not be used for permanent deletion.
+  // Blob reclamation belongs to scheduled registry GC, never this cascade.
+  if (deleteImages) {
+    const repo = imageRepoForApp(appId)
+    const registryErrors: string[] = []
+    const localErrors: string[] = []
+    const registries = new Set([
+      env.PLOYDOK_REGISTRY_URL.replace(/^https?:\/\//, ""),
+      env.PLOYDOK_REGISTRY_PUSH_URL.replace(/^https?:\/\//, ""),
+    ])
+    for (const repository of [repo, `preview-${repo}`]) {
+      try {
+        const cleanup = await deleteRepository(repository)
+        result.steps.registry.tagsDeleted += cleanup.tagsDeleted
+        registryErrors.push(...cleanup.errors)
+      } catch (err) {
+        registryErrors.push(`${repository}: ${errToString(err)}`)
+      }
+      for (const registry of registries) {
+        const image = `${registry}/${repository}`
+        try {
+          await removeImageWithRetry(image)
+        } catch (err) {
+          localErrors.push(`${image}: ${errToString(err)}`)
+        }
+      }
+    }
+    if (registryErrors.length) {
+      result.steps.registry.ok = false
+      result.steps.registry.error = registryErrors.join("; ")
+    }
+    if (localErrors.length) {
+      result.steps.localImages = { ok: false, error: localErrors.join("; ") }
+    }
+  }
+
+  // 3. Caddy: delete upstream/route. (stopApp already calls removeUpstream
+  //    when dockerCleanup ran: this is the explicit fallback for the case
+  //    where containers were skipped or stopApp failed before reaching it.)
+  if (deleteCaddyRoutes && !dockerCleanup) {
+    try {
+      const caddy = new CaddyClient()
+      await caddy.removeRoute(appId)
+    } catch (err) {
+      result.steps.caddy = { ok: false, error: errToString(err) }
+      log.warn({ appId, err }, "caddy cleanup failed (continuing)")
+    }
+  }
+
+  // 4. Build artifacts on disk.
+  if (deleteBuildArtifacts) {
+    try {
+      const dir = path.join(env.PLOYDOK_BUILD_DIR, appId)
+      await rm(dir, { recursive: true, force: true })
+    } catch (err) {
+      result.steps.buildArtifacts = { ok: false, error: errToString(err) }
+      log.warn({ appId, err }, "build-artifacts cleanup failed (continuing)")
+    }
+  }
+
+  try {
+    await rm(path.dirname(staticRootForApp(appId)), {
+      recursive: true,
+      force: true,
+    })
+  } catch (err) {
+    result.steps.staticArtifacts = { ok: false, error: errToString(err) }
+    log.warn({ appId, err }, "static artifacts cleanup failed (continuing)")
+  }
+
+  try {
+    await purgeAppVolumeRoot(appId)
+  } catch (err) {
+    result.steps.appVolumes = { ok: false, error: errToString(err) }
+    log.warn({ appId, err }, "app-volumes cleanup failed (continuing)")
+  }
+  return result
+}
+
 /**
  * Handler for the `app.delete.requested` job (Wave 2 DB-anchored).
  * Payload: { jobId }.
@@ -164,25 +297,6 @@ export async function handleDeleteApp(
     deleteCaddyRoutes?: boolean
   }
 
-  const deleteImages = opts.deleteImages ?? true
-  const dockerCleanup = opts.dockerCleanup ?? true
-  const deleteBuildArtifacts = opts.deleteBuildArtifacts ?? true
-  const deleteCaddyRoutes = opts.deleteCaddyRoutes ?? true
-
-  const result: DeleteAppResult = {
-    appId,
-    steps: {
-      containers: { ok: true },
-      registry: { ok: true, tagsDeleted: 0 },
-      localImages: { ok: true },
-      caddy: { ok: true },
-      buildArtifacts: { ok: true },
-      staticArtifacts: { ok: true },
-      appVolumes: { ok: true },
-      dbCascade: { ok: true },
-    },
-  }
-
   log.info({ appId, jobId: payload.jobId }, "delete-app cascade started")
 
   const finalize = async (
@@ -199,106 +313,8 @@ export async function handleDeleteApp(
       .where(eq(app_delete_jobs.id, jobId))
   }
 
-  // 1. Stop + remove Swarm services and leftover blue/green containers.
   try {
-    if (dockerCleanup) {
-      try {
-        const { stopSwarmApp } = await import("../swarm-runner.js")
-        await stopSwarmApp(appId, db)
-      } catch (err) {
-        result.steps.containers = { ok: false, error: errToString(err) }
-        log.warn({ appId, err }, "swarm service cleanup failed (continuing)")
-      }
-      try {
-        const { stopApp } = await import("../runner.js")
-        await stopApp(appId, db, {})
-      } catch (err) {
-        const previous = result.steps.containers.error
-        result.steps.containers = {
-          ok: false,
-          error: [previous, errToString(err)].filter(Boolean).join("; "),
-        }
-        log.warn({ appId, err }, "container cleanup failed (continuing)")
-      }
-    }
-
-    // 2. Wipe only this app's normal and preview repositories. Retention GC
-    // protects rollback images, so it must not be used for permanent deletion.
-    // Blob reclamation belongs to scheduled registry GC, never this cascade.
-    if (deleteImages) {
-      const repo = imageRepoForApp(appId)
-      const registryErrors: string[] = []
-      const localErrors: string[] = []
-      const registries = new Set([
-        env.PLOYDOK_REGISTRY_URL.replace(/^https?:\/\//, ""),
-        env.PLOYDOK_REGISTRY_PUSH_URL.replace(/^https?:\/\//, ""),
-      ])
-      for (const repository of [repo, `preview-${repo}`]) {
-        try {
-          const cleanup = await deleteRepository(repository)
-          result.steps.registry.tagsDeleted += cleanup.tagsDeleted
-          registryErrors.push(...cleanup.errors)
-        } catch (err) {
-          registryErrors.push(`${repository}: ${errToString(err)}`)
-        }
-        for (const registry of registries) {
-          const image = `${registry}/${repository}`
-          try {
-            await removeImageWithRetry(image)
-          } catch (err) {
-            localErrors.push(`${image}: ${errToString(err)}`)
-          }
-        }
-      }
-      if (registryErrors.length) {
-        result.steps.registry.ok = false
-        result.steps.registry.error = registryErrors.join("; ")
-      }
-      if (localErrors.length) {
-        result.steps.localImages = { ok: false, error: localErrors.join("; ") }
-      }
-    }
-
-    // 3. Caddy: delete upstream/route. (stopApp already calls removeUpstream
-    //    when dockerCleanup ran: this is the explicit fallback for the case
-    //    where containers were skipped or stopApp failed before reaching it.)
-    if (deleteCaddyRoutes && !dockerCleanup) {
-      try {
-        const caddy = new CaddyClient()
-        await caddy.removeRoute(appId)
-      } catch (err) {
-        result.steps.caddy = { ok: false, error: errToString(err) }
-        log.warn({ appId, err }, "caddy cleanup failed (continuing)")
-      }
-    }
-
-    // 4. Build artifacts on disk.
-    if (deleteBuildArtifacts) {
-      try {
-        const dir = path.join(env.PLOYDOK_BUILD_DIR, appId)
-        await rm(dir, { recursive: true, force: true })
-      } catch (err) {
-        result.steps.buildArtifacts = { ok: false, error: errToString(err) }
-        log.warn({ appId, err }, "build-artifacts cleanup failed (continuing)")
-      }
-    }
-
-    try {
-      await rm(path.dirname(staticRootForApp(appId)), {
-        recursive: true,
-        force: true,
-      })
-    } catch (err) {
-      result.steps.staticArtifacts = { ok: false, error: errToString(err) }
-      log.warn({ appId, err }, "static artifacts cleanup failed (continuing)")
-    }
-
-    try {
-      await purgeAppVolumeRoot(appId)
-    } catch (err) {
-      result.steps.appVolumes = { ok: false, error: errToString(err) }
-      log.warn({ appId, err }, "app-volumes cleanup failed (continuing)")
-    }
+    const result = await removeAppRuntime(db, { ...opts, appId })
 
     // 4b. Remove both project networks after the last consumer leaves.
     //
