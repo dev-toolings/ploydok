@@ -83,6 +83,10 @@ mock.module("@ploydok/db", () => ({
 }))
 
 mock.module("@ploydok/db/queries", () => ({
+  insertAuditEntry: async (
+    db: { insert: (table: unknown) => { values: (row: unknown) => unknown } },
+    entry: unknown
+  ) => db.insert(audit_log).values(entry),
   getAppForUser: mock(async (_db: unknown, appId: string, userId: string) => {
     if (appId === "app1" && userId === "user1") {
       return { id: "app1", project_id: "proj1", name: "Test App" }

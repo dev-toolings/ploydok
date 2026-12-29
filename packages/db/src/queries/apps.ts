@@ -5,13 +5,13 @@
 import { and, desc, eq, getTableColumns, isNotNull } from "drizzle-orm"
 import {
   apps,
-  audit_log,
   builds,
   projects,
   memberships,
   users,
 } from "../schema"
 import type { Db } from "../client"
+import { insertAuditEntry } from "./audit-log"
 
 // ---------------------------------------------------------------------------
 // Types
@@ -427,7 +427,7 @@ export async function insertAuditLog(
   entry: AuditLogEntry
 ): Promise<boolean> {
   try {
-    await db.insert(audit_log).values({
+    await insertAuditEntry(db, {
       user_id: entry.user_id,
       action: entry.action,
       target_type: entry.target_type,

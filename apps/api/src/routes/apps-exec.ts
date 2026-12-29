@@ -32,7 +32,8 @@ import { Hono } from "hono"
 import { createBunWebSocket } from "hono/bun"
 import { createHmac, timingSafeEqual } from "node:crypto"
 import { eq, and, isNotNull } from "drizzle-orm"
-import { createDb, apps, projects, memberships, audit_log } from "@ploydok/db"
+import { createDb, apps, projects, memberships } from "@ploydok/db"
+import { insertAuditEntry } from "@ploydok/db/queries"
 import { verifyAccessToken, ACCESS_COOKIE } from "../auth/jwt"
 import { SECOND_FACTOR_COOKIE } from "../auth/second-factor"
 import { ExecCommandAuditor } from "../auth/exec-audit"
@@ -447,7 +448,7 @@ wsExecRouter.get(
           "exec.start"
         )
         try {
-          await db.insert(audit_log).values({
+          await insertAuditEntry(db, {
             user_id: userId,
             action: "app.exec.start",
             target_type: "app",

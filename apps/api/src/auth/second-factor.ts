@@ -4,6 +4,7 @@ import type { Context, Next } from "hono"
 import { and, desc, eq, sql } from "drizzle-orm"
 import { totp_secrets, audit_log } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
+import { insertAuditEntry } from "@ploydok/db/queries"
 import { env } from "../env"
 import { shouldUseSecureCookies } from "./jwt"
 import { getTotpSecret } from "./totp-storage"
@@ -151,7 +152,7 @@ async function consumeTotpStep(
       }
     }
 
-    await tx.insert(audit_log).values({
+    await insertAuditEntry(tx, {
       user_id: userId,
       action: "2fa.verified",
       target_type: "user",
@@ -191,7 +192,7 @@ async function logTotpLocked(
   userId: string,
   source: "middleware" | "enrollment",
 ): Promise<void> {
-  await db.insert(audit_log).values({
+  await insertAuditEntry(db, {
     user_id: userId,
     action: "totp.locked",
     target_type: "user",

@@ -7,11 +7,11 @@ import { z } from "zod"
 import { and, eq, isNull, notInArray } from "drizzle-orm"
 import type { SQL } from "drizzle-orm"
 import { nanoid } from "nanoid"
-import { secrets, audit_log, databases, users } from "@ploydok/db"
+import { secrets, databases, users } from "@ploydok/db"
 import { createDb } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { env } from "../env"
-import { getAppForUser } from "@ploydok/db/queries"
+import { getAppForUser, insertAuditEntry } from "@ploydok/db/queries"
 import { encryptSecret, decryptSecret } from "../secrets/crypto"
 import { requireTotpVerified } from "../auth/second-factor"
 import { childLogger } from "../logger"
@@ -69,7 +69,7 @@ async function insertAuditLog(
   appId: string,
   keyHash: string
 ): Promise<void> {
-  await db.insert(audit_log).values({
+  await insertAuditEntry(db, {
     user_id: userId,
     action,
     target_type: "secret",

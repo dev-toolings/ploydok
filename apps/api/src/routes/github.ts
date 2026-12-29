@@ -14,6 +14,7 @@ import {
 import { createDb } from "@ploydok/db"
 import {
   deleteGitHubAppLocalState,
+  insertAuditEntry,
   deleteGitHubInstallationUser,
   deleteGitHubInstallationUserForUser,
   assignGitHubInstallationToUser,
@@ -41,7 +42,6 @@ import {
 } from "@ploydok/db/queries"
 import type { GitHubAppRow, ProviderRepoRow } from "@ploydok/db/queries"
 import {
-  audit_log,
   memberships,
   projects,
   provider_credentials,
@@ -162,7 +162,7 @@ const githubOwnerSession: MiddlewareHandler<GithubRouterEnv> = async (c, next) =
 }
 
 async function writeGitHubInstallationAudit(
-  transactionDb: Pick<Db, "insert">,
+  transactionDb: Pick<Db, "transaction">,
   input: {
     action:
       | "github.installation.claimed"
@@ -173,7 +173,7 @@ async function writeGitHubInstallationAudit(
     actorUserId: string
   }
 ): Promise<void> {
-  await transactionDb.insert(audit_log).values({
+  await insertAuditEntry(transactionDb, {
     user_id: input.actorUserId,
     action: input.action,
     target_type: "github_installation",

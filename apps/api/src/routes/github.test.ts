@@ -190,7 +190,6 @@ mock.module("@ploydok/db", () => ({
   },
   provider_credentials: fakeProviderCredentials,
   provider_installations: fakeProviderInstallations,
-  audit_log: fakeAuditLog,
   users: {
     id: "id",
     is_instance_admin: "is_instance_admin",
@@ -268,6 +267,10 @@ const storedGitHubApps = (): StoredGitHubApp[] => {
 }
 mock.module("@ploydok/db/queries", () => ({
   ...realQueries,
+  insertAuditEntry: async (
+    db: { insert: (table: unknown) => { values: (row: unknown) => unknown } },
+    entry: unknown
+  ) => db.insert(fakeAuditLog).values(entry),
   getGitHubAppConfig: async (_db: unknown, id?: string) =>
     id
       ? (storedGitHubApps().find((app) => app.id === id) ?? null)

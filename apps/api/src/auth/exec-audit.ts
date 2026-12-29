@@ -15,7 +15,7 @@
 //    le stream terminal.
 
 import type { Db } from "@ploydok/db"
-import { audit_log } from "@ploydok/db"
+import { insertAuditEntry } from "@ploydok/db/queries"
 import { encryptSecret } from "../secrets/crypto"
 import { childLogger } from "../logger"
 
@@ -102,7 +102,7 @@ export class ExecCommandAuditor {
       const { enc, nonce } = await encryptSecret(line)
       const action = this.opts.action ?? "app.exec.command"
       const stream = this.opts.stream ?? "stdin"
-      await this.db.insert(audit_log).values({
+      await insertAuditEntry(this.db, {
         user_id: this.ctx.userId,
         action,
         target_type: "app",

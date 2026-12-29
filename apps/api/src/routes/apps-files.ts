@@ -8,8 +8,8 @@
 //                                                     total_size, truncated, is_binary }
 
 import { Hono } from "hono"
-import { createDb, audit_log } from "@ploydok/db"
-import { getAppForOwner } from "@ploydok/db/queries"
+import { createDb } from "@ploydok/db"
+import { getAppForOwner, insertAuditEntry } from "@ploydok/db/queries"
 import { validateContainerPath } from "@ploydok/shared"
 import { env } from "../env"
 import { requireAuth } from "../auth/middleware"
@@ -92,21 +92,19 @@ appsFilesRouter.get("/apps/:id/files", async (c) => {
       showHidden,
     })
 
-    db.insert(audit_log)
-      .values({
-        user_id: user.id,
-        action: "app.files.list",
-        target_type: "app",
-        target_id: appId,
-        metadata: JSON.stringify({ path, count: res.entries.length }),
-        created_at: new Date(),
-      })
-      .catch((err: unknown) => {
-        log.warn(
-          { err: (err as Error).message, userId: user.id, appId },
-          "files.list.audit_failed"
-        )
-      })
+    insertAuditEntry(db, {
+      user_id: user.id,
+      action: "app.files.list",
+      target_type: "app",
+      target_id: appId,
+      metadata: JSON.stringify({ path, count: res.entries.length }),
+      created_at: new Date(),
+    }).catch((err: unknown) => {
+      log.warn(
+        { err: (err as Error).message, userId: user.id, appId },
+        "files.list.audit_failed"
+      )
+    })
 
     return c.json({
       path: res.path,
@@ -161,25 +159,23 @@ appsFilesRouter.get("/apps/:id/files/content", async (c) => {
       maxBytes,
     })
 
-    db.insert(audit_log)
-      .values({
-        user_id: user.id,
-        action: "app.files.read",
-        target_type: "app",
-        target_id: appId,
-        metadata: JSON.stringify({
-          path,
-          total_size: Number(res.totalSize),
-          truncated: res.truncated,
-        }),
-        created_at: new Date(),
-      })
-      .catch((err: unknown) => {
-        log.warn(
-          { err: (err as Error).message, userId: user.id, appId },
-          "files.read.audit_failed"
-        )
-      })
+    insertAuditEntry(db, {
+      user_id: user.id,
+      action: "app.files.read",
+      target_type: "app",
+      target_id: appId,
+      metadata: JSON.stringify({
+        path,
+        total_size: Number(res.totalSize),
+        truncated: res.truncated,
+      }),
+      created_at: new Date(),
+    }).catch((err: unknown) => {
+      log.warn(
+        { err: (err as Error).message, userId: user.id, appId },
+        "files.read.audit_failed"
+      )
+    })
 
     if (res.error && res.error.length > 0) {
       return c.json({ error: { code: "READ_FAILED", message: res.error } }, 404)
