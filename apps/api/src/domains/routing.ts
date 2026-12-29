@@ -5,9 +5,11 @@ import { and, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm"
 import { apps, builds, domains } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { env } from "../env"
+import { appEndpoint, isPrivateSslipDomain } from "@ploydok/shared"
 import {
   classifyAppDomain,
   deriveDefaultAppDomainBase,
+  instanceAppEndpoint,
   normalizeAppHostname,
   ROUTING_MIGRATION_ERROR,
 } from "./app-domain"
@@ -129,7 +131,12 @@ export async function inspectDomainDns(
   const functions = opts.functions ?? dnsFns
   const timeoutMs = opts.timeoutMs ?? 1_500
   const checkedAt = new Date().toISOString()
-  if (isInstanceManagedDomain(normalized, publicHost, opts.domainBase)) {
+  const domainBase = opts.domainBase ?? deriveDefaultAppDomainBase({
+    explicitBase: env.PLOYDOK_DOMAIN_BASE,
+    publicHost,
+  })
+  if (isInstanceManagedDomain(normalized, publicHost, domainBase) &&
+      !isPrivateSslipDomain(normalized, domainBase)) {
     const local = normalized === "localhost" || normalized.endsWith(".localhost")
     return { status: "unknown", records: [], expectedRecords: local ? [] : expectedRecords, checkedAt, error: null }
   }
@@ -209,7 +216,7 @@ export async function inspectDomainTls(
   } = {}
 ): Promise<TlsInspection> {
   const checkedAt = new Date().toISOString()
-  const scheme = opts.scheme ?? env.PLOYDOK_PUBLIC_SCHEME
+  const scheme = opts.scheme ?? instanceAppEndpoint(hostname).scheme
   if (scheme !== "https") {
     return { status: "not_required", checkedAt, error: null }
   }
@@ -419,7 +426,7 @@ export async function publishHealthyAppRoute(input: {
   }
 
   let tls: TlsInspection
-  if (env.PLOYDOK_PUBLIC_SCHEME !== "https") {
+  if (instanceAppEndpoint(hostname).scheme !== "https") {
     tls = { status: "not_required", checkedAt: new Date().toISOString(), error: null }
   } else if (routeApplied) {
     try {
@@ -709,7 +716,7 @@ export async function recheckMigrationRoutingDrift(
     try {
       const dns = await inspectDns(row.hostname, false)
       const tls = await inspectDomainTls(row.hostname, {
-        scheme,
+        scheme: appEndpoint(row.hostname, { domainBase, publicScheme: scheme }).scheme,
         allowProvisioning: false,
       })
       if (

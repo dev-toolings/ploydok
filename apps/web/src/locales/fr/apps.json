@@ -102,6 +102,8 @@
     "domainInvalid": "Saisissez un nom d'hôte valide, par exemple app.example.com.",
     "domainCollision": "Ce nom d'hôte est déjà utilisé par une autre ressource.",
     "generatedDomainBaseHint": "Le nom d'hôte généré utilise la base de domaine partagée de l'instance. La route et le certificat sont appliqués après vérification du runtime.",
+    "generatedHttpHint": "Utilisez cette adresse HTTP sur un réseau de confiance. Pour un accès public en HTTPS, choisissez un domaine personnalisé et faites-le pointer vers votre serveur.",
+    "httpHint": "Cette adresse utilise HTTP sans chiffrement. N’envoyez aucune donnée sensible sur cette connexion.",
     "customDomainDnsHint": "Le DNS reste en attente jusqu'à ce que le serveur observe les enregistrements attendus.",
     "dnsState": "État DNS",
     "dnsReady": "Prêt",

@@ -136,6 +136,7 @@ import {
 } from "./apps-databases-link"
 import {
   buildPublicUrl as buildDomainPublicUrl,
+  instanceAppEndpoint,
   deriveDefaultAppDomainBase,
   normalizeAppHostname,
   classifyAppDomain,
@@ -711,10 +712,7 @@ async function resolveDeployJobAppIdFromPayload(
 }
 
 function buildPublicUrl(domain: string | null): string | null {
-  return buildDomainPublicUrl(domain, {
-    scheme: env.PLOYDOK_PUBLIC_SCHEME,
-    port: env.PLOYDOK_PUBLIC_PORT,
-  })
+  return domain ? buildDomainPublicUrl(domain, instanceAppEndpoint(domain)) : null
 }
 
 export function deriveCurrentBuildMetadata(
@@ -1189,16 +1187,11 @@ export function createAppsRouter(db: Db): Hono {
     ])
     // A preview must not perform an arbitrary-SNI TLS handshake. TLS becomes
     // evidence only after the route has been published and rechecked.
+    const needsTls = instanceAppEndpoint(hostname).scheme === "https"
     const tls = {
-      status:
-        env.PLOYDOK_PUBLIC_SCHEME === "https"
-          ? ("pending" as const)
-          : ("not_required" as const),
+      status: needsTls ? ("pending" as const) : ("not_required" as const),
       checkedAt: new Date().toISOString(),
-      error:
-        env.PLOYDOK_PUBLIC_SCHEME === "https"
-          ? "TLS is checked after route publication"
-          : null,
+      error: needsTls ? "TLS is checked after route publication" : null,
     }
 
     return c.json({

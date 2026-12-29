@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { isDeepStrictEqual } from "node:util"
+import { isPrivateSslipDomain } from "@ploydok/shared"
+import { instanceDomainBase } from "../domains/app-domain"
 import { domainCollisionCandidates } from "../domains/hostname"
+import { env } from "../env"
 import type {
   CaddyConfig,
   CaddyHandler,
@@ -8,6 +11,7 @@ import type {
   CaddyLayer4Server,
   CaddyMiddlewares,
   CaddyRoute,
+  CaddyServer,
   CaddyTlsOptions,
   CaddyTlsPolicy,
 } from "./types.js"
@@ -263,20 +267,42 @@ export class CaddyClient {
     accessLogs: boolean
   ): Promise<void> {
     const routeId = route["@id"]
-    const res = await fetch(
-      `${this.baseUrl}/config/apps/http/servers/srv0/routes`
-    )
+    const hosts = route.match?.flatMap((m) => m.host ?? []) ?? []
+    // On a TLS dashboard with a private sslip.io base, generated and custom
+    // hosts live on different listeners. Move an existing route in one PATCH
+    // so a host change cannot leave two identical Caddy IDs or a stale redirect.
+    const base = instanceDomainBase()
+    const split = env.PLOYDOK_PUBLIC_SCHEME === "https" && isPrivateSslipDomain(base, base)
+    const path = "/config/apps/http/servers" + (split ? "" : "/srv0/routes")
+    const res = await fetch(this.baseUrl + path)
     if (!res.ok) {
       throw new Error(
         `CaddyClient.${label} GET routes failed: ${res.status} ${await res.text()}`
       )
     }
-    const routes = ((await res.json()) ?? []) as CaddyRoute[]
+    const body = (await res.json()) as Record<string, CaddyServer> | CaddyRoute[] | null
+    const servers = body && !Array.isArray(body) ? body : null
+    if (split !== Boolean(servers)) {
+      throw new Error(`CaddyClient.${label} unexpected server configuration`)
+    }
+    let target: CaddyServer | undefined
+    let moved = false
+    if (servers) {
+      const local = hosts.length > 0 && hosts.every(host => isPrivateSslipDomain(host, base))
+      const port = local ? ":80" : ":443"
+      target = Object.values(servers).find(server => server.listen?.includes(port))
+      if (!target) throw new Error(`CaddyClient.${label} missing listener ${port}`)
+      for (const server of Object.values(servers)) {
+        if (server === target || !server.routes?.some(r => r["@id"] === routeId)) continue
+        server.routes = server.routes.filter(r => r["@id"] !== routeId)
+        moved = true
+      }
+    }
+    const routes = Array.isArray(body) ? body : target?.routes ?? []
     // Reordering unchanged apps on each reconciliation reloads Caddy and
     // disconnects WebSockets. Keep the existing order within the leading
     // group of managed host routes, ahead of the control-plane fallback.
     const index = routes.findIndex((candidate) => candidate["@id"] === routeId)
-    const hosts = route.match?.flatMap((m) => m.host ?? []) ?? []
     const conflicts = new Set(hosts.flatMap((h) => domainCollisionCandidates(h.toLowerCase())))
     const inPlace =
       isDeepStrictEqual(routes[index], route) &&
@@ -289,19 +315,21 @@ export class CaddyClient {
             (m) => m.host?.length && m.host.every((h) => !conflicts.has(h.toLowerCase()))
           )
       )
-    if (!inPlace) {
+    if (!inPlace || moved) {
       const nextRoutes = [
         route,
         ...routes.filter((candidate) => candidate["@id"] !== routeId),
       ]
-      const patchRes = await fetch(
-        `${this.baseUrl}/config/apps/http/servers/srv0/routes`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(nextRoutes),
-        }
-      )
+      if (target) target.routes = nextRoutes
+      const etag = res.headers.get("etag")
+      const patchRes = await fetch(this.baseUrl + path, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          ...(etag ? { "If-Match": etag } : {}),
+        },
+        body: JSON.stringify(servers ?? nextRoutes),
+      })
       if (!patchRes.ok)
         throw new Error(
           `CaddyClient.${label} PATCH routes failed: ${patchRes.status} ${await patchRes.text()}`

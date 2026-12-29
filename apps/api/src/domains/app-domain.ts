@@ -3,6 +3,7 @@ import { isIP } from "node:net"
 import { and, desc, eq, isNull, isNotNull, inArray, sql } from "drizzle-orm"
 import { apps, builds } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
+import { appEndpoint } from "@ploydok/shared"
 import { env } from "../env"
 
 function normalizeHostname(value: string | null | undefined): string {
@@ -217,13 +218,22 @@ export async function backfillAppDomainMetadata(
 export function classifyAppDomainWithInstanceBase(
   hostname: string
 ): AppDomainSource {
-  return classifyAppDomain(
-    hostname,
-    deriveDefaultAppDomainBase({
-      explicitBase: env.PLOYDOK_DOMAIN_BASE,
-      publicHost: env.PLOYDOK_PUBLIC_HOST,
-    })
-  )
+  return classifyAppDomain(hostname, instanceDomainBase())
+}
+
+export function instanceDomainBase(): string {
+  return deriveDefaultAppDomainBase({
+    explicitBase: env.PLOYDOK_DOMAIN_BASE,
+    publicHost: env.PLOYDOK_PUBLIC_HOST,
+  })
+}
+
+export function instanceAppEndpoint(hostname: string) {
+  return appEndpoint(hostname, {
+    domainBase: instanceDomainBase(),
+    publicScheme: env.PLOYDOK_PUBLIC_SCHEME,
+    publicPort: env.PLOYDOK_PUBLIC_PORT,
+  })
 }
 
 function isIpv4Host(host: string): boolean {

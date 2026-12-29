@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { eq } from "drizzle-orm"
 import { apps, type Db } from "@ploydok/db"
-import { env } from "../env"
+import { buildPublicUrl, instanceAppEndpoint } from "../domains/app-domain"
 import { getInstallationAccess } from "../github/installation-tokens"
 import {
   publishPreviewComment,
@@ -39,7 +39,7 @@ export async function reportPreviewOnPullRequest(
     prNumber: input.prNumber,
     state: input.state,
     ...(input.domain
-      ? { url: `${env.PLOYDOK_PUBLIC_SCHEME}://${input.domain}` }
+      ? { url: buildPublicUrl(input.domain, instanceAppEndpoint(input.domain))! }
       : {}),
     access: () => getInstallationAccess(installationId),
   })

@@ -39,6 +39,7 @@ import {
   HealthcheckPortSchema,
   PLANS,
   RuntimePortSchema,
+  appEndpoint,
   defaultRepositoryTarget,
 } from "@ploydok/shared"
 import i18n from "../../lib/i18n"
@@ -417,15 +418,10 @@ function buildGeneratedPublicUrl(
   config: DefaultDomainConfig | undefined
 ): string {
   if (!domain || !config) return ""
-  const port =
-    config.publicPort &&
-    !(
-      (config.publicScheme === "http" && config.publicPort === 80) ||
-      (config.publicScheme === "https" && config.publicPort === 443)
-    )
-      ? `:${config.publicPort}`
-      : ""
-  return `${config.publicScheme}://${domain}${port}`
+  const { scheme, port } = appEndpoint(domain, config)
+  const defaultPort = scheme === "https" ? 443 : 80
+  const suffix = port && port !== defaultPort ? `:${port}` : ""
+  return `${scheme}://${domain}${suffix}`
 }
 
 const CUSTOM_DOMAIN_REGEX = new RegExp(
@@ -2450,7 +2446,11 @@ function DomainStep({
               title={t("create.tlsState")}
               state={availability.tls.status}
               label={tlsStatusLabel(availability.tls.status, t)}
-              description={t("create.tlsHint")}
+              description={
+                availability.tls.status === "not_required"
+                  ? t("create.httpHint")
+                  : t("create.tlsHint")
+              }
             />
             <DnsRecords records={availability.expectedRecords} />
           </div>
@@ -2463,7 +2463,9 @@ function DomainStep({
 
       <p className="text-xs leading-5 text-muted-foreground">
         {generatedDomain && form.domainMode === "generated"
-          ? t("create.generatedDomainBaseHint")
+          ? generatedPublicUrl.startsWith("http://")
+            ? t("create.generatedHttpHint")
+            : t("create.generatedDomainBaseHint")
           : t("create.customDomainDnsHint")}
       </p>
     </div>

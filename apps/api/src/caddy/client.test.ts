@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { CaddyClient } from "./client.js"
-import type { CaddyConfig } from "./types.js"
+import type { CaddyConfig, CaddyServer } from "./types.js"
+import { env } from "../env"
 
 // ---------------------------------------------------------------------------
 // Minimal HTTP server harness using Bun.serve
@@ -121,6 +122,50 @@ describe("CaddyClient", () => {
   // -------------------------------------------------------------------------
   // upsertRoute — app routes are prepended before the control-plane fallback
   // -------------------------------------------------------------------------
+
+  test("moves private generated names to HTTP atomically and keeps custom domains on HTTPS", async () => {
+    const saved = { ...env }
+    const base = "192-168-20-42.sslip.io"
+    const id = "ploydok-catalogue"
+    const ctl = { match: [{ host: ["192.168.20.42"] }] }
+    const fallback = { terminal: true }
+    let servers: Record<string, CaddyServer> = {
+      srv0: { listen: [":443"], routes: [{ "@id": id }, ctl] },
+      plain: { listen: [":80"], routes: [fallback] },
+    }
+    let changes = 0
+    handler = (req) => {
+      if (req.path === "/config/") return { status: 200, body: { apps: { http: { servers } } } }
+      if (req.path !== "/config/apps/http/servers") return { status: 404, body: null }
+      if (req.method === "PATCH") {
+        changes++
+        servers = req.body as typeof servers
+      }
+      return { status: 200, body: servers }
+    }
+    const setHost = (host: string) => client.upsertRoute({
+      appId: "catalogue", host, upstream: "shop:8080", accessLogs: false,
+    })
+    try {
+      Object.assign(env, {
+        PLOYDOK_PUBLIC_HOST: "192.168.20.42",
+        PLOYDOK_DOMAIN_BASE: base,
+        PLOYDOK_PUBLIC_SCHEME: "https",
+        PLOYDOK_PUBLIC_PORT: undefined,
+      })
+      await setHost(`shop.${base}`)
+      expect(servers.srv0?.routes).toEqual([ctl])
+      expect(servers.plain?.routes?.map(r => r["@id"])).toEqual([id, undefined])
+      await setHost(`shop.${base}`)
+      expect(changes).toBe(1)
+      await setHost("shop.example.org")
+      expect(servers.plain?.routes).toEqual([fallback])
+      expect(servers.srv0?.routes?.map(r => r["@id"])).toEqual([id, undefined])
+      expect(changes).toBe(2)
+    } finally {
+      Object.assign(env, saved)
+    }
+  })
 
   test("upsertRoute prepends a new route before existing routes", async () => {
     const calls: MockRequest[] = []
