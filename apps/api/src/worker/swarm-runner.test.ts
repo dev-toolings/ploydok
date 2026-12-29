@@ -324,4 +324,24 @@ describe("waitForAppContainersGone", () => {
     })
     expect(result).toEqual({ gone: false, remaining: ["ploydok-app-demo.1.stuck"] })
   })
+
+  // The agent filters on ploydok.kind before answering.
+  it.each([
+    ["service", false],
+    [undefined, true],
+  ] as const)("asks the agent for kind %s and sees a marketplace task accordingly", async (kind, gone) => {
+    const requests: unknown[] = []
+    const agent = {
+      listContainers: ((req: { kindFilter: string }, cb: (err: Error | null, res: ListContainersResponse) => void) => {
+        requests.push(req)
+        const all = [{ name: "svc-stack-web.1.abc", appId: "svc-1", kind: "service" }]
+        cb(null, { containers: all.filter((c) => c.kind === req.kindFilter) } as unknown as ListContainersResponse)
+      }) as unknown as AgentClient["listContainers"],
+    }
+    const result = await waitForAppContainersGone({
+      agent, appId: "svc-1", serviceNames: [], ...(kind ? { kind } : {}), timeoutMs: 0, pollMs: 1,
+    })
+    expect(requests).toEqual([{ kindFilter: kind ?? "app" }])
+    expect(result.gone).toBe(gone)
+  })
 })

@@ -108,6 +108,7 @@ import {
   startService,
   stopService,
   deleteService,
+  removeServiceRuntime,
 } from "./marketplace-orchestrator"
 import type { OrchestratorDeps } from "./marketplace-orchestrator"
 import { env } from "../env"
@@ -122,11 +123,12 @@ function makeAgent(
 ): OrchestratorDeps["agent"] {
   return {
     imagePull: mock(async function* () {}),
-    containerCreate: mock(async () => ({ containerId: "ctr-1" })),
+    containerCreate: mock(async () => ({ containerId: "ctr-1", composeApplied: true })),
     containerStart: mock(async () => ({})),
     containerStop: mock(async () => ({})),
     containerRemove: mock(async () => ({})),
     listContainers: mock(async () => ({ containers: [] })),
+    servicePurge: mock(async () => ({ removedImages: [] })),
     ...overrides,
   }
 }
@@ -463,32 +465,63 @@ describe("deleteService", () => {
     expect(deleteCalled).toBe(true)
   })
 
-  it("continues deletion even if containerStop throws", async () => {
-    const agent = makeAgent({
-      containerStop: mock(async () => {
-        throw new Error("stop failed")
-      }),
-    })
-    let deleteCalled = false
-    const db = {
-      ...makeDb(),
-      delete: mock(() => ({
-        where: mock(async () => {
-          deleteCalled = true
-        }),
-      })),
-    } as unknown as OrchestratorDeps["db"]
+  const running = {
+    id: "svc-1", slug: "pb", name: "PB", status: "running", container_ids: ["ctr-a"],
+    compose_raw: "services: { a: { image: 'redis:7' }, b: { image: 'redis:7' }, c: { image: 'nginx:1' } }",
+  }
+  const deleteWith = async (
+    service: object,
+    overrides: Partial<OrchestratorDeps["agent"]>,
+    rest: Partial<OrchestratorDeps> = {}
+  ) => {
+    mockGetServiceForUser.mockResolvedValueOnce(service)
+    mockUpdateServiceStatus.mockClear()
+    const agent = makeAgent(overrides)
+    const removed = mock(async () => {})
+    const db = { ...makeDb(), delete: () => ({ where: removed }) } as unknown as OrchestratorDeps["db"]
+    const outcome = await deleteService({ agent, db, caddy: makeCaddy(), ...rest }, "user-1", "svc-1")
+      .then(() => "deleted", (error: Error) => error.message)
+    return { agent, removed, outcome }
+  }
 
-    mockGetServiceForUser.mockResolvedValueOnce({
-      id: "svc-1",
-      name: "My PB",
-      status: "running",
-      container_ids: ["ctr-a"],
+  it("erases the volumes and unused images once the containers are gone", async () => {
+    const { agent, outcome } = await deleteWith(running, {})
+    expect(outcome).toBe("deleted")
+    expect(agent.servicePurge).toHaveBeenCalledWith({
+      serviceId: "svc-1",
+      volumeRoot: "/var/lib/ploydok/volumes/ploydok-svc-svc-1",
+      images: ["redis:7", "nginx:1"],
     })
+  })
 
-    await deleteService({ agent, db, caddy: makeCaddy() }, "user-1", "svc-1")
-    expect(agent.containerRemove).toHaveBeenCalledTimes(1)
-    expect(deleteCalled).toBe(true)
+  it("erases the directory the Swarm stack was mounted from", async () => {
+    const service = { ...running, runtime_mode: "swarm", swarm_service_names: ["ploydok-app-a"], compose_raw: "not: [valid" }
+    const swarm = makeSwarm()
+    const { agent } = await deleteWith(service, {}, { swarm })
+    expect(swarm.serviceRemove).toHaveBeenCalledTimes(1)
+    expect(agent.servicePurge).toHaveBeenCalledWith({
+      serviceId: "svc-1",
+      volumeRoot: "/var/lib/ploydok/volumes/tmp-svc-svc-1-pb",
+      images: [],
+    })
+  })
+
+  it("keeps the service listed when a step fails, without touching its data first", async () => {
+    const fail = (message: string) => mock(async () => { throw new Error(message) })
+    const stop = await deleteWith(running, { containerStop: fail("stop failed") })
+    expect(stop.outcome).toBe("stop failed")
+    expect(stop.agent.containerRemove).not.toHaveBeenCalled()
+    expect(stop.agent.servicePurge).not.toHaveBeenCalled()
+    const swarm = { ...makeSwarm(), serviceRemove: fail("swarm failed") }
+    const stack = await deleteWith(
+      { ...running, runtime_mode: "swarm", swarm_service_names: ["ploydok-app-a"] }, {}, { swarm }
+    )
+    expect(stack.outcome).toBe("swarm failed")
+    expect(stack.agent.servicePurge).not.toHaveBeenCalled()
+    const purge = await deleteWith(running, { servicePurge: fail("purge failed") })
+    expect(purge.outcome).toBe("purge failed")
+    for (const { removed } of [stop, stack, purge]) expect(removed).not.toHaveBeenCalled()
+    expect(mockUpdateServiceStatus).toHaveBeenLastCalledWith(expect.anything(), "svc-1", "failed")
   })
 
   it("calls caddy.removeRoute before db.delete", async () => {
@@ -611,7 +644,7 @@ describe("marketplace Docker dependency readiness", () => {
           serviceId: "svc-ready",
         });
         events.push(`create:${String(req.name)}`);
-        return { containerId: id };
+        return { containerId: id, composeApplied: true };
       }),
       containerStart: mock(async ({ containerId }: { containerId: string }) => {
         events.push(`start:${containerId}`);
@@ -652,7 +685,7 @@ describe("marketplace Docker dependency readiness", () => {
         const id = `ctr-${containers.length + 1}`;
         containers.push({ id, name: String(req.name), serviceId: "svc-ready" });
         created.push(String(req.name));
-        return { containerId: id };
+        return { containerId: id, composeApplied: true };
       }),
       containerStart: mock(async () => ({})),
       inspectContainerHealth: mock(async () => ({
@@ -746,7 +779,7 @@ describe("marketplace Docker dependency readiness", () => {
       containerCreate: mock(async (req: Record<string, unknown>) => {
         const name = String(req.name);
         creates.push(name);
-        return { containerId: "app-1" };
+        return { containerId: "app-1", composeApplied: true };
       }),
       containerStart: mock(async ({ containerId }: { containerId: string }) => {
         starts.push(containerId);
@@ -853,6 +886,11 @@ describe("marketplace Docker dependency readiness", () => {
       expect(mockUpdateServiceStatus).not.toHaveBeenCalled()
       expect(deps.caddy.upsertRoute).not.toHaveBeenCalled()
       if (action === "resume") expect(swarm.serviceCreate).not.toHaveBeenCalled()
+      if (action !== "create") {
+        // A start that gives up must not leave its stack running.
+        expect(swarm.serviceRemove).toHaveBeenCalledWith({ serviceName: name })
+        expect(mockUpdateServiceSwarmNames.mock.calls.at(-1)).toEqual([deps.db, row.id, []] as never)
+      }
     })
   }
 
@@ -1025,4 +1063,102 @@ it("waits for a public Swarm service to materialize its overlay before ingress j
   }
   await startService({ agent: makeAgent(), swarm, db: makeDb() }, "user-1", "svc-overlay")
   expect(events).toEqual(["create", "running", "attach"])
+})
+
+const leftoverStack = {
+  id: "svc-left", project_id: "proj-1", slug: "left", status: "stopped",
+  runtime_mode: "swarm", swarm_service_names: ["left-app"], domain: null,
+  compose_raw: "services:\n  app:\n    image: nginx:alpine\n",
+  generated_env: {}, secrets_encrypted: true, container_ids: [],
+}
+
+it.each(["stopped", "failed"])("stops a Swarm stack left running behind a %s status", async (status) => {
+  mockGetServiceForUser.mockResolvedValueOnce({ ...leftoverStack, status })
+  mockUpdateServiceSwarmNames.mockClear()
+  const swarm = makeSwarm()
+  await stopService({ agent: makeAgent(), swarm, db: makeDb() }, "user-1", "svc-left")
+  expect(swarm.serviceRemove).toHaveBeenCalledWith({ serviceName: "left-app" })
+  expect(mockUpdateServiceSwarmNames).toHaveBeenCalledWith(expect.anything(), "svc-left", [])
+})
+
+it.each(["pending", "deleting"])("leaves a %s stack to its current owner", async (status) => {
+  mockGetServiceForUser.mockResolvedValueOnce({ ...leftoverStack, status })
+  const swarm = makeSwarm()
+  await expect(
+    stopService({ agent: makeAgent(), swarm, db: makeDb() }, "user-1", "svc-left")
+  ).rejects.toMatchObject({ code: "CONFLICT" })
+  expect(swarm.serviceRemove).not.toHaveBeenCalled()
+})
+
+it("keeps the Swarm names when stopping fails, so that stop can be retried", async () => {
+  mockGetServiceForUser.mockResolvedValueOnce({ ...leftoverStack, status: "running" })
+  mockUpdateServiceSwarmNames.mockClear()
+  mockUpdateServiceStatus.mockClear()
+  const swarm = { ...makeSwarm(), serviceRemove: mock(async () => { throw new Error("agent offline") }) }
+  await expect(
+    stopService({ agent: makeAgent(), swarm, db: makeDb() }, "user-1", "svc-left")
+  ).rejects.toThrow("agent offline")
+  expect(mockUpdateServiceSwarmNames).not.toHaveBeenCalled()
+  expect(mockUpdateServiceStatus).not.toHaveBeenCalled()
+})
+
+it("keeps the names recorded when a failed start cannot be cleaned up", async () => {
+  mockGetServiceForUser.mockResolvedValueOnce({ ...leftoverStack, swarm_service_names: [] })
+  mockUpdateServiceSwarmNames.mockClear()
+  const events: string[] = []
+  mockUpdateServiceSwarmNames.mockImplementationOnce(async () => { events.push("record") })
+  const swarm = {
+    ...makeSwarm(),
+    serviceCreate: mock(async () => { events.push("create"); return { serviceId: "x" } }),
+    listServiceTasks: mock(async () => { throw new Error("probe failed") }),
+    serviceRemove: mock(async () => { throw new Error("agent offline") }),
+  }
+  await expect(
+    startService({ agent: makeAgent(), swarm, db: makeDb() }, "user-1", "svc-left")
+  ).rejects.toThrow("probe failed")
+  expect(events).toEqual(["record", "create"])
+  expect(mockUpdateServiceSwarmNames).toHaveBeenCalledTimes(1)
+})
+
+it("does not remove a stack that another start already created", async () => {
+  mockGetServiceForUser.mockResolvedValueOnce({ ...leftoverStack, swarm_service_names: [] })
+  const swarm = {
+    ...makeSwarm(),
+    serviceCreate: mock(async () => { throw Object.assign(new Error("exists"), { code: 6, details: "exists" }) }),
+  }
+  await expect(
+    startService({ agent: makeAgent(), swarm, db: makeDb() }, "user-1", "svc-left")
+  ).rejects.toThrow("exists")
+  expect(swarm.serviceRemove).not.toHaveBeenCalled()
+})
+
+describe("workspace deletion", () => {
+  const dockerRow = { id: "svc-1", name: "PB", status: "running", container_ids: ["ctr-a"] }
+
+  it("only stops Docker containers until the final purge runs", async () => {
+    mockGetServiceForUser.mockResolvedValueOnce(dockerRow)
+    const agent = makeAgent()
+    const erase = await removeServiceRuntime({ agent, db: makeDb(), caddy: makeCaddy() }, "user-1", "svc-1")
+    expect(agent.containerStop).toHaveBeenCalledTimes(1)
+    expect(agent.containerRemove).not.toHaveBeenCalled()
+    expect(agent.servicePurge).not.toHaveBeenCalled()
+    await erase()
+    expect(agent.containerRemove).toHaveBeenCalledTimes(1)
+    expect(agent.servicePurge).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ["still running", { running: true, state: "running" }, false],
+    ["not inspectable", { running: false, state: "" }, false],
+    ["already exited", { running: false, state: "exited" }, true],
+  ])("after a refused stop, a container %s decides the outcome", async (_label, state, passes) => {
+    mockGetServiceForUser.mockResolvedValueOnce(dockerRow)
+    const agent = makeAgent({
+      containerStop: mock(async () => { throw new Error("stop refused") }),
+      inspectContainerHealth: mock(async () => ({ status: 0, containerMissing: false, ...state })),
+    } as never)
+    const run = removeServiceRuntime({ agent, db: makeDb(), caddy: makeCaddy() }, "user-1", "svc-1")
+    if (passes) expect(await run).toBeFunction()
+    else await expect(run).rejects.toThrow("stop refused")
+  })
 })

@@ -7,19 +7,24 @@ import { removeDatabasePublicProxy } from "../databases/spawner"
 import { getSharedAgent } from "../debug/singletons"
 import {
   removeAppRuntime,
+  purgeAppStorage,
   failedDeleteSteps,
 } from "../worker/handlers/delete-app"
 import { removePreviewRuntime } from "../worker/handlers/preview-teardown"
-import { deleteService } from "./marketplace-orchestrator"
+import { removeServiceRuntime } from "./marketplace-orchestrator"
 
 // The caller holds the workspace and workload locks. Use the same teardown
 // primitives as individual deletes, with no detached jobs racing the FK cascade.
+// Nothing here erases user data: the returned purge does, and the caller runs it
+// once every other step succeeded, because a rollback cannot bring volumes back.
 export async function removeOrganizationRuntime(
   db: Db,
   projectId: string,
   userId: string
-): Promise<void> {
+): Promise<() => Promise<void>> {
   const agent = getSharedAgent()
+  const purgeAppIds: string[] = []
+  const eraseServices: Array<() => Promise<void>> = []
   const appIds = db
     .select({ id: apps.id })
     .from(apps)
@@ -45,13 +50,14 @@ export async function removeOrganizationRuntime(
     const failed = failedDeleteSteps(result)
     if (failed.length)
       throw new Error(`Application cleanup incomplete: ${failed.join(", ")}`)
+    purgeAppIds.push(id)
   }
   const serviceIds = await db
     .select({ id: services.id })
     .from(services)
     .where(eq(services.project_id, projectId))
   for (const { id } of serviceIds) {
-    await deleteService({ db, agent }, userId, id, { strict: true })
+    eraseServices.push(await removeServiceRuntime({ db, agent }, userId, id))
   }
   const managed = await db
     .select({
@@ -87,6 +93,17 @@ export async function removeOrganizationRuntime(
       })
     } catch (error) {
       if (!isNotFound(toAgentError(error))) throw error
+    }
+  }
+
+  return async () => {
+    for (const erase of eraseServices) await erase()
+    for (const id of purgeAppIds) {
+      const failed = Object.entries(await purgeAppStorage(id))
+        .filter(([, step]) => !step.ok)
+        .map(([name]) => name)
+      if (failed.length)
+        throw new Error(`Application storage purge incomplete: ${failed.join(", ")}`)
     }
   }
 }

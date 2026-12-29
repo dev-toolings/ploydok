@@ -3,6 +3,7 @@ import * as React from "react"
 import { Button } from "@workspace/ui/components/button"
 import { useTranslation } from "react-i18next"
 import { RiServerLine } from "@remixicon/react"
+import { formatTemplateVersion } from "@ploydok/shared"
 import { ApplicationProjectSelect } from "../apps/ApplicationProjectSelect"
 import {
   Dialog,
@@ -58,7 +59,7 @@ export function InstallDialog({
           <DialogDescription>
             {t("install.body", {
               name: templateName,
-              version: templateVersion,
+              version: formatTemplateVersion(templateVersion),
             })}
           </DialogDescription>
         </DialogHeader>

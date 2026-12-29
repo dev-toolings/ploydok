@@ -2,6 +2,7 @@
 import * as React from "react"
 import { createFileRoute, useRouter } from "@tanstack/react-router"
 import {
+  RiCheckLine,
   RiDeleteBin2Line,
   RiEyeLine,
   RiEyeOffLine,
@@ -11,6 +12,7 @@ import {
 } from "@remixicon/react"
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
+import { formatTemplateVersion } from "@ploydok/shared"
 import { useTranslation } from "react-i18next"
 import { createPageHead } from "../../../../../lib/page-metadata"
 import { copyToClipboard, notifyCopyFailed } from "../../../../../lib/clipboard"
@@ -26,14 +28,18 @@ import {
   ShellPage,
   ShellPanel,
 } from "../../../../../components/layout/AppShell"
+import { ComposeCode } from "../../../../../components/services/ComposeCode"
+import { UpdateServiceButton } from "../../../../../components/services/UpdateServiceButton"
 import { ServiceStatusBadge } from "../../../../../components/services/ServiceStatusBadge"
 import {
   useDeleteService,
+  useRevealServiceSecrets,
   useService,
   useStartService,
   useStopService,
 } from "../../../../../lib/services"
 import { LogViewer } from "../../../../../components/apps/BuildLogViewer"
+import { TILE } from "../../../../../components/monitoring/surface"
 import { useCurrentOrganization } from "../../../../../lib/organizations"
 
 export const Route = createFileRoute("/_authed/orgs/$orgSlug/services/$id")({
@@ -86,9 +92,10 @@ function ServiceDetailPage(): React.JSX.Element {
       title={service.name}
       eyebrow={organization?.name ?? t("workspace:eyebrow")}
       actions={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {isStopped ? <StartButton id={id} /> : null}
           {isRunning ? <StopButton id={id} /> : null}
+          {isRunning || isStopped ? <UpdateServiceButton id={id} /> : null}
           <Button
             type="button"
             size="sm"
@@ -101,13 +108,24 @@ function ServiceDetailPage(): React.JSX.Element {
         </div>
       }
     >
-      <div className="grid gap-4 lg:grid-cols-[1.6fr_1fr]">
-        <div className="space-y-4">
-          <ServiceHeaderPanel service={service} />
-          <LogsPanel id={id} name={service.name} />
-          <ComposePanel compose={service.compose_raw} />
+      {/* On wide screens the logs take the height left, without a page scroll. */}
+      <div className="lg:relative lg:min-h-[32rem] lg:flex-1">
+        <div className="grid gap-4 lg:absolute lg:inset-0 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
+          <div className="flex min-h-0 min-w-0 flex-col gap-4">
+            <ServiceHeaderPanel service={service} />
+            <LogsPanel id={id} name={service.name} status={service.status} />
+          </div>
+          <div className="min-h-0 min-w-0 space-y-4 lg:overflow-y-auto lg:rounded-2xl">
+            <GeneratedEnvPanel
+              key={id}
+              id={id}
+              env={service.generated_env}
+              // The API never discloses the token of the Cloudflare connector.
+              canReveal={service.template_id !== "cloudflared"}
+            />
+            <ComposePanel compose={service.compose_raw} />
+          </div>
         </div>
-        <GeneratedEnvPanel env={service.generated_env} />
       </div>
 
       <DeleteDialog
@@ -168,45 +186,49 @@ function ServiceHeaderPanel({
 }): React.JSX.Element {
   const { t } = useTranslation("services")
   return (
-    <ShellPanel title={t("details")}>
-      <div className="grid gap-3 text-sm">
-        <Row label={t("status")}>
-          <ServiceStatusBadge status={service.status as never} />
-        </Row>
-        <Row label={t("template")}>
-          <span className="font-mono text-xs">
-            {service.template_id}
-            {service.template_version ? ` v${service.template_version}` : ""}
-          </span>
-        </Row>
+    <ShellPanel
+      title={t("details")}
+      action={<ServiceStatusBadge status={service.status as never} />}
+    >
+      <dl className="grid gap-2 sm:grid-cols-2 xl:grid-cols-[1fr_1fr_2fr]">
+        <DetailTile label={t("template")}>{service.template_id}</DetailTile>
+        {service.template_version ? (
+          <DetailTile label={t("version")}>
+            {formatTemplateVersion(service.template_version)}
+          </DetailTile>
+        ) : null}
         {service.domain ? (
-          <Row label={t("domain")}>
+          <DetailTile label={t("domain")} className="sm:col-span-2 xl:col-span-1">
             <a
               href={service.publicUrl ?? undefined}
               target="_blank"
               rel="noreferrer noopener"
-              className="font-mono text-xs text-primary underline underline-offset-2"
+              className="text-primary hover:underline"
             >
               {service.domain}
             </a>
-          </Row>
+          </DetailTile>
         ) : null}
-      </div>
+      </dl>
     </ShellPanel>
   )
 }
 
-function Row({
+function DetailTile({
   label,
+  className,
   children,
 }: {
   label: string
+  className?: string
   children: React.ReactNode
 }): React.JSX.Element {
   return (
-    <div className="flex items-center justify-between gap-4 rounded-[10px] bg-panel-inset px-4 py-3 shadow-[0_1px_1px_0_#0000000d] dark:shadow-[0_1px_1px_0_#00000024]">
-      <span className="text-xs font-medium text-muted-foreground">{label}</span>
-      <span>{children}</span>
+    <div className={`${TILE} gap-1 ${className ?? ""}`}>
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="text-sm font-medium break-words text-foreground">
+        {children}
+      </dd>
     </div>
   )
 }
@@ -214,20 +236,31 @@ function Row({
 function LogsPanel({
   id,
   name,
+  status,
 }: {
   id: string
   name: string
+  status: string | null
 }): React.JSX.Element {
   const { t } = useTranslation("services")
-
+  // The stream gives up when no container exists, so open it once there is one.
+  if (status !== "running" && status !== "failed") {
+    return (
+      <ShellPanel title={t("logs")}>
+        <p role="status" className={`${TILE} text-sm text-muted-foreground`}>
+          {status === "stopped" ? t("logsStopped") : t("logsPending")}
+        </p>
+      </ShellPanel>
+    )
+  }
   return (
-    <ShellPanel title={t("logs")} description={t("logsHint")}>
-      <LogViewer
-        source={{ kind: "service", resourceId: id }}
-        resourceName={name}
-        className="max-h-[min(60vh,480px)]"
-      />
-    </ShellPanel>
+    <LogViewer
+      key={status}
+      source={{ kind: "service", resourceId: id }}
+      resourceName={name}
+      fillHeight
+      className="max-h-[70vh] rounded-2xl border-0 lg:max-h-none lg:flex-1"
+    />
   )
 }
 
@@ -235,33 +268,60 @@ function ComposePanel({ compose }: { compose: string }): React.JSX.Element {
   const { t } = useTranslation("services")
   return (
     <ShellPanel title={t("compose")} description={t("composeHint")}>
-      <pre className="max-h-80 overflow-auto rounded-md bg-muted p-3 text-[11px] leading-relaxed text-muted-foreground">
-        <code>{compose}</code>
-      </pre>
+      <ComposeCode
+        source={compose}
+        label={t("compose")}
+        className="max-h-96 lg:max-h-none"
+      />
     </ShellPanel>
   )
 }
 
 function GeneratedEnvPanel({
+  id,
   env,
+  canReveal,
 }: {
+  id: string
   env: Record<string, string>
+  canReveal: boolean
 }): React.JSX.Element {
   const { t } = useTranslation("services")
-  const entries = Object.entries(env)
-  const [revealed, setRevealed] = React.useState<Set<string>>(new Set())
+  const keys = Object.keys(env)
+  const reveal = useRevealServiceSecrets(id)
+  const [secrets, setSecrets] = React.useState<Record<string, string>>({})
+  const [shown, setShown] = React.useState<Set<string>>(new Set())
+  const [pending, setPending] = React.useState<string | null>(null)
   const [copied, setCopied] = React.useState<string | null>(null)
 
-  const toggleReveal = (key: string): void => {
-    setRevealed((prev) => {
-      const next = new Set(prev)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
+  // The page only receives masked values: ask for the real ones on demand.
+  const load = async (action: string, key: string): Promise<string | null> => {
+    if (key in secrets) return secrets[key]!
+    setPending(action)
+    try {
+      const values = await reveal.mutateAsync()
+      setSecrets(values)
+      return values[key] ?? null
+    } catch {
+      // The mutation reports its own failure.
+      return null
+    } finally {
+      setPending(null)
+    }
+  }
+
+  const toggle = async (key: string): Promise<void> => {
+    if (!shown.has(key) && (await load(`show:${key}`, key)) === null) return
+    setShown((previous) => {
+      const next = new Set(previous)
+      if (!next.delete(key)) next.add(key)
       return next
     })
   }
 
-  const handleCopy = async (key: string, value: string): Promise<void> => {
+  const copy = async (key: string): Promise<void> => {
+    const value = await load(`copy:${key}`, key)
+    if (value === null) return
     try {
       await copyToClipboard(value)
       setCopied(key)
@@ -273,55 +333,67 @@ function GeneratedEnvPanel({
 
   return (
     <ShellPanel title={t("generatedVars")} description={t("generatedHint")}>
-      {entries.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{t("noGenerated")}</p>
+      {keys.length === 0 ? (
+        <p className={`${TILE} text-sm text-muted-foreground`}>
+          {t("noGenerated")}
+        </p>
       ) : (
-        <div className="space-y-2">
-          {entries.map(([key, value]) => {
-            const isRevealed = revealed.has(key)
+        <ul className="space-y-2">
+          {keys.map((key) => {
+            const visible = shown.has(key)
+            // "master_key:base64:32" is a variable followed by its generator.
+            const variable = key.split(":")[0]!
+            const name =
+              keys.filter((other) => other.split(":")[0] === variable).length > 1
+                ? key
+                : variable
             return (
-              <div
-                key={key}
-                className="flex items-center gap-2 rounded-[10px] bg-panel-inset px-3 py-2 shadow-[0_1px_1px_0_#0000000d] dark:shadow-[0_1px_1px_0_#00000024]"
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-mono text-[11px] font-medium text-foreground">
-                    {key}
+              <li key={key} className={`${TILE} flex-row items-center gap-2`}>
+                <div className="min-w-0 flex-1 space-y-0.5 font-mono text-xs">
+                  <p className="truncate font-medium text-foreground" title={key}>
+                    {name}
                   </p>
-                  <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
-                    {isRevealed ? value : "••••••••"}
+                  <p
+                    className={`text-muted-foreground ${visible ? "break-all" : "truncate"}`}
+                  >
+                    {visible ? secrets[key] : "••••••••"}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => toggleReveal(key)}
-                  aria-label={isRevealed ? t("hide") : t("reveal")}
-                  className="shrink-0 text-muted-foreground hover:text-foreground"
-                >
-                  {isRevealed ? (
-                    <RiEyeOffLine className="size-4" />
-                  ) : (
-                    <RiEyeLine className="size-4" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleCopy(key, value)}
-                  aria-label={t("copy")}
-                  className="shrink-0 text-muted-foreground hover:text-foreground"
-                >
-                  <RiFileCopyLine className="size-4" />
-                </button>
-                {copied === key ? (
-                  <span className="text-[10px] text-green-600">
-                    {t("copied")}
-                  </span>
+                {canReveal ? (
+                  <>
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      onClick={() => void toggle(key)}
+                      loading={pending === `show:${key}`}
+                      aria-pressed={visible}
+                      aria-label={t(visible ? "hideValue" : "revealValue", {
+                        name,
+                      })}
+                    >
+                      {visible ? <RiEyeOffLine /> : <RiEyeLine />}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      onClick={() => void copy(key)}
+                      loading={pending === `copy:${key}`}
+                      aria-label={t("copyValue", { name })}
+                    >
+                      {copied === key ? <RiCheckLine /> : <RiFileCopyLine />}
+                    </Button>
+                  </>
                 ) : null}
-              </div>
+              </li>
             )
           })}
-        </div>
+        </ul>
       )}
+      <p role="status" className="sr-only">
+        {copied ? t("copied") : ""}
+      </p>
     </ShellPanel>
   )
 }

@@ -594,6 +594,7 @@ export async function deleteOrganizationForUser(
         if (workloads.length && !(await hasSecondFactor()))
           return { ok: false, reason: "second_factor" }
 
+        let purgeStorage: (() => Promise<void>) | undefined
         if (
           preview.groups.some(
             ({ kind }) =>
@@ -602,7 +603,7 @@ export async function deleteOrganizationForUser(
         ) {
           const { removeOrganizationRuntime } =
             await import("./organization-runtime")
-          await removeOrganizationRuntime(
+          purgeStorage = await removeOrganizationRuntime(
             tx as unknown as Db,
             project.id,
             userId
@@ -623,6 +624,9 @@ export async function deleteOrganizationForUser(
             )
           )
         await tx.delete(projects).where(eq(projects.id, project.id))
+        // Last, but before the commit: a failed purge keeps the records needed
+        // to retry, and an earlier failure never costs the owner their volumes.
+        await purgeStorage?.()
         return { ok: true }
       }
     )

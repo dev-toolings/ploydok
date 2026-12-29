@@ -167,7 +167,7 @@ function dockerRuntime(point: Point = null) {
         labels,
       })
       if (creates === 2) fail("create")
-      return { containerId: id }
+      return { containerId: id, composeApplied: true }
     },
     containerStart: async () => ({}),
     containerStop: async () => ({}),

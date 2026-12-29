@@ -50,6 +50,8 @@ mock.module("../services/projects.js", () => ({
     return "ploydok-swarm-proj-first"
   },
   ensureProjectDatabasesOnSwarmNetwork: async () => {},
+  ensureProjectNetwork: async () => "",
+  networksForApp: () => [],
 }))
 mock.module("../services/app-volumes.js", () => ({
   listRuntimeAppVolumeMounts: async () => [],
@@ -68,7 +70,7 @@ mock.module("../caddy/client.js", () => ({
   },
 }))
 mock.module("./log-bus.js", () => ({ logBus: { publish() {} } }))
-mock.module("./logger.js", () => ({ workerLog: { info() {}, error() {} } }))
+mock.module("./logger.js", () => ({ workerLog: { info() {}, warn() {}, debug() {}, error() {} } }))
 mock.module("./app-deploy-lock.js", () => ({
   currentDeployLease: () => undefined,
   currentDeployLeaseCondition: () => undefined,
@@ -120,6 +122,22 @@ test("a requested stop clears the runtime before old Swarm tasks drain", async (
   } as unknown as Db
   await stopSwarmApp("app-1", stopDb)
   expect(events).toEqual(["remove", "unroute", "stopped", "drain"])
+})
+
+test.each([true, false])("stopApp reports a container that cannot be removed only when strict (%s)", async (strict) => {
+  const { stopApp } = await import("./runner")
+  events.length = 0
+  const stopDb = {
+    select: () => ({ from: () => ({ where: () => ({
+      limit: async () => [{ id: "app-1", slug: "first" }],
+    }) }) }),
+    update: () => ({ set: () => ({ where: async () => { events.push("stopped") } }) }),
+  } as unknown as Db
+  // No agent listens there, so every stop and removal fails.
+  const run = stopApp("app-1", stopDb, { strict, agentSocketPath: "/nonexistent/agent.sock" })
+  if (strict) await expect(run).rejects.toThrow("UNAVAILABLE")
+  else await run
+  expect(events).toEqual(strict ? [] : ["unroute", "stopped"])
 })
 
 test("first Swarm deploy materializes its overlay before attaching ingress", async () => {

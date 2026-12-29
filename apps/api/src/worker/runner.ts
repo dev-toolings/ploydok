@@ -578,10 +578,14 @@ async function loadRuntimeEnv(
  *
  * NotFound (404 — container already removed or never existed) stays at
  * `debug`: that's the expected idempotent path.
+ *
+ * `strict` rethrows a failed removal, for callers about to erase the data the
+ * container may still be using. A failed stop alone is fine: removal is forced.
  */
 export async function stopContainer(
   agent: InstanceType<typeof AgentClient>,
-  name: string
+  name: string,
+  strict = false
 ): Promise<void> {
   try {
     // container_stop requires container_id; container names work for Docker.
@@ -618,6 +622,7 @@ export async function stopContainer(
         { name, err: errMsg(err) },
         "stopContainer: remove failed — orphan container will linger"
       )
+      if (strict) throw err
     }
   }
 }
@@ -628,10 +633,11 @@ function errMsg(err: unknown): string {
 
 async function stopContainerCandidates(
   agent: InstanceType<typeof AgentClient>,
-  names: Array<string>
+  names: Array<string>,
+  strict = false
 ): Promise<void> {
   for (const name of names) {
-    await stopContainer(agent, name)
+    await stopContainer(agent, name, strict)
   }
 }
 
@@ -1108,11 +1114,12 @@ export async function runBlueGreen(
 /**
  * Stop an app (both colors) and remove its Caddy route.
  * Updates apps.status = 'stopped'.
+ * `strict` fails when a container could not be removed.
  */
 export async function stopApp(
   appId: string,
   db: Db,
-  opts?: { agentSocketPath?: string; caddyBaseUrl?: string }
+  opts?: { agentSocketPath?: string; caddyBaseUrl?: string; strict?: boolean }
 ): Promise<void> {
   const appRows = await db
     .select({ id: apps.id, slug: apps.slug })
@@ -1126,16 +1133,20 @@ export async function stopApp(
   const caddyClient = new CaddyClient(opts?.caddyBaseUrl)
 
   try {
-    await Promise.allSettled([
+    const stops = await Promise.allSettled([
       stopContainerCandidates(
         agent,
-        runtimeContainerNameCandidates(app, "blue")
+        runtimeContainerNameCandidates(app, "blue"),
+        opts?.strict
       ),
       stopContainerCandidates(
         agent,
-        runtimeContainerNameCandidates(app, "green")
+        runtimeContainerNameCandidates(app, "green"),
+        opts?.strict
       ),
     ])
+    const failedStop = stops.find((stop) => stop.status === "rejected")
+    if (opts?.strict && failedStop) throw failedStop.reason
 
     await caddyClient.removeUpstream(appId)
 

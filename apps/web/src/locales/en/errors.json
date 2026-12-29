@@ -42,6 +42,7 @@
   "configure": "Configure",
   "unexpected": "Something went wrong.\nTry again.",
   "codes": {
+    "SERVICE_DELETE_FAILED": "The service was not fully deleted, so it stays in the list. Try again. If it keeps failing, check that Docker and the Ploydok agent are running.",
     "invalid_private_key": "The private key must be a valid RSA PEM key.",
     "github_app_credentials_invalid": "GitHub rejected the App ID or private key. Your existing configuration was preserved.",
     "github_app_mismatch": "Use the App ID and Client ID of the currently configured GitHub App.",

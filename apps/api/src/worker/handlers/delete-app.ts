@@ -26,6 +26,7 @@ import { workerLog as logger } from "../logger"
 import { CaddyClient } from "../../caddy/client.js"
 import { projectHasRemainingNetworkConsumers, removeProjectNetworks } from "../../caddy/attachment.js"
 import { getSharedAgent } from "../../debug/singletons.js"
+import { createAgentClient } from "../../agent/client.js"
 import { staticRootForApp } from "./build-static.js"
 import { deleteRepository } from "../registry.js"
 import { imageRepoForApp } from "../../services/runtime-containers.js"
@@ -99,8 +100,54 @@ export function failedDeleteSteps(result: DeleteAppResult): string[] {
     .map(([name]) => name)
 }
 
+/** Erase the app's persistent files. Irreversible, so it runs last. */
+export async function purgeAppStorage(
+  appId: string
+): Promise<Pick<DeleteAppResult["steps"], "staticArtifacts" | "appVolumes">> {
+  const steps: Pick<
+    DeleteAppResult["steps"],
+    "staticArtifacts" | "appVolumes"
+  > = { staticArtifacts: { ok: true }, appVolumes: { ok: true } }
+  try {
+    await rm(path.dirname(staticRootForApp(appId)), {
+      recursive: true,
+      force: true,
+    })
+  } catch (err) {
+    steps.staticArtifacts = { ok: false, error: errToString(err) }
+    log.warn({ appId, err }, "static artifacts cleanup failed (continuing)")
+  }
+
+  try {
+    await purgeAppVolumeRoot(appId)
+  } catch (err) {
+    steps.appVolumes = { ok: false, error: errToString(err) }
+    log.warn({ appId, err }, "app-volumes cleanup failed (continuing)")
+  }
+  return steps
+}
+
+/** Swarm drains tasks after acknowledging removal. Checked once blue/green
+ * containers are gone too, since they carry the same app label. */
+async function assertAppContainersGone(appId: string): Promise<void> {
+  const { waitForAppContainersGone } = await import("../swarm-runner.js")
+  const agent = createAgentClient()
+  try {
+    const { gone, remaining } = await waitForAppContainersGone({
+      agent,
+      appId,
+      serviceNames: [],
+    })
+    if (!gone) throw new Error(`containers still present: ${remaining.join(", ")}`)
+  } finally {
+    agent.close()
+  }
+}
+
 /** Both single-app jobs and workspace deletion clean up the same runtime.
- * The caller owns the database transaction and project network teardown. */
+ * The caller owns the database transaction and project network teardown.
+ * `strict` (workspace deletion, which can still roll back) fails unless every
+ * container is gone, and leaves `purgeAppStorage` to the caller. */
 export async function removeAppRuntime(
   db: Db,
   opts: DeleteAppOptions,
@@ -137,7 +184,8 @@ export async function removeAppRuntime(
     }
     try {
       const { stopApp } = await import("../runner.js")
-      await stopApp(appId, db, {})
+      await stopApp(appId, db, { strict })
+      if (strict) await assertAppContainersGone(appId)
     } catch (err) {
       const previous = result.steps.containers.error
       result.steps.containers = {
@@ -213,22 +261,7 @@ export async function removeAppRuntime(
     }
   }
 
-  try {
-    await rm(path.dirname(staticRootForApp(appId)), {
-      recursive: true,
-      force: true,
-    })
-  } catch (err) {
-    result.steps.staticArtifacts = { ok: false, error: errToString(err) }
-    log.warn({ appId, err }, "static artifacts cleanup failed (continuing)")
-  }
-
-  try {
-    await purgeAppVolumeRoot(appId)
-  } catch (err) {
-    result.steps.appVolumes = { ok: false, error: errToString(err) }
-    log.warn({ appId, err }, "app-volumes cleanup failed (continuing)")
-  }
+  if (!strict) Object.assign(result.steps, await purgeAppStorage(appId))
   return result
 }
 

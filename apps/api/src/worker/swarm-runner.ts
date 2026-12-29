@@ -648,11 +648,15 @@ export async function scaleSwarmApp(appId: string, replicas: number, db: Db) {
  * asynchronously (stop grace period). Anything that reuses the app's
  * resources afterwards (image removal, network teardown) must wait for the
  * containers to be gone, or Docker answers "image is being used".
+ * `kind` must match the containers' `ploydok.kind` label: the agent filters on
+ * it, so the wrong kind reads as "gone". Marketplace stacks are "service" and
+ * carry their service id as `ploydok.app_id`.
  */
 export async function waitForAppContainersGone(opts: {
   agent: Pick<AgentClient, "listContainers">
   appId: string
   serviceNames: readonly string[]
+  kind?: "app" | "service"
   timeoutMs?: number
   pollMs?: number
 }): Promise<{ gone: boolean; remaining: string[] }> {
@@ -661,7 +665,7 @@ export async function waitForAppContainersGone(opts: {
   for (;;) {
     const res = await grpcUnary<ListContainersResponse>(
       opts.agent.listContainers.bind(opts.agent),
-      { kindFilter: "app" }
+      { kindFilter: opts.kind ?? "app" }
     )
     const remaining = res.containers
       .filter(

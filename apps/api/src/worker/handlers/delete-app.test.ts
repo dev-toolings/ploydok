@@ -30,8 +30,11 @@ import { resetCaddyIdCache } from "../../caddy/attachment"
 const stopSwarmAppMock = mock(async () => {})
 const stopAppMock = mock(async () => {})
 
+const containersGoneMock = mock(async () => ({ gone: true, remaining: [] as string[] }))
+
 mock.module("../swarm-runner.js", () => ({
   stopSwarmApp: stopSwarmAppMock,
+  waitForAppContainersGone: containersGoneMock,
 }))
 
 mock.module("../runner.js", () => ({
@@ -122,6 +125,30 @@ describe("handleDeleteApp", () => {
     await expect(removeAppRuntime(db, { appId: "test-strict-stop" }, true)).rejects.toThrow("Unable to stop")
     expect(registry).not.toHaveBeenCalled()
     expect(volumes).not.toHaveBeenCalled()
+  })
+
+  it("requires strict stops, and refuses a workspace cascade while task containers remain", async () => {
+    const { removeAppRuntime } = await import("./delete-app")
+    const { db } = createMockDb()
+    stopAppMock.mockClear()
+    containersGoneMock.mockResolvedValueOnce({ gone: false, remaining: ["app.1.x"] })
+    const registry = spyOn(registryMod, "deleteRepository")
+    const volumes = spyOn(appVolumesMod, "purgeAppVolumeRoot")
+    await expect(removeAppRuntime(db, { appId: "draining" }, true)).rejects.toThrow("Unable to stop")
+    expect(stopAppMock.mock.calls[0] as unknown[]).toEqual(["draining", db, { strict: true }])
+    expect(registry).not.toHaveBeenCalled()
+    expect(volumes).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])("leaves volumes to the caller only in a workspace cascade (strict: %s)", async (strict) => {
+    const { removeAppRuntime, failedDeleteSteps } = await import("./delete-app")
+    const { db } = createMockDb()
+    spyOn(registryMod, "deleteRepository").mockResolvedValue({ tagsDeleted: 0, errors: ["registry offline"] })
+    spyOn(singletonsMod, "getSharedAgent").mockReturnValue({ imageRemove: async () => ({}) } as any)
+    const volumes = spyOn(appVolumesMod, "purgeAppVolumeRoot").mockResolvedValue()
+    const result = await removeAppRuntime(db, { appId: "registry-down" }, strict)
+    expect(failedDeleteSteps(result)).toEqual(["registry"])
+    expect(volumes).toHaveBeenCalledTimes(strict ? 0 : 1)
   })
 
   it("wipes normal and preview repositories and local images before deleting the app and its build directory", async () => {

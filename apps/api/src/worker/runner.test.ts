@@ -841,6 +841,27 @@ describe("stopContainer rollback logs", () => {
       cap.restore()
     }
   })
+
+  test("strict mode rejects a failed removal but accepts a missing container", async () => {
+    const cap = captureLog()
+    const agentWith = (err: Error) => ({
+      containerStop: unaryFailing(err),
+      containerRemove: unaryFailing(err),
+      close() {},
+    })
+    try {
+      await expect(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        stopContainer(agentWith(grpcErr(13, "boom")) as any, "x", true)
+      ).rejects.toThrow("boom")
+      await expect(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        stopContainer(agentWith(grpcErr(5, "no such container")) as any, "x", true)
+      ).resolves.toBeUndefined()
+    } finally {
+      cap.restore()
+    }
+  })
 })
 
 describe("createContainerWithStaleSlotRecovery", () => {

@@ -32,6 +32,7 @@ import {
   useMarketplaceCatalog,
   useMarketplaceTemplateFiles,
 } from "../../../../lib/marketplace"
+import { ComposeCode } from "../../../../components/services/ComposeCode"
 import { InstallDialog } from "../../../../components/services/InstallDialog"
 import type { MarketplaceTemplate } from "../../../../lib/marketplace"
 
@@ -423,9 +424,11 @@ function TemplateDialog({
                     {t("marketplace.filesFailed", { message: error.message })}
                   </p>
                 ) : (
-                  <pre className="max-h-80 overflow-auto rounded-md bg-muted p-3 text-[11px] leading-relaxed text-muted-foreground">
-                    <code>{data?.dockerCompose ?? ""}</code>
-                  </pre>
+                  <ComposeCode
+                    source={data?.dockerCompose ?? ""}
+                    label="docker-compose.yml"
+                    className="max-h-80 bg-muted shadow-none"
+                  />
                 )}
               </div>
 
