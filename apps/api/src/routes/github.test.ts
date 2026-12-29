@@ -2209,7 +2209,7 @@ describe("GET /github/installations/:id/claim", () => {
     expect(await response.json()).toEqual({ error: "session_required" })
   })
 
-  it("allows an owner session to start an installation claim", async () => {
+  it("starts OAuth proof directly for an existing installation without granting access yet", async () => {
     mockGitHubAppConfig = { slug: "ploydok-test", client_id: "Iv1.test" }
     const res = await buildApp(FAKE_USER).request(
       "/github/installations/42/claim?organizationId=org-1"
@@ -2217,8 +2217,11 @@ describe("GET /github/installations/:id/claim", () => {
     expect(res.status).toBe(302)
     const location = new URL(res.headers.get("location")!)
     expect(location.origin).toBe("https://github.com")
-    expect(location.pathname).toBe("/apps/ploydok-test/installations/new")
-    expect(res.headers.get("set-cookie")).toContain("gh_install_state=")
+    expect(location.pathname).toBe("/login/oauth/authorize")
+    expect(location.searchParams.get("client_id")).toBe("Iv1.test")
+    expect(location.searchParams.get("state")).toBeTruthy()
+    expect(res.headers.get("set-cookie")).toContain("gh_install_oauth_state=")
+    expect(organizationGrants).toHaveLength(0)
   })
 
   it("rejects an apps:read PAT before starting an installation claim", async () => {
@@ -2285,9 +2288,14 @@ describe("GET /github/app/setup", () => {
     expect(organizationGrants).toHaveLength(0)
   })
 
-  it.each(["admin", "member"])(
-    "checks GitHub organization authority for role %s",
-    async (githubRole) => {
+  it.each([
+    ["admin", "setup"],
+    ["member", "setup"],
+    ["admin", "claim"],
+    ["member", "claim"],
+  ])(
+    "checks GitHub organization authority for role %s via %s",
+    async (githubRole, flow) => {
       const realFetch = globalThis.fetch
       mockGitHubAppConfig = {
         client_id: "Iv1.org-proof",
@@ -2336,26 +2344,31 @@ describe("GET /github/app/setup", () => {
 
       try {
         const state = "org-install-oauth"
-        const setup = await buildApp().request(
-          `/github/app/setup?installation_id=42&setup_action=install&state=${state}`,
-          {
-            headers: {
-              cookie: `gh_install_state=${encodeURIComponent(
-                signInstallState(
-                  state,
-                  FAKE_USER.id,
-                  "/onboarding",
-                  "org-1",
-                  "42"
-                )
-              )}`,
-            },
-          }
-        )
+        const setup =
+          flow === "claim"
+            ? await buildApp(FAKE_USER).request(
+                "/github/installations/42/claim?organizationId=org-1&return_to=/onboarding"
+              )
+            : await buildApp().request(
+                `/github/app/setup?installation_id=42&setup_action=install&state=${state}`,
+                {
+                  headers: {
+                    cookie: `gh_install_state=${encodeURIComponent(
+                      signInstallState(
+                        state,
+                        FAKE_USER.id,
+                        "/onboarding",
+                        "org-1",
+                        "42"
+                      )
+                    )}`,
+                  },
+                }
+              )
         const oauthUrl = new URL(setup.headers.get("location")!)
         const setCookie = setup.headers.get("set-cookie")
         expect(setCookie).toBeString()
-        expect(setCookie).toContain("gh_install_state=")
+        if (flow === "setup") expect(setCookie).toContain("gh_install_state=")
         expect(setCookie).toContain("gh_install_oauth_state=")
         const oauthCookie = extractCookie(
           setup.headers,

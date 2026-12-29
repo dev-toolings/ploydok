@@ -1135,6 +1135,7 @@
   "repo": {
     "setupGithub": "Configurez d'abord l'application GitHub pour parcourir les dépôts.",
     "setupGithubCta": "Configurer l'application GitHub",
+    "reviewGithubAccess": "Gérer les accès GitHub",
     "organizationRequired": "Une organisation est requise pour parcourir les dépôts GitHub.",
     "searchAria": "Rechercher des dépôts",
     "loadFailed": "Impossible de charger les dépôts : {{message}}",

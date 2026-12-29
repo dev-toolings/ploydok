@@ -37,7 +37,7 @@ export function RepoSelector({
   const [search, setSearch] = React.useState("")
   const debouncedSearch = useDebounce(search, 200)
 
-  const { data: appConfig } = useGitHubAppConfig()
+  const { data: appConfig, isLoading: checkingConfig } = useGitHubAppConfig()
   const {
     data,
     isLoading,
@@ -65,13 +65,18 @@ export function RepoSelector({
     return [...groups.entries()]
   }, [repos])
 
-  if (!appConfig?.configured) {
+  if (checkingConfig) return <RepoListSkeleton />
+
+  const needsGrant = appConfig?.configured && data?.pages[0]?.needsInstall
+  if (!appConfig?.configured || needsGrant) {
     return (
       <div className="flex flex-col items-center gap-3 rounded-lg border border-border bg-muted/30 p-6 text-center">
         <p className="text-sm text-muted-foreground">
           {isOrganizationOwner === false
-            ? t("repo.setupGithubOwnerRequired")
-            : t("repo.setupGithub")}
+            ? t("create.githubAppOwnerRequired")
+            : needsGrant
+              ? t("workspace:github.empty")
+              : t("repo.setupGithub")}
         </p>
         {isOrganizationOwner === true && organizationSlug ? (
           <Button size="sm" variant="outline" asChild>
@@ -79,7 +84,7 @@ export function RepoSelector({
               to="/orgs/$orgSlug/settings/github"
               params={{ orgSlug: organizationSlug }}
             >
-              {t("repo.setupGithubCta")}
+              {needsGrant ? t("repo.reviewGithubAccess") : t("repo.setupGithubCta")}
             </Link>
           </Button>
         ) : null}
