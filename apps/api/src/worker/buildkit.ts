@@ -50,7 +50,7 @@ export interface BuildImageOptions {
 }
 
 export interface BuildImageResult {
-  /** OCI image digest, e.g. `sha256:…`. Parsed from buildctl output. */
+  /** OCI manifest digest from the image exporter, or `sha256:unknown`. */
   imageDigest: string;
   /** Wall-clock duration in milliseconds. */
   durationMs: number;
@@ -199,10 +199,6 @@ export async function buildImage(
       `[build] WARNING: ${missingHint}${undefinedArgs.length > 0 ? "; define them in the app environment variables" : ""}`
     );
   }
-  const metadataDir = builder
-    ? await mkdtemp(path.join(os.tmpdir(), "ploydok-buildx-meta-"))
-    : null;
-  const metadataFile = metadataDir ? path.join(metadataDir, "meta.json") : null;
   // buildctl creates $HOME/.docker for registry auth; in production HOME is a
   // read-only root, so give it a throwaway config under the writable /tmp.
   const dockerConfigDir =
@@ -226,8 +222,6 @@ export async function buildImage(
         "--cache-to",
         `type=local,dest=${opts.cacheDir},mode=max`,
         ...cacheImport,
-        "--metadata-file",
-        metadataFile!,
         "--progress",
         "plain",
       ]
@@ -258,7 +252,13 @@ export async function buildImage(
   }
 
   let secretDir: string | null = null;
+  let metadataDir: string | null = null;
   try {
+    // Both clients log layer and cache digests before pushing the manifest.
+    metadataDir = await mkdtemp(path.join(os.tmpdir(), "ploydok-build-meta-"));
+    const metadataFile = path.join(metadataDir, "meta.json");
+    args.push("--metadata-file", metadataFile);
+
     if (opts.buildSecrets && Object.keys(opts.buildSecrets).length > 0) {
       secretDir = await mkdtemp(
         path.join(os.tmpdir(), "ploydok-buildkit-secrets-")
@@ -284,8 +284,6 @@ export async function buildImage(
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
 
-    // Collect digest from output while streaming logs.
-    let imageDigest = "";
     const tail: string[] = [];
     const remember = (line: string) => {
       tail.push(line);
@@ -306,19 +304,12 @@ export async function buildImage(
         while ((i = buf.indexOf("\n")) !== -1) {
           const line = buf.slice(0, i);
           buf = buf.slice(i + 1);
-          // Try to parse the pushed digest from buildctl output.
-          const digestMatch = line.match(/sha256:[a-f0-9]{64}/);
-          if (digestMatch && !imageDigest) {
-            imageDigest = digestMatch[0];
-          }
           remember(line);
           opts.onLog?.(line);
         }
       }
       // Flush remaining content without trailing newline.
       if (buf) {
-        const digestMatch = buf.match(/sha256:[a-f0-9]{64}/);
-        if (digestMatch && !imageDigest) imageDigest = digestMatch[0];
         remember(buf);
         opts.onLog?.(buf);
       }
@@ -342,17 +333,7 @@ export async function buildImage(
       );
     }
 
-    if (metadataFile) {
-      const digest = await readBuildxDigest(metadataFile);
-      if (digest) imageDigest = digest;
-    }
-
-    // If we couldn't parse the digest from output, fall back to a placeholder
-    // so callers can still proceed — the image was pushed successfully.
-    if (!imageDigest) {
-      imageDigest = "sha256:unknown";
-    }
-
+    const imageDigest = (await readImageDigest(metadataFile)) ?? "sha256:unknown";
     return { imageDigest, durationMs };
   } finally {
     if (secretDir) {
@@ -367,7 +348,7 @@ export async function buildImage(
   }
 }
 
-async function readBuildxDigest(file: string): Promise<string | null> {
+async function readImageDigest(file: string): Promise<string | null> {
   try {
     const metadata = JSON.parse(await readFile(file, "utf8")) as {
       "containerimage.digest"?: unknown;

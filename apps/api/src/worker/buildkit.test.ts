@@ -124,17 +124,22 @@ describe("buildImage", () => {
     expect(spawnSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("calls buildctl with correct flags on success", async () => {
+  it("returns the buildctl manifest digest even when a cached layer is logged first", async () => {
     const controller = new AbortController();
-    spawnSpy = spyOn(Bun, "spawn").mockReturnValue(
-      fakeBunProcess({
+    const manifest = "sha256:" + "a".repeat(64);
+    const layer = "sha256:" + "b".repeat(64);
+    spawnSpy = spyOn(Bun, "spawn").mockImplementation(((cmd: string[]) => {
+      const index = cmd.indexOf("--metadata-file");
+      if (index >= 0) {
+        writeFileSync(cmd[index + 1]!, JSON.stringify({ "containerimage.digest": manifest }));
+      }
+      return fakeBunProcess({
         stderrLines: [
-          "#1 [internal] load .dockerignore",
-          "#5 exporting to image",
-          "#5 pushing manifest for 127.0.0.1:5000/app-abc:sha sha256:abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
+          "#4 extracting " + layer,
+          "#5 pushing manifest for 127.0.0.1:5000/app-abc:sha@" + manifest,
         ],
-      }) as ReturnType<typeof Bun.spawn>,
-    );
+      });
+    }) as unknown as typeof Bun.spawn);
 
     const { buildImage } = await import("./buildkit");
 
@@ -162,9 +167,10 @@ describe("buildImage", () => {
     expect(cmd[outputIdx + 1]).toContain("push=true");
     expect(cmd[outputIdx + 1]).toContain("127.0.0.1:5000/app-abc:sha");
 
-    expect(result.imageDigest).toBe(
-      "sha256:abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
-    );
+    expect(result.imageDigest).toBe(manifest);
+    expect(cmd).toContain("--metadata-file");
+    const metadata = cmd[cmd.indexOf("--metadata-file") + 1]!;
+    expect(existsSync(path.dirname(metadata))).toBe(false);
     expect(result.durationMs).toBeGreaterThanOrEqual(0);
   });
 
@@ -262,10 +268,10 @@ describe("buildImage", () => {
     ).rejects.toThrow(/buildctl failed \(exit 1\)/);
   });
 
-  it("falls back to sha256:unknown when no digest in output", async () => {
+  it("never substitutes a layer hash for missing exporter metadata", async () => {
     spawnSpy = spyOn(Bun, "spawn").mockReturnValue(
       fakeBunProcess({
-        stderrLines: ["build complete — no digest line here"],
+        stderrLines: ["#7 writing layer sha256:" + "c".repeat(64)],
       }) as ReturnType<typeof Bun.spawn>,
     );
 
