@@ -23,7 +23,7 @@ import { belongsToOrganization } from "../services/application-projects"
 import { createApplicationVariablesRouter } from "./application-variables"
 import { readContainerSizes } from "./disk"
 import type { ProjectOverview } from "@ploydok/shared"
-import type { AuthUser } from "../auth/middleware"
+import { requireSecondFactor, type AuthUser } from "../auth/middleware"
 import { requireScope } from "../auth/require-scope"
 
 const id = z.string().min(1)
@@ -360,12 +360,33 @@ export function createApplicationProjectsRouter(db: Db) {
     if (!organizationId) return invalid(c)
     if (!(await hasRole(db, organizationId, c.get("user").id, ["owner"])))
       return forbidden(c)
-    const [deleted] = await db
-      .delete(application_projects)
-      .where(projectInOrg(organizationId, c.req.param("id")!))
-      .returning({ id: application_projects.id })
-    if (!deleted) return missing(c)
-    return c.json({ ok: true })
+    const project = projectInOrg(organizationId, c.req.param("id")!)
+    return db.transaction(async (tx) => {
+      // The row lock blocks new variables: their foreign key needs a share of it.
+      const [row] = await tx
+        .select({ id: application_projects.id })
+        .from(application_projects)
+        .where(project)
+        .for("update")
+      if (!row) return missing(c)
+      const [variable] = await tx
+        .select({ id: application_shared_variables.id })
+        .from(application_shared_variables)
+        .where(eq(application_shared_variables.application_project_id, row.id))
+        .limit(1)
+      if (variable) {
+        // The cascade destroys secrets: same guards as deleting one variable.
+        for (const guard of [
+          requireScope("secrets:write"),
+          requireSecondFactor(tx as unknown as Db),
+        ]) {
+          const denied = await guard(c, async () => {})
+          if (denied) return denied
+        }
+      }
+      await tx.delete(application_projects).where(project)
+      return c.json({ ok: true })
+    })
   })
 
   router.post("/move", ...write, async (c) => {

@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, mock } from "bun:test";
 import { eq, inArray } from "drizzle-orm";
 import { nanoid } from "nanoid";
-import { github_app, provider_installations } from "@ploydok/db";
+import { github_app, provider_installations, provider_repos } from "@ploydok/db";
 import { bindGitHubInstallationApp } from "@ploydok/db/queries";
 import { makeTestDb, TEST_PG_URL } from "../test/db-helpers";
 import { verifySignature, handleWebhook } from "./webhook";
@@ -363,6 +363,51 @@ describe.skipIf(!TEST_PG_URL)(
       );
       expect(enqueue).toHaveBeenCalledTimes(2);
       expect((await storedRow())?.github_app_id).toBe(appIds.dotcomOther);
+    });
+
+    it("ignores repository changes and deletion sent by another instance", async () => {
+      const enqueue = mock(async () => {});
+      const send = (event: string, githubAppId: string, body: object) =>
+        handleWebhook(
+          pg,
+          event,
+          { ...created("dotcom-owner"), ...body },
+          "del-foreign",
+          { githubAppId },
+          { enqueue },
+        );
+      const repos = () =>
+        pg
+          .select({ name: provider_repos.name })
+          .from(provider_repos)
+          .where(eq(provider_repos.installation_id, installationId));
+      const repo = (name: string) => [
+        { id: installationNumber, name, full_name: `acme/${name}`, private: true },
+      ];
+      const changes = "installation_repositories";
+      await send("installation", appIds.dotcom, {});
+      await send(changes, appIds.dotcom, {
+        action: "added",
+        repositories_added: repo("mine"),
+      });
+      expect(enqueue).toHaveBeenCalledTimes(2);
+
+      await send(changes, appIds.enterprise, {
+        action: "added",
+        repositories_added: repo("intruder"),
+      });
+      await send(changes, appIds.enterprise, {
+        action: "removed",
+        repositories_removed: repo("mine"),
+      });
+      await send("installation", appIds.enterprise, { action: "deleted" });
+      expect(enqueue).toHaveBeenCalledTimes(2);
+      expect(await repos()).toEqual([{ name: "mine" }]);
+      expect((await storedRow())?.github_app_id).toBe(appIds.dotcom);
+
+      // The instance check still lets a sibling App of github.com through.
+      await send("installation", appIds.dotcomOther, { action: "deleted" });
+      expect(await storedRow()).toBeUndefined();
     });
   },
 );

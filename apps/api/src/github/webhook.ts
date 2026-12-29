@@ -6,6 +6,7 @@ import {
   deleteInstallation as deleteInstallationDefault,
   deleteGitHubInstallationAndUsers as deleteGitHubInstallationAndUsersDefault,
   deleteRepos as deleteReposDefault,
+  isGitHubInstallationOfAnotherInstance,
   upsertInstallation as upsertInstallationDefault,
   upsertRepos as upsertReposDefault,
 } from "@ploydok/db/queries";
@@ -217,7 +218,12 @@ async function handleInstallationEvent(
     }
 
     case "deleted": {
-      await queries.deleteGitHubInstallationAndUsers(db, installationId);
+      const deleted = await queries.deleteGitHubInstallationAndUsers(
+        db,
+        installationId,
+        githubAppId,
+      );
+      if (deleted === false) warnForeignInstallation();
       break;
     }
 
@@ -272,6 +278,7 @@ async function handleInstallationRepositoriesEvent(
   deliveryId: string,
   enqueue: EnqueueFn,
   queries: Required<NonNullable<WebhookDeps["queries"]>>,
+  githubAppId?: string,
 ): Promise<void> {
   const parsed = GhInstallationRepositoriesEventSchema.safeParse(payload);
   if (!parsed.success) {
@@ -298,6 +305,17 @@ async function handleInstallationRepositoriesEvent(
     },
     "installation_repositories event",
   );
+
+  if (
+    githubAppId &&
+    (await isGitHubInstallationOfAnotherInstance(db, installationId, githubAppId))
+  ) {
+    log.warn(
+      { event: "installation_repositories", action, deliveryId, installationId, githubAppId },
+      "installation id already owned by an App of another GitHub instance; event ignored",
+    );
+    return;
+  }
 
   switch (action) {
     case "added": {
@@ -447,7 +465,14 @@ export async function handleWebhook(
       break;
 
     case "installation_repositories":
-      await handleInstallationRepositoriesEvent(db, payload, deliveryId, enqueue, queries);
+      await handleInstallationRepositoriesEvent(
+        db,
+        payload,
+        deliveryId,
+        enqueue,
+        queries,
+        extras?.githubAppId,
+      );
       break;
 
     default:

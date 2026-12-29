@@ -8,7 +8,14 @@ export type Db = ReturnType<typeof createDb>
 
 export function createDb(url: string): ReturnType<typeof drizzle<typeof schema>> {
   const sql = postgres(url, { max: 10, idle_timeout: 30 })
-  return drizzle(sql, { schema })
+  const db = drizzle(sql, { schema })
+  // Drizzle disables postgres.js date serialization because typed columns already
+  // send strings. A Date inside a raw sql`` template then crashes the driver.
+  for (const type of [1082, 1114, 1184]) {
+    sql.options.serializers[type] = (value: unknown) =>
+      value instanceof Date ? value.toISOString() : value
+  }
+  return db
 }
 
 export function createRedis(url: string): Redis {

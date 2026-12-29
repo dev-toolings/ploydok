@@ -16,6 +16,9 @@ export function runtimeEntry(line: LogLine) {
   return entry
 }
 
+// Room for the longest replay (1,000 lines) plus a live burst.
+export const MAX_PENDING_SENDS = 2_000
+
 interface RuntimeStream {
   appId: string
   provenance: { containers: LogContainer[]; index: number } | null
@@ -29,6 +32,15 @@ export async function streamRuntimeLogs(
 ) {
   const send = (entry: unknown) =>
     stream.writeSSE({ data: JSON.stringify(entry) })
+  let pending = 0
+  // Pushed entries cannot wait for the reader. Past the cap, dropping the
+  // stream frees the queue; EventSource reconnects and replays recent lines.
+  const push = (write: () => Promise<unknown>) => {
+    if (stream.aborted) return
+    if (pending >= MAX_PENDING_SENDS) return stream.abort()
+    pending++
+    void write().finally(() => pending--)
+  }
   const container = provenance?.containers[provenance.index]
   if (!container && !requests) {
     await send({ type: "runtime.missing" })
@@ -56,12 +68,18 @@ export async function streamRuntimeLogs(
     // replay and subscription in one turn, even for a slow reader.
     const history = requests ? await requests.replay(appId, tail) : []
     if (stream.aborted) return
-    heartbeat = setInterval(() => void stream.write(": ping\n\n"), 8_000)
+    heartbeat = setInterval(
+      () => push(() => stream.write(": ping\n\n")),
+      8_000
+    )
     const opened = stream.write(": connected\n\n")
-    if (provenance) void send({ type: "runtime.source", ...provenance })
+    if (provenance)
+      push(() => send({ type: "runtime.source", ...provenance }))
     if (requests) {
-      for (const entry of history) void send(entry)
-      unsubscribe = requests.subscribe(appId, (entry) => void send(entry))
+      for (const entry of history) push(() => send(entry))
+      unsubscribe = requests.subscribe(appId, (entry) =>
+        push(() => send(entry))
+      )
     }
     await opened
     if (!container) {

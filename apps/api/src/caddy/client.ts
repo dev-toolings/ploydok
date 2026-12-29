@@ -28,6 +28,8 @@ function defaultCaddyAdminUrl(): string {
   return process.env["CADDY_ADMIN_URL"] ?? "http://127.0.0.1:2020"
 }
 
+class CaddyConflictError extends Error {}
+
 export class CaddyClient {
   private readonly baseUrl: string
   private bootstrapL4InFlight: Promise<void> | null = null
@@ -556,6 +558,10 @@ export class CaddyClient {
    * Idempotent: no-op if srv0 already exists.
    */
   async ensureBootstrap(): Promise<void> {
+    return this.retryOnConflict(() => this.doEnsureBootstrap())
+  }
+
+  private async doEnsureBootstrap(): Promise<void> {
     const config = await this.getConfig()
 
     // Already bootstrapped
@@ -615,7 +621,9 @@ export class CaddyClient {
     // upsertTcpProxy would each read the config and both issue a PUT
     // on /config/apps/layer4, silently clobbering peer server entries.
     if (this.bootstrapL4InFlight) return this.bootstrapL4InFlight
-    this.bootstrapL4InFlight = this.doEnsureLayer4Bootstrap().finally(() => {
+    this.bootstrapL4InFlight = this.retryOnConflict(() =>
+      this.doEnsureLayer4Bootstrap()
+    ).finally(() => {
       this.bootstrapL4InFlight = null
     })
     return this.bootstrapL4InFlight
@@ -645,6 +653,7 @@ export class CaddyClient {
     await this.putOrFail(`/config/apps`, { layer4: { servers: {} } }, "apps")
   }
 
+  /** Returns false when Caddy already serves this exact proxy. */
   async upsertTcpProxy({
     serverId,
     listenPort,
@@ -653,7 +662,7 @@ export class CaddyClient {
     serverId: string
     listenPort: number
     upstream: string
-  }): Promise<void> {
+  }): Promise<boolean> {
     await this.ensureLayer4Bootstrap()
 
     const route: CaddyLayer4Route = {
@@ -671,11 +680,16 @@ export class CaddyClient {
       routes: [route],
     }
 
-    await this.putOrFail(
-      `/config/apps/layer4/servers/${serverId}`,
-      server,
-      `layer4.servers.${serverId}`
-    )
+    const path = `/config/apps/layer4/servers/${serverId}`
+    const label = `layer4.servers.${serverId}`
+    return this.retryOnConflict(async () => {
+      const config = await this.getConfig()
+      const existing = config.apps?.layer4?.servers?.[serverId]
+      if (existing && isDeepStrictEqual(existing, server)) return false
+      // PUT only creates: Caddy answers 409 when the key exists.
+      await this.writeOrFail(existing ? "PATCH" : "PUT", path, server, label)
+      return true
+    })
   }
 
   async removeTcpProxy(serverId: string): Promise<void> {
@@ -767,19 +781,41 @@ export class CaddyClient {
     }
   }
 
-  private async putOrFail(
+  /**
+   * Caddy refuses with 409 to create a key that a concurrent writer (another
+   * CaddyClient, another process) created after our read. Read again and create
+   * only what is still missing. Each conflict means one more level exists
+   * (apps, app, servers), so three retries always reach the end.
+   */
+  private async retryOnConflict<T>(operation: () => Promise<T>): Promise<T> {
+    for (let retriesLeft = 3; ; retriesLeft--) {
+      try {
+        return await operation()
+      } catch (err) {
+        if (!(err instanceof CaddyConflictError) || retriesLeft === 0) throw err
+      }
+    }
+  }
+
+  private putOrFail(path: string, body: unknown, label: string): Promise<void> {
+    return this.writeOrFail("PUT", path, body, label)
+  }
+
+  private async writeOrFail(
+    method: "PUT" | "PATCH",
     path: string,
     body: unknown,
     label: string
   ): Promise<void> {
     const res = await fetch(`${this.baseUrl}${path}`, {
-      method: "PUT",
+      method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     })
     if (res.ok) return
-    throw new Error(
-      `CaddyClient.ensureBootstrap failed creating ${label}: ${res.status} ${await res.text()}`
-    )
+    const message = `CaddyClient.ensureBootstrap failed creating ${label}: ${res.status} ${await res.text()}`
+    throw res.status === 409
+      ? new CaddyConflictError(message)
+      : new Error(message)
   }
 }

@@ -833,6 +833,59 @@ describe("CaddyClient", () => {
     })
   })
 
+  // Same contract as the real admin API: PUT creates and answers 409 on an
+  // existing key, PATCH replaces and answers 404 on a missing one.
+  function statefulCaddy(writes: MockRequest[]): { apps?: any } {
+    const root: { config: any } = { config: {} }
+    handler = (req) => {
+      const keys = req.path.split("/").filter(Boolean)
+      const last = keys.pop()!
+      const parent = keys.reduce((node: any, key) => node?.[key], root)
+      if (req.method === "GET") return { status: 200, body: parent?.[last] ?? null }
+      writes.push(req)
+      if (!parent) return { status: 500, body: { error: "invalid path" } }
+      if (req.method === "PUT" && last in parent)
+        return { status: 409, body: { error: `key already exists: ${last}` } }
+      if (req.method === "PATCH" && !(last in parent))
+        return { status: 404, body: { error: "key does not exist" } }
+      parent[last] = req.body
+      return { status: 200, body: null }
+    }
+    return root.config
+  }
+
+  test("concurrent http and layer4 bootstraps converge on an empty Caddy", async () => {
+    const writes: MockRequest[] = []
+    const config = statefulCaddy(writes)
+    const other = new CaddyClient(`http://127.0.0.1:${server!.port}`)
+
+    await Promise.all([
+      client.ensureBootstrap(),
+      client.ensureLayer4Bootstrap(),
+      other.ensureBootstrap(),
+      other.ensureLayer4Bootstrap(),
+    ])
+
+    expect(config.apps.http.servers.srv0.listen).toEqual([":80"])
+    expect(config.apps.layer4).toEqual({ servers: {} })
+  })
+
+  test("upsertTcpProxy skips an identical proxy and replaces a changed one", async () => {
+    const writes: MockRequest[] = []
+    const config = statefulCaddy(writes)
+    const proxy = { serverId: "db-1", listenPort: 16432, upstream: "db:5432" }
+
+    expect(await client.upsertTcpProxy(proxy)).toBe(true)
+    writes.length = 0
+    expect(await client.upsertTcpProxy(proxy)).toBe(false)
+    expect(writes).toHaveLength(0)
+    expect(await client.upsertTcpProxy({ ...proxy, upstream: "db2:5432" })).toBe(true)
+    expect(writes.map((w) => w.method)).toEqual(["PATCH"])
+    expect(config.apps.layer4.servers["db-1"].routes[0].handle[0].upstreams).toEqual([
+      { dial: ["db2:5432"] },
+    ])
+  })
+
   test("removeTcpProxy DELETEs the layer4 server path", async () => {
     const calls: MockRequest[] = []
     const existingConfig: CaddyConfig = {

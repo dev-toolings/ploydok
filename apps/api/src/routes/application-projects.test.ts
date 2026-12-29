@@ -5,12 +5,14 @@ import { Hono } from "hono"
 import { nanoid } from "nanoid"
 import {
   application_projects,
+  application_shared_variables,
   app_db_links,
   apps,
   databases,
   memberships,
   projects,
   services,
+  totp_secrets,
   users,
   type Db,
 } from "@ploydok/db"
@@ -366,5 +368,46 @@ describe.skipIf(!TEST_PG_URL)("application projects", () => {
           .where(eq(table.project_id, organizationId))
       ).toEqual([{ project: null }])
     }
+  })
+
+  it("requires the secret scope and a second factor to delete a project with variables", async () => {
+    const project = await create(organizationId, "Secrets")
+    const blob = Buffer.from("x")
+    await db.insert(application_shared_variables).values({
+      id: nanoid(),
+      application_project_id: project.id,
+      scope: "project",
+      key: "SITE_NAME",
+      value_enc: blob,
+      value_nonce: blob,
+    })
+    const url = `/${project.id}${query}`
+    const limited = client(db, {
+      ...user,
+      token_scopes: ["apps:write", "databases:write", "services:write"],
+    })
+    expect((await limited(url, undefined, "DELETE")).status).toBe(403)
+    const unenrolled = await request(url, undefined, "DELETE")
+    expect(unenrolled.status).toBe(403)
+    expect(await unenrolled.json()).toMatchObject({
+      error: { code: "SECOND_FACTOR_REQUIRED" },
+    })
+    await db.insert(totp_secrets).values({
+      id: nanoid(),
+      user_id: user.id,
+      secret_encrypted: "fixture",
+      verified_at: new Date(),
+    })
+    expect((await limited(url, undefined, "DELETE")).status).toBe(403)
+    const kept = () =>
+      db
+        .select({ id: application_shared_variables.id })
+        .from(application_shared_variables)
+        .where(
+          eq(application_shared_variables.application_project_id, project.id)
+        )
+    expect(await kept()).toHaveLength(1)
+    expect((await request(url, undefined, "DELETE")).status).toBe(200)
+    expect(await kept()).toHaveLength(0)
   })
 })

@@ -566,11 +566,15 @@ export async function reconcileDatabaseTcpProxies(opts: {
       continue
     }
     try {
-      await opts.caddy.upsertTcpProxy({
+      const changed = await opts.caddy.upsertTcpProxy({
         serverId: databaseTcpProxyServerId(database.id),
         listenPort: database.public_port,
         upstream: `${database.host}:${database.port}`,
       })
+      if (!changed) {
+        result.skipped++
+        continue
+      }
       result.synced++
       opts.logger.info(
         { databaseId: database.id, publicPort: database.public_port },
