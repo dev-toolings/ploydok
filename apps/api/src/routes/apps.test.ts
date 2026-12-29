@@ -1573,6 +1573,56 @@ describe.skipIf(skip)("PATCH /apps/:id", () => {
     projectId = project.id
   })
 
+  for (const suffix of ["", "/runtime"]) {
+    it(`preserves omitted runtime settings on PATCH /apps/:id${suffix}`, async () => {
+      const { id } = await createTestApp(db, { userId, projectId })
+      const settings = {
+        replicas: 3,
+        update_order: "stop-first" as const,
+        update_parallelism: 2,
+        update_delay_s: 0,
+        update_monitor_s: 45,
+        failure_action: "pause" as const,
+      }
+      await db.update(apps).set(settings).where(eq(apps.id, id))
+      const client = buildTestApp(db, fakeUser(userId, "u@t.com"))
+      const change = (stopGracePeriodS: number) => {
+        const runtime = { stopGracePeriodS }
+        return client.request(`/apps/${id}${suffix}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(suffix ? runtime : { runtime }),
+        })
+      }
+
+      expect((await change(20)).status).toBe(200)
+      expect((await change(0)).status).toBe(400)
+      const [saved] = await db.select().from(apps).where(eq(apps.id, id))
+      expect(saved).toMatchObject({ ...settings, stop_grace_period_s: 20 })
+    })
+  }
+
+  it("preserves omitted healthcheck settings when changing retries", async () => {
+    const { id } = await createTestApp(db, { userId, projectId })
+    const settings = {
+      healthcheck_path: "/ready",
+      healthcheck_port: 9090,
+      healthcheck_interval_s: 15,
+      healthcheck_timeout_s: 7,
+      healthcheck_start_period_s: 20,
+    }
+    await db.update(apps).set(settings).where(eq(apps.id, id))
+    const client = buildTestApp(db, fakeUser(userId, "u@t.com"))
+    const response = await client.request(`/apps/${id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ healthcheck: { retries: 10 } }),
+    })
+    expect(response.status).toBe(200)
+    const [saved] = await db.select().from(apps).where(eq(apps.id, id))
+    expect(saved).toMatchObject({ ...settings, healthcheck_retries: 10 })
+  })
+
   it("updates branch, restartPolicy and healthcheck.retries", async () => {
     const { id: appId } = await createTestApp(db, {
       userId,
