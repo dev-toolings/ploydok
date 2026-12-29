@@ -212,6 +212,27 @@ describe("Swarm rollout convergence", () => {
     expect(fixture.stopped).toEqual([])
   })
 
+  it("leaves tasks under Swarm rollout monitoring alone even after repeated missing reports", async () => {
+    const tasks = [healthy({ serviceBinding: "missing" })]
+    const ready = { updateState: "completed", tasks: [healthy({ serviceBinding: "ready" })] }
+    for (const updateState of ["", "updating"]) {
+      const monitored = { updateState, tasks }
+      const fixture = agentFor([monitored, monitored, { updateState: "completed", tasks }, ready])
+      expect(await wait(fixture.agent, { repairBinding: true })).toBe(ready)
+      expect(fixture.stopped).toEqual([])
+    }
+  })
+
+  it("can still repair an unpublished task on first creation without an update status", async () => {
+    const missing = { updateState: "", tasks: [healthy({ serviceBinding: "missing" })] }
+    const ready = { updateState: "", tasks: [healthy({
+      id: "new", containerId: "replacement", serviceBinding: "ready",
+    })] }
+    const fixture = agentFor([missing, missing, ready])
+    expect(await wait(fixture.agent, { expectUpdate: false, repairBinding: true })).toBe(ready)
+    expect(fixture.stopped).toEqual(["container-1"])
+  })
+
   it("replaces only the confirmed unadvertised task once and waits for its successor", async () => {
     const unbound = healthy({ serviceBinding: "missing" })
     const snapshot = { updateState: "completed", tasks: [
