@@ -56,6 +56,7 @@ WORKDIR /app
 RUN apt-get update \
  && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends \
+      age \
       ca-certificates \
       git \
       libsecret-1-0 \

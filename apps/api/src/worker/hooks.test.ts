@@ -174,6 +174,11 @@ describe("runPreDeployHook", () => {
     }
   })
 
+  it("names the entrypoint when an older agent starts the application instead", async () => {
+    const run = runPreDeployHook(context(makeAgent({ ignored: true })), "true", 60)
+    await expect(run).rejects.toThrow("hook command did not start: the image entrypoint did not run it")
+  })
+
   it("cancels a silent log follower on timeout and removes the container", async () => {
     const agent = makeAgent({})
     const close = mock(async () => ({ done: true as const, value: undefined }))

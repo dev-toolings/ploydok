@@ -15,6 +15,12 @@ import type { Db } from "@ploydok/db"
 
 const log = workerLog.child({ module: "hooks" })
 
+// The agent keeps an image ENTRYPOINT that runs its arguments and replaces any
+// other for containers labelled `ploydok.kind=hook`. An older agent keeps them
+// all, so the application can start instead of the hook.
+const NOT_STARTED =
+  "hook command did not start: the image entrypoint did not run it; update the Ploydok agent if the entrypoint is the application itself"
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -115,7 +121,9 @@ export async function runHook(opts: RunHookOptions): Promise<void> {
 
     let timer: ReturnType<typeof setTimeout> | undefined
     const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${phase}_deploy hook timed out after ${timeoutS}s`)), timeoutS * 1000)
+      timer = setTimeout(() => reject(new Error(
+        `${phase}_deploy hook timed out after ${timeoutS}s${started ? "" : ` (${NOT_STARTED})`}`,
+      )), timeoutS * 1000)
     })
     try {
       await Promise.race([follow(), deadline])
@@ -126,7 +134,7 @@ export async function runHook(opts: RunHookOptions): Promise<void> {
         throw new Error("hook container ended without a terminal exit code")
       }
       exitCode = result.exitCode
-      if (!started && exitCode === 0) throw new Error("hook command did not start")
+      if (!started && exitCode === 0) throw new Error(NOT_STARTED)
       publish(`exited with code ${exitCode}`)
     } finally {
       clearTimeout(timer)

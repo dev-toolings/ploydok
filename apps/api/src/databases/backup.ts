@@ -19,6 +19,7 @@ import type { Db } from "@ploydok/db"
 import { getSharedAgent } from "../debug/singletons"
 import { childLogger } from "../logger"
 import { isRemoteLocation } from "../storage/object-store"
+import { withBackupOwnership } from "../backups/ownership"
 import {
   buildBackupFilename,
   buildBackupLocation,
@@ -50,6 +51,7 @@ type PreparedBackup = {
 
 async function prepareBackup(
   db: Db,
+  backupId: string,
   databaseId: string,
   scheduledAt?: Date
 ): Promise<PreparedBackup> {
@@ -93,7 +95,6 @@ async function prepareBackup(
     rawConfig
   )) as typeof backup_configs.$inferSelect
 
-  const backupId = nanoid()
   const startedAt = new Date()
   const ageEncrypted = Boolean(config.age_recipient_public_key)
   const filename = buildBackupFilename(scheduledAt ?? startedAt, "dump", ageEncrypted)
@@ -122,12 +123,25 @@ async function prepareBackup(
 // ---------------------------------------------------------------------------
 
 export async function runBackupOnce(db: Db, databaseId: string, scheduledAt?: Date): Promise<BackupRunResult> {
+  // A scheduled run is one transaction: a crash rolls its row back.
+  if (scheduledAt) return executeBackup(db, nanoid(), databaseId, scheduledAt)
+  return withBackupOwnership(db, (backupId) =>
+    executeBackup(db, backupId, databaseId)
+  )
+}
+
+async function executeBackup(
+  db: Db,
+  backupId: string,
+  databaseId: string,
+  scheduledAt?: Date
+): Promise<BackupRunResult> {
   const bkLog = log.child({ databaseId })
 
   const prepared = await db.transaction((tx) =>
-    prepareBackup(tx as unknown as Db, databaseId, scheduledAt)
+    prepareBackup(tx as unknown as Db, backupId, databaseId, scheduledAt)
   )
-  const { database: dbRow, config, backupId, location } = prepared
+  const { database: dbRow, config, location } = prepared
   if (!dbRow.container_id) {
     throw new Error(`Database ${databaseId} has no container_id`)
   }
@@ -157,6 +171,7 @@ export async function runBackupOnce(db: Db, databaseId: string, scheduledAt?: Da
     // 4. Upload or write
     const stored = await writeBackupStream(db, config, location, source)
     sizeBytes = stored.sizeBytes
+    if (sizeBytes === 0) throw new Error("Empty database dump")
     sha256 = stored.sha256
 
     bkLog.info({ backupId, location, sizeBytes }, "backup completed")

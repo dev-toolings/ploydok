@@ -14,6 +14,7 @@ import {
 import { childLogger } from "../../logger"
 import { runBackupOnce, type BackupRunResult } from "../../databases/backup"
 import { runVolumeBackupOnce } from "../../backups/volume"
+import { failAbandonedBackups } from "../../backups/ownership"
 import { dispatch } from "../../notify/index"
 import { env } from "../../env"
 import {
@@ -286,6 +287,11 @@ export function startBackupDatabasesCron(db: Db): void {
   async function tick() {
     if (running) return
     running = true
+    try {
+      await failAbandonedBackups(db)
+    } catch (err) {
+      log.error({ err }, "abandoned backup recovery failed")
+    }
     try {
       await runScheduledBackups(db)
     } catch (err) {
