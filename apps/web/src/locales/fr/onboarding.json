@@ -55,6 +55,8 @@
     "connectGithubHint": "Installez la GitHub App Ploydok sur le compte ou l'organisation qui détient les dépôts à déployer.",
     "connectGitlabHint": "Autorisez Ploydok sur votre compte GitLab pour lister vos projets et lire vos dépôts.",
     "installGithub": "Installer sur GitHub",
+    "grantHint": "La GitHub App est installée. Confirmez votre rôle sur GitHub pour partager les dépôts sélectionnés avec {{workspace}}.",
+    "grantGithub": "Autoriser l’accès aux dépôts de {{account}}",
     "authorizeGitlab": "Autoriser sur GitLab",
     "redirectHint": "Vous serez envoyé vers {{host}} et ramené automatiquement sur cette page.",
     "alreadyInstalled": "Déjà installé ? Nous vérifions le lien et rouvrons GitHub seulement si une confirmation est encore nécessaire.",

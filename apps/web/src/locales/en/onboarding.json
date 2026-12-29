@@ -55,6 +55,8 @@
     "connectGithubHint": "Install the Ploydok GitHub App on the account or organization holding the repositories you want to deploy.",
     "connectGitlabHint": "Authorize Ploydok on your GitLab account so it can list your projects and read your repositories.",
     "installGithub": "Install on GitHub",
+    "grantHint": "The GitHub App is installed. Confirm ownership on GitHub to share the selected repositories with {{workspace}}.",
+    "grantGithub": "Grant access to {{account}} repositories",
     "authorizeGitlab": "Authorize on GitLab",
     "redirectHint": "You will be sent to {{host}} and returned to this page automatically.",
     "alreadyInstalled": "Already installed? We check the link and reopen GitHub only if confirmation is still needed.",

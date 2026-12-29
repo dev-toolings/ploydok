@@ -29,6 +29,7 @@ import {
 import { useCurrentOrganization } from "../../../../../lib/organizations"
 import { useMembers } from "../../../../../lib/memberships"
 import {
+  gitHubInstallationUrl,
   useOrganizationGitHubInstallations,
   useRevokeOrganizationGitHubInstallation,
 } from "../../../../../lib/github"
@@ -42,24 +43,6 @@ export const Route = createFileRoute(
   head: createPageHead("organizationSettings"),
   component: GitHubOrganizationSettingsPage,
 })
-
-function flowUrl(
-  installUrl: string,
-  organizationId: string,
-  returnTo: string,
-  installationId?: number,
-  appId?: string
-): string {
-  const url = new URL(installUrl, window.location.origin)
-  url.pathname = installationId
-    ? `/github/installations/${encodeURIComponent(String(installationId))}/claim`
-    : "/github/installations/start"
-  url.search = ""
-  url.searchParams.set("organizationId", organizationId)
-  url.searchParams.set("return_to", returnTo)
-  if (appId) url.searchParams.set("appId", appId)
-  return url.toString()
-}
 
 function GitHubOrganizationSettingsPage(): React.JSX.Element {
   const { t } = useTranslation("workspace")
@@ -126,7 +109,7 @@ function GitHubOrganizationSettingsPage(): React.JSX.Element {
     setPendingAppId(appId ?? null)
     void externalFlow
       .run(
-        flowUrl(
+        gitHubInstallationUrl(
           installationsQuery.data.installUrl,
           organizationId,
           returnTo,

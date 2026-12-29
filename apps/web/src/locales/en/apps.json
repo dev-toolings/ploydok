@@ -1135,6 +1135,7 @@
   "repo": {
     "setupGithub": "Set up the GitHub App first to browse repositories.",
     "setupGithubCta": "Set up GitHub App",
+    "reviewGithubAccess": "Manage GitHub access",
     "organizationRequired": "An organization is required to browse GitHub repositories.",
     "searchAria": "Search repositories",
     "loadFailed": "Failed to load repositories: {{message}}",

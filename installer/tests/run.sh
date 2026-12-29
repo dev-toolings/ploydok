@@ -98,6 +98,7 @@ assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "ploydok.component: c
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "caddy-data:/data"
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "caddy-config:/config"
 assert_contains "$TMP/root/opt/ploydok/Caddyfile" "https://ploydok.test"
+assert_text_not_contains "$(cat "$TMP/root/opt/ploydok/Caddyfile")" "default_sni"
 assert_contains "$TMP/root/opt/ploydok/Caddyfile" "host localhost ploydok.local ploydok.test"
 assert_contains "$TMP/root/opt/ploydok/Caddyfile" "route @control_plane"
 assert_contains "$TMP/root/opt/ploydok/Caddyfile" "reverse_proxy web:3000"
@@ -337,6 +338,17 @@ bash "$ROOT/installer/install.sh" \
 assert_contains "$TMP/bootstrap-root/opt/ploydok/docker-compose.yml" '"0.0.0.0:18080:80"'
 assert_contains "$TMP/bootstrap-root/opt/ploydok/docker-compose.yml" '"127.0.0.1:18443:443"'
 assert_contains "$TMP/bootstrap-root/opt/ploydok/Caddyfile" "http://212.47.249.36"
+assert_text_not_contains "$(cat "$TMP/bootstrap-root/opt/ploydok/Caddyfile")" "default_sni"
+for runtime in swarm compose; do
+  ip_config="$(
+    source "$ROOT/installer/install.sh" --version=test --public-host=192.0.2.34 --mode=coexist --runtime="$runtime" --yes
+    configure_binds
+    resolve_public_endpoint
+    render_template Caddyfile
+  )"
+  assert_text_contains "$ip_config" "https://192.0.2.34"
+  assert_text_contains "$ip_config" "default_sni 192.0.2.34"
+done
 assert_contains "$TMP/bootstrap-root/var/lib/ploydok/.env" "WEB_ORIGIN=http://212.47.249.36:18080"
 assert_contains "$TMP/bootstrap-root/var/lib/ploydok/.env" "PLOYDOK_PUBLIC_SCHEME=http"
 assert_contains "$TMP/bootstrap-root/var/lib/ploydok/.env" "PLOYDOK_PUBLIC_PORT=18080"

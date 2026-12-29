@@ -103,6 +103,7 @@ export interface InstallationsResponse {
 interface ReposPage {
   repos: Array<GitRepo>
   hasMore: boolean
+  needsInstall?: boolean
 }
 
 interface ReposParams {
@@ -484,19 +485,36 @@ export function useGitHubOrganizationLookup(login: string, baseUrl = "") {
   })
 }
 
+export function gitHubInstallationUrl(
+  installUrl: string,
+  organizationId: string,
+  returnTo: string,
+  installationId?: number,
+  appId?: string
+): string {
+  const url = new URL(installUrl, window.location.origin)
+  url.pathname = installationId
+    ? `/github/installations/${encodeURIComponent(String(installationId))}/claim`
+    : "/github/installations/start"
+  url.search = ""
+  url.searchParams.set("organizationId", organizationId)
+  url.searchParams.set("return_to", returnTo)
+  if (appId) url.searchParams.set("appId", appId)
+  return url.toString()
+}
+
+export function getOrganizationGitHubInstallations(organizationId: string) {
+  const query = new URLSearchParams({ organizationId })
+  return apiFetch<InstallationsResponse>(`/github/installations?${query}`)
+}
+
 /** Installations granted to one Ploydok organization, plus optional claims. */
 export function useOrganizationGitHubInstallations(
   organizationId?: string
 ) {
   return useQuery<InstallationsResponse, ApiError>({
     queryKey: ["github", "installations", organizationId ?? ""],
-    queryFn: () => {
-      const query = new URLSearchParams()
-      if (organizationId) query.set("organizationId", organizationId)
-      return apiFetch<InstallationsResponse>(
-        `/github/installations?${query.toString()}`
-      )
-    },
+    queryFn: () => getOrganizationGitHubInstallations(organizationId!),
     enabled: Boolean(organizationId),
     staleTime: 5_000,
     refetchOnWindowFocus: true,

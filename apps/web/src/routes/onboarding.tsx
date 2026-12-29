@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
+import { useQuery } from "@tanstack/react-query"
 import { createFileRoute, useRouter } from "@tanstack/react-router"
 import {
   RiArrowRightLine,
@@ -30,11 +31,12 @@ import {
 import { requireMe } from "../lib/auth-guards"
 import { useLogout } from "../lib/auth"
 import { apiFetch, shouldSsrSession } from "../lib/api"
+import { getGitProviderStatus } from "../lib/git-providers"
 import {
-  getGitProviderStatus,
-  useGitProviderStatus,
-} from "../lib/git-providers"
-import { useCreateGitHubAppFlow } from "../lib/github"
+  getOrganizationGitHubInstallations,
+  gitHubInstallationUrl,
+  useCreateGitHubAppFlow,
+} from "../lib/github"
 import { usePendingAction } from "../lib/hooks/use-pending-action"
 import {
   gitLabOAuthErrorMessage,
@@ -50,6 +52,7 @@ import {
 import { apiBaseUrl } from "../lib/api/base"
 import i18n from "../lib/i18n"
 import type { GitProviderStatus } from "../lib/git-providers"
+import type { AppInstallation } from "../lib/github"
 import type { OnboardingDeploymentSource } from "../lib/onboarding"
 import type { Me } from "@ploydok/shared"
 
@@ -58,12 +61,42 @@ const RETURN_TO = "/onboarding"
 
 type ProviderKey = "github" | "gitlab"
 
+type OnboardingStatus = GitProviderStatus & {
+  claimable?: Array<AppInstallation>
+}
+
+// A GitHub App linked to this user can still be invisible to the workspace.
+// Use the same access boundary as the repository picker before showing success.
+async function onboardingStatus(me: Me): Promise<OnboardingStatus> {
+  const status = await getGitProviderStatus()
+  const orgId = me.default_organization?.id
+  if (!orgId || !status.github.configured) return status
+  const access = await getOrganizationGitHubInstallations(orgId)
+  const connected = access.installations.some((item) => !item.suspendedAt)
+  return {
+    ...status,
+    github: { ...status.github, connected, install_url: access.installUrl },
+    ready: connected || status.gitlab.connected,
+    claimable: access.claimableInstallations?.filter((item) => !item.suspendedAt),
+  }
+}
+
+function providerError(search: string): string | null {
+  const code = new URLSearchParams(search).get("install_error")
+  if (!code) return gitLabOAuthErrorMessage(search)
+  if (code === "github_members_permission_required")
+    return i18n.t("workspace:github.membersPermissionError")
+  if (code === "github_org_membership_unverified")
+    return i18n.t("workspace:github.ownerVerificationError")
+  return i18n.t("workspace:github.installError")
+}
+
 export const Route = createFileRoute("/onboarding")({
   ssr: shouldSsrSession,
   head: createPageHead("onboarding"),
-  beforeLoad: async (): Promise<{ me: Me; providers: GitProviderStatus }> => {
+  beforeLoad: async (): Promise<{ me: Me; providers: OnboardingStatus }> => {
     const me = await requireMe()
-    const providers = await getGitProviderStatus()
+    const providers = await onboardingStatus(me)
     return { me, providers }
   },
   component: OnboardingPage,
@@ -92,8 +125,13 @@ function OnboardingPage(): React.JSX.Element {
   const { me, providers: initialProviders } = Route.useRouteContext()
   const router = useRouter()
   const logout = useLogout()
-  const statusQuery = useGitProviderStatus()
-  const providers = statusQuery.data ?? initialProviders
+  const statusQuery = useQuery({
+    queryKey: ["git-providers", "onboarding", me.id, me.default_organization?.id],
+    queryFn: () => onboardingStatus(me),
+    initialData: initialProviders,
+    staleTime: 30_000,
+  })
+  const providers = statusQuery.data
   const [deploymentSource, setDeploymentSource] =
     React.useState<OnboardingDeploymentSource | null>(() => {
       if (typeof window === "undefined") return null
@@ -102,7 +140,7 @@ function OnboardingPage(): React.JSX.Element {
     })
   const oauthError =
     typeof window !== "undefined"
-      ? gitLabOAuthErrorMessage(window.location.search)
+      ? providerError(window.location.search)
       : null
 
   const connected = providers.github.connected || providers.gitlab.connected
@@ -157,7 +195,7 @@ function ProviderStep({
   onLogout,
 }: {
   me: Me
-  providers: GitProviderStatus
+  providers: OnboardingStatus
   onRefreshStatus: () => Promise<GitProviderStatus>
   refreshing: boolean
   oauthError: string | null
@@ -179,6 +217,26 @@ function ProviderStep({
   )
   const [checkError, setCheckError] = React.useState<string | null>(null)
   const [checking, setChecking] = React.useState(false)
+  const [granting, setGranting] = React.useState<number | null>(null)
+  const grant = usePendingAction(
+    (item: AppInstallation) => {
+      const workspace = me.default_organization
+      const url = providers.github.install_url
+      if (!workspace || !url) throw new Error(t("provider.statusUnavailable"))
+      setGranting(item.id)
+      window.location.assign(
+        gitHubInstallationUrl(
+          url,
+          workspace.id,
+          RETURN_TO,
+          item.id,
+          item.githubAppId
+        )
+      )
+      return Promise.resolve()
+    },
+    { keepPendingOnSuccess: true }
+  )
 
   if (selected === null) {
     return (
@@ -306,6 +364,7 @@ function ProviderStep({
     )
   }
 
+  const claims = selected === "github" ? providers.claimable ?? [] : []
   const href =
     selected === "github"
       ? resolveApiHref(providers.github.install_url, RETURN_TO)
@@ -315,7 +374,7 @@ function ProviderStep({
     setCheckError(null)
     setChecking(true)
     try {
-      if (selected === "github") {
+      if (selected === "github" && me.is_instance_admin && !claims.length) {
         await apiFetch("/github/installations/reconnect", { method: "POST" })
       }
       const refreshed = await onRefreshStatus()
@@ -356,23 +415,43 @@ function ProviderStep({
               : t("provider.connectGitlab")
           }
           description={
-            selected === "github"
-              ? t("provider.connectGithubHint")
-              : t("provider.connectGitlabHint")
+            claims.length
+              ? t("provider.grantHint", { workspace: me.default_organization?.name })
+              : selected === "github"
+                ? t("provider.connectGithubHint")
+                : t("provider.connectGitlabHint")
           }
         />
 
         <div className="flex flex-col gap-3">
           {/* A real navigation: the API sets a signed state cookie, then 302s
               to the provider. Going through fetch would silently follow it. */}
-          <Button asChild size="sm" className="w-fit gap-2" disabled={!href}>
-            <a href={href ?? "#"}>
-              {selected === "github"
-                ? t("provider.installGithub")
-                : t("provider.authorizeGitlab")}
-              <RiArrowRightLine className="size-4" />
-            </a>
-          </Button>
+          {claims.length ? (
+            claims.map((item) => (
+              <Button
+                key={item.id}
+                size="sm"
+                className="w-fit gap-2"
+                loading={grant.pending && granting === item.id}
+                disabled={grant.pending && granting !== item.id}
+                onClick={() =>
+                  void grant.run(item).catch(() => setCheckError(t("provider.verifyFailed")))
+                }
+              >
+                {t("provider.grantGithub", { account: item.accountLogin })}
+                <RiArrowRightLine className="size-4" />
+              </Button>
+            ))
+          ) : (
+            <Button asChild size="sm" className="w-fit gap-2" disabled={!href}>
+              <a href={href ?? "#"}>
+                {selected === "github"
+                  ? t("provider.installGithub")
+                  : t("provider.authorizeGitlab")}
+                <RiArrowRightLine className="size-4" />
+              </a>
+            </Button>
+          )}
           <p className="text-xs leading-5 text-muted-foreground">
             {t("provider.redirectHint", {
               host: selected === "github" ? "github.com" : "gitlab.com",

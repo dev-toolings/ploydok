@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Hono, type MiddlewareHandler } from "hono"
+import { Hono, type Context, type MiddlewareHandler } from "hono"
 import { nanoid } from "nanoid"
 import { createHash, createHmac, randomBytes } from "node:crypto"
 import { z } from "zod"
@@ -518,6 +518,32 @@ function signInstallOAuthState(state: InstallOAuthState): string {
     .update(payload)
     .digest("hex")
   return `${payload}.${mac}`
+}
+
+// Only the OAuth callback may grant an installation. An existing installation
+// has no setup redirect when GitHub's repository selection is unchanged.
+function startInstallOAuth(
+  c: Context<GithubRouterEnv>,
+  config: GitHubAppRow,
+  request: Omit<InstallOAuthState, "state" | "issuedAt" | "githubAppId">
+) {
+  const state = crypto.randomUUID()
+  c.header(
+    "Set-Cookie",
+    buildCookieStr(
+      INSTALL_OAUTH_STATE_COOKIE,
+      signInstallOAuthState({
+        ...request,
+        state,
+        githubAppId: config.id,
+        issuedAt: Date.now(),
+      }),
+      APP_STATE_TTL_SECONDS,
+      true
+    ),
+    { append: true }
+  )
+  return c.redirect(buildInstallOAuthUrl(config, state), 302)
 }
 
 function verifyInstallOAuthState(
@@ -1766,24 +1792,15 @@ for (const method of ["get", "post"] as const) {
         c.req.query("return_to") ?? body?.returnTo,
         GITHUB_RETURN_FALLBACK
       )
-      const state = crypto.randomUUID()
-      c.header(
-        "Set-Cookie",
-        buildCookieStr(
-          INSTALL_STATE_COOKIE,
-          signInstallState(
-            state,
-            user.id,
-            returnTo,
-            organizationId,
-            installationId,
-            config.id
-          ),
-          APP_STATE_TTL_SECONDS,
-          true
-        )
-      )
-      return c.redirect(buildInstallStartUrl(config, state), 302)
+      c.header("Set-Cookie", clearCookieStr(INSTALL_STATE_COOKIE))
+      return startInstallOAuth(c, config, {
+        userId: user.id,
+        organizationId,
+        installationId,
+        claimInstallationId: installationId,
+        setupAction: null,
+        returnTo,
+      })
     }
   )
 }
@@ -1989,31 +2006,14 @@ githubRouter.get("/app/setup", async (c) => {
         if (!config) {
           params.set("install_error", "github_app_not_configured")
         } else {
-          const oauthState = crypto.randomUUID()
-          c.header(
-            "Set-Cookie",
-            buildCookieStr(
-              INSTALL_OAUTH_STATE_COOKIE,
-              signInstallOAuthState({
-                state: oauthState,
-                githubAppId: config.id,
-                userId: actorUserId,
-                organizationId: installState.organizationId,
-                installationId: normalizedInstallationId,
-                claimInstallationId: installState.claimInstallationId,
-                setupAction: setupAction ?? null,
-                returnTo,
-                issuedAt: Date.now(),
-              }),
-              APP_STATE_TTL_SECONDS,
-              true
-            ),
-            { append: true }
-          )
-          return c.redirect(
-            buildInstallOAuthUrl(config, oauthState),
-            302
-          )
+          return startInstallOAuth(c, config, {
+            userId: actorUserId,
+            organizationId: installState.organizationId,
+            installationId: normalizedInstallationId,
+            claimInstallationId: installState.claimInstallationId,
+            setupAction: setupAction ?? null,
+            returnTo,
+          })
         }
       }
     } else {
