@@ -39,8 +39,23 @@ mock.module("../databases/spawner", () => ({
   compensateDatabaseCreation: mock(async () => {}),
 }))
 
+const counters = { copies: 1, bytes: 42, totalBytes: null, rows: 3, indexes: 0, blocks: 0, totalBlocks: null }
+const probeSend = mock(() => {})
+const probeClose = mock(() => {})
+const probe = mock(() => ({
+  send: probeSend,
+  close: probeClose,
+  events: (async function* () {
+    const report = Buffer.from(JSON.stringify(counters))
+    yield { stdout: report.subarray(0, 3) }
+    yield { stdout: report.subarray(3) }
+    yield { exit: { code: 0 } }
+  })(),
+}))
+
 mock.module("../debug/singletons", () => ({
   getSharedAgent: () => ({
+    containerExec: probe,
     containerStop: mock(async () => ({})),
     containerRemove: mock(async () => ({})),
     listContainers: async () => ({
@@ -817,6 +832,58 @@ describe("POST /databases/:id lifecycle", () => {
     expect(res.status).toBe(400)
     const data = (await res.json()) as { error: { code: string } }
     expect(data.error.code).toBe("UNSUPPORTED_DATABASE_MODE")
+  })
+})
+
+describe("GET /databases/:id/import-progress", () => {
+  const active = { id: "db-1", kind: "postgres", status: "running", container_id: "managed-pg" }
+  it("checks membership and target type before starting a probe", async () => {
+    probe.mockClear()
+    for (const dbRow of [null, { ...active, kind: "redis" }, { ...active, management_mode: "external" },
+      { ...active, container_id: null }, { ...active, status: "stopped" }]) {
+      const response = await wrapRouter(buildDb({ dbRow })).fetch(req("GET", "/db-1/import-progress"))
+      expect(response.status).toBe(dbRow ? 409 : 404)
+    }
+    expect(probe).not.toHaveBeenCalled()
+  })
+
+  it("shares only aggregate counters across concurrent authorized views", async () => {
+    probe.mockClear()
+    const app = wrapRouter(buildDb({ dbRow: active }))
+    const results = await Promise.all([1, 2].map(() =>
+      app.fetch(req("GET", "/db-1/import-progress?container=other&query=ignored"))))
+    for (const response of results) {
+      expect(response.status).toBe(200)
+      expect(response.headers.get("cache-control")).toContain("no-store")
+      expect(await response.json()).toEqual(counters)
+    }
+    expect(probe).toHaveBeenCalledTimes(1)
+    expect(probeClose).toHaveBeenCalledTimes(1)
+    expect(probeSend).toHaveBeenCalledWith({
+      start: expect.objectContaining({
+        containerId: "managed-pg",
+        tty: false,
+        cmd: ["sh", "-ec", expect.stringContaining("default_transaction_read_only=on"),
+          "probe", expect.stringContaining("command = 'COPY FROM'")],
+      }),
+    })
+    const other = await wrapRouter(buildDb()).fetch(req("GET", "/db-1/import-progress"))
+    expect(other.status).toBe(404)
+  })
+
+  it("does not return stderr or untrusted fields when a probe fails", async () => {
+    probe.mockImplementationOnce(() => ({
+      send: probeSend,
+      close: probeClose,
+      events: (async function* () {
+        yield { stdout: Buffer.from(JSON.stringify({ ...counters, privateField: "hidden" })) }
+        yield { exit: { code: 0 } }
+      })(),
+    }))
+    const app = wrapRouter(buildDb({ dbRow: { ...active, container_id: "broken-pg" } }))
+    const response = await app.fetch(req("GET", "/db-1/import-progress"))
+    expect(response.status).toBe(503)
+    expect(await response.text()).not.toContain("hidden")
   })
 })
 

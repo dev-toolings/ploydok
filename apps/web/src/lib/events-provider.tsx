@@ -36,6 +36,7 @@ const STREAM_EVENTS = [
   ...IN_APP_EVENT_TYPES,
   "host.stats",
   "provider.sync.progress",
+  "database.restore.progress",
 ]
 
 const SubscribeContext = React.createContext<Subscribe | null>(null)

@@ -266,6 +266,32 @@ function stopServer(server: grpc.Server): Promise<void> {
 // Suite de tests
 // ---------------------------------------------------------------------------
 
+describe("Agent restoreDatabase", () => {
+  it("transmits the entire stream and preserves a failure received after EOF", async () => {
+    let bytes = 0
+    const { server, socketPath } = await startMockServer({
+      restoreDatabase: (call, done) => {
+        call.on("data", (chunk) => { bytes += chunk.data?.length ?? 0 })
+        call.on("end", () => done(null, { ok: false, error: "database exit 3" }))
+      },
+    })
+    const agent = new Agent({ socketPath })
+    try {
+      async function* chunks() {
+        yield { header: { containerId: "test", kind: "postgres", ageIdentity: "" } }
+        for (let i = 0; i < 32; i++) yield { data: Buffer.alloc(65536) }
+      }
+      const result = await agent.restoreDatabase(chunks())
+      expect(bytes).toBe(32 * 65536)
+      expect(result).toEqual({ ok: false, error: "database exit 3" })
+    } finally {
+      agent.close()
+      await stopServer(server)
+      fs.rmSync(socketPath, { force: true })
+    }
+  })
+})
+
 describe("Agent containerCreate", () => {
   let server: grpc.Server
   let socketPath: string

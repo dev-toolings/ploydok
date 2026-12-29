@@ -30,6 +30,11 @@ const log = childLogger("databases.restore")
 export interface RestoreOptions {
   backupId: string
   databaseId: string
+  onProgress?: (progress: {
+    phase: "preparing" | "transferring" | "applying"
+    bytes: number
+    totalBytes: number | null
+  }) => void
   /** age private key (X25519 identity) — pasted by user, never stored. Empty = dump not encrypted. */
   ageIdentity?: string
 }
@@ -66,7 +71,9 @@ export async function runRestore(db: Db, opts: RestoreOptions): Promise<{ ok: bo
   if (!dbRow) throw new Error(`Database not found: ${databaseId}`)
   if (!dbRow.container_id) throw new Error(`Database ${databaseId} has no container_id`)
 
-  restoreLog.info({ databaseId: dbRow.id, location: backup.location, kind: dbRow.kind }, "restore started")
+  restoreLog.info({ databaseId: dbRow.id, kind: dbRow.kind }, "restore started")
+  const totalBytes = backup.size_bytes && backup.size_bytes > 0 ? backup.size_bytes : null
+  opts.onProgress?.({ phase: "preparing", bytes: 0, totalBytes })
 
   // 2. Download backup stream
   let downloadReadable: import("node:stream").Readable
@@ -96,19 +103,32 @@ export async function runRestore(db: Db, opts: RestoreOptions): Promise<{ ok: bo
 
   async function* buildChunks(): AsyncIterable<RestoreChunk> {
     yield headerChunk
-
+    let bytes = 0
+    let lastReport = 0
     for await (const data of downloadReadable) {
       const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as Uint8Array)
       yield { data: buf }
+      bytes += buf.length
+      const now = Date.now()
+      if (now - lastReport >= 250) {
+        opts.onProgress?.({ phase: "transferring", bytes, totalBytes })
+        lastReport = now
+      }
     }
+    if (!bytes || (totalBytes !== null && bytes !== totalBytes))
+      throw new Error("Incomplete restore stream")
+    // EOF on the archive is not the database command's exit status.
+    opts.onProgress?.({ phase: "applying", bytes, totalBytes })
   }
 
   // 4. Send to agent
   const agent = getSharedAgent()
-  const result = await agent.restoreDatabase(buildChunks())
+  const result = await agent.restoreDatabase(buildChunks()).finally(() => {
+    downloadReadable.destroy()
+  })
 
   if (!result.ok) {
-    restoreLog.warn({ error: result.error }, "restore failed")
+    restoreLog.warn("restore failed")
   } else {
     restoreLog.info("restore completed")
   }

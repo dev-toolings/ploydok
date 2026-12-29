@@ -20,11 +20,12 @@ import {
   DialogTitle,
 } from "../i18n/dialog"
 import { RestoreDialog } from "./RestoreDialog"
-import type { Backup, BackupTarget } from "../../lib/backups"
+import type { Backup, BackupTarget, useRestoreBackup } from "../../lib/backups"
 
 interface BackupsListProps {
   target: BackupTarget
   restoreLabel: string
+  restore?: ReturnType<typeof useRestoreBackup>
   onBackupNow?: () => void
   backupNowLoading?: boolean
 }
@@ -77,6 +78,7 @@ function StatusBadge({ status }: { status: Backup["status"] }) {
 export function BackupsList({
   target,
   restoreLabel,
+  restore,
   onBackupNow,
   backupNowLoading,
 }: BackupsListProps): React.JSX.Element {
@@ -92,7 +94,6 @@ export function BackupsList({
   const [toVerify, setToVerify] = React.useState<Backup | null>(null)
   const [restoreBackup, setRestoreBackup] = React.useState<Backup | null>(null)
   const [isRefreshing, setIsRefreshing] = React.useState(false)
-  const restoreEnabled = target.kind === "database"
   const inventoryById = React.useMemo(
     () =>
       new Map(
@@ -291,10 +292,12 @@ export function BackupsList({
                         {t("verification.title")}
                       </Button>
                     )}
-                    {restoreEnabled && backup.status === "succeeded" && (
+                    {restore && backup.status === "succeeded" && (
                       <Button
                         variant="outline"
                         size="sm"
+                        loading={restore.isPending && restore.variables.backupId === backup.id}
+                        disabled={restore.isPending && restore.variables.backupId !== backup.id}
                         onClick={() => setRestoreBackup(backup)}
                       >
                         {t("backupsList.restore")}
@@ -354,10 +357,10 @@ export function BackupsList({
           </DialogContent>
         </Dialog>
       )}
-      {restoreBackup && (
+      {restore && restoreBackup && (
         <RestoreDialog
           backup={restoreBackup}
-          databaseId={target.kind === "database" ? target.databaseId : ""}
+          restore={restore}
           databaseName={restoreLabel}
           open
           onOpenChange={(open) => {

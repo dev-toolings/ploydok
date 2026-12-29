@@ -217,18 +217,16 @@ export function useBackupNow(databaseId: string) {
 
 export function useRestoreBackup(databaseId: string) {
   return useMutation({
+    mutationKey: ["restore", databaseId],
+    gcTime: 0,
     mutationFn: async (input: RestoreInput) => {
-      return apiFetch<{ ok: boolean }>(`/databases/${databaseId}/restore`, {
+      const result = await apiFetch<{ ok: boolean } | null>(`/databases/${databaseId}/restore`, {
         method: "POST",
         body: input,
         headers: { "content-type": "application/json" },
       })
-    },
-    onSuccess: () => {
-      toast.success(i18n.t("databases:toasts.restoreCompleted"))
-    },
-    onError: (err: Error) => {
-      toast.error(i18n.t("databases:toasts.restoreFailed", { message: err.message }))
+      if (result?.ok !== true) throw new Error(i18n.t("databases:progress.unconfirmed"))
+      return result
     },
   })
 }
