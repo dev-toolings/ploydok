@@ -814,6 +814,65 @@ describe("marketplace Docker dependency readiness", () => {
     expect(agent.containerCreate).not.toHaveBeenCalled();
   });
 
+  for (const action of ["create", "start", "resume"] as const) {
+    it(`does not mark a private Swarm service running when tasks are rejected on ${action}`, async () => {
+      const row = {
+        ...serviceRow(),
+        runtime_mode: "swarm",
+        status: action === "create" ? "pending" : "failed",
+        compose_raw: "services:\n  search:\n    image: search:latest\n    volumes: [search_data:/data]\n",
+      }
+      const name = planServiceStack(row, "net", "owner").services[0]!.name
+      if (action === "create") {
+        mockClaimCreationSaga.mockResolvedValueOnce(sagaClaim as never)
+        mockGetServiceById.mockResolvedValueOnce(row as never)
+      } else {
+        mockGetServiceForUser.mockResolvedValueOnce({
+          ...row,
+          swarm_service_names: action === "resume" ? [name] : [],
+        })
+      }
+      const originalNow = Date.now
+      const swarm = {
+        ...makeSwarm(),
+        listServiceTasks: mock(async () => {
+          Date.now = () => originalNow() + 600_000
+          return { tasks: [{ status: "rejected", running: false }] }
+        }),
+      }
+      const deps = { agent: makeAgent(), swarm, db: makeDb(), caddy: makeCaddy() }
+      mockUpdateServiceStatus.mockClear()
+      try {
+        await expect(action === "create"
+          ? resumeServiceCreation(deps, row.id)
+          : startService(deps, "user-1", row.id)
+        ).rejects.toThrow(/rejected/)
+      } finally {
+        Date.now = originalNow
+      }
+      expect(mockUpdateServiceStatus).not.toHaveBeenCalled()
+      expect(deps.caddy.upsertRoute).not.toHaveBeenCalled()
+      if (action === "resume") expect(swarm.serviceCreate).not.toHaveBeenCalled()
+    })
+  }
+
+  it("accepts a completed Swarm job and checks the private dependent before completion", async () => {
+    mockClaimCreationSaga.mockResolvedValueOnce(sagaClaim as never)
+    mockGetServiceById.mockResolvedValueOnce({ ...oneShotServiceRow(), runtime_mode: "swarm" })
+    const swarm = {
+      ...makeSwarm(),
+      listServiceTasks: mock(async ({ serviceName }: { serviceName: string }) => ({
+        tasks: serviceName.endsWith("-migrate")
+          ? [{ status: "complete", state: "exited", running: false, exitCode: 0 }]
+          : [{ status: "running", running: true }],
+      })),
+    }
+    const caddy = makeCaddy()
+    await resumeServiceCreation({ agent: makeAgent(), swarm, db: makeDb(), caddy }, "svc-ready")
+    expect(swarm.listServiceTasks.mock.calls.at(-1)?.[0].serviceName).toMatch(/-app$/)
+    expect(caddy.upsertRoute).not.toHaveBeenCalled()
+  })
+
   it("times out a Swarm dependency and compensates the services on the next saga step", async () => {
     mockClaimCreationSaga.mockResolvedValueOnce(sagaClaim as never);
     mockGetServiceById.mockResolvedValueOnce({

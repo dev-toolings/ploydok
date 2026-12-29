@@ -120,6 +120,32 @@ export function planServiceStack(
   })
 }
 
+async function waitForServiceStack(
+  swarm: ComposeSwarmAgent,
+  plan: PlannedComposeStack,
+  publicEntrypoint?: string,
+  onPoll?: () => Promise<void>
+) {
+  // Swarm accepts the spec before scheduling tasks. A completed dependency
+  // can already have exited by this point, but an ingress target must run.
+  const jobs = new Set(plan.services.flatMap((service) =>
+    service.dependsOn.filter((name) =>
+      service.dependsOnConditions?.[name] === "service_completed_successfully"
+    )
+  ))
+  for (const spec of plan.services) {
+    await waitForSwarmServiceCondition(swarm, {
+      serviceName: spec.name,
+      condition: jobs.has(spec.composeName) && spec.name !== publicEntrypoint
+        ? "service_completed_successfully"
+        : "service_started",
+      replicas: spec.replicas,
+      restartPolicy: spec.restartPolicy,
+      ...(onPoll ? { onPoll } : {}),
+    })
+  }
+}
+
 export function planServiceContainers(
   service: Pick<ServiceRow, "id" | "compose_raw">,
   network: string,
@@ -714,15 +740,8 @@ export async function resumeServiceCreation(
             return { name: target.name, port: service.entrypoint_port }
           })()
         : plan.entrypoint
+      await waitForServiceStack(swarm, plan, service.domain ? routeEntrypoint?.name : undefined, () => fence())
       if (service.domain && routeEntrypoint) {
-        const target = plan.services.find((candidate) => candidate.name === routeEntrypoint.name)!
-        await waitForSwarmServiceCondition(swarm, {
-          serviceName: target.name,
-          condition: "service_started",
-          replicas: target.replicas,
-          restartPolicy: target.restartPolicy,
-          onPoll: () => fence(),
-        })
         await fence()
         await ensureCaddyOnProjectNetwork(getSharedAgent(), network)
         await fence()
@@ -778,26 +797,18 @@ export async function startService(
   }
 
   if (serviceRuntimeMode(svc) === "swarm") {
-    if ((svc.swarm_service_names ?? []).length > 0) {
-      await updateServiceStatus(db, serviceId, "running")
-      return
-    }
     const swarm = deps.swarm ?? swarmAgentFromGrpc(createAgentClient())
     const network = await ensureProjectSwarmNetwork(db, svc.project_id)
     if (svc.template_id === CONNECTOR_TEMPLATE) {
       await ensureCaddyOnProjectNetwork(getSharedAgent(), network)
     }
     const plan = planServiceStack({ ...svc, compose_raw: await resolveServiceCompose(svc) }, network, userId)
-    const names = await deployPlannedComposeStack(swarm, plan)
-    await updateServiceSwarmNames(db, serviceId, names)
+    if (!svc.swarm_service_names?.length) {
+      const names = await deployPlannedComposeStack(swarm, plan)
+      await updateServiceSwarmNames(db, serviceId, names)
+    }
+    await waitForServiceStack(swarm, plan, svc.domain ? plan.entrypoint?.name : undefined)
     if (svc.domain && plan.entrypoint) {
-      const target = plan.services.find((candidate) => candidate.name === plan.entrypoint!.name)!
-      await waitForSwarmServiceCondition(swarm, {
-        serviceName: target.name,
-        condition: "service_started",
-        replicas: target.replicas,
-        restartPolicy: target.restartPolicy,
-      })
       await ensureCaddyOnProjectNetwork(getSharedAgent(), network)
     }
     await updateServiceStatus(db, serviceId, "running")
