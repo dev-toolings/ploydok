@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useEffect, useReducer, useState } from "react"
+import { useEffect, useReducer, useRef, useState } from "react"
 import { IN_APP_EVENT_TYPES } from "@ploydok/shared"
+import { useRouteContext } from "@tanstack/react-router"
+import { apiBaseUrl } from "./api/base"
 import { apiFetch } from "./api"
 import i18n from "./i18n"
 import { useEventsConnected, useEventsSubscribeFn } from "./events-provider"
@@ -102,14 +104,19 @@ export function notificationsReducer(
     case "disconnect":
       return { ...state, connected: false }
 
-    case "hydrate": {
-      // Recompute unreadCount against the server cursor.
-      const unread = state.items.filter((it) => it.t > action.lastReadAt).length
+    case "hydrate":
+    case "markAllRead":
+    case "markAllReadRollback": {
+      const cursor = action.type === "markAllRead" ? action.at : action.lastReadAt
+      const lastReadAt =
+        action.type === "markAllReadRollback"
+          ? cursor
+          : Math.max(state.lastReadAt, cursor)
       return {
         ...state,
-        lastReadAt: action.lastReadAt,
-        unreadCount: unread,
-        hydrated: true,
+        lastReadAt,
+        unreadCount: state.items.filter((it) => it.t > lastReadAt).length,
+        hydrated: state.hydrated || action.type === "hydrate",
       }
     }
 
@@ -145,16 +152,6 @@ export function notificationsReducer(
       }
     }
 
-    case "markAllRead":
-      return { ...state, unreadCount: 0, lastReadAt: action.at }
-
-    case "markAllReadRollback": {
-      // Restore a previous cursor after a failed POST /events/mark-read,
-      // then recompute unreadCount against it.
-      const unread = state.items.filter((it) => it.t > action.lastReadAt).length
-      return { ...state, lastReadAt: action.lastReadAt, unreadCount: unread }
-    }
-
     default:
       return state
   }
@@ -174,6 +171,32 @@ export function useNotifications(): {
   const [state, dispatch] = useReducer(notificationsReducer, initialState)
   const [markReadFailed, setMarkReadFailed] = useState(false)
   const connected = useEventsConnected()
+  // The parent EventsProvider is keyed by this same account.
+  const { me } = useRouteContext({ from: "/_authed" })
+  const channel = useRef<BroadcastChannel | null>(null)
+  const confirmed = useRef(0)
+  const pending = useRef(new Set<number>())
+
+  useEffect(() => {
+    if (!me.id || typeof BroadcastChannel === "undefined") return
+    const name = JSON.stringify(["ploydok-notifications-read", apiBaseUrl(), me.id])
+    let peer: BroadcastChannel
+    try {
+      peer = new BroadcastChannel(name)
+    } catch {
+      return
+    }
+    channel.current = peer
+    peer.onmessage = ({ data }: MessageEvent<unknown>) => {
+      if (typeof data !== "number" || !Number.isSafeInteger(data)) return
+      confirmed.current = Math.max(confirmed.current, data)
+      dispatch({ type: "hydrate", lastReadAt: confirmed.current })
+    }
+    return () => {
+      channel.current = null
+      peer.close()
+    }
+  }, [me.id])
 
   // Reflect provider connection status into the notifications state.
   useEffect(() => {
@@ -196,7 +219,8 @@ export function useNotifications(): {
         )
         if (cancelled) return
         const ms = res.lastReadAt ? new Date(res.lastReadAt).getTime() : 0
-        dispatch({ type: "hydrate", lastReadAt: ms })
+        confirmed.current = Math.max(confirmed.current, ms)
+        dispatch({ type: "hydrate", lastReadAt: confirmed.current })
       } catch (err) {
         if (cancelled) return
         if (attempt === 0) {
@@ -251,8 +275,8 @@ export function useNotifications(): {
   const markAllRead = () => {
     if (state.unreadCount === 0) return
     setMarkReadFailed(false)
-    const previousLastReadAt = state.lastReadAt
     const at = Date.now()
+    pending.current.add(at)
     dispatch({ type: "markAllRead", at })
     // apiFetch already JSON-stringifies the body — pass the object directly,
     // not a pre-encoded string (double-encoding made the server fall back to
@@ -260,14 +284,23 @@ export function useNotifications(): {
     void apiFetch("/events/mark-read", {
       method: "POST",
       body: { at: new Date(at).toISOString() },
-    }).catch((err) => {
-      // Revert the optimistic update: without this the badge reappears at
-      // the next refresh (the server still serves the old cursor) and the
-      // user loses the "I cleared it" signal.
-      console.warn("notifications: failed to persist read cursor", err)
-      dispatch({ type: "markAllReadRollback", lastReadAt: previousLastReadAt })
-      setMarkReadFailed(true)
-    })
+    }).then(
+      () => {
+        pending.current.delete(at)
+        confirmed.current = Math.max(confirmed.current, at)
+        channel.current?.postMessage(at)
+      },
+      (err: unknown) => {
+        console.warn("notifications: failed to persist read cursor", err)
+        pending.current.delete(at)
+        // Keep reads confirmed in another tab and concurrent optimistic reads.
+        dispatch({
+          type: "markAllReadRollback",
+          lastReadAt: Math.max(confirmed.current, ...pending.current),
+        })
+        setMarkReadFailed(true)
+      }
+    )
   }
   return { state, markAllRead, markReadFailed }
 }
