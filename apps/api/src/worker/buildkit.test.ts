@@ -59,6 +59,71 @@ describe("buildImage", () => {
     await rm(tmpDir, { recursive: true, force: true });
   });
 
+  async function managedBuild(onLog?: (line: string) => void, signal?: AbortSignal) {
+    const { buildImage } = await import("./buildkit");
+    const env = (await import("../env")).env as { PLOYDOK_BUILDKIT_ADDR: string };
+    const previous = env.PLOYDOK_BUILDKIT_ADDR;
+    env.PLOYDOK_BUILDKIT_ADDR = "tcp://buildkitd:1234";
+    try {
+      return await buildImage({
+        contextDir: tmpDir,
+        dockerfile: path.join(tmpDir, "Dockerfile"),
+        imageRef: "127.0.0.1:5000/app-boot:sha",
+        cacheDir: path.join(tmpDir, "cache"),
+        ...(onLog ? { onLog } : {}),
+        ...(signal ? { signal } : {}),
+      });
+    } finally {
+      env.PLOYDOK_BUILDKIT_ADDR = previous;
+    }
+  }
+
+  const proc = (opts: Parameters<typeof fakeBunProcess>[0]) =>
+    fakeBunProcess(opts) as ReturnType<typeof Bun.spawn>;
+
+  it("submits a build once, only after the installed daemon reports a worker", async () => {
+    spawnSpy = spyOn(Bun, "spawn")
+      .mockReturnValueOnce(proc({ exitCode: 1, stderrLines: ["Unavailable: lookup buildkitd"] }))
+      .mockReturnValueOnce(proc({ stdoutLines: [" "] }))
+      .mockReturnValueOnce(proc({ stdoutLines: ["worker-id"] }))
+      .mockReturnValueOnce(proc({}));
+    const log: string[] = [];
+    await managedBuild((line) => log.push(line));
+    expect(spawnSpy).toHaveBeenCalledTimes(4);
+    for (const [command] of spawnSpy.mock.calls.slice(0, 3)) {
+      expect(command).toContain("workers");
+      expect(command).not.toContain("build");
+    }
+    expect(spawnSpy.mock.calls[3]![0]).toContain("build");
+    expect(log.filter((line) => line.includes("waiting for BuildKit"))).toHaveLength(1);
+  });
+
+  it("does not resubmit a build if the worker disconnects after dispatch", async () => {
+    spawnSpy = spyOn(Bun, "spawn")
+      .mockReturnValueOnce(proc({ stdoutLines: ["worker-id"] }))
+      .mockReturnValueOnce(proc({ exitCode: 1, stderrLines: ["Unavailable: transport closed"] }));
+    await expect(managedBuild()).rejects.toThrow(/buildctl failed \(exit 1\)/);
+    expect(spawnSpy).toHaveBeenCalledTimes(2);
+    expect(spawnSpy.mock.calls[1]![0]).toContain("build");
+  });
+
+  it("honours cancellation while waiting without launching the build", async () => {
+    const controller = new AbortController();
+    spawnSpy = spyOn(Bun, "spawn").mockReturnValue(proc({}));
+    await expect(managedBuild(() => controller.abort(new Error("lease lost")), controller.signal))
+      .rejects.toThrow("lease lost");
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    expect(spawnSpy.mock.calls[0]![0]).toContain("workers");
+  });
+
+  it("fails permanent probe errors without retrying or leaking daemon output", async () => {
+    spawnSpy = spyOn(Bun, "spawn").mockReturnValue(
+      proc({ exitCode: 1, stderrLines: ["PermissionDenied: private detail"] }),
+    );
+    await expect(managedBuild()).rejects.toThrow(/^BuildKit worker check failed \(exit 1\)$/);
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+  });
+
   it("calls buildctl with correct flags on success", async () => {
     const controller = new AbortController();
     spawnSpy = spyOn(Bun, "spawn").mockReturnValue(

@@ -13,6 +13,7 @@
 import path from "node:path";
 import os from "node:os";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseDockerfileArgs, requiredDockerfileArgs } from "@ploydok/shared";
 import type { DockerfileArg } from "@ploydok/shared";
 import { env } from "../env";
@@ -92,6 +93,43 @@ export function buildxBuilderName(addr: string): string | null {
   return name;
 }
 
+// The API can accept deployments before Swarm publishes the rootless worker.
+// Check the worker list, never retry a build that may have already pushed an image.
+async function waitForBuildKitWorker(addr: string, opts: BuildImageOptions) {
+  const deadline = AbortSignal.timeout(45_000); // Includes the agent's 30 s reconciliation cycle.
+  const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
+  let announced = false;
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const check = Bun.spawn(
+        ["buildctl", "--addr", addr, "--timeout", "2", "debug", "workers",
+          "--format", "{{range .}}{{println .ID}}{{end}}"],
+        { stdout: "pipe", stderr: "pipe", signal },
+      );
+      const [code, workers, error] = await Promise.all([
+        check.exited,
+        new Response(check.stdout).text(),
+        new Response(check.stderr).text(),
+      ]);
+      signal.throwIfAborted();
+      if (code === 0 && workers.trim()) return;
+      if (code !== 0 && !/\b(Unavailable|DeadlineExceeded)\b|context deadline exceeded/.test(error)) {
+        throw new Error(`BuildKit worker check failed (exit ${code})`);
+      }
+      if (!announced) {
+        opts.onLog?.("[build] waiting for BuildKit to report a worker");
+        announced = true;
+      }
+      await delay(500, undefined, { signal });
+    }
+  } catch (error) {
+    opts.signal?.throwIfAborted();
+    if (deadline.aborted) throw new Error("BuildKit did not report a ready worker in time");
+    throw error;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -118,6 +156,7 @@ export async function buildImage(
   const dockerfileName = path.basename(opts.dockerfile);
 
   const builder = buildxBuilderName(addr);
+  if (addr.startsWith("tcp://")) await waitForBuildKitWorker(addr, opts);
   const cacheImport: string[] = [];
   try {
     await access(path.join(opts.cacheDir, "index.json"));
