@@ -90,48 +90,65 @@ export function parseCaddyRequest(line: string): RequestLog | null {
   }
 }
 
-export function mapRequestHosts(
-  rows: Array<{ appId: string; host: string | null }>
-): Map<string, string> {
-  const hosts = new Map<string, string>()
-  const ambiguous = new Set<string>()
+interface RequestHost {
+  appId: string
+  host: string | null
+  createdAt?: Date
+}
+
+export function mapRequestHosts(rows: Array<RequestHost>) {
+  const hosts = new Map<string, RequestHost | null>()
   for (const row of rows) {
     if (!row.host) continue
     const host = normalizeRequestHost(row.host)
-    if (!host || ambiguous.has(host)) continue
-    if (hosts.has(host) && hosts.get(host) !== row.appId) {
-      hosts.set(host, "")
-      ambiguous.add(host)
-    } else hosts.set(host, row.appId)
+    if (!host) continue
+    const previous = hosts.get(host)
+    if (previous !== undefined && previous?.appId !== row.appId) {
+      hosts.set(host, null)
+    } else if (
+      !previous ||
+      (row.createdAt?.getTime() ?? 0) >= (previous.createdAt?.getTime() ?? 0)
+    ) {
+      hosts.set(host, row)
+    }
   }
   return hosts
 }
 export function requestApp(
-  hosts: Map<string, string>,
-  host: string
+  hosts: ReturnType<typeof mapRequestHosts>,
+  host: string,
+  at = Date.now()
 ): string | undefined {
   const normalized = normalizeRequestHost(host)
-  const exact = hosts.get(normalized)
-  if (exact !== undefined) return exact || undefined
-  const dot = normalized.indexOf(".")
-  return dot > 0 ? hosts.get(`*${normalized.slice(dot)}`) : undefined
+  let match = hosts.get(normalized)
+  if (match === undefined) {
+    const dot = normalized.indexOf(".")
+    if (dot > 0) match = hosts.get(`*${normalized.slice(dot)}`)
+  }
+  // Never replay traffic that predates the app or its custom domain.
+  if (!match || (match.createdAt && at < match.createdAt.getTime())) return
+  return match.appId
 }
 
 type Listener = (entry: RequestLog) => void
 interface Dependencies {
   agent: () => Pick<Agent, "listContainers" | "containerLogs">
-  loadHosts: () => Promise<Array<{ appId: string; host: string | null }>>
+  loadHosts: () => Promise<Array<RequestHost>>
 }
 const log = childLogger("request-logs")
+const HISTORY_MS = 60 * 60 * 1000
+const MAX_REQUESTS = 500
 
 /** One demand-driven Caddy stream shared by all apps and snapshot callers. */
 export class RequestLogs {
   private readonly subscribers = new Map<string, Set<Listener>>()
-  private readonly rings = new Map<string, RequestLog[]>()
-  private hosts = new Map<string, string>()
+  private readonly rings = new Map<string, Array<RequestLog>>()
+  private hosts = mapRequestHosts([])
   private refreshedAt = 0
   private refresh: Promise<void> | null = null
   private running: Promise<void> | null = null
+  private history: Promise<void> | null = null
+  private sinceUnix = 0
   private iterator: AsyncIterator<{ line: string }> | null = null
   private retry: ReturnType<typeof setTimeout> | null = null
   private generation = 0
@@ -148,8 +165,8 @@ export class RequestLogs {
           for (const [appId, ring] of this.rings) {
             const kept = ring.filter(
               (entry) =>
-                requestApp(this.hosts, entry.host) === appId &&
-                entry.t > Date.now() - 600_000
+                requestApp(this.hosts, entry.host, entry.t) === appId &&
+                entry.t > this.refreshedAt - HISTORY_MS
             )
             if (kept.length) this.rings.set(appId, kept)
             else this.rings.delete(appId)
@@ -161,10 +178,22 @@ export class RequestLogs {
     await this.refresh
   }
 
-  async replay(appId: string, limit = 500): Promise<RequestLog[]> {
+  async replay(
+    appId: string,
+    limit = MAX_REQUESTS
+  ): Promise<Array<RequestLog>> {
     await this.refreshHosts()
+    // Prime the per-app rings once before sending anything to a new viewer.
+    // Concurrent snapshots and streams await the same finite Docker read.
+    if (!this.running) {
+      this.history ??= this.read(false).finally(() => {
+        this.history = null
+      })
+      await this.history
+    }
+    const cutoff = Date.now() - HISTORY_MS
     return (this.rings.get(appId) ?? [])
-      .filter((entry) => entry.t > Date.now() - 600_000)
+      .filter((entry) => entry.t > cutoff)
       .slice(-limit)
   }
 
@@ -190,7 +219,7 @@ export class RequestLogs {
   private start(): void {
     if (this.running || this.retry || !this.subscribers.size) return
     const generation = this.generation
-    this.running = this.read(generation)
+    this.running = this.read(true)
       .catch((err) => {
         if (generation === this.generation)
           log.warn({ err }, "Caddy request stream interrupted")
@@ -206,7 +235,8 @@ export class RequestLogs {
       })
   }
 
-  private async read(generation: number): Promise<void> {
+  private async read(follow: boolean): Promise<void> {
+    const generation = this.generation
     await this.refreshHosts()
     const agent = this.deps.agent()
     const { containers } = await agent.listContainers({ kindFilter: "" })
@@ -214,26 +244,45 @@ export class RequestLogs {
       containers.filter((c) => c.status === "running")
     )
     if (!caddy) throw new Error("Caddy ingress container not found")
-    if (generation !== this.generation || !this.subscribers.size) return
+    if (follow && (generation !== this.generation || !this.subscribers.size))
+      return
+    // A fixed tail across all sites loses quiet apps. Read by time instead.
+    // Overlap the last second so requests during the handoff are not lost.
+    const started = Date.now()
     const iterator = agent
       .containerLogs({
         containerId: caddy.id,
-        follow: true,
-        sinceUnix: 0,
-        tail: 5000,
+        follow,
+        sinceUnix: Math.max(
+          this.sinceUnix,
+          Math.floor((started - HISTORY_MS) / 1000)
+        ),
+        tail: 0,
       })
       [Symbol.asyncIterator]()
-    this.iterator = iterator
+    if (follow) this.iterator = iterator
     try {
-      while (generation === this.generation && this.subscribers.size) {
+      while (
+        !follow ||
+        (generation === this.generation && this.subscribers.size)
+      ) {
         const next = await iterator.next()
-        if (next.done || generation !== this.generation) break
+        if (next.done) {
+          if (!follow) this.sinceUnix = Math.floor(started / 1000)
+          break
+        }
+        if (follow && generation !== this.generation) break
+        if (follow) {
+          const time = Date.parse(next.value.timestamp)
+          if (Number.isFinite(time))
+            this.sinceUnix = Math.max(this.sinceUnix, Math.floor(time / 1000))
+        }
         const entry = parseCaddyRequest(next.value.line)
-        if (!entry) continue
+        if (!entry || entry.t <= Date.now() - HISTORY_MS) continue
         await this.refreshHosts()
-        if (generation !== this.generation) break
-        const appId = requestApp(this.hosts, entry.host)
-        if (!appId || entry.t < Date.now() - 600_000) continue
+        if (follow && generation !== this.generation) break
+        const appId = requestApp(this.hosts, entry.host, entry.t)
+        if (!appId) continue
         const ring = this.rings.get(appId) ?? []
         if (
           ring.some(
@@ -245,11 +294,12 @@ export class RequestLogs {
         )
           continue
         ring.push(entry)
-        if (ring.length > 500) ring.shift()
+        if (ring.length > MAX_REQUESTS) ring.shift()
         this.rings.delete(appId)
         this.rings.set(appId, ring)
         if (this.rings.size > 100)
           this.rings.delete(this.rings.keys().next().value!)
+        if (!follow) continue
         for (const listener of this.subscribers.get(appId) ?? []) {
           try {
             listener(entry)
@@ -259,23 +309,13 @@ export class RequestLogs {
         }
       }
     } finally {
-      if (this.iterator === iterator) {
-        this.iterator = null
-        void iterator.return?.()
-      }
+      if (follow && this.iterator === iterator) this.iterator = null
+      if (!follow || generation === this.generation) void iterator.return?.()
     }
   }
 
-  async snapshot(appId: string, limit: number): Promise<RequestLog[]> {
-    const stop = this.subscribe(appId, () => {})
-    try {
-      // Allow the shared follow reader to ingest Docker's recent tail. Bounded
-      // best-effort snapshot, never a second independent containerLogs reader.
-      await new Promise((resolve) => setTimeout(resolve, 500))
-      return await this.replay(appId, limit)
-    } finally {
-      stop()
-    }
+  snapshot(appId: string, limit: number): Promise<Array<RequestLog>> {
+    return this.replay(appId, limit)
   }
 }
 
@@ -285,9 +325,19 @@ export function getRequestLogs(db: Db): RequestLogs {
     agent: getSharedAgent,
     loadHosts: async () => {
       const [primary, extra] = await Promise.all([
-        db.select({ appId: apps.id, host: apps.domain }).from(apps),
         db
-          .select({ appId: domains.app_id, host: domains.hostname })
+          .select({
+            appId: apps.id,
+            host: apps.domain,
+            createdAt: apps.created_at,
+          })
+          .from(apps),
+        db
+          .select({
+            appId: domains.app_id,
+            host: domains.hostname,
+            createdAt: domains.created_at,
+          })
           .from(domains),
       ])
       return [...primary, ...extra]

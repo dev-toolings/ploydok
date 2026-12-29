@@ -117,6 +117,12 @@ YAML
 [[ -z "$(bash "$MIGRATE" "$TMP/ingress.yml")" ]] || fail "ingress migration must be idempotent"
 
 cp "$ROOT/installer/templates/docker-stack.yml" "$TMP/current.yml"
+sed -n '/^  buildkitd:$/,/^  [a-z-]*:$/p' "$TMP/current.yml" | grep -qx '      replicas: 0' ||
+  fail "a fresh stack would schedule BuildKit before its profile is ready"
+sed '/^  buildkitd:$/,/^  [a-z-]*:$/s/^      replicas: 0$/      replicas: 1/' "$TMP/current.yml" > "$TMP/worker.yml"
+[[ "$(bash "$MIGRATE" "$TMP/worker.yml")" == migrated ]] || fail "legacy BuildKit task would start too early"
+cmp -s "$TMP/current.yml" "$TMP/worker.yml" || fail "worker migration changed other services"
+[[ -z "$(bash "$MIGRATE" "$TMP/worker.yml")" ]] || fail "worker migration must be idempotent"
 [[ -z "$(bash "$MIGRATE" "$TMP/current.yml")" ]] || fail "current template must not need migration"
 cmp -s "$ROOT/installer/templates/docker-stack.yml" "$TMP/current.yml" || fail "current template was rewritten"
 

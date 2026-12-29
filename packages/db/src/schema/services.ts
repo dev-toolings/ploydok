@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { pgTable, text, timestamp, jsonb, boolean, integer } from "drizzle-orm/pg-core"
+import { applicationEnvironmentId, applicationProjectId } from "./application-projects"
 import { projects } from "./projects"
 
 export const services = pgTable("services", {
   id: text("id").primaryKey(),
+  application_project_id: applicationProjectId(),
+  application_environment_id: applicationEnvironmentId(),
   project_id: text("project_id")
     .notNull()
     .references(() => projects.id, { onDelete: "cascade" }),

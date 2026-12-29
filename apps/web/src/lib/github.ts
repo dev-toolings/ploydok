@@ -7,6 +7,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query"
 import { useRef } from "react"
+import { withGitHubWebhook } from "@ploydok/shared"
 import { toast } from "sonner"
 import { apiFetch, criticalRetryDelay, shouldRetryCriticalQuery } from "./api"
 import { usePendingAction } from "./hooks/use-pending-action"
@@ -290,7 +291,10 @@ export function useCreateGitHubApp() {
  * GitHub's App-manifest flow only accepts a real form POST, so we build one and
  * submit it. Shared by the settings panel and the onboarding wizard.
  */
-export function submitGitHubAppManifest(data: CreateGitHubAppResponse): void {
+export function submitGitHubAppManifest(
+  data: CreateGitHubAppResponse,
+  endpoint: string | null
+): void {
   const form = document.createElement("form")
   form.method = "POST"
   form.action = data.post_url
@@ -299,7 +303,7 @@ export function submitGitHubAppManifest(data: CreateGitHubAppResponse): void {
   const input = document.createElement("input")
   input.type = "hidden"
   input.name = "manifest"
-  input.value = JSON.stringify(data.manifest)
+  input.value = JSON.stringify(withGitHubWebhook(data.manifest, endpoint))
   form.appendChild(input)
 
   document.body.appendChild(form)
@@ -335,13 +339,14 @@ export function useCreateGitHubAppFlow(returnTo: string) {
   )
 
   const start = async (
-    organization?: string,
-    baseUrl?: string
+    organization: string | undefined,
+    baseUrl: string | undefined,
+    endpoint: string | null
   ): Promise<void> => {
     organizationRef.current = organization
     baseUrlRef.current = baseUrl
     try {
-      submitGitHubAppManifest(await run())
+      submitGitHubAppManifest(await run(), endpoint)
     } catch {
       // createApp.error carries the message.
     }

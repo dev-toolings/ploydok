@@ -75,5 +75,6 @@ EXPOSE 3335
 WORKDIR /app/apps/api
 USER bun
 RUN cat /app/package.json /app/bun.lock >/dev/null
+LABEL org.opencontainers.image.version="${PLOYDOK_BUILD_VERSION}"
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["bun", "run", "src/index.ts"]

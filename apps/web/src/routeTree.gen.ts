@@ -35,6 +35,7 @@ import { Route as AuthedAdminSecurityAdvisoriesRouteImport } from './routes/_aut
 import { Route as AuthedOrgsOrgSlugIndexRouteImport } from './routes/_authed/orgs/$orgSlug/index'
 import { Route as AuthedOrgsOrgSlugAuditRouteImport } from './routes/_authed/orgs/$orgSlug/audit'
 import { Route as AuthedOrgsOrgSlugBrandingRouteImport } from './routes/_authed/orgs/$orgSlug/branding'
+import { Route as AuthedOrgsOrgSlugCloudflareRouteImport } from './routes/_authed/orgs/$orgSlug/cloudflare'
 import { Route as AuthedOrgsOrgSlugDashboardRouteImport } from './routes/_authed/orgs/$orgSlug/dashboard'
 import { Route as AuthedOrgsOrgSlugDeploymentsRouteImport } from './routes/_authed/orgs/$orgSlug/deployments'
 import { Route as AuthedOrgsOrgSlugDiskRouteImport } from './routes/_authed/orgs/$orgSlug/disk'
@@ -59,6 +60,7 @@ import { Route as AuthedOrgsOrgSlugAppsIndexRouteImport } from './routes/_authed
 import { Route as AuthedOrgsOrgSlugAppsIdRouteImport } from './routes/_authed/orgs/$orgSlug/apps/$id'
 import { Route as AuthedOrgsOrgSlugDatabasesIndexRouteImport } from './routes/_authed/orgs/$orgSlug/databases/index'
 import { Route as AuthedOrgsOrgSlugDatabasesIdRouteImport } from './routes/_authed/orgs/$orgSlug/databases/$id'
+import { Route as AuthedOrgsOrgSlugProjectsProjectIdRouteImport } from './routes/_authed/orgs/$orgSlug/projects/$projectId'
 import { Route as AuthedOrgsOrgSlugServicesIndexRouteImport } from './routes/_authed/orgs/$orgSlug/services/index'
 import { Route as AuthedOrgsOrgSlugServicesIdRouteImport } from './routes/_authed/orgs/$orgSlug/services/$id'
 import { Route as AuthedOrgsOrgSlugSettingsIndexRouteImport } from './routes/_authed/orgs/$orgSlug/settings/index'
@@ -210,6 +212,12 @@ const AuthedOrgsOrgSlugBrandingRoute =
     path: '/branding',
     getParentRoute: () => AuthedOrgsOrgSlugRoute,
   } as any)
+const AuthedOrgsOrgSlugCloudflareRoute =
+  AuthedOrgsOrgSlugCloudflareRouteImport.update({
+    id: '/cloudflare',
+    path: '/cloudflare',
+    getParentRoute: () => AuthedOrgsOrgSlugRoute,
+  } as any)
 const AuthedOrgsOrgSlugDashboardRoute =
   AuthedOrgsOrgSlugDashboardRouteImport.update({
     id: '/dashboard',
@@ -351,6 +359,12 @@ const AuthedOrgsOrgSlugDatabasesIdRoute =
     path: '/databases/$id',
     getParentRoute: () => AuthedOrgsOrgSlugRoute,
   } as any)
+const AuthedOrgsOrgSlugProjectsProjectIdRoute =
+  AuthedOrgsOrgSlugProjectsProjectIdRouteImport.update({
+    id: '/projects/$projectId',
+    path: '/projects/$projectId',
+    getParentRoute: () => AuthedOrgsOrgSlugRoute,
+  } as any)
 const AuthedOrgsOrgSlugServicesIndexRoute =
   AuthedOrgsOrgSlugServicesIndexRouteImport.update({
     id: '/services/',
@@ -490,6 +504,7 @@ export interface FileRoutesByFullPath {
   '/admin/security/advisories': typeof AuthedAdminSecurityAdvisoriesRoute
   '/orgs/$orgSlug/audit': typeof AuthedOrgsOrgSlugAuditRoute
   '/orgs/$orgSlug/branding': typeof AuthedOrgsOrgSlugBrandingRoute
+  '/orgs/$orgSlug/cloudflare': typeof AuthedOrgsOrgSlugCloudflareRoute
   '/orgs/$orgSlug/dashboard': typeof AuthedOrgsOrgSlugDashboardRoute
   '/orgs/$orgSlug/deployments': typeof AuthedOrgsOrgSlugDeploymentsRoute
   '/orgs/$orgSlug/disk': typeof AuthedOrgsOrgSlugDiskRoute
@@ -513,6 +528,7 @@ export interface FileRoutesByFullPath {
   '/settings/security/': typeof AuthedSettingsSecurityIndexRoute
   '/orgs/$orgSlug/apps/$id': typeof AuthedOrgsOrgSlugAppsIdRouteWithChildren
   '/orgs/$orgSlug/databases/$id': typeof AuthedOrgsOrgSlugDatabasesIdRoute
+  '/orgs/$orgSlug/projects/$projectId': typeof AuthedOrgsOrgSlugProjectsProjectIdRoute
   '/orgs/$orgSlug/services/$id': typeof AuthedOrgsOrgSlugServicesIdRoute
   '/orgs/$orgSlug/settings/billing': typeof AuthedOrgsOrgSlugSettingsBillingRoute
   '/orgs/$orgSlug/settings/general': typeof AuthedOrgsOrgSlugSettingsGeneralRoute
@@ -557,6 +573,7 @@ export interface FileRoutesByTo {
   '/admin/security/advisories': typeof AuthedAdminSecurityAdvisoriesRoute
   '/orgs/$orgSlug/audit': typeof AuthedOrgsOrgSlugAuditRoute
   '/orgs/$orgSlug/branding': typeof AuthedOrgsOrgSlugBrandingRoute
+  '/orgs/$orgSlug/cloudflare': typeof AuthedOrgsOrgSlugCloudflareRoute
   '/orgs/$orgSlug/dashboard': typeof AuthedOrgsOrgSlugDashboardRoute
   '/orgs/$orgSlug/deployments': typeof AuthedOrgsOrgSlugDeploymentsRoute
   '/orgs/$orgSlug/disk': typeof AuthedOrgsOrgSlugDiskRoute
@@ -578,6 +595,7 @@ export interface FileRoutesByTo {
   '/settings/git-providers': typeof AuthedSettingsGitProvidersIndexRoute
   '/settings/security': typeof AuthedSettingsSecurityIndexRoute
   '/orgs/$orgSlug/databases/$id': typeof AuthedOrgsOrgSlugDatabasesIdRoute
+  '/orgs/$orgSlug/projects/$projectId': typeof AuthedOrgsOrgSlugProjectsProjectIdRoute
   '/orgs/$orgSlug/services/$id': typeof AuthedOrgsOrgSlugServicesIdRoute
   '/orgs/$orgSlug/settings/billing': typeof AuthedOrgsOrgSlugSettingsBillingRoute
   '/orgs/$orgSlug/settings/general': typeof AuthedOrgsOrgSlugSettingsGeneralRoute
@@ -627,6 +645,7 @@ export interface FileRoutesById {
   '/_authed/admin/security/advisories': typeof AuthedAdminSecurityAdvisoriesRoute
   '/_authed/orgs/$orgSlug/audit': typeof AuthedOrgsOrgSlugAuditRoute
   '/_authed/orgs/$orgSlug/branding': typeof AuthedOrgsOrgSlugBrandingRoute
+  '/_authed/orgs/$orgSlug/cloudflare': typeof AuthedOrgsOrgSlugCloudflareRoute
   '/_authed/orgs/$orgSlug/dashboard': typeof AuthedOrgsOrgSlugDashboardRoute
   '/_authed/orgs/$orgSlug/deployments': typeof AuthedOrgsOrgSlugDeploymentsRoute
   '/_authed/orgs/$orgSlug/disk': typeof AuthedOrgsOrgSlugDiskRoute
@@ -650,6 +669,7 @@ export interface FileRoutesById {
   '/_authed/settings/security/': typeof AuthedSettingsSecurityIndexRoute
   '/_authed/orgs/$orgSlug/apps/$id': typeof AuthedOrgsOrgSlugAppsIdRouteWithChildren
   '/_authed/orgs/$orgSlug/databases/$id': typeof AuthedOrgsOrgSlugDatabasesIdRoute
+  '/_authed/orgs/$orgSlug/projects/$projectId': typeof AuthedOrgsOrgSlugProjectsProjectIdRoute
   '/_authed/orgs/$orgSlug/services/$id': typeof AuthedOrgsOrgSlugServicesIdRoute
   '/_authed/orgs/$orgSlug/settings/billing': typeof AuthedOrgsOrgSlugSettingsBillingRoute
   '/_authed/orgs/$orgSlug/settings/general': typeof AuthedOrgsOrgSlugSettingsGeneralRoute
@@ -698,6 +718,7 @@ export interface FileRouteTypes {
     | '/admin/security/advisories'
     | '/orgs/$orgSlug/audit'
     | '/orgs/$orgSlug/branding'
+    | '/orgs/$orgSlug/cloudflare'
     | '/orgs/$orgSlug/dashboard'
     | '/orgs/$orgSlug/deployments'
     | '/orgs/$orgSlug/disk'
@@ -721,6 +742,7 @@ export interface FileRouteTypes {
     | '/settings/security/'
     | '/orgs/$orgSlug/apps/$id'
     | '/orgs/$orgSlug/databases/$id'
+    | '/orgs/$orgSlug/projects/$projectId'
     | '/orgs/$orgSlug/services/$id'
     | '/orgs/$orgSlug/settings/billing'
     | '/orgs/$orgSlug/settings/general'
@@ -765,6 +787,7 @@ export interface FileRouteTypes {
     | '/admin/security/advisories'
     | '/orgs/$orgSlug/audit'
     | '/orgs/$orgSlug/branding'
+    | '/orgs/$orgSlug/cloudflare'
     | '/orgs/$orgSlug/dashboard'
     | '/orgs/$orgSlug/deployments'
     | '/orgs/$orgSlug/disk'
@@ -786,6 +809,7 @@ export interface FileRouteTypes {
     | '/settings/git-providers'
     | '/settings/security'
     | '/orgs/$orgSlug/databases/$id'
+    | '/orgs/$orgSlug/projects/$projectId'
     | '/orgs/$orgSlug/services/$id'
     | '/orgs/$orgSlug/settings/billing'
     | '/orgs/$orgSlug/settings/general'
@@ -834,6 +858,7 @@ export interface FileRouteTypes {
     | '/_authed/admin/security/advisories'
     | '/_authed/orgs/$orgSlug/audit'
     | '/_authed/orgs/$orgSlug/branding'
+    | '/_authed/orgs/$orgSlug/cloudflare'
     | '/_authed/orgs/$orgSlug/dashboard'
     | '/_authed/orgs/$orgSlug/deployments'
     | '/_authed/orgs/$orgSlug/disk'
@@ -857,6 +882,7 @@ export interface FileRouteTypes {
     | '/_authed/settings/security/'
     | '/_authed/orgs/$orgSlug/apps/$id'
     | '/_authed/orgs/$orgSlug/databases/$id'
+    | '/_authed/orgs/$orgSlug/projects/$projectId'
     | '/_authed/orgs/$orgSlug/services/$id'
     | '/_authed/orgs/$orgSlug/settings/billing'
     | '/_authed/orgs/$orgSlug/settings/general'
@@ -1071,6 +1097,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedOrgsOrgSlugBrandingRouteImport
       parentRoute: typeof AuthedOrgsOrgSlugRoute
     }
+    '/_authed/orgs/$orgSlug/cloudflare': {
+      id: '/_authed/orgs/$orgSlug/cloudflare'
+      path: '/cloudflare'
+      fullPath: '/orgs/$orgSlug/cloudflare'
+      preLoaderRoute: typeof AuthedOrgsOrgSlugCloudflareRouteImport
+      parentRoute: typeof AuthedOrgsOrgSlugRoute
+    }
     '/_authed/orgs/$orgSlug/dashboard': {
       id: '/_authed/orgs/$orgSlug/dashboard'
       path: '/dashboard'
@@ -1237,6 +1270,13 @@ declare module '@tanstack/react-router' {
       path: '/databases/$id'
       fullPath: '/orgs/$orgSlug/databases/$id'
       preLoaderRoute: typeof AuthedOrgsOrgSlugDatabasesIdRouteImport
+      parentRoute: typeof AuthedOrgsOrgSlugRoute
+    }
+    '/_authed/orgs/$orgSlug/projects/$projectId': {
+      id: '/_authed/orgs/$orgSlug/projects/$projectId'
+      path: '/projects/$projectId'
+      fullPath: '/orgs/$orgSlug/projects/$projectId'
+      preLoaderRoute: typeof AuthedOrgsOrgSlugProjectsProjectIdRouteImport
       parentRoute: typeof AuthedOrgsOrgSlugRoute
     }
     '/_authed/orgs/$orgSlug/services/': {
@@ -1440,6 +1480,7 @@ const AuthedOrgsOrgSlugAppsIdRouteWithChildren =
 interface AuthedOrgsOrgSlugRouteChildren {
   AuthedOrgsOrgSlugAuditRoute: typeof AuthedOrgsOrgSlugAuditRoute
   AuthedOrgsOrgSlugBrandingRoute: typeof AuthedOrgsOrgSlugBrandingRoute
+  AuthedOrgsOrgSlugCloudflareRoute: typeof AuthedOrgsOrgSlugCloudflareRoute
   AuthedOrgsOrgSlugDashboardRoute: typeof AuthedOrgsOrgSlugDashboardRoute
   AuthedOrgsOrgSlugDeploymentsRoute: typeof AuthedOrgsOrgSlugDeploymentsRoute
   AuthedOrgsOrgSlugDiskRoute: typeof AuthedOrgsOrgSlugDiskRoute
@@ -1455,6 +1496,7 @@ interface AuthedOrgsOrgSlugRouteChildren {
   AuthedOrgsOrgSlugIndexRoute: typeof AuthedOrgsOrgSlugIndexRoute
   AuthedOrgsOrgSlugAppsIdRoute: typeof AuthedOrgsOrgSlugAppsIdRouteWithChildren
   AuthedOrgsOrgSlugDatabasesIdRoute: typeof AuthedOrgsOrgSlugDatabasesIdRoute
+  AuthedOrgsOrgSlugProjectsProjectIdRoute: typeof AuthedOrgsOrgSlugProjectsProjectIdRoute
   AuthedOrgsOrgSlugServicesIdRoute: typeof AuthedOrgsOrgSlugServicesIdRoute
   AuthedOrgsOrgSlugAppsIndexRoute: typeof AuthedOrgsOrgSlugAppsIndexRoute
   AuthedOrgsOrgSlugDatabasesIndexRoute: typeof AuthedOrgsOrgSlugDatabasesIndexRoute
@@ -1464,6 +1506,7 @@ interface AuthedOrgsOrgSlugRouteChildren {
 const AuthedOrgsOrgSlugRouteChildren: AuthedOrgsOrgSlugRouteChildren = {
   AuthedOrgsOrgSlugAuditRoute: AuthedOrgsOrgSlugAuditRoute,
   AuthedOrgsOrgSlugBrandingRoute: AuthedOrgsOrgSlugBrandingRoute,
+  AuthedOrgsOrgSlugCloudflareRoute: AuthedOrgsOrgSlugCloudflareRoute,
   AuthedOrgsOrgSlugDashboardRoute: AuthedOrgsOrgSlugDashboardRoute,
   AuthedOrgsOrgSlugDeploymentsRoute: AuthedOrgsOrgSlugDeploymentsRoute,
   AuthedOrgsOrgSlugDiskRoute: AuthedOrgsOrgSlugDiskRoute,
@@ -1479,6 +1522,8 @@ const AuthedOrgsOrgSlugRouteChildren: AuthedOrgsOrgSlugRouteChildren = {
   AuthedOrgsOrgSlugIndexRoute: AuthedOrgsOrgSlugIndexRoute,
   AuthedOrgsOrgSlugAppsIdRoute: AuthedOrgsOrgSlugAppsIdRouteWithChildren,
   AuthedOrgsOrgSlugDatabasesIdRoute: AuthedOrgsOrgSlugDatabasesIdRoute,
+  AuthedOrgsOrgSlugProjectsProjectIdRoute:
+    AuthedOrgsOrgSlugProjectsProjectIdRoute,
   AuthedOrgsOrgSlugServicesIdRoute: AuthedOrgsOrgSlugServicesIdRoute,
   AuthedOrgsOrgSlugAppsIndexRoute: AuthedOrgsOrgSlugAppsIndexRoute,
   AuthedOrgsOrgSlugDatabasesIndexRoute: AuthedOrgsOrgSlugDatabasesIndexRoute,

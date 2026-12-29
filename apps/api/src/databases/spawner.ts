@@ -42,6 +42,8 @@ export type DbHealthStatus =
   "unknown" | "starting" | "healthy" | "degraded" | "unhealthy"
 
 interface SpawnOptions {
+  applicationProjectId?: string | undefined
+  applicationEnvironmentId?: string | undefined
   projectId: string
   ownerId: string
   kind: DbKind
@@ -769,6 +771,8 @@ export async function spawnDatabase(
     await tx.insert(databases).values({
       id,
       project_id: projectId,
+      application_project_id: opts.applicationProjectId,
+      application_environment_id: opts.applicationEnvironmentId,
       kind,
       version: tmpl.version,
       name,

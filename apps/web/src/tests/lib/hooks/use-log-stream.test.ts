@@ -307,9 +307,9 @@ describe("detectLevel — structured level fields", () => {
 // ---------------------------------------------------------------------------
 
 describe("resolveLogSource", () => {
-  it("maps app runtime to the live WS and runtime-logs snapshot", () => {
+  it("maps app runtime to the SSE stream and runtime-logs snapshot", () => {
     expect(resolveLogSource({ kind: "app", resourceId: "app-1" })).toEqual({
-      wsPath: "/ws/apps/app-1/logs",
+      ssePath: "/apps/app-1/runtime-logs/stream",
       snapshot: { type: "runtime", path: "/apps/app-1/runtime-logs" },
     })
   })

@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { CdnConfig } from "@ploydok/shared"
+import { isIP } from "node:net"
+import type {
+  CdnConfig,
+  CloudflareDnsInput,
+  CloudflareDnsRecord,
+  CloudflareZone,
+} from "@ploydok/shared"
 
 const CF_API = "https://api.cloudflare.com/client/v4"
 
@@ -12,20 +18,42 @@ interface CfEnvelope<T> {
   success: boolean
   errors?: Array<{ message?: string }>
   result: T
+  result_info?: {
+    page?: number
+    total_pages?: number
+    cursors?: { after?: string }
+  }
 }
 
 interface CfZone {
   id: string
   name: string
   account?: { id?: string; name?: string }
+  plan?: { name?: string }
+  status?: string
 }
 
-interface CfDnsRecord {
-  id: string
-  type: string
-  name: string
-  content: string
-  proxied?: boolean
+export class CloudflareError extends Error {
+  constructor(
+    readonly code: string,
+    readonly status: 400 | 403 | 404 | 409 | 429 | 502 = 400
+  ) {
+    super(code)
+  }
+}
+
+export function cloudflareFailure(err: unknown): string {
+  return err instanceof CloudflareError ? err.code : "CF_UNAVAILABLE"
+}
+
+function zoneSummary(zone: CfZone): CloudflareZone {
+  return {
+    id: zone.id,
+    name: zone.name.toLowerCase(),
+    accountId: zone.account?.id ?? null,
+    plan: zone.plan?.name ?? null,
+    status: zone.status ?? "unknown",
+  }
 }
 
 interface CfRulesetRule {
@@ -43,10 +71,11 @@ interface CfRuleset {
   rules?: Array<CfRulesetRule>
 }
 
-export interface CloudflareZone {
-  id: string
-  name: string
-  accountId: string | null
+export interface ProxyRecordInput {
+  zoneId: string
+  hostname: string
+  origin: string
+  ownedId?: string | null
 }
 
 export interface UpsertCloudflareCdnInput {
@@ -57,21 +86,18 @@ export interface UpsertCloudflareCdnInput {
   config: Pick<CdnConfig, "cache_ttl_s" | "cache_paths">
 }
 
-export interface UpsertCloudflareCdnResult {
-  dnsRecordId: string
-  rulesetId: string | null
-  rulesetRuleId: string | null
+function cfError(status: number): CloudflareError {
+  if (status === 401 || status === 403)
+    return new CloudflareError("CF_PERMISSION", 403)
+  if (status === 404) return new CloudflareError("CF_NOT_FOUND", 404)
+  if (status === 409) return new CloudflareError("CF_CONFLICT", 409)
+  if (status === 429) return new CloudflareError("CF_RATE_LIMIT", 429)
+  if (status >= 500) return new CloudflareError("CF_UNAVAILABLE", 502)
+  return new CloudflareError("CF_REJECTED")
 }
 
-function cfError(status: number, fallback: string, body?: CfEnvelope<unknown>) {
-  const message = body?.errors?.[0]?.message ?? fallback
-  return new Error(`cloudflare API failed (${status}): ${message}`)
-}
-
-function detectDnsRecordType(origin: string): "A" | "AAAA" | "CNAME" {
-  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(origin)) return "A"
-  if (/^[0-9a-f:]+$/i.test(origin) && origin.includes(":")) return "AAAA"
-  return "CNAME"
+export function detectDnsRecordType(origin: string): "A" | "AAAA" | "CNAME" {
+  return isIP(origin) === 4 ? "A" : isIP(origin) === 6 ? "AAAA" : "CNAME"
 }
 
 function escapeExpressionValue(value: string): string {
@@ -93,9 +119,8 @@ function pathExpression(paths: Array<string>): string {
 }
 
 function cacheRuleExpression(hostname: string, paths: Array<string>): string {
-  return `http.host eq "${escapeExpressionValue(hostname)}" and ${pathExpression(
-    paths
-  )}`
+  const host = `http.host eq "${escapeExpressionValue(hostname)}"`
+  return paths.length ? `${host} and ${pathExpression(paths)}` : host
 }
 
 function buildCacheRule(input: UpsertCloudflareCdnInput): CfRulesetRule {
@@ -141,147 +166,227 @@ export class CloudflareClient {
     }
   }
 
-  private async request<T>(
+  async request<T>(
     path: string,
     init: RequestInit = {}
   ): Promise<CfEnvelope<T>> {
-    const res = await this.fetchFn(`${CF_API}${path}`, {
-      ...init,
-      headers: { ...this.headers(), ...(init.headers ?? {}) },
-    })
-    const body = (await res.json().catch(() => null)) as CfEnvelope<T> | null
-    if (!res.ok || !body?.success) {
-      throw cfError(res.status, res.statusText, body ?? undefined)
+    let res: Response
+    try {
+      res = await this.fetchFn(`${CF_API}${path}`, {
+        ...init,
+        headers: this.headers(),
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
+      })
+    } catch {
+      throw new CloudflareError("CF_UNAVAILABLE", 502)
     }
+    const body = (await res.json().catch(() => null)) as CfEnvelope<T> | null
+    if (!res.ok || !body?.success) throw cfError(res.status)
     return body
   }
 
-  async verifyToken(): Promise<void> {
-    await this.request<unknown>("/user/tokens/verify")
+  async list<T>(
+    path: string,
+    params: Record<string, string> = {}
+  ): Promise<T[]> {
+    const rows: T[] = []
+    const query = new URLSearchParams({ per_page: "50", ...params })
+    for (let page = 1; ; page++) {
+      const body = await this.request<T[]>(`${path}?${query}`)
+      if (!Array.isArray(body.result))
+        throw new CloudflareError("CF_UNAVAILABLE", 502)
+      rows.push(...body.result)
+      const next = body.result_info?.cursors?.after
+      if (next && next !== query.get("cursor")) query.set("cursor", next)
+      else if (page < (body.result_info?.total_pages ?? 1))
+        query.set("page", String(page + 1))
+      else return rows
+    }
   }
 
-  async listZones(): Promise<Array<CloudflareZone>> {
-    const body = await this.request<Array<CfZone>>("/zones?per_page=50")
-    return body.result.map((zone) => ({
-      id: zone.id,
-      name: zone.name,
-      accountId: zone.account?.id ?? null,
-    }))
+  async verifyToken(accountId?: string | null): Promise<void> {
+    const verify = async (path: string) => {
+      const { result } = await this.request<{ status: string }>(path)
+      if (result?.status !== "active")
+        throw new CloudflareError("CF_INVALID_TOKEN", 403)
+    }
+    try {
+      await verify("/user/tokens/verify")
+    } catch (err) {
+      if (
+        !accountId ||
+        !(err instanceof CloudflareError) ||
+        ![400, 403].includes(err.status) ||
+        err.code === "CF_INVALID_TOKEN"
+      )
+        throw err
+      await verify(`/accounts/${accountId}/tokens/verify`)
+    }
   }
 
-  async upsertProxiedDnsRecord(input: {
-    zoneId: string
-    hostname: string
-    origin: string
-  }): Promise<string> {
+  async listZones(accountId?: string | null): Promise<CloudflareZone[]> {
+    const rows = await this.list<CfZone>(
+      "/zones",
+      accountId ? { "account.id": accountId } : {}
+    )
+    return rows
+      .map(zoneSummary)
+      .filter((zone) => !accountId || zone.accountId === accountId)
+  }
+
+  async getZone(
+    zoneId: string,
+    accountId?: string | null
+  ): Promise<CloudflareZone> {
+    const zone = zoneSummary(
+      (await this.request<CfZone>(`/zones/${zoneId}`)).result
+    )
+    if (zone.id !== zoneId || (accountId && zone.accountId !== accountId)) {
+      throw new CloudflareError("CF_ZONE", 403)
+    }
+    return zone
+  }
+
+  async listRecords(
+    zoneId: string,
+    name?: string
+  ): Promise<CloudflareDnsRecord[]> {
+    const records = await this.list<CloudflareDnsRecord>(
+      `/zones/${zoneId}/dns_records`,
+      name ? { name } : {}
+    )
+    return records
+      .filter((r) => !name || r.name.toLowerCase() === name.toLowerCase())
+      .map(
+        ({ id, type, content, name, ttl, proxied, modified_on, priority }) => ({
+          id,
+          type,
+          name,
+          content,
+          ttl,
+          proxied: !!proxied,
+          modified_on,
+          ...(priority == null ? {} : { priority }),
+        })
+      )
+  }
+
+  async writeRecord(zoneId: string, data: CloudflareDnsInput, id?: string) {
+    const { result } = await this.request<CloudflareDnsRecord>(
+      `/zones/${zoneId}/dns_records${id ? "/" + id : ""}`,
+      { method: id ? "PATCH" : "POST", body: JSON.stringify(data) }
+    )
+    if (!result?.id) throw new CloudflareError("CF_UNAVAILABLE", 502)
+    return result.id
+  }
+
+  async deleteRecord(zoneId: string, id: string) {
+    await this.request(`/zones/${zoneId}/dns_records/${id}`, {
+      method: "DELETE",
+    })
+  }
+
+  async planProxy(input: ProxyRecordInput) {
     const type = detectDnsRecordType(input.origin)
-    const query = new URLSearchParams({
-      name: input.hostname,
-      per_page: "10",
-    })
-    const existing = await this.request<Array<CfDnsRecord>>(
-      `/zones/${input.zoneId}/dns_records?${query.toString()}`
+    const records = await this.listRecords(input.zoneId, input.hostname)
+    const candidates = records.filter((r) => r.type === type)
+    const conflicts = records.some(
+      (r) =>
+        (type === "CNAME" && r.type !== type) ||
+        (r.type === "CNAME" && type !== r.type)
     )
-    const record = existing.result.find((candidate) => {
-      return candidate.name === input.hostname
-    })
-
-    const payload = {
-      type,
-      name: input.hostname,
-      content: input.origin,
-      ttl: 1,
-      proxied: true,
+    if (conflicts || candidates.length > 1)
+      throw new CloudflareError("CF_DNS_CONFLICT", 409)
+    const record = candidates[0]
+    const unchanged =
+      record?.content.toLowerCase() === input.origin.toLowerCase() &&
+      record.proxied
+    if (record && !unchanged && record.id !== input.ownedId) {
+      throw new CloudflareError("CF_DNS_CONFLICT", 409)
     }
-
-    if (record) {
-      const updated = await this.request<CfDnsRecord>(
-        `/zones/${input.zoneId}/dns_records/${record.id}`,
-        {
-          method: "PATCH",
-          body: JSON.stringify(payload),
-        }
-      )
-      return updated.result.id
-    }
-
-    const created = await this.request<CfDnsRecord>(
-      `/zones/${input.zoneId}/dns_records`,
-      {
-        method: "POST",
-        body: JSON.stringify(payload),
-      }
-    )
-    return created.result.id
+    const action = !record ? "create" : unchanged ? "keep" : "update"
+    return { type, action, id: record?.id ?? null } as const
   }
 
-  async upsertCacheRule(
-    input: UpsertCloudflareCdnInput
-  ): Promise<{ rulesetId: string | null; ruleId: string | null }> {
-    const rule = buildCacheRule(input)
-    const phasePath = `/zones/${input.zoneId}/rulesets/phases/http_request_cache_settings/entrypoint`
-
-    const existingRes = await this.fetchFn(`${CF_API}${phasePath}`, {
-      headers: this.headers(),
-    })
-
-    if (existingRes.status === 404) {
-      const created = await this.request<CfRuleset>(
-        `/zones/${input.zoneId}/rulesets`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            name: "Ploydok cache rules",
-            kind: "zone",
-            phase: "http_request_cache_settings",
-            rules: [rule],
-          }),
-        }
-      )
-      const createdRule = created.result.rules?.find((candidate) => {
-        return candidate.ref === rule.ref
-      })
-      return {
-        rulesetId: created.result.id,
-        ruleId: createdRule?.id ?? null,
-      }
-    }
-
-    const existing = (await existingRes.json()) as CfEnvelope<CfRuleset>
-    if (!existingRes.ok || !existing.success) {
-      throw cfError(existingRes.status, existingRes.statusText, existing)
-    }
-
-    const existingRule = existing.result.rules?.find((candidate) => {
-      return candidate.ref === rule.ref
-    })
-    if (existingRule?.id) {
-      const updated = await this.request<CfRulesetRule>(
-        `/zones/${input.zoneId}/rulesets/${existing.result.id}/rules/${existingRule.id}`,
-        {
-          method: "PATCH",
-          body: JSON.stringify(rule),
-        }
-      )
-      return {
-        rulesetId: existing.result.id,
-        ruleId: updated.result.id ?? existingRule.id,
-      }
-    }
-
-    const createdRule = await this.request<CfRulesetRule>(
-      `/zones/${input.zoneId}/rulesets/${existing.result.id}/rules`,
+  async upsertProxiedDnsRecord(input: ProxyRecordInput): Promise<string> {
+    const plan = await this.planProxy(input)
+    if (plan.action === "keep" && plan.id) return plan.id
+    return this.writeRecord(
+      input.zoneId,
       {
-        method: "POST",
+        type: plan.type,
+        name: input.hostname,
+        content: input.origin,
+        ttl: 1,
+        proxied: true,
+      },
+      plan.id ?? undefined
+    )
+  }
+
+  private async cacheRules(zoneId: string): Promise<CfRuleset | null> {
+    try {
+      return (
+        await this.request<CfRuleset>(
+          `/zones/${zoneId}/rulesets/phases/http_request_cache_settings/entrypoint`
+        )
+      ).result
+    } catch (error) {
+      if (error instanceof CloudflareError && error.status === 404) return null
+      throw error
+    }
+  }
+
+  async upsertCacheRule(input: UpsertCloudflareCdnInput) {
+    const rule = buildCacheRule(input)
+    const base = `/zones/${input.zoneId}/rulesets`
+    const existing = await this.cacheRules(input.zoneId)
+    const current = existing?.rules?.find((r) => r.ref === rule.ref)
+    const path = existing
+      ? `${base}/${existing.id}/rules${current?.id ? "/" + current.id : ""}`
+      : base
+    // POST and PATCH both return the entire ruleset. Append new rules to
+    // preserve existing positions. Cloudflare numbers explicit positions from 1.
+    const { result } = await this.request<CfRuleset>(path, {
+      method: current?.id ? "PATCH" : "POST",
+      body: JSON.stringify(
+        existing
+          ? rule
+          : {
+              name: "Ploydok cache rules",
+              kind: "zone",
+              phase: "http_request_cache_settings",
+              rules: [rule],
+            }
+      ),
+    })
+    const saved = result?.rules?.find((r) => r.ref === rule.ref)
+    if (!result?.id || !saved?.id)
+      throw new CloudflareError("CF_RULE_MISSING", 502)
+    return { rulesetId: result.id, ruleId: saved.id }
+  }
+
+  async disableCacheRule(zoneId: string, appId: string) {
+    const set = await this.cacheRules(zoneId)
+    const rule = set?.rules?.find((r) => r.ref === `ploydok-app-${appId}`)
+    if (!set || !rule?.id || rule.enabled === false) return
+    const { result } = await this.request<CfRuleset>(
+      `/zones/${zoneId}/rulesets/${set.id}/rules/${rule.id}`,
+      {
+        method: "PATCH",
         body: JSON.stringify({
-          ...rule,
-          position: { index: 0 },
+          ref: rule.ref,
+          description: rule.description,
+          action: rule.action,
+          action_parameters: rule.action_parameters,
+          expression: rule.expression,
+          enabled: false,
         }),
       }
     )
-    return {
-      rulesetId: existing.result.id,
-      ruleId: createdRule.result.id ?? null,
+    if (!result.rules?.some((r) => r.ref === rule.ref && r.enabled === false)) {
+      throw new CloudflareError("CF_RULE_MISSING", 502)
     }
   }
 
@@ -292,21 +397,4 @@ export class CloudflareClient {
     })
   }
 
-  async configureManagedCdn(
-    input: UpsertCloudflareCdnInput
-  ): Promise<UpsertCloudflareCdnResult> {
-    const [dnsRecordId, cacheRule] = await Promise.all([
-      this.upsertProxiedDnsRecord({
-        zoneId: input.zoneId,
-        hostname: input.hostname,
-        origin: input.origin,
-      }),
-      this.upsertCacheRule(input),
-    ])
-    return {
-      dnsRecordId,
-      rulesetId: cacheRule.rulesetId,
-      rulesetRuleId: cacheRule.ruleId,
-    }
-  }
 }

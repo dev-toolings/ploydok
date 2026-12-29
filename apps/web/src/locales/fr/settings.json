@@ -106,6 +106,18 @@
     "notConfiguredHint": "Choisissez le propriétaire de la GitHub App privée. Confirmez sur GitHub puis sélectionnez les dépôts accessibles à Ploydok. Les identifiants sont configurés automatiquement.",
     "redirecting": "Redirection vers GitHub...",
     "createApp": "Connecter mon compte personnel",
+    "delivery": {
+      "title": "Accès à Ploydok depuis GitHub",
+      "public": "Public",
+      "private": "Privé",
+      "privateHint": "Pour garder le tableau de bord privé et recevoir les événements GitHub, exposez uniquement le webhook.",
+      "localHint": "Cette adresse est locale ou en HTTP. GitHub a besoin d’une adresse HTTPS publique pour envoyer les événements.",
+      "custom": "Adresse HTTPS publique du webhook (facultatif)",
+      "placeholder": "https://hooks.example.com",
+      "invalid": "Utilisez une adresse HTTPS publique sans identifiants ni paramètres. Le seul chemin accepté est /github/webhook.",
+      "automatic": "Pour recevoir les push et les pull requests, cette adresse doit être accessible depuis GitHub.",
+      "manual": "Sans webhook public, vous pouvez toujours déployer vos dépôts manuellement."
+    },
     "enterpriseUrl": "Adresse GitHub Enterprise (facultatif)",
     "enterpriseUrlHint": "Laissez vide pour github.com.",
     "enterpriseUrlInvalid": "Saisissez une adresse HTTPS comme https://github.example.com, sans rien après le nom d'hôte.",
@@ -129,7 +141,6 @@
     "callbackUrl": "Callback URL",
     "setupUrl": "Setup URL",
     "webhookUrl": "Webhook URL",
-    "localhostHint": "GitHub ne peut pas livrer de webhooks vers localhost. Utilisez l'URL HTTPS publique de votre tunnel ou de l'API déployée à la place de l'URL webhook locale ci-dessus.",
     "guideStep3Title": "Récupérer les identifiants",
     "guideStep3AppId": "Copiez le Client ID depuis General. Si le formulaire les demande, relevez aussi l’App ID, le nom et le slug. Le slug est la dernière partie de l’URL publique (github.com/apps/<slug>).",
     "guideStep3Secret": "Utilisez le Client secret que vous avez conservé ou générez-en un sous Client secrets.",
@@ -381,7 +392,7 @@
   },
   "guide": {
     "title": "Guide",
-    "description": "Playbook opérationnel — configuration de la GitHub App, flux d'installation et dépannage."
+    "description": "Connectez GitHub, autorisez vos dépôts et vérifiez les déploiements automatiques."
   },
   "gitProviders": {
     "title": "Fournisseurs Git",

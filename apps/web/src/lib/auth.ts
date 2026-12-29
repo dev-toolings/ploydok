@@ -9,6 +9,7 @@ import { useMatch } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { apiFetch, criticalRetryDelay, shouldRetryCriticalQuery } from "./api";
 import i18n from "./i18n";
+import { getQueryClient } from "./query-client";
 import type { ApiError} from "./api";
 import type {UseQueryResult} from "@tanstack/react-query";
 import type { Me } from "@ploydok/shared";
@@ -17,14 +18,35 @@ import type { Me } from "@ploydok/shared";
 // useMe
 // ---------------------------------------------------------------------------
 
+const SESSION_FRESH_MS = 60_000;
+
+// Reuse the active shell's session only during client navigation. Initial
+// entry and server rendering always check the request's own cookies.
+export function navigationSession(entering: boolean): Promise<Me> {
+  const queryFn = () => apiFetch<Me>("/me");
+  if (typeof window === "undefined") return queryFn();
+  const client = getQueryClient();
+  const state = client.getQueryState<Me>(["me"]);
+  const expiresAt = state?.data?.accessExpiresAt ?? 0;
+  const fresh = !entering && state?.status === "success" && expiresAt * 1000 > Date.now();
+  return client.fetchQuery({
+    queryKey: ["me"],
+    queryFn,
+    staleTime: fresh ? SESSION_FRESH_MS : 0,
+    retry: false,
+    meta: { critical: true },
+  });
+}
+
 export function useMe(): UseQueryResult<Me, ApiError> {
   return useQuery<Me, ApiError>({
     queryKey: ["me"],
     queryFn: () => apiFetch<Me>("/me"),
     // Dédup : une seule fetch partagée entre tous les composants, refetch
     // après 1 min d'inactivité seulement.
-    staleTime: 60_000,
-    gcTime: 5 * 60_000,
+    staleTime: SESSION_FRESH_MS,
+    // Keep TanStack's defaults: five minutes in the browser, no GC timer
+    // holding the server open after a request-scoped SSR render.
     refetchOnMount: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,

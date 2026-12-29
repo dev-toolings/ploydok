@@ -38,7 +38,8 @@ export function useDeploymentActivity(
     queryKey: ["organizations", orgSlug, "deployments", "activity", days],
     queryFn: () =>
       apiFetch<OrganizationDeploymentActivityResponse>(
-        `/organizations/${encodeURIComponent(orgSlug)}/deployments/activity?days=${days}`
+        `/organizations/${encodeURIComponent(orgSlug)}/deployments/activity?days=${days}`,
+        { priority: "low" }
       ),
     enabled: Boolean(orgSlug),
     staleTime: 30_000,
@@ -75,8 +76,10 @@ async function fetchWindow(
     from: new Date(from).toISOString(),
     to: new Date(to).toISOString(),
   })
+  // Keep the four dashboard comparison reads behind interactive navigation.
   const response = await apiFetch<OrganizationDeploymentsResponse>(
-    `/organizations/${encodeURIComponent(orgSlug)}/deployments?${params}`
+    `/organizations/${encodeURIComponent(orgSlug)}/deployments?${params}`,
+    { priority: "low" }
   )
   const { summary } = response
   return {

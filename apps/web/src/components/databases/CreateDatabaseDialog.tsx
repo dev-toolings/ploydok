@@ -21,6 +21,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../i18n/dialog"
+import { ApplicationProjectSelect } from "../apps/ApplicationProjectSelect"
 import {
   useCreateDatabase,
   useRegisterExternalDatabase,
@@ -30,6 +31,8 @@ import type { DbExposureMode, DbKind, DbPlan } from "../../lib/databases"
 interface CreateDatabaseDialogProps {
   open: boolean
   organizationId: string
+  initialApplicationProjectId?: string
+  initialApplicationEnvironmentId?: string
   onClose: () => void
 }
 
@@ -82,9 +85,15 @@ function getCreateStageId(elapsedMs: number): string {
 export function CreateDatabaseDialog({
   open,
   organizationId,
+  initialApplicationProjectId,
+  initialApplicationEnvironmentId,
   onClose,
 }: CreateDatabaseDialogProps): React.JSX.Element {
   const { t } = useTranslation("databases")
+  const [projectChoice, setProjectChoice] = React.useState<string>()
+  const applicationProjectId = projectChoice ?? initialApplicationProjectId
+  const [environmentChoice, setEnvironmentChoice] = React.useState<string>()
+  const applicationEnvironmentId = environmentChoice ?? initialApplicationEnvironmentId
   const [mode, setMode] = React.useState<CreateMode>("managed")
   const [kind, setKind] = React.useState<DbKind>("postgres")
   const [plan, setPlan] = React.useState<DbPlan>("small")
@@ -148,6 +157,8 @@ export function CreateDatabaseDialog({
   const resetState = React.useCallback(() => {
     clearTimers()
     setPhase("form")
+    setProjectChoice(undefined)
+    setEnvironmentChoice(undefined)
     setElapsedMs(0)
     setActionError(null)
     resetCreateMutationRef.current()
@@ -192,6 +203,8 @@ export function CreateDatabaseDialog({
         await registerExternalDatabase.mutateAsync({
           organizationId,
           projectId: organizationId,
+          applicationProjectId: applicationProjectId || undefined,
+          applicationEnvironmentId: applicationEnvironmentId || undefined,
           name,
           connectionString,
         })
@@ -199,6 +212,8 @@ export function CreateDatabaseDialog({
         await createDatabase.mutateAsync({
           organizationId,
           projectId: organizationId,
+          applicationProjectId: applicationProjectId || undefined,
+          applicationEnvironmentId: applicationEnvironmentId || undefined,
           kind,
           name,
           plan,
@@ -377,6 +392,14 @@ export function CreateDatabaseDialog({
                 {t("create.nameHint")}
               </span>
             </div>
+
+            <ApplicationProjectSelect
+              organizationId={organizationId}
+              value={applicationProjectId}
+              environmentId={applicationEnvironmentId}
+              onEnvironmentChange={setEnvironmentChoice}
+              onChange={setProjectChoice}
+            />
 
             {mode === "managed" ? (
               <>

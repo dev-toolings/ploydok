@@ -694,6 +694,34 @@
       "when": 1792440000000,
       "tag": "0099_github_openship_model",
       "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1798462300000,
+      "tag": "0100_deploy_concurrency",
+      "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1798462400000,
+      "tag": "0101_application_projects",
+      "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1798476000000,
+      "tag": "0102_project_environments",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1798493500000,
+      "tag": "0103_cloudflare_native",
+      "breakpoints": true
     }
   ]
 }

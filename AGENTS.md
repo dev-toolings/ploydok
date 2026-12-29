@@ -182,8 +182,10 @@ The perceived wait ends when the next page paints, not when the request resolves
   runs all gates of `release-images.yml`, then publishes signed
   `main-<sha>` and `edge` images. A `v*` tag publishes a release.
 - Until the official release, development deployments to Proxmox go through
-  Ansible from a clean `main` checkout (see deploy/README.md). Keep the release workflows for
-  `main` and `v*` tags intact.
+  Ansible from a clean `main` checkout (see deploy/README.md).
+  For VM 237, use `deploy/ansible/pve.yml` by default. Run `--check` first,
+  compare the live and target revisions, then let the playbook select the images.
+  Keep the release workflows for `main` and `v*` tags intact.
 - All five images live at `ghcr.io/dev-toolings/ploydok-{api,web,agent,caddy,adminer}`.
   Every image must pass `aquasec/trivy:0.67.2 image --exit-code 1
   --ignore-unfixed --severity CRITICAL`. Do not add vulnerability exclusions.

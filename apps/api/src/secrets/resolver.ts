@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { and, eq, or } from "drizzle-orm"
-import { apps, env_vars, secrets } from "@ploydok/db"
+import { and, eq, or, sql } from "drizzle-orm"
+import {
+  application_projects,
+  application_shared_variables as vars,
+  apps,
+  env_vars,
+  secrets,
+} from "@ploydok/db"
 import { getProjectEnv } from "@ploydok/db/queries"
 import type { Db } from "@ploydok/db"
 import { decryptSecret } from "./crypto"
@@ -14,9 +20,7 @@ import { normalizeLinkedDatabaseConnectionString } from "../databases/connection
  * never reached builds (silent no-op for users). We merge `env_vars` into
  * the resolver here so PATCH /env actually works end-to-end.
  *
- * Conflict policy: secrets win on key conflict, because secrets carry the
- * scope+phase semantics (build vs runtime, prod vs preview, shared vs scoped).
- * `env_vars` is treated as the lowest-precedence layer below secrets.
+ * Explicit user values override inherited and link-injected values.
  */
 async function fetchEnvVars(
   db: Db,
@@ -34,9 +38,8 @@ async function fetchEnvVars(
 }
 
 /**
- * Fetch project-level shared env vars for the app's parent project. Merges
- * with app-level secrets downstream — app secrets win on key conflict.
- * Swallows errors : project env is a convenience layer, not critical.
+ * Legacy organization-wide settings retain their existing priority and
+ * best-effort behavior. They are separate from application projects.
  */
 async function fetchProjectEnv(
   db: Db,
@@ -55,6 +58,50 @@ async function fetchProjectEnv(
   } catch {
     return {}
   }
+}
+
+// Shared defaults are available to normal deployments only. Preview builds
+// and preview containers must never receive values from the parent app.
+async function fetchApplicationDefaults(
+  db: Db,
+  appId: string,
+  kind: "prod" | "preview"
+): Promise<Record<string, string>> {
+  if (kind === "preview") return {}
+  const rows = await db
+    .select({
+      key: vars.key,
+      scope: vars.scope,
+      enc: vars.value_enc,
+      nonce: vars.value_nonce,
+    })
+    .from(apps)
+    .innerJoin(
+      application_projects,
+      and(
+        eq(application_projects.org_id, apps.project_id),
+        eq(application_projects.id, apps.application_project_id)
+      )
+    )
+    .innerJoin(vars, eq(vars.application_project_id, application_projects.id))
+    .where(
+      and(
+        eq(apps.id, appId),
+        or(
+          eq(vars.scope, "project"),
+          sql`${vars.environment_id} IS NOT DISTINCT FROM ${apps.application_environment_id}`
+        )
+      )
+    )
+  const project: Record<string, string> = {}
+  const environment: Record<string, string> = {}
+  await Promise.all(
+    rows.map(async (row) => {
+      const target = row.scope === "project" ? project : environment
+      target[row.key] = await decryptSecret(row.enc, row.nonce)
+    })
+  )
+  return { ...project, ...environment }
 }
 
 /**
@@ -78,16 +125,27 @@ export async function buildEnvForDeploy(
       )
     )
 
-  const appEnv = await mergeScoped(rows)
-  const userEnvVars = await fetchEnvVars(db, appId)
-  // Precedence (low → high): app secrets < project shared < user env_vars.
-  // User-provided values win — matches Coolify/Dokploy/Heroku semantics and
-  // lets users override link-injected DATABASE_URL formats (e.g. SQLAlchemy
-  // requires "postgresql://" / "postgresql+psycopg2://", not "postgres://").
-  // Build phase: skip project shared to avoid leaking it into image layers.
+  const [appEnv, userEnvVars] = await Promise.all([
+    mergeScoped(rows),
+    fetchEnvVars(db, appId),
+  ])
   if (phase !== "runtime") return { ...appEnv, ...userEnvVars }
-  const projectEnv = await fetchProjectEnv(db, appId)
-  return { ...appEnv, ...projectEnv, ...userEnvVars }
+  return runtimeEnv(db, appId, kind, appEnv, userEnvVars)
+}
+
+// Keep all existing settings above the new defaults in both deploy paths.
+async function runtimeEnv(
+  db: Db,
+  appId: string,
+  kind: "prod" | "preview",
+  appEnv: Record<string, string>,
+  userEnvVars: Record<string, string>
+): Promise<Record<string, string>> {
+  const [defaults, workspace] = await Promise.all([
+    fetchApplicationDefaults(db, appId, kind),
+    fetchProjectEnv(db, appId),
+  ])
+  return { ...defaults, ...appEnv, ...workspace, ...userEnvVars }
 }
 
 /**
@@ -116,18 +174,13 @@ export async function buildEnvPairForDeploy(
     (r) => r.phase === "runtime" || r.phase === "both"
   )
 
-  const [buildSecrets, runtimeApp, projectEnv, userEnvVars] = await Promise.all(
-    [
-      mergeScoped(buildRows),
-      mergeScoped(runtimeRows),
-      fetchProjectEnv(db, appId),
-      fetchEnvVars(db, appId),
-    ]
-  )
-  // Precedence (low → high): app secrets < project shared < user env_vars.
-  // User-provided values win (PaaS convention).
+  const [buildSecrets, runtimeApp, userEnvVars] = await Promise.all([
+    mergeScoped(buildRows),
+    mergeScoped(runtimeRows),
+    fetchEnvVars(db, appId),
+  ])
   const build = { ...buildSecrets, ...userEnvVars }
-  const runtime = { ...runtimeApp, ...projectEnv, ...userEnvVars }
+  const runtime = await runtimeEnv(db, appId, kind, runtimeApp, userEnvVars)
   return { build, runtime }
 }
 

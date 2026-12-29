@@ -35,7 +35,7 @@ const DNS01_PROVIDERS: Array<{ value: Dns01Provider; label: string }> = [
 ]
 
 export interface AddDomainDialogProps {
-  onAdd: (params: CreateDomainParams) => void
+  onAdd: (params: CreateDomainParams) => Promise<unknown>
   isAdding?: boolean
   lockReason?: string
 }
@@ -73,7 +73,7 @@ export function AddDomainDialog({ onAdd, isAdding, lockReason }: AddDomainDialog
   const [wildcard, setWildcard] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     const normalized = normalizeHostname(hostname, wildcard)
     const validationError = validateHostname(normalized, tlsMode, t)
@@ -81,17 +81,17 @@ export function AddDomainDialog({ onAdd, isAdding, lockReason }: AddDomainDialog
       setError(validationError)
       return
     }
-    if (tlsMode === "dns01" && !dns01Provider) {
-      setError(t("domains.selectDnsProvider"))
-      return
-    }
     setError(null)
-    onAdd({
+    const saved = await onAdd({
       hostname: normalized,
       tls_mode: tlsMode,
       dns01_provider: tlsMode === "dns01" ? dns01Provider : undefined,
-      wildcard,
-    })
+      wildcard: normalized.startsWith("*."),
+    }).then(
+      () => true,
+      () => false
+    )
+    if (!saved) return
     setOpen(false)
     setHostname("")
     setTlsMode("http01")
@@ -117,8 +117,10 @@ export function AddDomainDialog({ onAdd, isAdding, lockReason }: AddDomainDialog
               id="hostname"
               placeholder={t("domains.placeholder")}
               value={hostname}
-              onChange={(e) => setHostname(e.target.value)}
-              autoFocus
+              onChange={(e) => {
+                setHostname(e.target.value)
+                setError(null)
+              }}
             />
           </div>
 
@@ -174,19 +176,30 @@ export function AddDomainDialog({ onAdd, isAdding, lockReason }: AddDomainDialog
                   className="rounded"
                 />
                 {t("domains.wildcardCert", {
-                  hostname: hostname || t("domains.exampleCom"),
+                  hostname:
+                    hostname.trim().replace(/^\*\./, "") ||
+                    t("domains.exampleCom"),
                 })}
               </label>
             </div>
           )}
 
-          {error && <p className="text-xs text-destructive">{error}</p>}
+          {error && (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          )}
 
           <div className="flex justify-end gap-2">
             <Button type="button" variant="outline" size="sm" onClick={() => setOpen(false)}>
               {t("common:cancel")}
             </Button>
-            <Button type="submit" size="sm" disabled={isAdding || !hostname}>
+            <Button
+              type="submit"
+              size="sm"
+              loading={isAdding}
+              disabled={!hostname.trim()}
+            >
               {isAdding ? t("domains.adding") : t("domains.addDomain")}
             </Button>
           </div>

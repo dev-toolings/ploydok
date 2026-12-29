@@ -27,16 +27,22 @@ const DNS01_PROVIDERS: Array<{ value: Dns01Provider; label: string }> = [
 
 export interface TlsModeSwitcherProps {
   domainId: string
+  wildcard: boolean
   currentMode: TlsMode
   currentProvider?: Dns01Provider | null
   open: boolean
   onOpenChange: (open: boolean) => void
-  onSwitch: (params: { domainId: string; tls_mode: TlsMode; dns01_provider?: Dns01Provider }) => void
+  onSwitch: (params: {
+    domainId: string
+    tls_mode: TlsMode
+    dns01_provider?: Dns01Provider
+  }) => Promise<unknown>
   isSwitching?: boolean
 }
 
 export function TlsModeSwitcher({
   domainId,
+  wildcard,
   currentMode,
   currentProvider,
   open,
@@ -56,14 +62,17 @@ export function TlsModeSwitcher({
     setDns01Provider(currentProvider ?? "cloudflare")
   }, [currentMode, currentProvider, open])
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    onSwitch({
+    const saved = await onSwitch({
       domainId,
       tls_mode: tlsMode,
       dns01_provider: tlsMode === "dns01" ? dns01Provider : undefined,
-    })
-    onOpenChange(false)
+    }).then(
+      () => true,
+      () => false
+    )
+    if (saved) onOpenChange(false)
   }
 
   return (
@@ -87,6 +96,8 @@ export function TlsModeSwitcher({
                       ? "border-primary bg-primary text-primary-foreground"
                       : "border-border bg-background hover:bg-muted",
                   ].join(" ")}
+                  disabled={wildcard && mode === "http01"}
+                  aria-pressed={tlsMode === mode}
                   onClick={() => setTlsMode(mode)}
                 >
                   {mode === "http01" ? t("domains.http01Short") : t("domains.dns01Short")}
@@ -95,6 +106,11 @@ export function TlsModeSwitcher({
             </div>
           </div>
 
+          {wildcard && (
+            <p className="text-xs text-muted-foreground">
+              {t("domains.wildcardRequiresDns")}
+            </p>
+          )}
           {tlsMode === "dns01" && (
             <div className="space-y-1.5">
               <Label htmlFor="switch-provider">{t("domains.dnsProvider")}</Label>
@@ -120,7 +136,7 @@ export function TlsModeSwitcher({
             <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
               {t("common:cancel")}
             </Button>
-            <Button type="submit" size="sm" disabled={isSwitching}>
+            <Button type="submit" size="sm" loading={isSwitching}>
               {isSwitching ? t("domains.switching") : t("domains.apply")}
             </Button>
           </div>

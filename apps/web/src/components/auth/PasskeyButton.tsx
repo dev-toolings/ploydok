@@ -67,13 +67,13 @@ export function PasskeyButton({
       <Button
         onClick={() => void handleClick()}
         loading={loading}
-        className="w-full"
+        className="h-auto min-h-11 w-full py-2 text-balance whitespace-normal"
         size="lg"
       >
         {loading ? (
           t("passkey.authenticating")
         ) : (
-          <span className="flex items-center gap-2">
+          <span className="flex min-w-0 items-center justify-center gap-2">
             <svg
               xmlns="http://www.w3.org/2000/svg"
               width="16"

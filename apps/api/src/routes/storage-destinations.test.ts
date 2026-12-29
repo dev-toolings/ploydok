@@ -54,7 +54,7 @@ const destination = {
   updated_at: new Date("2026-01-01T00:00:00Z"),
 }
 
-function fakeDb() {
+function fakeDb(row = destination) {
   const state = {
     selectCalls: 0,
     updated: [] as Array<Record<string, unknown>>,
@@ -62,11 +62,18 @@ function fakeDb() {
   const db = {
     select: mock(() => {
       state.selectCalls += 1
-      const result = state.selectCalls === 1
-        ? [destination]
-        : state.selectCalls === 2
-          ? [{ id: "destination-secret", value_ciphertext: Buffer.from("cipher"), nonce: Buffer.from("nonce") }]
-          : [{ count: "0" }]
+      const result =
+        state.selectCalls === 1
+          ? [row]
+          : state.selectCalls === 2
+            ? [
+                {
+                  id: "destination-secret",
+                  value_ciphertext: Buffer.from("cipher"),
+                  nonce: Buffer.from("nonce"),
+                },
+              ]
+            : [{ count: "0" }]
       const chain = {
         from: () => chain,
         where: () => chain,
@@ -79,7 +86,7 @@ function fakeDb() {
         where: () => {
           state.updated.push(values)
           return {
-            returning: async () => [{ ...destination, ...values }],
+            returning: async () => [{ ...row, ...values }],
           }
         },
       }),
@@ -166,6 +173,47 @@ describe("S3 destination witness testing", () => {
     expect(putObject).toHaveBeenCalledTimes(1)
     expect(downloadStream).toHaveBeenCalledTimes(1)
     expect(deleteObject).toHaveBeenCalledTimes(1)
+  })
+
+  const r2 = {
+    ...destination,
+    s3_endpoint: "https://example.eu.r2.cloudflarestorage.com",
+  }
+  const drill = (createBucket = false) =>
+    new Request(testRequest(), {
+      body: JSON.stringify({ restoreCheck: true, createBucket }),
+    })
+
+  it("round-trips the compressed R2 sample, deletes it and records the result", async () => {
+    const { db, state } = fakeDb(r2)
+    const result = await testApp(db).request(drill())
+
+    expect(result.status).toBe(200)
+    expect(await result.json()).toMatchObject({
+      ok: true,
+      restoreCheck: true,
+      destination: { restoreCheckStatus: "success" },
+    })
+    expect(state.updated[0]?.restore_checked_at).toBeInstanceOf(Date)
+    expect(putObject).toHaveBeenCalledTimes(1)
+    expect(downloadStream).toHaveBeenCalledTimes(1)
+    expect(deleteObject).toHaveBeenCalledTimes(1)
+  })
+
+  it("records a failed R2 recovery and cleans up corrupt sample data", async () => {
+    const { db, state } = fakeDb(r2)
+    downloadStream.mockResolvedValueOnce(Readable.from(["corrupt"]))
+    const result = await testApp(db).request(drill())
+
+    expect(result.status).toBe(502)
+    expect(state.updated[0]?.restore_check_status).toBe("failure")
+    expect(deleteObject).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not create buckets or run an R2 recovery on another provider", async () => {
+    expect((await testApp(fakeDb(r2).db).request(drill(true))).status).toBe(400)
+    expect((await testApp(fakeDb().db).request(drill())).status).toBe(400)
+    expect(createS3Client).not.toHaveBeenCalled()
   })
 
   it("attempts cleanup when reading the witness fails and records failure", async () => {

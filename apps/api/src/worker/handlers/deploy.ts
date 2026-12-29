@@ -473,7 +473,13 @@ export async function resolveCloneSourceForApp(
  */
 export async function handleDeploy(
   db: Db,
-  job: { id: string; payload: string; attempts: number; max_attempts: number }
+  job: {
+    id: string
+    payload: string
+    attempts: number
+    max_attempts: number
+    onSwarmHealthWait?: (waiting: boolean) => Promise<void>
+  }
 ): Promise<void> {
   const payload = DeployPayloadSchema.parse(JSON.parse(job.payload))
 
@@ -866,6 +872,9 @@ export async function handleDeploy(
             imageRef,
             env: secretEnv,
             db,
+            ...(job.onSwarmHealthWait
+              ? { onHealthWait: job.onSwarmHealthWait }
+              : {}),
             ...(registryAuth ? { registryAuth } : {}),
             ...(app.runtime_port !== null
               ? { runtimePort: app.runtime_port }
@@ -1805,6 +1814,9 @@ export async function handleDeploy(
           imageRef,
           env: runtimeSecretEnv,
           db,
+          ...(job.onSwarmHealthWait
+            ? { onHealthWait: job.onSwarmHealthWait }
+            : {}),
           ...(app.runtime_port !== null
             ? { runtimePort: app.runtime_port }
             : {}),

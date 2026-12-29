@@ -4,6 +4,7 @@ import { useMatches, useRouter } from "@tanstack/react-router"
 import {
   RiApps2Line,
   RiArchiveLine,
+  RiCloudLine,
   RiCodeBoxLine,
   RiDashboardLine,
   RiDatabase2Line,
@@ -59,6 +60,7 @@ const PALETTE_NAV_KEYS = {
   "nav-monitoring": "monitoring",
   "nav-members": "members",
   "nav-audit": "audit",
+  "nav-cloudflare": "cloudflare",
   "nav-integrations-git-providers": "gitProviders",
   "nav-integrations-registry": "registry",
   "nav-integrations-notifications": "notifications",
@@ -177,6 +179,13 @@ const NAV_ITEMS: Array<NavEntry> = [
     icon: RiFileListLine,
     to: "/dashboard",
     orgPathSuffix: "audit",
+  },
+  {
+    id: "nav-cloudflare",
+    section: "Integrations",
+    icon: RiCloudLine,
+    to: "/dashboard",
+    orgPathSuffix: "cloudflare",
   },
   {
     id: "nav-integrations-git-providers",

@@ -93,11 +93,25 @@ let refreshFailedAt: number | null = null
 let hostCache: { payload: DiskUsageResponse["host"]; at: number } | null = null
 let hostInflight: Promise<DiskUsageResponse["host"]> | null = null
 
-async function collectDiskUsage(): Promise<DiskUsageResponse> {
+// Full container IDs stay in this process, outside the host response and Redis.
+let containerSizes: Record<string, number> | undefined
+
+export function readContainerSizes() {
+  const fresh = cached && Date.now() - cached.at < FRESH_MS
+  const retryDue = refreshFailedAt === null || Date.now() - refreshFailedAt >= FRESH_MS
+  if ((!fresh || !containerSizes) && retryDue && !inflight) {
+    void refreshDiskUsage(redisUsageStore).catch((err) => {
+      log.warn({ err }, "container disk measurement failed")
+    })
+  }
+  return { sizes: fresh ? containerSizes : undefined, pending: !!inflight }
+}
+
+async function collectDiskUsage() {
   const agent = getSharedAgent()
   const df = await agent.imageDf({})
 
-  return DiskUsageResponseSchema.parse({
+  const payload = DiskUsageResponseSchema.parse({
     categories: df.categories.map((cat) => ({
       kind: cat.kind,
       totalBytes: cat.totalBytes,
@@ -112,6 +126,7 @@ async function collectDiskUsage(): Promise<DiskUsageResponse> {
     refreshedAt: new Date().toISOString(),
     stale: false,
   })
+  return { payload, sizes: df.containerSizes?.writableBytes ?? {} }
 }
 
 async function readHostUsage(): Promise<DiskUsageResponse["host"]> {
@@ -183,10 +198,11 @@ function refreshDiskUsage(
   const at = Date.now()
   const gen = ++walkSeq
   const promise = collectDiskUsage()
-    .then((payload) => {
+    .then(({ payload, sizes }) => {
       // Two walks can overlap when a forced refresh preempts a background one.
       // Whoever started last wins, whatever the completion order.
       if (walkSeq === gen) {
+        containerSizes = sizes
         cached = { payload, at: Date.now(), gen }
         refreshFailedAt = null
         void boundedCacheIo(store.write(payload)).catch((err) => {
@@ -211,6 +227,7 @@ function refreshDiskUsage(
 export function resetDiskUsageCache(): void {
   ++walkSeq
   cached = null
+  containerSizes = undefined
   inflight = null
   restored = false
   restoring = null

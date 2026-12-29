@@ -5,6 +5,8 @@ import * as dbQueries from "@ploydok/db/queries"
 import * as queueClaimMod from "../queue-claim"
 import * as queueAuditMod from "../queue-audit"
 import * as routingMod from "../../domains/routing"
+import * as tlsMod from "../../domains/caddy-tls"
+import { caddyStaticRootForApp } from "./build-static"
 import * as verifierMod from "../../domains/verifier"
 import * as caddyClientMod from "../../caddy/client"
 
@@ -94,6 +96,48 @@ describe("handleDomainVerify", () => {
     await handleDomainVerify(fakeDb, { domainId: "dom-1" })
 
     expect(auditClaimedSpy).toHaveBeenCalled()
+  })
+
+  it("applies DNS-01 to a static site without a reverse proxy upstream", async () => {
+    const { handleDomainVerify } = await import("./domain-verify.js")
+    const db = createMockDb()
+    spyOn(queueClaimMod, "claimQueuedRow").mockResolvedValue({
+      ...MOCK_DOMAIN,
+      tls_status: "running",
+      tls_mode: "dns01",
+      dns01_provider: "cloudflare",
+    })
+    spyOn(dbQueries, "getAppForUser").mockResolvedValue({
+      id: MOCK_DOMAIN.app_id,
+      status: "serving",
+      build_method: "static",
+      static_spa_fallback: false,
+    } as NonNullable<Awaited<ReturnType<typeof dbQueries.getAppForUser>>>)
+    spyOn(verifierMod, "verifyDomain").mockResolvedValue({ ok: true })
+    const tls = { mode: "dns01", provider: "cloudflare" } as const
+    spyOn(tlsMod, "getCaddyTlsOptionsForDomain").mockResolvedValue(tls)
+    const caddy = caddyClientMod.CaddyClient.prototype
+    const upstream = spyOn(caddy, "getUpstream").mockResolvedValue(null)
+    const publish = spyOn(caddy, "upsertStaticRoute").mockResolvedValue(
+      undefined
+    )
+    spyOn(routingMod, "inspectDomainTls").mockResolvedValue({
+      status: "issued",
+      error: null,
+      checkedAt: new Date().toISOString(),
+    })
+
+    await handleDomainVerify(db, { domainId: MOCK_DOMAIN.id })
+    expect(upstream).not.toHaveBeenCalled()
+    expect(publish).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appId: "domain-dom-1",
+        host: MOCK_DOMAIN.hostname,
+        root: caddyStaticRootForApp(MOCK_DOMAIN.app_id),
+        spaFallback: false,
+        tls,
+      })
+    )
   })
 
   it("keeps TLS pending and records an action when DNS is absent", async () => {

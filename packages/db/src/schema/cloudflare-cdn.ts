@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
   customType,
+  index,
+  unique,
   pgTable,
   text,
   timestamp,
@@ -8,6 +10,7 @@ import {
 } from "drizzle-orm/pg-core"
 import { apps } from "./apps"
 import { projects } from "./projects"
+import { services } from "./services"
 import { users } from "./users"
 
 const bytea = customType<{ data: Buffer; notNull: false; default: false }>({
@@ -60,11 +63,19 @@ export const app_cloudflare_cdn = pgTable("app_cloudflare_cdn", {
   ruleset_id: text("ruleset_id"),
   ruleset_rule_id: text("ruleset_rule_id"),
   status: text("status", {
-    enum: ["pending", "syncing", "configured", "failed"],
+    enum: ["pending", "syncing", "configured", "failed", "disabled"],
   })
     .notNull()
     .default("pending"),
   last_sync_error: text("last_sync_error"),
+  sync_step: text("sync_step", {
+    enum: ["validation", "cache", "dns", "caddy", "disable"],
+  }),
+  last_purged_at: timestamp("last_purged_at", {
+    withTimezone: true,
+    mode: "date",
+  }),
+  last_purge_error: text("last_purge_error"),
   synced_at: timestamp("synced_at", { withTimezone: true, mode: "date" }),
   created_at: timestamp("created_at", { withTimezone: true, mode: "date" })
     .notNull()
@@ -73,6 +84,46 @@ export const app_cloudflare_cdn = pgTable("app_cloudflare_cdn", {
     .notNull()
     .$defaultFn(() => new Date()),
 })
+
+export const cloudflare_tunnels = pgTable(
+  "cloudflare_tunnels",
+  {
+    id: text("id").primaryKey(),
+    connection_id: text("connection_id")
+      .notNull()
+      .references(() => cloudflare_connections.id, { onDelete: "restrict" }),
+    account_id: text("account_id").notNull(),
+    name: text("name").notNull(),
+    service_id: text("service_id")
+      .unique()
+      .references(() => services.id, { onDelete: "set null" }),
+    created_at: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [unique().on(table.connection_id, table.name)]
+)
+
+export const cloudflare_tunnel_routes = pgTable(
+  "cloudflare_tunnel_routes",
+  {
+    hostname: text("hostname").primaryKey(),
+    tunnel_id: text("tunnel_id")
+      .notNull()
+      .references(() => cloudflare_tunnels.id, { onDelete: "cascade" }),
+    app_id: text("app_id").references(() => apps.id, { onDelete: "set null" }),
+    zone_id: text("zone_id").notNull(),
+    origin_host: text("origin_host").notNull(),
+    dns_record_id: text("dns_record_id"),
+    status: text("status", { enum: ["pending", "configured", "failed"] })
+      .notNull()
+      .default("pending"),
+    created_at: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [index("cloudflare_tunnel_routes_tunnel_idx").on(table.tunnel_id)]
+)
 
 export type CloudflareConnectionRow = typeof cloudflare_connections.$inferSelect
 export type CloudflareConnectionInsert =

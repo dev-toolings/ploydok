@@ -25,6 +25,7 @@ import { createAppsScansRouter } from "./routes/apps-scans"
 import { appsDomainsRouter } from "./routes/apps-domains"
 import { appsVolumesRouter } from "./routes/apps-volumes"
 import { createCdnRouter } from "./routes/apps-cdn"
+import { createCloudflareRouter } from "./routes/cloudflare"
 import { createPreviewsRoute } from "./routes/apps-previews"
 import { githubRouter } from "./routes/github"
 import { gitlabRouter } from "./routes/gitlab"
@@ -43,6 +44,7 @@ import { createBackupsRouter } from "./routes/backups"
 import { createStorageDestinationsRouter } from "./routes/storage-destinations"
 import { createAppsDatabasesLinkRouter } from "./routes/apps-databases-link"
 import { appsProtectionRouter } from "./routes/apps-protection"
+import { createApplicationProjectsRouter } from "./routes/application-projects"
 import { createOrganizationsRouter } from "./routes/organizations"
 import { createOrganizationDeploymentsRouter } from "./routes/organization-deployments"
 import { createMembershipsRouter } from "./routes/memberships"
@@ -62,6 +64,11 @@ import { createHostStatsRouter } from "./routes/host-stats"
 import { createDiskRouter } from "./routes/disk"
 import { createAdvisoriesRouter } from "./routes/advisories"
 import { createServerUpdatesRouter } from "./routes/server-updates"
+import { createDeployCapacityRouter } from "./routes/deploy-capacity"
+import { DeployCapacity } from "./worker/deploy-capacity"
+import { deployQueue } from "./worker/queues"
+import { hostStatsLive } from "./observability/host-stats-live"
+import { buildHostStatsBody } from "./observability/host-stats-body"
 import { auditPubkeyRouter } from "./routes/audit-pubkey"
 import { getDefaultOrganizationForUser } from "./services/organizations"
 import {
@@ -130,6 +137,10 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"])
 // ---------------------------------------------------------------------------
 
 const db = createDb(env.DATABASE_URL)
+export const deployCapacity = new DeployCapacity(db, deployQueue, async () =>
+  hostStatsLive.freshSnapshot() ??
+  buildHostStatsBody(await getSharedAgent().hostStats({}, 1500), Date.now())
+)
 
 // ---------------------------------------------------------------------------
 // App
@@ -537,10 +548,15 @@ app.use("/organizations", requireAuth(db))
 app.route("/organizations", createOrganizationDeploymentsRouter(db))
 app.route("/organizations", createOrganizationsRouter(db))
 
+app.use("/application-projects/*", requireAuth(db))
+app.use("/application-projects", requireAuth(db))
+app.route("/application-projects", createApplicationProjectsRouter(db))
+
 // Memberships — all endpoints require auth.
 app.use("/orgs/*", requireAuth(db))
 app.use("/orgs/:orgId/members/invite", invitationOwnerRateLimit)
 app.route("/orgs", createMembershipsRouter(db))
+app.route("/orgs", createCloudflareRouter(db))
 
 // Invitations — preview/register are public; acceptance requires the session
 // whose verified account email matches the invitation.
@@ -625,6 +641,7 @@ app.route("/organizations", createOrgMonitoringRouter(db))
 // CVE/advisory scanner — admin platform + app-scoped org endpoints.
 app.use("/admin/*", requireAuth(db))
 app.route("/admin/server-updates", createServerUpdatesRouter(db))
+app.route("/admin/deploy-capacity", createDeployCapacityRouter(db, deployCapacity))
 app.use("/organizations/*/apps/*/advisories", requireAuth(db))
 app.route("/", createAdvisoriesRouter(db))
 

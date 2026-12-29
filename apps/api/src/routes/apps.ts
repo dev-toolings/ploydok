@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { belongsToOrganization } from "../services/application-projects"
 import { getRequestLogs, runtimeLogSource } from "../services/request-logs"
 import { readFile, stat } from "node:fs/promises"
 import * as nodePath from "node:path"
 import { createHash, randomBytes } from "node:crypto"
 import { Hono } from "hono"
-import type { MiddlewareHandler } from "hono"
+import type { Handler, MiddlewareHandler } from "hono"
+import { streamSSE } from "hono/streaming"
+import { runtimeEntry, streamRuntimeLogs } from "./runtime-log-stream"
 import type { Queue } from "bullmq"
 import { z } from "zod"
 import { and, desc, eq, gt, isNotNull, ne, or, sql } from "drizzle-orm"
@@ -72,6 +75,7 @@ import {
   recordClaimedCreationSagaStep,
 } from "@ploydok/db/queries"
 import {
+  getGitHubAppConfigForInstallation,
   organizationHasGitHubInstallationGrant,
   userOwnsPersonalGitHubInstallation,
 } from "@ploydok/db/queries"
@@ -391,7 +395,10 @@ const CreateAppBodyBase = z.object({
   keepPerRepo: z.number().int().min(0).max(50).nullable().optional(),
 })
 
-const CreateAppBody = CreateAppBodyBase
+const CreateAppBody = CreateAppBodyBase.extend({
+  applicationProjectId: z.string().min(1).optional(),
+  applicationEnvironmentId: z.string().min(1).optional(),
+})
 
 // PATCH accepts the same fields except name and projectId are not updatable here
 const PatchAppBody = CreateAppBodyBase.omit({
@@ -1568,6 +1575,17 @@ export function createAppsRouter(db: Db): Hono {
       )
     }
 
+    if (
+      !(await belongsToOrganization(
+        db,
+        projectId,
+        body.applicationProjectId,
+        body.applicationEnvironmentId
+      ))
+    ) {
+      return c.json({ error: { code: "NOT_FOUND", message: "Application project not found" } }, 404)
+    }
+
     const creationKey = body.idempotencyKey ?? null
     let existingCreationApp: AppRow | null = null
     if (creationKey) {
@@ -1702,15 +1720,30 @@ export function createAppsRouter(db: Db): Hono {
           const txDb = tx as unknown as Db
           await lockDomain(txDb, domain)
           await assertDomainAvailable(txDb, domain)
-          const inserted = await insertApp(tx as unknown as Db, {
+          // GitHub omits the signing secret when the App has no webhook.
+          // Only new applications inherit this default. Keep user overrides.
+          const githubApp =
+            body.gitProvider === "github" && body.installationId
+              ? await getGitHubAppConfigForInstallation(txDb, body.installationId)
+              : null
+          const autoDeployEnabled = githubApp
+            ? (await decryptField(
+                githubApp.webhook_secret_enc,
+                githubApp.webhook_secret_nonce
+              )).length > 0
+            : body.gitProvider !== "github"
+          const inserted = await insertApp(txDb, {
             id,
             project_id: projectId,
+            application_project_id: body.applicationProjectId,
+            application_environment_id: body.applicationEnvironmentId,
             name: body.name,
             slug,
             status: "created",
             created_at: now,
             updated_at: now,
             git_provider: body.gitProvider,
+            auto_deploy_enabled: autoDeployEnabled,
             repo_full_name: body.repoFullName ?? null,
             branch: body.branch ?? null,
             github_installation_id: body.installationId ?? null,
@@ -2763,7 +2796,7 @@ export function createAppsRouter(db: Db): Hono {
     })
   })
 
-  router.get("/:id/runtime-logs", appsRead, async (c) => {
+  const runtimeLogs = (live: boolean): Handler => async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
     const source = runtimeLogSource(c.req.query("source"))
@@ -2772,7 +2805,7 @@ export function createAppsRouter(db: Db): Hono {
         { error: { code: "INVALID_SOURCE", message: "Invalid log source" } },
         400
       )
-    const tailRaw = Number(c.req.query("tail") ?? 200)
+    const tailRaw = Number(c.req.query("tail") ?? (live ? 1_000 : 200))
     const tail = Number.isFinite(tailRaw)
       ? Math.max(1, Math.min(Math.floor(tailRaw), 1_000))
       : 200
@@ -2785,20 +2818,31 @@ export function createAppsRouter(db: Db): Hono {
       )
     }
 
-    if (source !== "app" && !(await getAppForOwner(db, appId, user.id))) {
+    // Live logs retain the owner check of /ws/apps/:id/logs.
+    if (
+      (live || source !== "app") &&
+      !(await getAppForOwner(db, appId, user.id))
+    ) {
       return c.json(
         { error: { code: "NOT_FOUND", message: "App not found" } },
         404
       )
     }
     try {
-      const requestLines =
-        source === "app" ? [] : await getRequestLogs(db).snapshot(appId, tail)
+      const provenance =
+        source === "requests"
+          ? null
+          : await appLogSource(getSharedAgent(), app, c.req.query("container"))
+      const requests = source === "app" ? null : getRequestLogs(db)
+      if (live) {
+        return streamSSE(c, (stream) =>
+          streamRuntimeLogs(stream, { appId, provenance, requests, tail })
+        )
+      }
+      const requestLines = requests ? await requests.snapshot(appId, tail) : []
       if (source === "requests") {
         return c.json({ lines: requestLines, containerFound: true })
       }
-      const agent = getSharedAgent()
-      const provenance = await appLogSource(agent, app, c.req.query("container"))
       const container = provenance?.containers[provenance.index]
       if (!container) {
         return c.json({ lines: requestLines, containerFound: source === "all" })
@@ -2809,21 +2853,13 @@ export function createAppsRouter(db: Db): Hono {
         line: string
         stream?: "stdout" | "stderr"
       }> = []
-      for await (const line of agent.containerLogs({
+      for await (const line of getSharedAgent().containerLogs({
         containerId: container.id,
         follow: false,
         sinceUnix: 0,
         tail,
       })) {
-        const entry: { t: number; line: string; stream?: "stdout" | "stderr" } =
-          {
-            t: Date.parse(line.timestamp) || Date.now(),
-            line: line.line,
-          }
-        if (line.stream === "stdout" || line.stream === "stderr") {
-          entry.stream = line.stream
-        }
-        lines.push(entry)
+        lines.push(runtimeEntry(line))
       }
 
       return c.json({
@@ -2837,7 +2873,9 @@ export function createAppsRouter(db: Db): Hono {
       const message = err instanceof Error ? err.message : String(err)
       return c.json({ error: { code: "RUNTIME_LOGS_ERROR", message } }, 500)
     }
-  })
+  }
+  router.get("/:id/runtime-logs", appsRead, runtimeLogs(false))
+  router.get("/:id/runtime-logs/stream", appsRead, runtimeLogs(true))
 
   // Also replace the former stub for /:id/builds/:buildId/logs with a redirect
   // to the canonical log download endpoint above.

@@ -61,29 +61,17 @@ function useScrollbarInset(ref: React.RefObject<HTMLElement | null>): void {
     }
     if (!scroller) return
     const el = scroller
-    const root = document.documentElement
     const sync = () => {
       bar.style.setProperty(
         "--runtime-bar-scrollbar",
         `${el.offsetWidth - el.clientWidth}px`
       )
-      // Toasts are portaled to <body>, outside this layout: publish the bar's
-      // horizontal center so globals.css can center them over the bar.
-      const rect = bar.getBoundingClientRect()
-      root.style.setProperty(
-        "--runtime-bar-center",
-        `${rect.left + rect.width / 2}px`
-      )
     }
     sync()
     const observer = new ResizeObserver(sync)
     observer.observe(el)
-    observer.observe(bar)
     if (el.firstElementChild) observer.observe(el.firstElementChild)
-    return () => {
-      observer.disconnect()
-      root.style.removeProperty("--runtime-bar-center")
-    }
+    return () => observer.disconnect()
   }, [ref])
 }
 
@@ -122,6 +110,7 @@ export function AppHeaderActions({
       <div
         ref={barRef}
         data-slot="runtime-action-bar"
+        hidden={app.status === "building"}
         className="pointer-events-none fixed right-[var(--runtime-bar-scrollbar,0px)] bottom-[calc(1rem+env(safe-area-inset-bottom))] left-0 z-30 flex justify-center px-3 md:left-[var(--sidebar-width)] group-data-[sidebar-state=collapsed]/shell:md:left-[calc(var(--sidebar-width-icon)+1rem)]"
       >
         <div

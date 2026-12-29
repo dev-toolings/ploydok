@@ -8,6 +8,7 @@ import {
 import { toast } from "sonner"
 import { apiFetch, criticalQueryDefaults, invalidateGetCache } from "../api"
 import i18n from "../i18n"
+import { cloudflareMessage } from "../cloudflare"
 import { useEventsSubscription } from "../events-provider"
 import {
   applyAppStatus,
@@ -127,7 +128,9 @@ export function useApps(organizationId?: string) {
       const query = organizationId
         ? `?organizationId=${encodeURIComponent(organizationId)}`
         : ""
-      const data = await apiFetch<AppsResponse>(`/apps${query}`)
+      const data = await apiFetch<AppsResponse>(`/apps${query}`, {
+        priority: "high",
+      })
       return data.apps.map(normalizeAppListItem)
     },
     staleTime: 30_000,
@@ -152,6 +155,7 @@ export function useCreateApp() {
       // useDeleteApp: bust the module-level cache before invalidating RQ.
       invalidateGetCache()
       qc.invalidateQueries({ queryKey: ["apps"] })
+      qc.invalidateQueries({ queryKey: ["application-projects"] })
       if (vars.organizationId ?? vars.projectId) {
         qc.invalidateQueries({
           queryKey: ["apps", vars.organizationId ?? vars.projectId],
@@ -542,21 +546,28 @@ export function useAppCloudflareCdn(appId: string) {
   })
 }
 
+export function usePreviewCloudflareCdn(appId: string) {
+  return useMutation({
+    mutationFn: (config: CloudflareManagedCdn) =>
+      apiFetch<{ type: string; action: "keep" | "create" | "update" }>(
+        `/apps/${appId}/cdn/cloudflare/preview`,
+        { method: "POST", body: config }
+      ),
+  })
+}
+
 export function useUpdateAppCloudflareCdn() {
   const qc = useQueryClient()
   return useMutation<
     AppCdnConfig & { cloudflare: CloudflareManagedCdnStatus },
     ApiError,
-    { appId: string; config: CloudflareManagedCdn }
+    | { appId: string; config: CloudflareManagedCdn }
+    | { appId: string; config?: never; sync: true }
   >({
     mutationFn: ({ appId, config }) =>
       apiFetch<AppCdnConfig & { cloudflare: CloudflareManagedCdnStatus }>(
-        `/apps/${appId}/cdn/cloudflare`,
-        {
-          method: "PUT",
-          body: config,
-          headers: { "content-type": "application/json" },
-        }
+        `/apps/${appId}/cdn/cloudflare${config ? "" : "/sync"}`,
+        config ? { method: "PUT", body: config } : { method: "POST" }
       ),
     onSuccess: (data, { appId }) => {
       if (data.cloudflare.status === "failed") {
@@ -566,16 +577,18 @@ export function useUpdateAppCloudflareCdn() {
       }
       qc.setQueryData(["apps", appId, "cdn"], data)
       qc.setQueryData(["apps", appId, "cdn", "cloudflare"], data.cloudflare)
+      void qc.invalidateQueries({ queryKey: ["cloudflare"] })
       invalidateGetCache(`/apps/${appId}`)
       void qc.invalidateQueries({ queryKey: ["apps", appId] })
     },
     onError: (error) => {
-      toast.error(error.message)
+      toast.error(cloudflareMessage(error))
     },
   })
 }
 
 export function usePurgeAppCloudflareCdn(appId: string) {
+  const qc = useQueryClient()
   return useMutation<{ ok: true }, ApiError, void>({
     mutationFn: () =>
       apiFetch<{ ok: true }>(`/apps/${appId}/cdn/cloudflare/purge`, {
@@ -585,7 +598,13 @@ export function usePurgeAppCloudflareCdn(appId: string) {
       toast.success(i18n.t("apps:toasts.cachePurgeRequested"))
     },
     onError: (error) => {
-      toast.error(error.message)
+      toast.error(cloudflareMessage(error))
+    },
+    onSettled: async () => {
+      invalidateGetCache(`/apps/${appId}/cdn/cloudflare`)
+      await qc.invalidateQueries({
+        queryKey: ["apps", appId, "cdn", "cloudflare"],
+      })
     },
   })
 }

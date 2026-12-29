@@ -140,8 +140,10 @@ export function ServerUpdates(): React.JSX.Element {
         : release?.phase === "idle" && !release.checkedAt
           ? "unchecked"
           : release?.phase
-  const label = ready
-    ? t("serverUpdates.available", { version: ready })
+  const showStatus = updated || busy || failed
+  const availableVersion = showStatus ? null : ready
+  const label = availableVersion
+    ? t("serverUpdates.available", { version: availableVersion })
     : t("serverUpdates.title")
   const pending = mutation.isPending ? mutation.variables.action : null
   const Icon = busy
@@ -163,18 +165,27 @@ export function ServerUpdates(): React.JSX.Element {
     >
       <DialogTrigger asChild>
         <Button
-          size="sm"
-          variant="ghost"
+          size="icon"
+          variant={availableVersion ? "default" : "ghost"}
           title={label}
           aria-label={label}
-          className="relative size-9 shrink-0 px-0 xl:w-auto xl:px-2"
+          className={
+            showStatus ? "relative gap-1.5 xl:w-auto xl:px-2" : "relative"
+          }
         >
-          <RiDownloadCloud2Line className="size-[18px]" />
-          {ready || updated || busy || failed ? (
+          <RiDownloadCloud2Line aria-hidden="true" className="size-[18px]" />
+          {availableVersion ? (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full bg-red-500 text-[10px] leading-none font-semibold text-white ring-2 ring-background"
+            >
+              1
+            </span>
+          ) : showStatus ? (
             <>
               <span className="absolute top-1 right-1 size-2 rounded-full bg-primary ring-2 ring-background xl:static xl:ring-0" />
               <span className="hidden text-xs xl:inline">
-                {ready ? "v" + ready : t("serverUpdates.short")}
+                {t("serverUpdates.short")}
               </span>
             </>
           ) : null}

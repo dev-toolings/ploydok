@@ -35,6 +35,7 @@ import { cn } from "@workspace/ui/lib/utils"
 import { createPageHead } from "../../../../../../lib/page-metadata"
 import { ChannelList } from "../../../../../../components/notifications/ChannelList"
 import { AppIcon } from "../../../../../../components/apps/AppIcon"
+import { BackendUnavailableError } from "../../../../../../lib/api"
 import { useApp } from "../../../../../../lib/apps"
 import { useUpdateAppSettings } from "../../../../../../lib/apps-mutations"
 import type { AppDetail } from "../../../../../../lib/apps"
@@ -54,7 +55,7 @@ function AppSettingsGeneral(): React.JSX.Element {
     )
   }
 
-  if (error || !app) {
+  if (!app || (error && !(error instanceof BackendUnavailableError))) {
     return (
       <div className="w-full px-4 py-6 md:px-8 md:py-8">
         <Alert variant="destructive">

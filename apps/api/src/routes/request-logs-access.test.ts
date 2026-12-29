@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { afterAll, describe, expect, it, mock } from "bun:test"
+import { afterAll, describe, expect, it, mock, spyOn } from "bun:test"
 import { Hono } from "hono"
+import * as singletons from "../debug/singletons"
 import type { Db } from "@ploydok/db"
 import type { AuthUser } from "../auth/middleware"
 
 let snapshots = 0
+let replayGate: Promise<void> | undefined
+let listener: ((entry: { kind: string; line: string }) => void) | undefined
 mock.module("../services/request-logs", () => ({
   runtimeLogSource: (value?: string) =>
     value === undefined || value === "app"
@@ -13,6 +16,17 @@ mock.module("../services/request-logs", () => ({
         ? value
         : null,
   getRequestLogs: () => ({
+    replay: async () => {
+      await replayGate
+      return [{ kind: "request", line: "GET /previous" }]
+    },
+    subscribe: (appId: string, send: typeof listener) => {
+      expect(appId).toBe("app-a")
+      listener = send
+      return () => {
+        listener = undefined
+      }
+    },
     snapshot: async () => {
       snapshots++
       return [{ t: 1, kind: "request", line: "GET /menu 200 12 ms" }]
@@ -93,4 +107,116 @@ describe("HTTP request log source authorization", () => {
     ).toBe(400)
     expect(snapshots).toBe(before)
   })
+})
+
+describe("runtime log SSE", () => {
+  const path = "/apps/app-a/runtime-logs/stream"
+
+  it("keeps a cold replay and the first live request together on reconnect", async () => {
+    let release!: () => void
+    replayGate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const response = await client("owner").request(path + "?source=requests")
+    const reader = response.body!.getReader()
+    const read = async () =>
+      new TextDecoder().decode((await reader.read()).value)
+    try {
+      let opened = false
+      const start = read().then((line) => {
+        opened = true
+        return line
+      })
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(opened).toBe(false)
+      release()
+      expect(await start).toContain(": connected")
+      expect(listener).toBeDefined()
+      listener!({ kind: "request", line: "GET /during-handoff" })
+      expect(await read()).toContain("GET /previous")
+      expect(await read()).toContain("GET /during-handoff")
+    } finally {
+      release()
+      replayGate = undefined
+      await reader.cancel()
+    }
+    expect(listener).toBeUndefined()
+  })
+
+  it("checks source and ownership before opening either reader", async () => {
+    expect((await client("owner", false).request(path)).status).toBe(401)
+    expect((await client("owner").request(path + "?source=raw")).status).toBe(
+      400
+    )
+    for (const source of ["app", "requests", "all"]) {
+      for (const role of ["foreign", "member"] as const) {
+        const response = await client(role).request(path + "?source=" + source)
+        expect(response.status).toBe(404)
+      }
+    }
+    expect(listener).toBeUndefined()
+  })
+
+  for (const source of ["app", "requests", "all"]) {
+    it(`streams new ${source} entries after replay and stops on disconnect`, async () => {
+      let stopped = false
+      let emit: (line: string) => void
+      const lines = new ReadableStream({
+        start(controller) {
+          emit = (line) => controller.enqueue({ line, stream: "stdout" })
+          emit("running")
+        },
+        cancel() {
+          stopped = true
+        },
+      })
+      // Like the gRPC adapter, return() must release a pending next().
+      const follow = mock(() => ({
+        [Symbol.asyncIterator]() {
+          const reader = lines.getReader()
+          return { next: () => reader.read(), return: () => reader.cancel() }
+        },
+      }))
+      using _agent = spyOn(singletons, "getSharedAgent").mockReturnValue({
+        listContainers: async () => ({
+          containers: [{ id: "replica", name: "web.2", appId: "app-a" }],
+        }),
+        containerLogs: follow,
+      } as unknown as ReturnType<typeof singletons.getSharedAgent>)
+      const response = await client("owner").request(
+        `${path}?source=${source}&container=replica`
+      )
+      expect(response.headers.get("content-type")).toContain(
+        "text/event-stream"
+      )
+      const reader = response.body!.getReader()
+      const read = async () =>
+        new TextDecoder().decode((await reader.read()).value)
+      try {
+        expect(await read()).toContain(": connected")
+        if (source !== "requests") {
+          expect(await read()).toContain("runtime.source")
+        }
+        if (source !== "app") expect(await read()).toContain("GET /previous")
+        if (source !== "requests") {
+          expect(await read()).toContain("running")
+          expect(follow).toHaveBeenCalledWith(
+            expect.objectContaining({ containerId: "replica", follow: true })
+          )
+        } else expect(follow).not.toHaveBeenCalled()
+        if (source !== "app") {
+          listener!({ kind: "request", line: "GET /refresh" })
+          expect(await read()).toContain("GET /refresh")
+        } else expect(listener).toBeUndefined()
+        if (source !== "requests") {
+          emit!("after refresh")
+          expect(await read()).toContain("after refresh")
+        }
+      } finally {
+        await reader.cancel()
+      }
+      expect(listener).toBeUndefined()
+      expect(stopped).toBe(source !== "requests")
+    })
+  }
 })

@@ -287,6 +287,7 @@ export interface RunSwarmDeployOptions {
   agentSocketPath?: string
   caddyBaseUrl?: string
   registryAuth?: { username: string; password: string }
+  onHealthWait?: (waiting: boolean) => Promise<void>
   onLive?: (info: RunSwarmDeployResult) => void | Promise<void>
 }
 
@@ -458,14 +459,19 @@ export async function runSwarmDeploy(
       runtimeMutated = true
     }
 
-    await waitForServiceHealthy({
-      agent,
-      serviceName,
-      replicas,
-      channel,
-      hasHealthcheck: Boolean(spec.healthcheck),
-      expectUpdate: !createsService,
-    })
+    await opts.onHealthWait?.(true)
+    try {
+      await waitForServiceHealthy({
+        agent,
+        serviceName,
+        replicas,
+        channel,
+        hasHealthcheck: Boolean(spec.healthcheck),
+        expectUpdate: !createsService,
+      })
+    } finally {
+      await opts.onHealthWait?.(false)
+    }
 
     // A fresh overlay only exists locally once a workload task has joined it.
     // Caddy is itself a Swarm task, so Docker cannot materialize it on connect.

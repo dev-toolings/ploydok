@@ -24,10 +24,10 @@
     },
     {
       "file": "cloudflare-r2.svg",
-      "label": "Cloudflare R2",
-      "download_url": "https://raw.githubusercontent.com/cloudflare/cloudflare-docs/production/src/icons/r2.svg",
-      "reference_url": "https://github.com/cloudflare/cloudflare-docs",
-      "sha256": "d830439d65e19ff6bc960476595237277ab54ef241b90f09f860a4bb7890ee23"
+      "label": "Cloudflare R2 (Cloudflare logo)",
+      "download_url": "https://raw.githubusercontent.com/cloudflare/cloudflare-docs/e48d5f155d93dea4f03a8877590c42ab9f836fd2/src/assets/logo.svg",
+      "reference_url": "https://www.cloudflare.com/press/press-kit/",
+      "sha256": "ca5df5ab3c083f8eddcf588c7dc883861abd8650d2cb6937cf94fc112aed37a3"
     },
     {
       "file": "digitalocean-spaces.svg",

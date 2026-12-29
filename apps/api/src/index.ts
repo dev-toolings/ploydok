@@ -4,8 +4,9 @@ import { dirname, join } from "node:path"
 import postgres from "postgres"
 import { drizzle } from "drizzle-orm/postgres-js"
 import { migrate } from "drizzle-orm/postgres-js/migrator"
-import { app } from "./app"
+import { app, deployCapacity } from "./app"
 import { createApiFetch } from "./bun-fetch"
+import { drainHttp } from "./event-stream"
 import { env } from "./env"
 import { wsHandler } from "./routes/ws"
 import { getSharedCaddy, getSharedAgent } from "./debug/singletons.js"
@@ -279,16 +280,15 @@ if (import.meta.main) {
   )
 
   eventBus.setSink(createInAppStore(workerDb))
-  const worker = startWorker(workerDb)
-  log.info("worker started (polling jobs every 2s)")
+  const worker = startWorker(workerDb, deployCapacity)
+  log.info("workers started")
 
   let shuttingDown = false
   const shutdown = async () => {
     if (shuttingDown) return
     shuttingDown = true
-    log.info("worker stopping...")
-    await worker.stop()
-    server.stop(true)
+    log.info("draining HTTP streams and stopping worker")
+    await Promise.all([drainHttp(server), worker.stop()])
     process.exit(0)
   }
   process.on("SIGTERM", shutdown)

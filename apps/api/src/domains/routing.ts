@@ -465,12 +465,7 @@ export async function publishHealthyAppRoute(input: {
   return result
 }
 
-/**
- * Repoints only verified custom aliases after a blue-green or rollback switch.
- * Unverified aliases remain absent from Caddy until their own verification
- * succeeds, so a rollback cannot accidentally publish a claimed hostname.
- */
-export async function syncAppDomainAliases(input: {
+interface AliasRouteInput {
   db: Db
   appId: string
   upstream?: { host: string; port: number }
@@ -489,11 +484,60 @@ export async function syncAppDomainAliases(input: {
       root: string
       appId: string
       spaFallback?: boolean
+      tls?: CaddyTlsOptions
       cdn?: CaddyMiddlewares["cdn"]
     }) => Promise<void>
   }
   beforeSideEffect?: () => Promise<void>
-}): Promise<AliasSyncResult> {
+}
+
+/** The first verification and subsequent publishes must install the same TLS policy. */
+export async function publishDomainAlias(
+  input: AliasRouteInput,
+  alias: typeof domains.$inferSelect
+): Promise<void> {
+  const tls = await getCaddyTlsOptionsForDomain(
+    input.db,
+    input.appId,
+    alias.tls_mode,
+    alias.dns01_provider
+  )
+  const route = {
+    host: alias.hostname,
+    appId: `domain-${alias.id}`,
+    ...(tls ? { tls } : {}),
+  }
+  if (input.static) {
+    if (!input.caddy.upsertStaticRoute) {
+      throw new Error("Static alias routing is unavailable")
+    }
+    await input.caddy.upsertStaticRoute({
+      ...route,
+      ...input.static,
+      ...(input.cdn ? { cdn: input.cdn } : {}),
+    })
+    return
+  }
+  if (!input.upstream) {
+    throw new Error(
+      "Runtime is not healthy; route registration requires go-live"
+    )
+  }
+  await input.caddy.upsertRoute({
+    ...route,
+    upstream: `${input.upstream.host}:${input.upstream.port}`,
+    ...(input.cdn ? { middlewares: { cdn: input.cdn } } : {}),
+  })
+}
+
+/**
+ * Repoints only verified custom aliases after a blue-green or rollback switch.
+ * Unverified aliases remain absent from Caddy until their own verification
+ * succeeds, so a rollback cannot accidentally publish a claimed hostname.
+ */
+export async function syncAppDomainAliases(
+  input: AliasRouteInput
+): Promise<AliasSyncResult> {
   if (!input.upstream && !input.static) {
     throw new Error("Alias routing requires a runtime upstream or static root")
   }
@@ -532,32 +576,7 @@ export async function syncAppDomainAliases(input: {
     if (alias.tls_status !== "issued" && alias.tls_status !== "not_required") continue
     if (input.beforeSideEffect) await input.beforeSideEffect()
     try {
-      const tls = await getCaddyTlsOptionsForDomain(
-        input.db,
-        input.appId,
-        alias.tls_mode,
-        alias.dns01_provider
-      )
-      if (input.static) {
-        if (!input.caddy.upsertStaticRoute) {
-          throw new Error("Static alias routing is unavailable")
-        }
-        await input.caddy.upsertStaticRoute({
-          host: alias.hostname,
-          root: input.static.root,
-          appId: `domain-${alias.id}`,
-          spaFallback: input.static.spaFallback,
-          ...(cdn ? { cdn } : {}),
-        })
-      } else {
-        await input.caddy.upsertRoute({
-          host: alias.hostname,
-          upstream: `${input.upstream!.host}:${input.upstream!.port}`,
-          appId: `domain-${alias.id}`,
-          ...(tls ? { tls } : {}),
-          ...(cdn ? { middlewares: { cdn } } : {}),
-        })
-      }
+      await publishDomainAlias({ ...input, cdn }, alias)
       updated++
     } catch (error) {
       if (isDeployControlError(error)) throw error

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { redirect } from "@tanstack/react-router"
 import { ApiError, SessionExpiredError, apiFetch } from "./api"
-import { organizationDashboardPath } from "./organizations"
 import { getGitProviderStatus } from "./git-providers"
-import { getRememberedOnboardingDeploymentSource } from "./onboarding"
+import {
+  getRememberedOnboardingChoice,
+  onboardingDashboardHref,
+} from "./onboarding"
 import type { GitProviderStatus } from "./git-providers"
-import type { OnboardingDeploymentSource } from "./onboarding"
+import type { OnboardingChoice } from "./onboarding"
 import type { Me } from "@ploydok/shared"
 
 interface InstanceState {
@@ -75,16 +77,14 @@ export async function requireOnboardedSession(
 }
 
 function resolveDefaultOrganizationPath(me: Me): string {
-  return me.default_organization
-    ? organizationDashboardPath(me.default_organization.slug)
-    : "/dashboard"
+  return onboardingDashboardHref(me.default_organization?.slug)
 }
 
 export function resolvePostAuthPath(
   me: Me,
-  providers: Pick<GitProviderStatus, "ready">,
+  providers: Pick<GitProviderStatus, "ready"> | null,
   requestedPath?: string | null,
-  onboardingSource?: OnboardingDeploymentSource | null
+  choice?: OnboardingChoice | null
 ): string {
   if (
     requestedPath === "/invitations/accept" ||
@@ -92,8 +92,21 @@ export function resolvePostAuthPath(
   ) {
     return requestedPath
   }
-  if (!providers.ready && onboardingSource !== "image") return "/onboarding"
+  if (!providers?.ready && choice !== "image" && choice !== "skipped") {
+    return "/onboarding"
+  }
   return requestedPath ?? resolveDefaultOrganizationPath(me)
+}
+
+// An explicit choice to continue without Git also works if a provider is offline.
+export async function postLoginDestination(
+  me: Me,
+  requestedPath?: string | null,
+  fetchProviders: () => Promise<GitProviderStatus> = getGitProviderStatus
+): Promise<string> {
+  const choice = await getRememberedOnboardingChoice(me.id)
+  const providers = choice ? null : await fetchProviders()
+  return resolvePostAuthPath(me, providers, requestedPath, choice)
 }
 
 // Use in beforeLoad of a public route that should bounce authenticated users
@@ -104,11 +117,8 @@ export async function redirectIfAuthenticated(
 ): Promise<void> {
   try {
     const me = await fetchMe()
-    const providers = await fetchProviders()
-    const onboardingSource =
-      await getRememberedOnboardingDeploymentSource(me.id)
     throw redirect({
-      href: resolvePostAuthPath(me, providers, undefined, onboardingSource),
+      href: await postLoginDestination(me, undefined, fetchProviders),
     })
   } catch (err) {
     if (isRedirect(err)) throw err

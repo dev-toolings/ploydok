@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-version= push=0 stable=0 smoke=0
+version='' push=0 stable=0 smoke=0
 platform_csv=linux/amd64,linux/arm64
 images=()
 help() {
@@ -48,19 +48,27 @@ IFS=',' read -r -a platforms <<< "$platform_csv"
 if ((smoke)); then
   [[ ",$platform_csv," == *,linux/amd64,* ]] || die '--smoke-api requires linux/amd64'
 fi
-for command in docker; do command -v "$command" >/dev/null || die "$command is required"; done
+command -v docker >/dev/null || die 'docker is required'
 if ((push)); then command -v skopeo >/dev/null || die 'skopeo is required for --push'; fi
 root="$(cd "$root" && pwd)"
 preview="${PLOYDOK_LOCAL_BUNDLE_DIR:-}"
+export_dir="${PLOYDOK_PVE_EXPORT_DIR:-}"
+if [[ -n "$export_dir" ]]; then
+  [[ -z "$preview${CI:-}${GITHUB_ACTIONS:-}" && "$push" == 0 && "$smoke" == 0 &&
+     "$version" == 0.1.0-rc.local && "$platform_csv" == linux/amd64 &&
+     "$export_dir" == /* && -d "$export_dir" ]] ||
+    die 'VM 237 exports require a private local amd64 staging directory and no push'
+fi
 if [[ -n "$preview" ]]; then
   [[ "$push" == 0 && "$version" == 0.1.0-rc.local && ${#platforms[@]} == 1 &&
      "${images[*]}" == "api web agent caddy adminer" && "$preview" == /* ]] ||
     die 'local bundles require all five images, one platform, 0.1.0-rc.local, an absolute output directory and no push'
   command -v jq >/dev/null || die 'jq is required for server bundles'
 fi
+# shellcheck source=scripts/release-local/scan.sh
+source "$(dirname "${BASH_SOURCE[0]}")/scan.sh"
 tmp="$(mktemp -d)"
 builder="ploydok-release-$(date +%s)-$$"
-trivy=aquasec/trivy:0.67.2
 trivy_new=0
 docker image inspect "$trivy" >/dev/null 2>&1 || trivy_new=1
 local_tags=()
@@ -105,11 +113,7 @@ for image in "${images[@]}"; do
   tar -xf "$tmp/$image.tar" -C "$tmp/$image-oci"
   for platform in "${platforms[@]}"; do
     log "Scanning $image $platform"
-    docker run --rm --user "$(id -u):$(id -g)" \
-      -v "$tmp:/release" "$trivy" image \
-      --db-repository ghcr.io/aquasecurity/trivy-db:2,mirror.gcr.io/aquasec/trivy-db:2 \
-      --no-progress --cache-dir /release/trivy-cache --platform "$platform" \
-      --exit-code 1 --ignore-unfixed --severity CRITICAL --input "/release/$image-oci"
+    scan_release_image "$tmp" "$image-oci" "$platform"
     log "PASS $image $platform"
   done
   if [[ "$image" == api && "$smoke" == 1 ]]; then
@@ -131,6 +135,13 @@ for image in "${images[@]}"; do
       process.exit(0);'
   fi
 done
+if [[ -n "$export_dir" ]]; then
+  # Hand off only the selected, scanned OCI files. The guest assembles all five.
+  for image in "${images[@]}"; do
+    [[ ! -e "$export_dir/$image.tar" ]] || die "archive already exists: $image"
+    mv "$tmp/$image.tar" "$export_dir/$image.tar"
+  done
+fi
 if [[ -n "$preview" ]]; then
   # Load exactly the scanned archives. Never overwrite an existing local tag.
   for image in "${images[@]}"; do

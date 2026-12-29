@@ -1,29 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from "node:crypto"
+import { withGitHubWebhook } from "@ploydok/shared"
 
 export interface ManifestOptions {
   webBaseUrl: string // e.g. http://localhost:5173
   apiBaseUrl: string // e.g. http://localhost:3335
-  webhookUrl?: string // Public webhook URL (ngrok/cloudflared). Omit in local dev.
+  webhookUrl?: string | null // A private instance can expose just the hook, or none.
   ownerLogin?: string // GitHub organization that will own the App.
 }
 
 // GitHub App names are unique across GitHub and limited to 34 characters.
 const GITHUB_APP_NAME_MAX = 34
-
-function isLoopbackHost(url: string): boolean {
-  try {
-    const host = new URL(url).hostname
-    return (
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host === "::1" ||
-      host.endsWith(".localhost")
-    )
-  } catch {
-    return false
-  }
-}
 
 /**
  * `Ploydok <org> <instance tag>`: the tag is derived from the hostname, so two
@@ -37,16 +24,8 @@ function organizationAppName(ownerLogin: string, hostname: string): string {
 }
 
 export function buildManifest(opts: ManifestOptions) {
-  // GitHub rejects manifests whose hook URL is not publicly reachable.
-  // Three cases:
-  //  1. Explicit public webhookUrl provided (tunnel/prod) → include hook + events.
-  //  2. apiBaseUrl is public (non-loopback) → default to apiBaseUrl/github/webhook.
-  //  3. Loopback → omit hook entirely; user configures webhook manually later.
-  const publicWebhook =
-    opts.webhookUrl ??
-    (isLoopbackHost(opts.apiBaseUrl)
-      ? null
-      : `${opts.apiBaseUrl}/github/webhook`)
+  const endpoint =
+    opts.webhookUrl === undefined ? opts.apiBaseUrl : opts.webhookUrl
 
   const hostname = new URL(opts.webBaseUrl).hostname
   const name = opts.ownerLogin
@@ -84,11 +63,5 @@ export function buildManifest(opts: ManifestOptions) {
     },
   } as const
 
-  if (!publicWebhook) return base
-
-  return {
-    ...base,
-    hook_attributes: { url: publicWebhook },
-    default_events: ["push", "pull_request"],
-  }
+  return withGitHubWebhook(base, endpoint)
 }

@@ -20,14 +20,15 @@ descriptor="${1:?usage: migrate-stack-descriptor <docker-stack.yml>}"
 legacy_tmpfs='^    tmpfs:[[:space:]]*$'
 legacy_restart='^        condition: on-failure[[:space:]]*$'
 legacy_probe="127\.0\.0\.1:3335/health/ready'"
-# Caddy is now a zero-replica runtime descriptor. The agent performs the
-# one-time managed-task to standalone migration.
-legacy_caddy="$(awk '
+# The agent manages standalone Caddy and starts the rootless worker only
+# when its profile is set. Keep this detection in sync with ploydok-cli.
+legacy_services="$(awk '
   /^  [A-Za-z0-9_.-]+:$/ { svc = $1 }
   svc == "caddy:" && /^      replicas: [1-9][0-9]*$/ { print }
+  svc == "buildkitd:" && /^      replicas: 1$/ { print }
   (svc == "agent:" || svc == "caddy-admin:") && /^        order: stop-first$/ { print }
 ' "$descriptor")"
-if [[ -z "$legacy_caddy" ]] && ! grep -qE "$legacy_tmpfs|$legacy_restart|$legacy_probe" "$descriptor"; then exit 0; fi
+if [[ -z "$legacy_services" ]] && ! grep -qE "$legacy_tmpfs|$legacy_restart|$legacy_probe" "$descriptor"; then exit 0; fi
 
 tmp="$(mktemp "$(dirname -- "$descriptor")/.migrate-stack.XXXXXX")"
 trap 'rm -f -- "$tmp" "$tmp.awk"' EXIT
@@ -99,6 +100,7 @@ awk '
       next
     }
     if (inServices && svc == "caddy" && $0 ~ /^      replicas: [0-9]+$/) $0 = "      replicas: 0"
+    if (inServices && svc == "buildkitd" && $0 == "      replicas: 1") $0 = "      replicas: 0"
     if (inServices && (svc == "agent" || svc == "caddy-admin")) {
       if ($0 == "    deploy:" && svc == "caddy-admin" && !hasHealth[svc]) {
         print "    healthcheck:"

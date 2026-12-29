@@ -11,8 +11,8 @@ use bollard::query_parameters::{
     ListContainersOptions, ListNetworksOptions, RemoveContainerOptions, RemoveImageOptions,
 };
 use ploydok_proto::agent::{
-    CleanupCandidate, CleanupSkipped, DockerCleanupResponse, DockerCleanupSelectedRequest,
-    DockerCleanupSelectedResponse,
+    CleanupCandidate, CleanupSkipped, ContainerSizes, DockerCleanupResponse,
+    DockerCleanupSelectedRequest, DockerCleanupSelectedResponse,
 };
 use tonic::Status;
 
@@ -30,6 +30,20 @@ pub(super) struct DiskUsage {
     pub containers: Option<Vec<ContainerSummary>>,
     pub volumes: Option<Vec<Volume>>,
     pub build_cache: Option<Vec<BuildCache>>,
+}
+
+pub(super) fn container_sizes(df: &DiskUsage) -> Option<ContainerSizes> {
+    let writable_bytes = df
+        .containers
+        .as_ref()?
+        .iter()
+        .filter_map(|container| {
+            let id = container.id.as_ref().filter(|id| !id.is_empty())?;
+            let size = container.size_rw.filter(|size| *size >= 0)?;
+            Some((id.clone(), size))
+        })
+        .collect();
+    Some(ContainerSizes { writable_bytes })
 }
 
 pub(super) async fn disk_usage(docker: &bollard::Docker) -> Result<DiskUsage, Status> {
@@ -327,6 +341,34 @@ mod tests {
             "ContainerUsage": { "TotalCount": 1 }
         }))
         .is_err());
+    }
+
+    #[test]
+    fn container_sizes_keep_zero_and_full_ids_but_skip_unknown_measurements() {
+        let first = "a".repeat(64);
+        let second = format!("{}b", "a".repeat(63));
+        let df: DiskUsage = serde_json::from_value(json!({
+            "LayersSize": 0,
+            "Containers": [
+                { "Id": first, "SizeRw": 0, "State": "running" },
+                { "Id": second, "SizeRw": 12, "State": "exited" },
+                { "Id": "missing" },
+                { "Id": "negative", "SizeRw": -1 },
+                { "Id": "", "SizeRw": 4 },
+                { "SizeRw": 9 }
+            ]
+        }))
+        .unwrap();
+        let sizes = container_sizes(&df).unwrap();
+        assert_eq!(
+            sizes.writable_bytes,
+            HashMap::from([(first, 0), (second, 12)])
+        );
+        assert!(container_sizes(&DiskUsage {
+            containers: None,
+            ..df
+        })
+        .is_none());
     }
 
     #[test]

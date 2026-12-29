@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
-import { useTranslation } from "react-i18next"
-import { Button } from "@workspace/ui/components/button"
 import { lineLevel, parseStructuredLine } from "../../lib/hooks/use-log-stream"
 import type {
   LogLine as LogLineData,
@@ -63,7 +61,7 @@ export function highlightMatches(
 const TIMESTAMP_PREFIX_RE = /^(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+/
 const STACK_TRACE_RE = /^\s+at\s/
 
-function formatTimestamp(t: number): string {
+export function formatTimestamp(t: number): string {
   const d = new Date(t)
   const hh = d.getHours().toString().padStart(2, "0")
   const mm = d.getMinutes().toString().padStart(2, "0")
@@ -102,7 +100,7 @@ function levelLabel(level: LogSeverity): string {
 // HighlightedText
 // ---------------------------------------------------------------------------
 
-function HighlightedText({
+export function HighlightedText({
   text,
   query,
 }: {
@@ -119,7 +117,7 @@ function HighlightedText({
         seg.isMatch ? (
           <mark
             key={i}
-            className="rounded bg-yellow-500/30 px-0.5 text-yellow-100"
+            className="rounded bg-yellow-200 text-yellow-950 dark:bg-yellow-500/30 dark:text-yellow-100"
           >
             {seg.text}
           </mark>
@@ -171,7 +169,6 @@ function StructuredBody({
 // ---------------------------------------------------------------------------
 
 export interface LogLineProps {
-  onRequestId?: (requestId: string) => void
   line: LogLineData
   search: string
   /** Word-wrap long lines. When false, lines truncate horizontally with scroll. */
@@ -185,12 +182,10 @@ export interface LogLineProps {
 export const LogLine = React.memo(function LogLineRow({
   line,
   search,
-  onRequestId,
   wrap = true,
   showTimestamps = true,
   lineNumber,
 }: LogLineProps): React.JSX.Element {
-  const { t } = useTranslation("apps")
   const level = lineLevel(line)
   const isError = level === "error"
   const isWarn = level === "warn"
@@ -232,7 +227,7 @@ export const LogLine = React.memo(function LogLineRow({
 
       {showTimestamps && (
         <span
-          className="w-[7.5rem] shrink-0 text-right text-white/45 tabular-nums select-none"
+          className="w-[7.5rem] shrink-0 text-right text-white/55 tabular-nums select-none @max-[28rem]/runtime:w-[8ch] @max-[28rem]/runtime:overflow-hidden @max-[28rem]/runtime:text-left @max-[28rem]/runtime:whitespace-nowrap @min-[28rem]/runtime:w-[12ch]"
           aria-hidden="true"
         >
           {line.t !== undefined
@@ -245,7 +240,7 @@ export const LogLine = React.memo(function LogLineRow({
 
       {/* Level badge */}
       <span
-        className={`w-12 shrink-0 text-right font-semibold select-none ${levelColorClass(level)}`}
+        className={`w-12 shrink-0 text-right font-semibold select-none @max-[36rem]/runtime:w-[4ch] ${levelColorClass(level)}`}
         aria-hidden="true"
       >
         <span className={level === "info" ? "text-white/50" : undefined}>
@@ -256,46 +251,7 @@ export const LogLine = React.memo(function LogLineRow({
       <span
         className={`min-w-0 flex-1 ${textColor} ${isStackTrace ? "pl-4 text-xs" : ""}`}
       >
-        {line.request ? (
-          <span className="inline-flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-            <span>
-              <HighlightedText
-                text={`${line.request.method} ${line.request.path}`}
-                query={search}
-              />
-            </span>
-            <span
-              className={
-                line.request.status >= 500
-                  ? "text-red-400"
-                  : line.request.status >= 400
-                    ? "text-amber-400"
-                    : "text-emerald-400"
-              }
-            >
-              {line.request.status}
-            </span>
-            <span>{line.request.durationMs} ms</span>
-            <span className="text-white/50">
-              <HighlightedText text={line.request.host} query={search} />
-            </span>
-            <span className="text-white/50">{line.request.size} B</span>
-            {line.request.requestId && (
-              <Button
-                type="button"
-                variant="link"
-                size="sm"
-                className="h-auto min-w-0 p-0 font-mono text-xs break-all text-sky-400"
-                onClick={() => onRequestId?.(line.request!.requestId)}
-                aria-label={t("logs.filterRequestId", {
-                  id: line.request.requestId,
-                })}
-              >
-                <HighlightedText text={line.request.requestId} query={search} />
-              </Button>
-            )}
-          </span>
-        ) : structured ? (
+        {structured ? (
           <StructuredBody structured={structured} search={search} />
         ) : (
           <HighlightedText text={bodyText} query={search} />

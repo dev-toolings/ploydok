@@ -43,6 +43,10 @@ import type {
 
 export const Route = createFileRoute("/_authed/orgs/$orgSlug/storage")({
   head: createPageHead("storageDestinations"),
+  validateSearch: (
+    search: Record<string, unknown>
+  ): { provider?: "cloudflare-r2" } =>
+    search.provider === "cloudflare-r2" ? { provider: search.provider } : {},
   component: StorageDestinationsPage,
 })
 
@@ -72,7 +76,7 @@ function DestinationRow({
   onEdit,
   onDelete,
   onTest,
-  testing,
+  pendingCheck,
   deleting,
   canManage,
 }: {
@@ -80,13 +84,19 @@ function DestinationRow({
   locale: string
   onEdit: () => void
   onDelete: () => void
-  onTest: () => void
-  testing: boolean
+  onTest: (mode: "test" | "restore" | "create") => void
+  pendingCheck: "test" | "restore" | "create" | null
   deleting: boolean
   canManage: boolean
 }): React.JSX.Element {
   const { t } = useTranslation("storage")
   const usage = destinationUsage(destination)
+  const testing = pendingCheck !== null
+  const [confirmCheck, setConfirmCheck] = React.useState<
+    "restore" | "create" | null
+  >(null)
+  const isR2 = destination.provider === "cloudflare-r2"
+  const missing = destination.lastTestError === "bucket_not_found"
   const used = usage > 0
   const lastTest =
     destination.lastTestStatus === "success"
@@ -185,9 +195,13 @@ function DestinationRow({
               type="button"
               variant="outline"
               size="icon-lg"
-              loading={testing}
-              disabled={deleting}
-              onClick={onTest}
+              loading={pendingCheck === "test"}
+              disabled={
+                deleting ||
+                pendingCheck === "restore" ||
+                pendingCheck === "create"
+              }
+              onClick={() => onTest("test")}
               aria-label={testing ? t("testing") : t("test")}
               title={t("test")}
               className="shrink-0"
@@ -222,6 +236,77 @@ function DestinationRow({
           </>
         ) : null}
       </div>
+      {canManage && (isR2 || missing) && (
+        <div className="col-span-full flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg bg-panel-inset px-3 py-2">
+          <div
+            className="min-w-0 flex-1 text-xs text-muted-foreground"
+            role="status"
+          >
+            {missing ? t("createRetryHint") : t("r2RestoreHint")}
+            {isR2 && destination.restoreCheckStatus && (
+              <p className="mt-1 text-foreground">
+                {t(
+                  destination.restoreCheckStatus === "success"
+                    ? "r2RestoreOk"
+                    : "r2RestoreFailed",
+                  {
+                    date: destinationDate(
+                      destination.restoreCheckedAt ?? null,
+                      locale,
+                      t("neverTested")
+                    ),
+                  }
+                )}
+              </p>
+            )}
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            type="button"
+            disabled={deleting || pendingCheck === "test"}
+            loading={pendingCheck === "restore" || pendingCheck === "create"}
+            onClick={() => setConfirmCheck(missing ? "create" : "restore")}
+          >
+            {missing ? t("createRetry") : t("r2Restore")}
+          </Button>
+          <AlertDialog
+            open={confirmCheck !== null}
+            onOpenChange={(v) => {
+              if (!v) setConfirmCheck(null)
+            }}
+          >
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  {t(confirmCheck === "create" ? "createRetry" : "r2Restore")}
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  {t(
+                    confirmCheck === "create"
+                      ? "createRetryConfirm"
+                      : "r2RestoreConfirm",
+                    {
+                      bucket: destination.bucket,
+                      name: destination.name,
+                    }
+                  )}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={() => {
+                    if (confirmCheck) onTest(confirmCheck)
+                  }}
+                >
+                  {t(confirmCheck === "create" ? "createRetry" : "r2Restore")}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </div>
+      )}
     </li>
   )
 }
@@ -229,6 +314,8 @@ function DestinationRow({
 function StorageDestinationsPage(): React.JSX.Element {
   const { t, i18n } = useTranslation("storage")
   const { orgSlug } = Route.useParams()
+  const { provider } = Route.useSearch()
+  const navigate = Route.useNavigate()
   const { data: membership } = useMembers(orgSlug)
   const isOwner = membership?.members.some(
     (member) => member.is_me && member.role === "owner"
@@ -244,6 +331,10 @@ function StorageDestinationsPage(): React.JSX.Element {
   const testDestination = useTestStorageDestination(orgSlug)
   const deleteDestination = useDeleteStorageDestination(orgSlug)
   const [formOpen, setFormOpen] = React.useState(false)
+  const closeForm = () => {
+    setFormOpen(false)
+    if (provider) void navigate({ search: {}, replace: true })
+  }
   const [editing, setEditing] = React.useState<StorageDestination | null>(null)
   // Kept after close so the dialog does not empty itself while animating out.
   const [deleting, setDeleting] = React.useState<StorageDestination | null>(
@@ -270,11 +361,11 @@ function StorageDestinationsPage(): React.JSX.Element {
         destinationId: editing.id,
         input,
       })
-      setFormOpen(false)
+      closeForm()
       return
     }
     const { destination } = await createDestination.mutateAsync(input)
-    setFormOpen(false)
+    closeForm()
     // Prove the destination right away: the row shows the result (and why it
     // failed) without a second click.
     testDestination.mutate({
@@ -368,12 +459,22 @@ function StorageDestinationsPage(): React.JSX.Element {
                     setDeleting(destination)
                     setDeleteOpen(true)
                   }}
-                  onTest={() =>
-                    testDestination.mutate({ destinationId: destination.id })
+                  onTest={(mode) =>
+                    testDestination.mutate({
+                      destinationId: destination.id,
+                      createBucket: mode === "create",
+                      restoreCheck: mode === "restore",
+                    })
                   }
-                  testing={
+                  pendingCheck={
                     testDestination.isPending &&
                     testDestination.variables.destinationId === destination.id
+                      ? testDestination.variables.createBucket
+                        ? "create"
+                        : testDestination.variables.restoreCheck
+                          ? "restore"
+                          : "test"
+                      : null
                   }
                   deleting={
                     deleteDestination.isPending &&
@@ -388,11 +489,12 @@ function StorageDestinationsPage(): React.JSX.Element {
       </section>
 
       <DestinationFormDialog
-        open={formOpen}
-        destination={editing}
+        open={formOpen || (!!provider && !!isOwner)}
+        initialProvider={provider}
         localRoot={localRoot}
+        destination={editing}
         isPending={savePending}
-        onOpenChange={setFormOpen}
+        onOpenChange={(open) => (open ? setFormOpen(true) : closeForm())}
         onSubmit={handleSave}
       />
 

@@ -16,6 +16,7 @@ import {
 } from "@ploydok/db"
 import { eq } from "drizzle-orm"
 import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises"
+import { createHash } from "node:crypto"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { nanoid } from "nanoid"
@@ -1110,6 +1111,69 @@ describe("backup inventory route", () => {
       }
     }
   )
+})
+
+describe("stored backup verification", () => {
+  const cases = [
+    {
+      url: "/databases/db-1/backups/b-1/verify",
+      resource: { db: { id: "db-1" } },
+      table: backups,
+    },
+    {
+      url: "/apps/app-1/volumes/vol-1/backups/b-1/verify",
+      resource: { id: "vol-1", app_id: "app-1" },
+      table: volume_backups,
+    },
+  ]
+  for (const { url, resource, table } of cases) {
+    it(`verifies all bytes at ${url} without restoring or modifying the file`, async () => {
+      runRestoreMock.mockClear()
+      const dir = await mkdtemp(path.join(tmpdir(), "ploydok-verify-"))
+      tempDirs.push(dir)
+      const location = path.join(dir, "sample")
+      const original = "test content"
+      const backup = {
+        id: "b-1",
+        location,
+        size_bytes: Buffer.byteLength(original),
+        content_sha256: createHash("sha256").update(original).digest("hex"),
+        status: "succeeded",
+      }
+
+      for (const content of [original, original.toUpperCase()]) {
+        await writeFile(location, content)
+        const { db, updates, deletes } = buildDb([[resource], [backup]])
+        const res = await wrapRouter(db).fetch(req("POST", url))
+        const ok = content === original
+        expect(res.status).toBe(200)
+        expect(await res.json()).toEqual({ ok })
+        expect(updates).toEqual([
+          {
+            table,
+            values: {
+              restore_check_status: ok ? "success" : "failure",
+              restore_checked_at: expect.any(Date),
+            },
+          },
+        ])
+        expect(deletes).toHaveLength(0)
+        expect(await readFile(location, "utf8")).toBe(content)
+      }
+      expect(runRestoreMock).not.toHaveBeenCalled()
+    })
+
+    it(`leaves inaccessible and older artifacts untouched at ${url}`, async () => {
+      const unavailable = buildDb([[]])
+      const legacy = buildDb([[resource], [{ id: "b-1", status: "succeeded" }]])
+      const missing = await wrapRouter(unavailable.db).fetch(req("POST", url))
+      const noChecksum = await wrapRouter(legacy.db).fetch(req("POST", url))
+      expect(missing.status).toBe(404)
+      expect(noChecksum.status).toBe(409)
+      expect(unavailable.updates).toHaveLength(0)
+      expect(legacy.updates).toHaveLength(0)
+    })
+  }
 })
 
 describe("database backup routes", () => {

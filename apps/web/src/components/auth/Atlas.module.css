@@ -1,0 +1,63 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+/* The static illustration is the final frame, including before CSS loads. */
+@media (prefers-reduced-motion: no-preference) {
+  .layer {
+    animation: assemble 620ms cubic-bezier(0.19, 0.8, 0.28, 1) backwards;
+  }
+
+  .network {
+    animation: connect 460ms ease-out 430ms backwards;
+  }
+
+  .link {
+    stroke-dasharray: 1;
+    animation: trace 800ms cubic-bezier(0.32, 0, 0.2, 1) 600ms backwards;
+  }
+
+  .node {
+    animation: connect 380ms ease-out 710ms backwards;
+  }
+
+  .ring {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: signal 620ms ease-out 850ms;
+  }
+}
+
+@keyframes assemble {
+  from {
+    opacity: 0;
+    transform: translateY(-42px);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(3px);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes connect {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes trace {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes signal {
+  45% {
+    stroke: #226bff;
+    transform: scale(1.48);
+  }
+}

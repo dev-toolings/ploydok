@@ -42,7 +42,9 @@ describe("GitHubAppSetupCard recovery mode", () => {
     expect(
       view.getByText("http://localhost:3335/github/app/setup")
     ).toBeTruthy()
-    expect(view.getByText("http://localhost:3335/github/webhook")).toBeTruthy()
+    expect(view.getByText("/github/webhook")).toBeTruthy()
+    expect(view.queryByText("http://localhost:3335/github/webhook")).toBeNull()
+    expect(view.getByText(/use a public HTTPS domain/)).toBeTruthy()
     expect(
       view.getByRole("link", { name: "Open personal App settings ↗" })
     ).toBeTruthy()

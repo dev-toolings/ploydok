@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
-import { Link } from "@tanstack/react-router"
+import { Link, useRouterState } from "@tanstack/react-router"
+import {
+  RiHome4Line,
+  RiLoginBoxLine,
+  RiRefreshLine,
+  RiShieldKeyholeLine,
+} from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@workspace/ui/components/button"
+import { usePendingAction } from "../../lib/hooks/use-pending-action"
 import i18n from "../../lib/i18n"
+import { ErrorSurface } from "./ErrorSurface"
 
 // ---------------------------------------------------------------------------
 // Props
@@ -12,34 +20,62 @@ import i18n from "../../lib/i18n"
 export interface ApiErrorStateProps {
   code?: string
   status?: number
-  message?: string
-  onRetry?: () => void
+  requestId?: string
+  onRetry?: () => void | Promise<void>
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-export function titleForStatus(code?: string, status?: number): string {
-  if (code === "SECOND_FACTOR_REQUIRED")
-    return i18n.t("errors:secondFactorRequired")
-  if (code === "BACKEND_UNAVAILABLE")
-    return i18n.t("errors:backendUnavailable")
-  if (status === 401) return i18n.t("errors:notSignedIn")
-  if (status === 403) return i18n.t("errors:forbidden")
-  if (status === 404) return i18n.t("errors:notFound")
-  if (status !== undefined && status >= 500)
-    return i18n.t("errors:somethingBroke")
-  return i18n.t("errors:somethingWentWrong")
+// The page never interpolates a raw server error or a network diagnostic.
+function errorKey(code?: string, status?: number): string {
+  if (code === "SECOND_FACTOR_REQUIRED") return "secondFactorRequired"
+  if (code === "BACKEND_UNAVAILABLE") return "backendUnavailable"
+  if (code === "ROUTE_ASSET_UNAVAILABLE") return "pageUnavailable"
+  switch (status) {
+    case 400:
+      return "badRequest"
+    case 401:
+      return "notSignedIn"
+    case 403:
+      return "forbidden"
+    case 404:
+      return "notFound"
+    case 408:
+      return "timeout"
+    case 409:
+      return "conflict"
+    case 422:
+      return "invalidData"
+    case 429:
+      return "rateLimited"
+    case 500:
+      return code ? "internalError" : "somethingBroke"
+    case 502:
+      return "badGateway"
+    case 503:
+      return code ? "serviceUnavailable" : "somethingBroke"
+    case 504:
+      return "gatewayTimeout"
+  }
+  if (status !== undefined && status >= 500) return "somethingBroke"
+  if (status !== undefined && status >= 400) return "unavailableRequest"
+  return "somethingWentWrong"
 }
 
-function bodyForStatus(status?: number): string | undefined {
-  if (status === 401) return i18n.t("errors:notSignedInBody")
-  if (status === 403) return i18n.t("errors:forbiddenBody")
-  if (status === 404) return i18n.t("errors:notFoundBody")
-  if (status !== undefined && status >= 500)
-    return i18n.t("errors:somethingBrokeBody")
-  return undefined
+export function titleForStatus(code?: string, status?: number): string {
+  return i18n.t(`errors:${errorKey(code, status)}`)
+}
+
+function bodyKey(code?: string, status?: number): string {
+  if (code === "SECOND_FACTOR_REQUIRED") return "secondFactorBody"
+  if (code === "BACKEND_UNAVAILABLE") return "backendUnavailableBody"
+  if (code === "ROUTE_ASSET_UNAVAILABLE") return "routeAssetUnavailable"
+  if (status === 503) return "serviceUnavailableBody"
+  if (status === 500) return "somethingBrokeBody"
+  if (!status || status < 400) return "unexpected"
+  return errorKey(code, status) + "Body"
 }
 
 // A client error (bad id, missing rights) fails the same way on every retry.
@@ -49,73 +85,6 @@ export function isRetryable(code?: string, status?: number): boolean {
   return status >= 500
 }
 
-// ---------------------------------------------------------------------------
-// Icons (inline SVG — no extra dep)
-// ---------------------------------------------------------------------------
-
-function AlertCircleIcon({
-  className,
-}: {
-  className?: string
-}): React.JSX.Element {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
-      aria-hidden="true"
-    >
-      <circle cx="12" cy="12" r="10" />
-      <line x1="12" y1="8" x2="12" y2="12" />
-      <line x1="12" y1="16" x2="12.01" y2="16" />
-    </svg>
-  )
-}
-
-function HomeIcon({ className }: { className?: string }): React.JSX.Element {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
-      aria-hidden="true"
-    >
-      <path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-      <polyline points="9 22 9 12 15 12 15 22" />
-    </svg>
-  )
-}
-
-function RefreshIcon({ className }: { className?: string }): React.JSX.Element {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
-      aria-hidden="true"
-    >
-      <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
-      <path d="M21 3v5h-5" />
-      <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
-      <path d="M8 16H3v5" />
-    </svg>
-  )
-}
 
 // ---------------------------------------------------------------------------
 // Component
@@ -124,100 +93,100 @@ function RefreshIcon({ className }: { className?: string }): React.JSX.Element {
 export function ApiErrorState({
   code,
   status,
-  message,
+  requestId,
   onRetry,
 }: ApiErrorStateProps): React.JSX.Element {
   const { t } = useTranslation("errors")
-  const title = titleForStatus(code, status)
-  const body = code === "BACKEND_UNAVAILABLE" ? undefined : bodyForStatus(status)
-  const canRetry = onRetry !== undefined && isRetryable(code, status)
-  // Outside dev the API message is untranslated; only a 5xx carries a useful
-  // request reference.
-  const showDetail =
-    Boolean(message) &&
-    (Boolean(import.meta.env?.DEV) || (status !== undefined && status >= 500))
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  })
+  const secondFactor = code === "SECOND_FACTOR_REQUIRED"
+  const signIn = !secondFactor && status === 401
+  const canRetry =
+    !!onRetry && !secondFactor && !signIn && isRetryable(code, status)
+  const [failed, setFailed] = React.useState(false)
+  const retry = usePendingAction(async () => {
+    setFailed(false)
+    try {
+      await onRetry?.()
+    } catch {
+      setFailed(true)
+    }
+  })
+  // Only render Ploydok’s short request identifier, never raw HTTP text.
+  const reference =
+    status &&
+    status >= 500 &&
+    requestId &&
+    /^[A-Za-z0-9_-]{12}$/.test(requestId)
+      ? requestId
+      : null
 
-  // Dedicated branch for SECOND_FACTOR_REQUIRED: show a CTA to configure a
-  // second passkey or backup codes instead of a generic error message.
-  if (code === "SECOND_FACTOR_REQUIRED") {
-    return (
-      <div
-        role="alert"
-        className="mx-auto flex max-w-md flex-col items-center gap-4 rounded-2xl bg-panel p-8 text-center"
-      >
-        <div className="flex size-12 items-center justify-center rounded-full bg-destructive/10">
-          <AlertCircleIcon className="size-6 text-destructive" />
-        </div>
-        <div className="space-y-1">
-          <h2 className="text-base font-medium text-foreground">{title}</h2>
-          <p className="text-sm text-muted-foreground">
-            {t("secondFactorBody")}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          <Button variant="default" size="sm" asChild>
-            <Link to="/settings/security/passkey">{t("configure")}</Link>
-          </Button>
-          <Button variant="ghost" size="sm" asChild>
-            <Link to="/dashboard">
-              <HomeIcon className="mr-1.5 size-3.5" />
+  return (
+    <ErrorSurface
+      status={status}
+      title={titleForStatus(code, status)}
+      description={t(bodyKey(code, status))}
+      details={
+        failed || reference ? (
+          <div className="space-y-2 text-center text-muted-foreground">
+            {failed && (
+              <p role="status" className="text-balance whitespace-pre-line">
+                {t("retryFailed")}
+              </p>
+            )}
+            {reference && (
+              <p>
+                {t("requestId")} <code className="font-mono">{reference}</code>
+              </p>
+            )}
+          </div>
+        ) : null
+      }
+      actions={
+        <>
+          {secondFactor && (
+            <Button size="lg" asChild>
+              <Link to="/settings/security/passkey">
+                <RiShieldKeyholeLine aria-hidden="true" />
+                {t("configure")}
+              </Link>
+            </Button>
+          )}
+          {signIn && (
+            <Button size="lg" asChild>
+              <Link to="/login" search={{ redirect: pathname }}>
+                <RiLoginBoxLine aria-hidden="true" />
+                {t("auth:login.signIn")}
+              </Link>
+            </Button>
+          )}
+          {canRetry && (
+            <Button
+              size="lg"
+              type="button"
+              loading={retry.pending}
+              onClick={() => void retry.run()}
+            >
+              <RiRefreshLine aria-hidden="true" />
+              {retry.pending ? t("retrying") : t("common:retry")}
+            </Button>
+          )}
+          <Button
+            size="lg"
+            variant={canRetry || secondFactor || signIn ? "outline" : "default"}
+            asChild
+          >
+            <Link
+              to="/dashboard"
+              reloadDocument={code === "BACKEND_UNAVAILABLE"}
+            >
+              <RiHome4Line aria-hidden="true" />
               {t("common:goHome")}
             </Link>
           </Button>
-        </div>
-      </div>
-    )
-  }
-
-  return (
-    <div
-      role="alert"
-      className="mx-auto flex max-w-md flex-col items-center gap-4 rounded-2xl bg-panel p-8 text-center"
-    >
-      {/* Icon */}
-      <div className="flex size-12 items-center justify-center rounded-full bg-destructive/10">
-        <AlertCircleIcon className="size-6 text-destructive" />
-      </div>
-
-      {/* Status badge */}
-      {status !== undefined && (
-        <span className="inline-flex items-center rounded-md border border-border px-2 py-0.5 font-sans text-xs text-muted-foreground">
-          {status}
-        </span>
-      )}
-
-      {/* Title + message */}
-      <div className="space-y-2">
-        <h2 className="text-base font-medium text-foreground">{title}</h2>
-        {body ? (
-          <>
-            <p className="text-sm text-muted-foreground">{body}</p>
-            {showDetail && (
-              <p className="rounded-lg border border-panel-border/70 bg-panel-inset px-3 py-2 text-left font-mono text-xs break-words text-muted-foreground">
-                {message}
-              </p>
-            )}
-          </>
-        ) : (
-          message && <p className="text-sm text-muted-foreground">{message}</p>
-        )}
-      </div>
-
-      {/* Actions */}
-      <div className="flex flex-wrap items-center justify-center gap-2">
-        {canRetry && (
-          <Button variant="default" size="sm" onClick={onRetry}>
-            <RefreshIcon className="mr-1.5 size-3.5" />
-            {t("common:retry")}
-          </Button>
-        )}
-        <Button variant={canRetry ? "ghost" : "default"} size="sm" asChild>
-          <Link to="/dashboard">
-            <HomeIcon className="mr-1.5 size-3.5" />
-            {t("common:goHome")}
-          </Link>
-        </Button>
-      </div>
-    </div>
+        </>
+      }
+    />
   )
 }

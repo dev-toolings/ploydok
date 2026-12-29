@@ -22,13 +22,14 @@ import {
   StepHeading,
 } from "../components/onboarding/OnboardingStepShell"
 import { GitHubAppSetupCard } from "../components/settings/providers/GitHubAppSetupCard"
+import { GitHubSetupHelp } from "../components/settings/providers/GitHubSetupHelp"
 import {
   GitLabConfigForm,
   GitLabSetupHelp,
 } from "../components/settings/providers/GitLabConfigForm"
 import { requireMe } from "../lib/auth-guards"
 import { useLogout } from "../lib/auth"
-import { apiFetch } from "../lib/api"
+import { apiFetch, shouldSsrSession } from "../lib/api"
 import {
   getGitProviderStatus,
   useGitProviderStatus,
@@ -44,7 +45,7 @@ import {
 import { useRenameOrganization } from "../lib/organizations"
 import {
   onboardingDashboardHref,
-  rememberOnboardingDeploymentSource,
+  rememberOnboardingChoice,
 } from "../lib/onboarding"
 import { apiBaseUrl } from "../lib/api/base"
 import i18n from "../lib/i18n"
@@ -58,6 +59,7 @@ const RETURN_TO = "/onboarding"
 type ProviderKey = "github" | "gitlab"
 
 export const Route = createFileRoute("/onboarding")({
+  ssr: shouldSsrSession,
   head: createPageHead("onboarding"),
   beforeLoad: async (): Promise<{ me: Me; providers: GitProviderStatus }> => {
     const me = await requireMe()
@@ -180,7 +182,7 @@ function ProviderStep({
 
   if (selected === null) {
     return (
-      <OnboardingStepShell activeStep="provider" onLogout={onLogout}>
+      <OnboardingStepShell me={me} activeStep="provider" onLogout={onLogout}>
         <div className="flex flex-col gap-8">
           {oauthError ? (
             <div
@@ -245,6 +247,7 @@ function ProviderStep({
   if (!provider.configured) {
     return (
       <OnboardingStepShell
+        me={me}
         activeStep="provider"
         onBack={back}
         onLogout={onLogout}
@@ -264,7 +267,11 @@ function ProviderStep({
                 ? t("provider.setupGithub")
                 : t("provider.setupGitlab")
             }
-            description={t("provider.setupHint")}
+            description={t(
+              selected === "github" && me.is_instance_admin
+                ? "provider.githubSetupHint"
+                : "provider.setupHint"
+            )}
           />
           {me.is_instance_admin ? (
             selected === "github" ? (
@@ -276,6 +283,12 @@ function ProviderStep({
             <WaitingForAdmin
               onRefresh={onRefreshStatus}
               refreshing={refreshing}
+            />
+          )}
+          {selected === "github" && (
+            <GitHubSetupHelp
+              topic={me.is_instance_admin ? "create" : "waiting"}
+              onboarding
             />
           )}
         </div>
@@ -322,6 +335,7 @@ function ProviderStep({
 
   return (
     <OnboardingStepShell
+      me={me}
       activeStep="provider"
       onBack={back}
       onLogout={onLogout}
@@ -365,6 +379,13 @@ function ProviderStep({
             })}
           </p>
         </div>
+        {selected === "github" && (
+          <GitHubSetupHelp
+            topic="install"
+            onboarding
+            installUrl={providers.github.install_url}
+          />
+        )}
       </div>
 
       <StepFooter hint={t("provider.alreadyInstalled")}>
@@ -555,7 +576,7 @@ function ProjectStep({
 
   const goToDashboard = React.useCallback(
     async (slug: string | undefined): Promise<void> => {
-      rememberOnboardingDeploymentSource(me.id, source)
+      rememberOnboardingChoice(me.id, source)
       await router.navigate({
         href: onboardingDashboardHref(slug, source),
       })
@@ -581,9 +602,8 @@ function ProjectStep({
     })
     await goToDashboard(result.organization.slug)
   })
-  const skip = usePendingAction(() => goToDashboard(organization?.slug))
-  const busy = submit.pending || skip.pending
-  const canSubmit = trimmed.length > 0 && !busy
+  const keepName = usePendingAction(() => goToDashboard(organization?.slug))
+  const busy = submit.pending || keepName.pending
 
   const handleSubmit = async (
     event: React.FormEvent<HTMLFormElement>
@@ -597,7 +617,12 @@ function ProjectStep({
   }
 
   return (
-    <OnboardingStepShell activeStep="project" onLogout={onLogout}>
+    <OnboardingStepShell
+      me={me}
+      activeStep="project"
+      onLogout={onLogout}
+      busy={busy}
+    >
       <form
         className="flex flex-col"
         onSubmit={(event) => void handleSubmit(event)}
@@ -651,21 +676,23 @@ function ProjectStep({
               type="submit"
               size="sm"
               loading={submit.pending}
-              disabled={!canSubmit}
+              disabled={!trimmed || keepName.pending}
             >
               {submit.pending ? t("project.saving") : t("project.continue")}
               {!submit.pending && <RiArrowRightLine className="size-4" />}
             </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => void skip.run()}
-              loading={skip.pending}
-              disabled={submit.pending}
-            >
-              {t("project.skip")}
-            </Button>
+            {!unchanged && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => void keepName.run()}
+                loading={keepName.pending}
+                disabled={submit.pending}
+              >
+                {t("project.keepName")}
+              </Button>
+            )}
           </div>
         </StepFooter>
       </form>

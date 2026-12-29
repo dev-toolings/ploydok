@@ -331,13 +331,14 @@ runtime_kind() {
 # before deploying. Keep these patterns aligned with migrate-stack-descriptor.
 migrate_stack_descriptor() {
   local descriptor="$1" helper
-  local legacy_caddy
-  legacy_caddy="$(awk '
+  local legacy_services
+  legacy_services="$(awk '
   /^  [A-Za-z0-9_.-]+:$/ { svc = $1 }
   svc == "caddy:" && /^      replicas: [1-9][0-9]*$/ { print }
+  svc == "buildkitd:" && /^      replicas: 1$/ { print }
   (svc == "agent:" || svc == "caddy-admin:") && /^        order: stop-first$/ { print }
 ' "$descriptor")"
-  if [[ -z "$legacy_caddy" ]] && ! grep -qE "^    tmpfs:[[:space:]]*$|^        condition: on-failure[[:space:]]*$|127\.0\.0\.1:3335/health/ready'" "$descriptor"; then return 0; fi
+  if [[ -z "$legacy_services" ]] && ! grep -qE "^    tmpfs:[[:space:]]*$|^        condition: on-failure[[:space:]]*$|127\.0\.0\.1:3335/health/ready'" "$descriptor"; then return 0; fi
   if [[ "$DRY_RUN" == "1" ]]; then
     echo "[ploydok-cli] dry-run: migrate legacy stack descriptor constructs in $descriptor"
     return 0
@@ -356,16 +357,21 @@ migrate_stack_descriptor() {
 }
 
 prepare_rollout_agent() {
-  local target="$1" current task
+  local target="$1" current task container
   # Apply the overlap policy before changing the descriptor on older hosts.
   current="$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' ploydok_agent)"
   if [[ "$current" != "$target" ]]; then
     timeout 90 docker service update --detach=false --with-registry-auth \
       --update-order start-first --rollback-order start-first --image "$target" ploydok_agent
+    # Swarm may have rolled the update back to a healthy but older task.
+    current="$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' ploydok_agent)"
   fi
-  # Swarm may have rolled the update back to a healthy but older task.
-  task="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_agent)"
-  [[ -n "$task" && "$(docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' "$task")" == "$target healthy" ]] || {
+  # With start-first, docker ps also lists the outgoing container while its
+  # RPCs drain. Check only the single task Swarm intends to keep running.
+  task="$(docker service ps --filter desired-state=running --no-trunc -q ploydok_agent)"
+  [[ "$current" == "$target" && -n "$task" && "$task" != *$'\n'* ]] &&
+    container="$(docker inspect --type task --format '{{.Status.ContainerStatus.ContainerID}}' "$task")" &&
+    [[ -n "$container" && "$(docker inspect --format '{{.Config.Image}} {{.State.Running}} {{.State.Health.Status}}' "$container")" == "$target true healthy" ]] || {
     echo "staging agent did not reach the requested healthy image" >&2
     return 1
   }

@@ -1,19 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//
-// useDeploymentToasts — surface un toast sonner à chaque fin de build.
-// Monté une seule fois dans _authed.tsx pour éviter les doublons.
-//
-// Anti-replay : le ring-buffer serveur rejoue jusqu'à 20 events au reconnect
-// SSE. Sans garde, tous les builds terminés passés déclencheraient un toast
-// au mount. `mountedAt` filtre ces events : on n'affiche que ce qui est
-// arrivé APRÈS le montage du hook.
+// BuildActivityIndicator tracks progress. NotificationBell keeps the history.
+// Only a new build failure needs to interrupt someone working on another page.
 
 import * as React from "react"
 import { toast } from "sonner"
 import { useQueryClient } from "@tanstack/react-query"
 import { useEventsSubscription } from "./events-provider"
 import { invalidateGetCache } from "./api"
-import i18n from "./i18n"
 import { toastDeleteOutcome } from "./delete-outcome"
 import {
   markAppDeletingInListCaches,
@@ -22,53 +15,13 @@ import {
 } from "./apps-mutations"
 import type { NotificationEvent } from "./notifications"
 
-// The server writes these three messages in French, whatever the user's
-// language. They carry nothing beyond the event type, so the catalog says it.
-// A failure keeps the server text: it holds the cause.
-const SERVER_DEFAULTS: Record<string, string> = {
-  "Build démarré": "apps:deployments.buildStarted",
-  "Build réussi": "apps:deployments.buildSucceeded",
-  "Build annulé": "apps:deployments.buildCancelled",
-}
-
-function buildMessage(evt: NotificationEvent): string {
-  const key = SERVER_DEFAULTS[evt.message]
-  return key ? i18n.t(key) : evt.message
-}
-
-function toastIdForBuild(evt: NotificationEvent): string | undefined {
-  return evt.buildId ? `deploy:${evt.buildId}` : undefined
-}
-
 export function useDeploymentToasts(): void {
   const mountedAt = React.useRef(Date.now())
   const qc = useQueryClient()
 
-  const onStarted = React.useCallback((evt: NotificationEvent) => {
-    if (evt.t < mountedAt.current) return
-    if (!evt.buildId) return
-    toast.loading(buildMessage(evt), { id: toastIdForBuild(evt) })
-  }, [])
-
-  const onDeployStatusChange = React.useCallback((evt: NotificationEvent) => {
-    if (evt.t < mountedAt.current) return
-    if (!evt.buildId) return
-    toast.loading(evt.message, { id: toastIdForBuild(evt) })
-  }, [])
-
-  const onSucceeded = React.useCallback((evt: NotificationEvent) => {
-    if (evt.t < mountedAt.current) return
-    toast.success(buildMessage(evt), { id: toastIdForBuild(evt) })
-  }, [])
-
   const onFailed = React.useCallback((evt: NotificationEvent) => {
     if (evt.t < mountedAt.current) return
-    toast.error(evt.message, { id: toastIdForBuild(evt) })
-  }, [])
-
-  const onCancelled = React.useCallback((evt: NotificationEvent) => {
-    if (evt.t < mountedAt.current) return
-    toast.error(buildMessage(evt), { id: toastIdForBuild(evt) })
+    toast.error(evt.message, { id: `deploy:${evt.buildId ?? evt.id}` })
   }, [])
 
   // App delete cascade is async: DELETE /apps/:id returns 202 and the worker
@@ -133,14 +86,7 @@ export function useDeploymentToasts(): void {
     [qc]
   )
 
-  useEventsSubscription<NotificationEvent>("build.started", onStarted)
-  useEventsSubscription<NotificationEvent>(
-    "deploy.status_change",
-    onDeployStatusChange
-  )
-  useEventsSubscription<NotificationEvent>("build.succeeded", onSucceeded)
   useEventsSubscription<NotificationEvent>("build.failed", onFailed)
-  useEventsSubscription<NotificationEvent>("build.cancelled", onCancelled)
   useEventsSubscription<NotificationEvent>("app.delete.queued", onAppDeleteQueued)
   useEventsSubscription<NotificationEvent>("app.deleted", onAppDeleted)
   useEventsSubscription<NotificationEvent>(

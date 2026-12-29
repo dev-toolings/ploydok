@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { and, eq, or } from "drizzle-orm"
-import { secrets } from "@ploydok/db"
+import { apps, secrets } from "@ploydok/db"
+import {
+  getCloudflareToken,
+  getOrgCloudflareConnection,
+} from "../cloudflare/connection"
 import type { Db } from "@ploydok/db"
 import type { CaddyTlsOptions } from "../caddy/types"
 import { decryptSecret } from "../secrets/crypto"
 
 export const CLOUDFLARE_API_TOKEN_KEY = "CLOUDFLARE_API_TOKEN"
-export const CLOUDFLARE_ZONE_ID_KEY = "CLOUDFLARE_ZONE_ID"
 
 export type Dns01Provider =
   | "cloudflare"
@@ -15,49 +18,32 @@ export type Dns01Provider =
   | "digitalocean"
 
 async function getCloudflareDns01Config(db: Db, appId: string): Promise<Record<string, string> | null> {
-  const rows = await db
-    .select({
-      key: secrets.key,
-      value: secrets.value_ciphertext,
-      nonce: secrets.nonce,
-    })
+  const [secret] = await db
+    .select({ value: secrets.value_ciphertext, nonce: secrets.nonce })
     .from(secrets)
     .where(
       and(
         eq(secrets.app_id, appId),
         eq(secrets.scope, "shared"),
         or(eq(secrets.phase, "runtime"), eq(secrets.phase, "both")),
-        or(
-          eq(secrets.key, CLOUDFLARE_API_TOKEN_KEY),
-          eq(secrets.key, CLOUDFLARE_ZONE_ID_KEY),
-        ),
-      ),
+        eq(secrets.key, CLOUDFLARE_API_TOKEN_KEY)
+      )
     )
-
-  if (rows.length !== 2) {
-    return null
-  }
-
-  try {
-    const map = new Map<string, string>()
-    await Promise.all(
-      rows.map(async (row) => {
-        const value = await decryptSecret(row.value as Buffer, row.nonce as Buffer)
-        map.set(row.key, value)
-      }),
+    .limit(1)
+  if (secret) {
+    const token = await decryptSecret(
+      secret.value as Buffer,
+      secret.nonce as Buffer
     )
-
-    const apiToken = map.get(CLOUDFLARE_API_TOKEN_KEY)
-    const zoneId = map.get(CLOUDFLARE_ZONE_ID_KEY)
-    if (!apiToken || !zoneId) return null
-
-    return {
-      api_token: apiToken,
-      zone_id: zoneId,
-    }
-  } catch {
-    return null
+    return token ? { api_token: token } : null
   }
+  const [app] = await db
+    .select({ project: apps.project_id })
+    .from(apps)
+    .where(eq(apps.id, appId))
+    .limit(1)
+  const connection = app && (await getOrgCloudflareConnection(db, app.project))
+  return connection ? { api_token: await getCloudflareToken(connection) } : null
 }
 
 export async function getCaddyTlsOptionsForDomain(
@@ -75,7 +61,10 @@ export async function getCaddyTlsOptionsForDomain(
   }
 
   const providerConfig = await getCloudflareDns01Config(db, appId)
-  if (!providerConfig) return null
+  if (!providerConfig)
+    throw new Error(
+      "Cloudflare DNS-01 requires a workspace connection or CLOUDFLARE_API_TOKEN"
+    )
 
   return {
     mode: "dns01",

@@ -71,7 +71,17 @@ case "$1 $2" in
     echo migrate >> "$events"
     [[ "$FAIL" != migrate ]] ;;
   'swarm update') echo "unexpected write to configured swarm" >&2; exit 1 ;;
-  'service ps') ;;
+  'service ps')
+    [[ "${!#}" == ploydok_agent ]] || exit 0
+    [[ "$*" == *'--filter desired-state=running'* && "$*" == *'--no-trunc -q'* ]]
+    case "$FAIL" in
+      agent-missing) exit 0 ;;
+      agent-ambiguous) printf '%s\n' other-task active-task ;;
+      *) echo active-task ;;
+    esac ;;
+  'inspect --type')
+    [[ "$3" == task && "$5" == '{{.Status.ContainerStatus.ContainerID}}' && "$6" == active-task ]]
+    echo current-agent ;;
   'service update')
     if [[ "${!#}" == ploydok_agent ]]; then
       [[ "$*" == *'--update-order start-first --rollback-order start-first'* ]]
@@ -99,7 +109,7 @@ case "$1 $2" in
     if [[ "$*" == *Replicas* ]]; then echo 1; exit; fi
     name="${!#}"
     name="${name#ploydok_}"
-    if [[ "$name" == agent && "$FAIL" != unchanged ]] && ! grep -qx agent-update "$events"; then
+    if [[ "$name" == agent && "$FAIL" != unchanged ]] && { [[ "$FAIL" == agent-rollback ]] || ! grep -qx agent-update "$events"; }; then
       echo old
       exit
     fi
@@ -107,9 +117,14 @@ case "$1 $2" in
     echo "${TEST_REGISTRY:-127.0.0.1:5000}/ploydok-${name%-admin}@$digest" ;;
   'ps -q')
     if [[ "${!#}" == *ploydok_buildkitd && "$FAIL" == missing-worker ]]; then exit 0; fi
+    if [[ "${!#}" == *ploydok_agent && "$FAIL" == agent-overlap ]]; then
+      printf '%s\n' draining-agent current-agent
+      exit
+    fi
     echo "${!#}" ;;
   'volume inspect') echo /test/admin ;;
   'inspect --format')
+    [[ "${!#}" != *$'\n'* ]] || exit 1
     if [[ "${!#}" == "${digest#sha256:}" ]]; then
       case "$3" in
         *Labels*) echo "/ploydok-caddy-handoff infra caddy-handoff ${RELAY_HEALTH:-healthy}" ;;
@@ -127,12 +142,14 @@ case "$1 $2" in
       if [[ "$FAIL" == wrong-worker ]]; then echo wrong; else echo buildkit-rootless@sha256:fixture; fi
       exit
     fi
-    if [[ "${!#}" == *ploydok_agent ]]; then
+    if [[ "${!#}" == current-agent ]]; then
+      [[ "$3" == '{{.Config.Image}} {{.State.Running}} {{.State.Health.Status}}' ]]
       echo agent-check >> "$events"
       case "$FAIL" in
-        agent-rollback) echo 'old healthy' ;;
-        agent-unhealthy) echo "127.0.0.1:5000/ploydok-agent@$digest unhealthy" ;;
-        *) echo "${TEST_REGISTRY:-127.0.0.1:5000}/ploydok-agent@$digest healthy" ;;
+        agent-wrong-image) echo 'old true healthy' ;;
+        agent-unhealthy) echo "127.0.0.1:5000/ploydok-agent@$digest true unhealthy" ;;
+        agent-stopped) echo "127.0.0.1:5000/ploydok-agent@$digest false healthy" ;;
+        *) echo "${TEST_REGISTRY:-127.0.0.1:5000}/ploydok-agent@$digest true healthy" ;;
       esac
       exit
     fi
@@ -230,7 +247,7 @@ SH
 
 export FAIL=guards PLOYDOK_INSTALL_SKIP_COSIGN=0
 sed 's/127.0.0.1:5000/example.test/g' "$root/images" > "$root/external"
-for FAIL in config filtered-config missing-worker wrong-worker offline-worker empty-worker migrate agent-update agent-rollback agent-unhealthy deploy health mismatch worker-lost; do
+for FAIL in config filtered-config missing-worker wrong-worker offline-worker empty-worker migrate agent-update agent-rollback agent-missing agent-ambiguous agent-wrong-image agent-unhealthy agent-stopped deploy health mismatch worker-lost; do
   expect_failure
   case "$FAIL" in
     config|filtered-config|*-worker) grep -qx validate "$events"; ! grep -qx migrate "$events" || exit 1 ;;
@@ -264,6 +281,10 @@ rmdir "$data/backups"
 FAIL=unchanged upgrade
 [[ "$(tail -5 "$events" | xargs)" == 'validate migrate agent-check deploy ready' ]]
 ! grep -qx agent-update "$events" || exit 1
+sed -i "s/@$digest/:old/" "$active"
+: > "$events"
+FAIL=agent-overlap upgrade
+[[ "$(tail -6 "$events" | xargs)" == 'validate migrate agent-update agent-check deploy ready' ]]
 sed -i "s/@$digest/:old/" "$active"
 : > "$events"
 FAIL=handoff-success upgrade

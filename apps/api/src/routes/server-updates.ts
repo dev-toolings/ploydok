@@ -3,7 +3,7 @@ import { createConnection } from "node:net"
 import { Hono } from "hono"
 import { z } from "zod"
 import type { Db } from "@ploydok/db"
-import { requireInstanceAdmin } from "../auth/instance-admin"
+import { requireAdminSession, requireInstanceAdmin } from "../auth/instance-admin"
 import type { AuthUser } from "../auth/middleware"
 
 const version = z.string().regex(/^\d{1,10}\.\d{1,10}\.\d{1,10}$/)
@@ -57,19 +57,7 @@ function hostRequest(command: string): Promise<unknown> {
 export function createServerUpdatesRouter(db: Db, request = hostRequest) {
   const router = new Hono<{ Variables: { user?: AuthUser } }>()
   router.use("*", requireInstanceAdmin(db))
-  router.use("*", async (c, next) => {
-    const user = c.get("user")
-    if (
-      !user?.session_id ||
-      user.pat_id ||
-      user.token_kind ||
-      user.token_scopes
-    ) {
-      return c.json({ error: "session_required" }, 403)
-    }
-    c.header("Cache-Control", "no-store")
-    await next()
-  })
+  router.use("*", requireAdminSession)
   router.on(["GET", "POST"], "/", async (c) => {
     let command = "status"
     if (c.req.method === "POST") {

@@ -72,6 +72,8 @@ export interface Database {
 export interface CreateDatabaseInput {
   organizationId?: string
   projectId: string
+  applicationProjectId?: string
+  applicationEnvironmentId?: string
   kind: DbKind
   name: string
   plan: DbPlan
@@ -83,6 +85,8 @@ export interface CreateDatabaseInput {
 export interface RegisterExternalDatabaseInput {
   organizationId?: string
   projectId: string
+  applicationProjectId?: string
+  applicationEnvironmentId?: string
   name: string
   connectionString: string
 }
@@ -159,6 +163,7 @@ export function useCreateDatabase() {
     },
     onSuccess: (_, vars) => {
       qc.invalidateQueries({ queryKey: databaseKeys.list(vars.projectId) })
+      qc.invalidateQueries({ queryKey: ["application-projects"] })
       toast.success(i18n.t("databases:toasts.created"))
     },
     onError: (err: Error) => {
@@ -179,6 +184,7 @@ export function useRegisterExternalDatabase() {
     },
     onSuccess: (_, vars) => {
       qc.invalidateQueries({ queryKey: databaseKeys.list(vars.projectId) })
+      qc.invalidateQueries({ queryKey: ["application-projects"] })
       toast.success(i18n.t("databases:toasts.registered"))
     },
     onError: (err: Error) => {

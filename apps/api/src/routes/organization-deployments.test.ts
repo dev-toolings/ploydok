@@ -19,6 +19,7 @@ let accessibleOrganization: { id: string; slug: string } | null = {
   slug: "workspace-one",
 }
 let membershipRole: "owner" | "member" = "owner"
+let accepted = true
 let listCalls: Array<{ organizationId: string; options: unknown }> = []
 let activityCalls: Array<{ organizationId: string; since: Date }> = []
 let activityRows: Array<{ day: string; status: string; total: number }> = []
@@ -57,10 +58,15 @@ mock.module("../services/organizations", () => ({
       : null,
 }))
 
+mock.module("../services/application-projects", () => ({
+  belongsToOrganization: async (_db: unknown, orgId: string, id: string) =>
+    orgId === "org-1" && id === "folder-1",
+}))
+
 mock.module("@ploydok/db/queries", () => ({
   getMembership: async () => ({
     role: membershipRole,
-    accepted_at: new Date(),
+    accepted_at: accepted ? new Date() : null,
   }),
   listOrganizationDeployments: async (
     _db: unknown,
@@ -98,6 +104,7 @@ async function buildApp(authedUser?: AuthUser) {
 function reset() {
   accessibleOrganization = { id: "org-1", slug: "workspace-one" }
   membershipRole = "owner"
+  accepted = true
   listCalls = []
   activityCalls = []
   activityRows = []
@@ -297,6 +304,63 @@ describe("GET /organizations/:orgSlug/deployments", () => {
 
     expect(response.status).toBe(400)
     expect(listCalls).toHaveLength(0)
+  })
+})
+
+describe("GET /organizations/:orgSlug/application-projects/:applicationProjectId/deployments", () => {
+  const path =
+    "/organizations/workspace-one/application-projects/folder-1/deployments"
+
+  it("uses the project and validated filters for an accepted member", async () => {
+    reset()
+    membershipRole = "member"
+    const app = await buildApp(user)
+    const response = await app.request(
+      path + "?page=2&pageSize=10&status=failed&appId=api"
+    )
+    expect(response.status).toBe(200)
+    expect(
+      OrganizationDeploymentsResponseSchema.parse(await response.json())
+        .canManage
+    ).toBe(false)
+    expect(listCalls).toEqual([
+      {
+        organizationId: "org-1",
+        options: {
+          applicationProjectId: "folder-1",
+          page: 2,
+          pageSize: 10,
+          status: "failed",
+          appId: "api",
+        },
+      },
+    ])
+  })
+
+  it("does not list builds for other organizations, unknown projects or pending members", async () => {
+    reset()
+    const app = await buildApp(user)
+    expect(
+      (await app.request(path.replace("workspace-one", "workspace-two"))).status
+    ).toBe(404)
+    expect(
+      (await app.request(path.replace("folder-1", "folder-2"))).status
+    ).toBe(404)
+    accepted = false
+    expect((await app.request(path)).status).toBe(404)
+    expect(listCalls).toEqual([])
+  })
+
+  it("requires authentication and apps:read before loading the project", async () => {
+    reset()
+    const anonymous = await buildApp()
+    const limited = await buildApp({
+      ...user,
+      token_scopes: ["databases:read"],
+    })
+    expect((await anonymous.request(path)).status).toBe(401)
+    expect((await limited.request(path)).status).toBe(403)
+    expect(listCalls).toEqual([])
   })
 })
 

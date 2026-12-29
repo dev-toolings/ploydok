@@ -183,12 +183,20 @@ export function resolveTopbarBreadcrumb(
     return items
   }
 
+  if (normalized.startsWith("/projects/")) {
+    return [workspace, navItem("applications", ws("/apps")), { label: i18n.t("apps:projects.field") }]
+  }
+
   if (normalized === "/apps") {
     return [workspace, navItem("applications")]
   }
 
   if (normalized === "/databases") {
     return [workspace, navItem("databases")]
+  }
+
+  if (normalized === "/cloudflare") {
+    return [integrations, navItem("cloudflare")]
   }
 
   if (normalized === "/storage") {

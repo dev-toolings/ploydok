@@ -5,204 +5,133 @@ import { useTranslation } from "react-i18next"
 import { Button } from "@workspace/ui/components/button"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import {
-  RiAddLine,
-  RiArrowRightUpLine,
-  RiGitBranchLine,
-  RiGlobalLine,
-} from "@remixicon/react"
+  NewResourceMenu,
+  ProjectActions,
+} from "../../../../../components/apps/ProjectActions"
+import { ResourceTree } from "../../../../../components/apps/ResourceTree"
+import {
+  applicationProjectsQuery,
+  useApplicationProjects,
+} from "../../../../../lib/application-projects"
+import { getQueryClient } from "../../../../../lib/query-client"
+import { useDatabases } from "../../../../../lib/databases"
+import { useServices } from "../../../../../lib/services"
 import { createPageHead } from "../../../../../lib/page-metadata"
-import { CreateAppModal } from "../../../../../components/apps/CreateAppModal"
 import {
   ShellPage,
   ShellPanel,
 } from "../../../../../components/layout/AppShell"
-import { AppStatusBadge } from "../../../../../components/apps/AppStatusBadge"
-import { AppIcon } from "../../../../../components/apps/AppIcon"
-import {
-  resolveAppHealth,
-  resolveRuntimeAppStatus,
-  selectAppSnapshot,
-} from "../../../../../lib/app-runtime"
 import { useApps } from "../../../../../lib/apps"
 import { useGitHubAppConfig } from "../../../../../lib/github"
 import { useMonitoring } from "../../../../../lib/monitoring"
-import {
-  organizationPath,
-  useCurrentOrganization,
-  useCurrentOrganizationSlug,
-} from "../../../../../lib/organizations"
-import type { AppHealth } from "../../../../../lib/app-runtime"
-import type { AppListItem } from "../../../../../lib/apps"
+import { useCurrentOrganization } from "../../../../../lib/organizations"
+import type { ProjectDialog } from "../../../../../components/apps/ProjectActions"
 
 function AppsPage(): React.JSX.Element {
-  const { t } = useTranslation(["apps", "common"])
-  const [modalOpen, setModalOpen] = React.useState(false)
-  const organization = useCurrentOrganization()
-  const currentOrgSlug = useCurrentOrganizationSlug()
-  const { data: apps = [], isLoading, error } = useApps(organization?.id)
-  const shouldShowEmptyState = !isLoading && !error && apps.length === 0
-  const { data: appConfig } = useGitHubAppConfig({
-    enabled: shouldShowEmptyState,
-  })
-  const { data: monitoring } = useMonitoring({ enabled: apps.length > 0 })
-  const containers = monitoring?.containers ?? []
-  const appsWithRuntimeStatus = React.useMemo(
-    () =>
-      apps.map((app) => {
-        const snapshot = selectAppSnapshot(containers, app.id, app.containerId)
-        return {
-          ...app,
-          runtimeStatus: resolveRuntimeAppStatus(app.status, snapshot),
-          runtimeHealth: resolveAppHealth(snapshot),
-        }
-      }),
-    [apps, containers]
+  const org = useCurrentOrganization()
+  return org ? (
+    <Inventory key={org.id} organizationId={org.id} orgSlug={org.slug} />
+  ) : (
+    <AppsTreeSkeleton />
   )
+}
+
+function Inventory({
+  organizationId,
+  orgSlug,
+}: {
+  organizationId: string
+  orgSlug: string
+}) {
+  const { t } = useTranslation("apps")
+  const [dialog, setDialog] = React.useState<ProjectDialog | null>(null)
+  const [selected, setSelected] = React.useState<Set<string>>(new Set())
+  const projects = useApplicationProjects(organizationId)
+  const apps = useApps(organizationId)
+  const databases = useDatabases(organizationId)
+  const canManage = projects.data?.canManage === true
+  const services = useServices(organizationId, canManage)
+  const { data: monitoring } = useMonitoring({ enabled: !!apps.data?.length })
+  const queries = [projects, apps, databases, ...(canManage ? [services] : [])]
+  // The dashboard already knows the apps. Show them in their real projects
+  // without waiting for databases or the owner-only service query.
+  const loadingExtras = databases.isLoading || (canManage && services.isLoading)
+  const loading =
+    projects.isLoading ||
+    apps.isLoading ||
+    (loadingExtras && !apps.data?.length)
+  const failed = queries.filter((query) => query.isError)
+  const empty =
+    !loading &&
+    !failed.length &&
+    !apps.data?.length &&
+    !databases.data?.length &&
+    !(canManage && services.data?.length) &&
+    !projects.data?.projects.length
+  const { data: appConfig } = useGitHubAppConfig({
+    enabled: empty && canManage,
+  })
 
   return (
     <ShellPage
       title={t("list.title")}
       description={t("list.description")}
       actions={
-        <Button size="sm" onClick={() => setModalOpen(true)}>
-          <RiAddLine className="size-4" />
-          {t("list.newApp")}
-        </Button>
+        canManage && <NewResourceMenu orgSlug={orgSlug} onOpen={setDialog} />
       }
     >
-      <ShellPanel
-        title={t("list.title")}
-        description={t("list.panelDescription")}
-      >
-        {isLoading ? (
-          <AppsGridSkeleton />
-        ) : error ? (
-          <p
-            className="rounded-md border border-destructive/30 bg-neg-100 dark:bg-[#4d0218]/60 px-4 py-3 text-sm text-neg-700 dark:text-[#ff637e]"
+      <ShellPanel>
+        {failed.length > 0 && (
+          <div
+            className="mb-3 flex items-center justify-between gap-2 text-sm text-destructive"
             role="alert"
           >
-            {t("list.loadFailed", { message: error.message })}
-          </p>
-        ) : appsWithRuntimeStatus.length > 0 ? (
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {appsWithRuntimeStatus.map((app) => (
-              <AppCard key={app.id} app={app} currentOrgSlug={currentOrgSlug} />
-            ))}
+            {t("list.loadFailed", { message: failed[0]?.error?.message })}
+            <Button
+              size="sm"
+              variant="outline"
+              loading={failed.some((q) => q.isFetching)}
+              onClick={() => {
+                for (const q of failed) void q.refetch()
+              }}
+            >
+              {t("common:retry")}
+            </Button>
           </div>
-        ) : (
+        )}
+        {loading ? (
+          <AppsTreeSkeleton />
+        ) : empty && canManage ? (
           <EmptyState
             isGitHubConnected={appConfig?.configured ?? false}
-            onCreateApp={() => setModalOpen(true)}
+            onCreateApp={() => setDialog({ kind: "app" })}
           />
-        )}
+        ) : projects.data ? (
+          <ResourceTree
+            orgSlug={orgSlug}
+            inventory={projects.data}
+            loadingExtras={loadingExtras}
+            apps={apps.data ?? []}
+            containers={monitoring?.containers ?? []}
+            databases={databases.data ?? []}
+            services={canManage ? (services.data ?? []) : []}
+            selected={selected}
+            setSelected={setSelected}
+            onOpen={setDialog}
+          />
+        ) : null}
       </ShellPanel>
-
-      <CreateAppModal
-        open={modalOpen}
-        organizationId={organization?.id}
-        onClose={() => setModalOpen(false)}
-      />
-    </ShellPage>
-  )
-}
-
-function AppCard({
-  app,
-  currentOrgSlug,
-}: {
-  app: AppListItem & {
-    runtimeStatus: AppListItem["status"]
-    runtimeHealth: AppHealth | null
-  }
-  currentOrgSlug: string | null
-}): React.JSX.Element {
-  const { t } = useTranslation("apps")
-  const isDeleting = app.status === "deleting"
-  const quickLinks = (app.quickLinks ?? []).slice(0, 3)
-  const settingsPath = currentOrgSlug
-    ? organizationPath(currentOrgSlug, `apps/${app.id}/settings`)
-    : `/apps/${app.id}/settings`
-  const content = (
-    <>
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <AppIcon name={app.name} src={app.iconUrl} />
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold text-foreground">
-              {app.name}
-            </p>
-            <p className="mt-1 truncate text-xs text-muted-foreground">
-              {app.repoFullName ?? app.imageRef ?? t("list.repoPending")}
-            </p>
-          </div>
-        </div>
-        <AppStatusBadge status={app.runtimeStatus} health={app.runtimeHealth} />
-      </div>
-
-      <div className="mt-4 grid gap-2 text-xs text-muted-foreground">
-        <div className="flex items-center gap-2">
-          <RiGitBranchLine className="size-4" />
-          <span>{app.branch ?? "main"}</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <RiGlobalLine className="size-4" />
-          <span className="truncate">{app.domain ?? t("list.domainPending")}</span>
-        </div>
-      </div>
-
-      <div className="mt-4 flex items-center justify-between border-t border-border pt-4">
-        <span className="text-xs text-muted-foreground">
-          {isDeleting ? t("empty.deletionInProgress") : t("list.openDeployment")}
-        </span>
-        <RiArrowRightUpLine
-          className={[
-            "size-4 text-muted-foreground transition-transform",
-            isDeleting
-              ? "opacity-40"
-              : "group-hover:translate-x-0.5 group-hover:-translate-y-0.5",
-          ]
-            .filter(Boolean)
-            .join(" ")}
+      {dialog && (
+        <ProjectActions
+          dialog={dialog}
+          organizationId={organizationId}
+          close={(changed) => {
+            if (changed) setSelected(new Set())
+            setDialog(null)
+          }}
         />
-      </div>
-    </>
-  )
-
-  if (isDeleting) {
-    return (
-      <div
-        className="cursor-not-allowed rounded-lg border border-border bg-muted/30 p-4 opacity-60"
-        aria-disabled="true"
-      >
-        {content}
-      </div>
-    )
-  }
-
-  return (
-    <article className="group overflow-hidden rounded-[10px] bg-panel-inset transition-colors shadow-[0_1px_1px_0_#0000000d] dark:shadow-[0_1px_1px_0_#00000024]">
-      <Link
-        to={settingsPath as never}
-        className="block p-4 hover:bg-accent/30 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-      >
-        {content}
-      </Link>
-      {quickLinks.length > 0 ? (
-        <div className="flex flex-wrap gap-2 border-t border-border px-4 py-3">
-          {quickLinks.map((link) => (
-            <a
-              key={`${link.label}-${link.url}`}
-              href={link.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            >
-              {link.label}
-            </a>
-          ))}
-        </div>
-      ) : null}
-    </article>
+      )}
+    </ShellPage>
   )
 }
 
@@ -244,38 +173,12 @@ function EmptyState({
   )
 }
 
-function AppsGridSkeleton(): React.JSX.Element {
+function AppsTreeSkeleton(): React.JSX.Element {
   const { t } = useTranslation("apps")
   return (
-    <div
-      className="grid gap-4 md:grid-cols-2 xl:grid-cols-3"
-      aria-busy="true"
-      aria-label={t("list.loading")}
-    >
-      {Array.from({ length: 6 }).map((_, index) => (
-        <div
-          key={index}
-          className="rounded-[10px] bg-panel-inset p-4 shadow-[0_1px_1px_0_#0000000d] dark:shadow-[0_1px_1px_0_#00000024]"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-3">
-              <Skeleton className="size-10 rounded-xl" />
-              <div className="min-w-0 space-y-1.5">
-                <Skeleton className="h-4 w-32" />
-                <Skeleton className="h-3 w-44" />
-              </div>
-            </div>
-            <Skeleton className="h-5 w-16 rounded-full" />
-          </div>
-          <div className="mt-4 grid gap-2">
-            <Skeleton className="h-3 w-20" />
-            <Skeleton className="h-3 w-28" />
-          </div>
-          <div className="mt-4 flex items-center justify-between border-t border-border pt-4">
-            <Skeleton className="h-3 w-28" />
-            <Skeleton className="size-4 rounded" />
-          </div>
-        </div>
+    <div className="grid gap-2" aria-busy="true" aria-label={t("list.loading")}>
+      {Array.from({ length: 4 }).map((_, index) => (
+        <Skeleton key={index} className="h-14 w-full rounded-lg" />
       ))}
     </div>
   )
@@ -283,5 +186,14 @@ function AppsGridSkeleton(): React.JSX.Element {
 
 export const Route = createFileRoute("/_authed/orgs/$orgSlug/apps/")({
   head: createPageHead("applications"),
+  loader: async ({ preload, parentMatchPromise }) => {
+    if (!preload || typeof window === "undefined") return
+    const { loaderData } = await parentMatchPromise
+    if (loaderData) {
+      void getQueryClient().prefetchQuery(
+        applicationProjectsQuery(loaderData.organization.id)
+      )
+    }
+  },
   component: AppsPage,
 })

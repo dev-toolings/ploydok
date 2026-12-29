@@ -36,5 +36,7 @@ COPY --from=builder /app/apps/web/.output ./.output
 
 EXPOSE 3000
 
+ARG PLOYDOK_BUILD_VERSION=dev
+LABEL org.opencontainers.image.version="${PLOYDOK_BUILD_VERSION}"
 USER bun
 CMD ["bun", ".output/server/index.mjs"]

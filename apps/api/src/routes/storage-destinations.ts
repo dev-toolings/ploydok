@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
+import { gzipSync, gunzipSync } from "node:zlib"
 import { Hono, type Context } from "hono"
 import { and, eq, sql } from "drizzle-orm"
 import { nanoid } from "nanoid"
@@ -72,6 +73,8 @@ function destinationSummary(
     lastTestAt: row.last_test_at?.toISOString() ?? null,
     lastTestStatus: row.last_test_status,
     lastTestError: row.last_test_error,
+    restoreCheckedAt: row.restore_checked_at?.toISOString() ?? null,
+    restoreCheckStatus: row.restore_check_status,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   }
@@ -263,6 +266,8 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
       last_test_at: null,
       last_test_status: null,
       last_test_error: null,
+      restore_checked_at: null,
+      restore_check_status: null,
       created_at: new Date(),
       updated_at: new Date(),
     }
@@ -405,6 +410,8 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
                 last_test_at: null,
                 last_test_status: null,
                 last_test_error: null,
+                restore_checked_at: null,
+                restore_check_status: null,
               }
             : {}),
           updated_at: new Date(),
@@ -552,7 +559,23 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
 
     const body = (await c.req.json().catch(() => null)) as {
       createBucket?: unknown
+      restoreCheck?: unknown
     } | null
+    const restoreCheck = body?.restoreCheck === true
+    if (
+      restoreCheck &&
+      (body?.createBucket || destinationProvider(destination) !== "cloudflare-r2")
+    ) {
+      return c.json(
+        {
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "Expected an existing R2 bucket",
+          },
+        },
+        400
+      )
+    }
     const createBucket = body?.createBucket === true
     let bucketCreated = false
 
@@ -583,6 +606,14 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
         })
         const key = `.ploydok/destination-tests/${destination.id}/${nanoid()}.txt`
         const marker = `ploydok-storage-test:${destination.id}:${nanoid()}`
+        // A recovery drill uses only generated rows. Keep both the download
+        // and decompressed data bounded by the known size of the original.
+        const original = restoreCheck
+          ? JSON.stringify(Array.from({ length: 256 }, (_, i) => ({ i, marker })))
+          : marker
+        const payload = restoreCheck
+          ? gzipSync(original).toString("base64")
+          : original
         try {
           if (createBucket) {
             bucketCreated =
@@ -593,7 +624,7 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
           let witnessCreated = true
           let operationError: unknown
           try {
-            await store.put(key, marker, AbortSignal.timeout(10_000))
+            await store.put(key, payload, AbortSignal.timeout(10_000))
             const stream = await store.download(key, AbortSignal.timeout(10_000))
             const chunks: Buffer[] = []
             let size = 0
@@ -604,7 +635,7 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
               for await (const chunk of stream) {
                 const bytes = Buffer.from(chunk)
                 size += bytes.length
-                if (size > Buffer.byteLength(marker)) {
+                if (size > Buffer.byteLength(payload)) {
                   stream.destroy()
                   throw new Error("destination witness exceeded size limit")
                 }
@@ -613,7 +644,13 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
             } finally {
               clearTimeout(bodyTimeout)
             }
-            if (Buffer.concat(chunks).toString("utf8") !== marker) {
+            const received = Buffer.concat(chunks).toString("utf8")
+            const restored = restoreCheck
+              ? gunzipSync(Buffer.from(received, "base64"), {
+                  maxOutputLength: Buffer.byteLength(original),
+                }).toString("utf8")
+              : received
+            if (received !== payload || restored !== original) {
               throw new Error("destination witness mismatch")
             }
           } catch (error) {
@@ -655,6 +692,12 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
         .update(storage_destinations)
         .set({
           last_test_at: testedAt,
+          ...(restoreCheck
+            ? {
+                restore_checked_at: testedAt,
+                restore_check_status: "success" as const,
+              }
+            : {}),
           last_test_status: "success",
           last_test_error: null,
           updated_at: new Date(),
@@ -677,6 +720,7 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
       return c.json({
         ok: true,
         bucketCreated,
+        restoreCheck,
         testedAt: testedAt.toISOString(),
         destination: destinationSummary(updatedRows[0] ?? destination, await usageCount(db, destinationId)),
       })
@@ -688,6 +732,12 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
         .update(storage_destinations)
         .set({
           last_test_at: testedAt,
+          ...(restoreCheck
+            ? {
+                restore_checked_at: testedAt,
+                restore_check_status: "failure" as const,
+              }
+            : {}),
           last_test_status: "failure",
           last_test_error: reason,
           updated_at: new Date(),

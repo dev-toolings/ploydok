@@ -28,6 +28,8 @@ export interface StorageDestination {
   lastTestAt: string | null
   lastTestStatus: StorageDestinationTestStatus
   lastTestError: string | null
+  restoreCheckedAt?: string | null
+  restoreCheckStatus?: StorageDestinationTestStatus
   createdAt?: string
 }
 
@@ -162,6 +164,7 @@ export interface StorageDestinationTestInput {
   destinationId: string
   /** Create the bucket or container when the provider reports it missing. */
   createBucket?: boolean
+  restoreCheck?: boolean
 }
 
 export function useTestStorageDestination(orgSlug: string) {
@@ -170,22 +173,29 @@ export function useTestStorageDestination(orgSlug: string) {
     mutationFn: ({
       destinationId,
       createBucket,
+      restoreCheck,
     }: StorageDestinationTestInput) =>
-      apiFetch<{ ok: boolean; bucketCreated?: boolean }>(
-        `${storageDestinationsPath(orgSlug)}/${destinationId}/test`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: { createBucket: Boolean(createBucket) },
-        }
-      ),
+      apiFetch<{
+        ok: boolean
+        bucketCreated?: boolean
+        restoreCheck?: boolean
+      }>(`${storageDestinationsPath(orgSlug)}/${destinationId}/test`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: {
+          createBucket: Boolean(createBucket),
+          restoreCheck: Boolean(restoreCheck),
+        },
+      }),
     onSuccess: async (data) => {
       await queryClient.invalidateQueries({
         queryKey: storageDestinationsKey(orgSlug),
       })
       toast.success(
         i18n.t(
-          data.bucketCreated
+          data.restoreCheck
+            ? "storage:r2Restored"
+            : data.bucketCreated
             ? "storage:toasts.testedBucketCreated"
             : "storage:toasts.tested"
         )

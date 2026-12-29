@@ -11,6 +11,7 @@ import {
   localDestinationDir,
   type BackupStoreProbe,
   writeBackupStream,
+  verifyBackupArtifact,
 } from "./storage"
 import { env } from "../env"
 
@@ -46,6 +47,24 @@ describe("writeBackupStream", () => {
 
     expect(result.sizeBytes).toBe(11)
     expect(await readFile(location, "utf8")).toBe("hello world")
+    const row = {
+      size_bytes: result.sizeBytes,
+      content_sha256: result.sha256,
+      location,
+    }
+    expect(await verifyBackupArtifact({} as Db, row, null)).toBe(true)
+    await writeFile(location, "hello World")
+    expect(await verifyBackupArtifact({} as Db, row, null)).toBe(false)
+    expect(
+      await verifyBackupArtifact(
+        {} as Db,
+        { ...row, content_sha256: null },
+        null
+      )
+    ).toBe(false)
+    expect(
+      await verifyBackupArtifact({} as Db, { ...row, size_bytes: 10 }, null)
+    ).toBe(false)
   })
 })
 

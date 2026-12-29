@@ -3,7 +3,7 @@
 // through the public API, wait for the build, then require its public URL to
 // answer. Configuration lives on the operator machine only, in
 // ~/.config/ploydok/smoke.env (mode 0600) or the environment, which wins:
-//   PLOYDOK_SMOKE_URL      instance origin, e.g. http://192-168-1-235.sslip.io
+//   PLOYDOK_SMOKE_URL      instance origin, e.g. http://staging.example.com
 //   PLOYDOK_SMOKE_TOKEN    API token with apps:read and apps:deploy
 //   PLOYDOK_SMOKE_APP_ID   id of the app deployed from scripts/staging/smoke-app
 // The smoke app is a normal app that anyone can delete from the UI. With the

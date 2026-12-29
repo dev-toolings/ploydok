@@ -1,23 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
-import i18n from "./i18n"
-import { apiBaseUrl } from "./api/base"
 
 export interface BackendUnavailableState {
   active: boolean
-  message: string
 }
 
 type Listener = () => void
 
-function defaultMessage(): string {
-  return i18n.t("errors:backendUnavailableBody", { url: apiBaseUrl() })
-}
-
-let state: BackendUnavailableState = {
-  active: false,
-  message: defaultMessage(),
-}
+// Localize at render time. Never retain request-specific error text in global state.
+const idle: BackendUnavailableState = { active: false }
+let state: BackendUnavailableState = idle
 
 const listeners = new Set<Listener>()
 
@@ -29,14 +21,15 @@ export function getBackendUnavailableState(): BackendUnavailableState {
   return state
 }
 
-export function setBackendUnavailable(message = defaultMessage()): void {
-  state = { active: true, message }
+export function setBackendUnavailable(): void {
+  if (typeof window === "undefined" || state.active) return
+  state = { active: true }
   emit()
 }
 
 export function clearBackendUnavailable(): void {
   if (!state.active) return
-  state = { active: false, message: defaultMessage() }
+  state = idle
   emit()
 }
 

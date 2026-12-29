@@ -11,13 +11,8 @@ import {
 import { apiBaseUrl } from "./base"
 import type { RefreshResult } from "./errors"
 
-// ---------------------------------------------------------------------------
-// Module-scope state: shared in both runtimes:
-//   - On the client (single user, single process): correct.
-//   - On the SSR server: csrfToken/refreshPromise/getCache are not user-secret;
-//     refresh is rarely contended because each beforeLoad makes ~1 /me call.
-//     Per-request cookie isolation is handled by _ssrCookieOverrides below.
-// ---------------------------------------------------------------------------
+// Browser state is local to one tab. SSR state belongs to the incoming Request.
+export const REFRESH_LEEWAY_SECS = 60
 
 let _clientAccessExpiresAt: number | null = null
 
@@ -112,6 +107,14 @@ const getSsrCookies = createIsomorphicFn()
       return {}
     }
   })
+
+// Concurrent document requests cannot see each other's Set-Cookie headers.
+// When only the refresh cookie remains, run the same guards in the browser
+// so all tabs coordinate renewal before loading any protected data.
+export async function shouldSsrSession(): Promise<boolean> {
+  const cookies: Record<string, string> = await getSsrCookies()
+  return Boolean(cookies.ploydok_access) || !cookies.ploydok_refresh
+}
 
 const setSsrSetCookieHeader = createIsomorphicFn()
   .client((_setCookies: Array<string>) => {})
@@ -240,7 +243,19 @@ async function fetchCsrf(state: RuntimeState): Promise<string> {
 
 async function getCsrfToken(): Promise<string> {
   const state = await getRuntimeState()
-  if (state.csrfToken) return state.csrfToken
+  // Tabs share cookies but not RuntimeState. Another tab can rotate the
+  // double-submit cookie while this one stays open on a deployment.
+  if (
+    typeof document !== "undefined" &&
+    new URL(apiBaseUrl(), document.location.href).hostname ===
+      document.location.hostname
+  ) {
+    const current = document.cookie.match(/(?:^|;\s*)csrf=([^;]+)/)?.[1]
+    if (current) return current
+  } else if (state.csrfToken) {
+    // SSR and APIs on a different host cannot read the API's cookie here.
+    return state.csrfToken
+  }
   if (state.csrfPromise) return state.csrfPromise
   const promise = fetchCsrf(state)
   state.csrfPromise = promise
@@ -310,6 +325,8 @@ async function doRefresh(): Promise<RefreshResult> {
   try {
     res = await rawRequest("/auth/refresh", {
       method: "POST",
+      // Let the browser receive Set-Cookie even if this tab reloads mid-request.
+      keepalive: typeof window !== "undefined",
       headers: { "Content-Type": "application/json" },
     })
   } catch {
@@ -354,22 +371,66 @@ async function doRefresh(): Promise<RefreshResult> {
     // ignore
   }
   if (typeof window !== "undefined") {
-    _clientAccessExpiresAt = accessExpiresAt
-    _authCallbacks.onAccessExpiryUpdate?.(accessExpiresAt)
+    updateAccessExpiry(accessExpiresAt)
     _authCallbacks.onTokenRefreshed?.()
   }
   return { ok: true, accessExpiresAt }
 }
 
+// A queued POST may already carry the old HttpOnly cookie. Acquire the lock
+// before creating the request, then check whether another tab renewed it.
+// Never use apiFetch here: its 401 handler awaits this same promise.
+async function refreshUnderLock(): Promise<RefreshResult> {
+  let response: Response
+  try {
+    response = await rawRequest("/me", { cache: "no-store", priority: "high" })
+  } catch {
+    return { ok: false, reason: "network_error" }
+  }
+  if (response.status === 401) return doRefresh()
+  if (!response.ok) return { ok: false, reason: "server_error" }
+  const me = (await response.json().catch(() => null)) as {
+    accessExpiresAt?: unknown
+  } | null
+  const expiry = me?.accessExpiresAt
+  if (typeof expiry !== "number" || !Number.isFinite(expiry))
+    return { ok: false, reason: "server_error" }
+  if (expiry <= Math.floor(Date.now() / 1000) + REFRESH_LEEWAY_SECS)
+    return doRefresh()
+  updateAccessExpiry(expiry)
+  return { ok: true, accessExpiresAt: expiry }
+}
+
+async function coordinatedRefresh(): Promise<RefreshResult> {
+  if (
+    typeof window === "undefined" ||
+    !("navigator" in window) ||
+    !("locks" in window.navigator)
+  )
+    return doRefresh()
+  try {
+    return await window.navigator.locks.request(
+      `ploydok-refresh:${apiBaseUrl()}`,
+      refreshUnderLock
+    )
+  } catch (error) {
+    // Some browsers expose the API but deny lock access in this context.
+    if (error instanceof DOMException && error.name === "SecurityError")
+      return doRefresh()
+    throw error
+  }
+}
+
 async function refreshSession(): Promise<RefreshResult> {
   const state = await getRuntimeState()
   if (state.refreshPromise) return state.refreshPromise
-  const promise = doRefresh()
+  const promise = coordinatedRefresh()
   state.refreshPromise = promise
-  void promise.finally(() => {
+  try {
+    return await promise
+  } finally {
     if (state.refreshPromise === promise) state.refreshPromise = null
-  })
-  return promise
+  }
 }
 
 export async function triggerRefresh(): Promise<RefreshResult> {
@@ -441,6 +502,7 @@ interface ApiRequestInit {
   // Serialized by apiFetch: an already stringified body would be encoded twice.
   body?: object
   headers?: Record<string, string>
+  priority?: RequestPriority
 }
 
 async function apiFetchCore<T>(
@@ -448,7 +510,8 @@ async function apiFetchCore<T>(
   method: Method,
   body: unknown,
   extraHeaders: Record<string, string>,
-  retried: boolean
+  retried: boolean,
+  priority?: RequestPriority
 ): Promise<T> {
   const isMutating = method !== "GET"
   const headers: Record<string, string> = {
@@ -466,6 +529,7 @@ async function apiFetchCore<T>(
     res = await rawRequest(path, {
       method,
       headers,
+      priority,
       body: body !== undefined ? JSON.stringify(body) : undefined,
     })
   } catch (error) {
@@ -476,7 +540,7 @@ async function apiFetchCore<T>(
     await invalidateRuntimeGetCache()
     const result = await refreshSession()
     if (result.ok)
-      return apiFetchCore<T>(path, method, body, extraHeaders, true)
+      return apiFetchCore<T>(path, method, body, extraHeaders, true, priority)
     if (result.reason === "refresh_expired") throw new SessionExpiredError()
     if (result.reason === "network_error") throw new BackendUnavailableError()
     throw new ApiError(
@@ -502,8 +566,7 @@ async function apiFetchCore<T>(
   ) {
     const exp = (data as { accessExpiresAt?: unknown }).accessExpiresAt
     if (typeof exp === "number") {
-      _clientAccessExpiresAt = exp
-      _authCallbacks.onAccessExpiryUpdate?.(exp)
+      updateAccessExpiry(exp)
     }
   }
 
@@ -512,13 +575,25 @@ async function apiFetchCore<T>(
 
 export async function apiFetch<T = unknown>(
   path: string,
-  { method = "GET", body, headers: extraHeaders = {} }: ApiRequestInit = {}
+  {
+    method = "GET",
+    body,
+    headers: extraHeaders = {},
+    priority,
+  }: ApiRequestInit = {}
 ): Promise<T> {
   if (method === "GET") {
     const state = await getRuntimeState()
     const cached = state.getCache.get(path)
     if (cached) return cached as Promise<T>
-    const promise = apiFetchCore<T>(path, method, body, extraHeaders, false)
+    const promise = apiFetchCore<T>(
+      path,
+      method,
+      body,
+      extraHeaders,
+      false,
+      priority
+    )
     state.getCache.set(path, promise)
     try {
       return await promise
@@ -526,5 +601,5 @@ export async function apiFetch<T = unknown>(
       if (state.getCache.get(path) === promise) state.getCache.delete(path)
     }
   }
-  return apiFetchCore<T>(path, method, body, extraHeaders, false)
+  return apiFetchCore<T>(path, method, body, extraHeaders, false, priority)
 }

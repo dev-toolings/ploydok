@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
 import { createIsomorphicFn } from "@tanstack/react-start"
+import { useTranslation } from "react-i18next"
 
 const COOKIE = "ploydok-tz"
 const FALLBACK = "UTC"
@@ -59,16 +60,18 @@ export interface DateFormat {
   time: (value: DateInput) => string
 }
 
-/** Date formatters pinned to the user's time zone, identical in SSR. */
+/** Date formatters pinned to the UI language and user time zone for SSR. */
 export function useDateFormat(): DateFormat {
+  const { i18n } = useTranslation()
+  const locale = i18n.language
   const timeZone = React.useContext(TimeZoneContext)
   return React.useMemo(
     () => ({
-      dateTime: (value) => new Date(value).toLocaleString(undefined, { timeZone }),
-      date: (value) => new Date(value).toLocaleDateString(undefined, { timeZone }),
-      time: (value) => new Date(value).toLocaleTimeString(undefined, { timeZone }),
+      dateTime: (value) => new Date(value).toLocaleString(locale, { timeZone }),
+      date: (value) => new Date(value).toLocaleDateString(locale, { timeZone }),
+      time: (value) => new Date(value).toLocaleTimeString(locale, { timeZone }),
     }),
-    [timeZone]
+    [locale, timeZone]
   )
 }
 

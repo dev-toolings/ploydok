@@ -18,7 +18,7 @@ function cx(...values: Array<string | false | null | undefined>): string {
 
 export function NotificationBell(): React.JSX.Element {
   const { t } = useTranslation("settings")
-  const { state, markAllRead } = useNotifications()
+  const { state, markAllRead, markReadFailed } = useNotifications()
   const orgSlug = useCurrentOrganizationSlug()
   const [open, setOpen] = React.useState(false)
   const containerRef = React.useRef<HTMLDivElement>(null)
@@ -67,6 +67,7 @@ export function NotificationBell(): React.JSX.Element {
             : t("notifications.inApp.title")
         }
         aria-expanded={open}
+        title={markReadFailed ? t("notifications.markReadFailed") : undefined}
         className={cx(
           "relative flex size-8 cursor-pointer items-center justify-center rounded-full transition-colors outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring",
           open && "bg-sidebar-accent/60"
@@ -97,6 +98,12 @@ export function NotificationBell(): React.JSX.Element {
         />
       ) : null}
 
+      {markReadFailed && !open ? (
+        <span className="sr-only" role="status">
+          {t("notifications.markReadFailed")}
+        </span>
+      ) : null}
+
       {/* Dropdown */}
       {open ? (
         <div className="fixed top-14 right-2 left-2 z-50 overflow-hidden rounded-md border border-border bg-popover shadow-md sm:absolute sm:top-full sm:right-0 sm:left-auto sm:mt-2 sm:w-[min(22rem,calc(100vw-2rem))]">
@@ -114,6 +121,12 @@ export function NotificationBell(): React.JSX.Element {
               <RiSettings3Line aria-hidden="true" className="size-4" />
             </Link>
           </div>
+
+          {markReadFailed ? (
+            <p className="border-b border-border px-3 py-2 text-sm text-destructive">
+              {t("notifications.markReadFailed")}
+            </p>
+          ) : null}
 
           {/* The 20 latest events. Read ones stay, dimmed: closing the bell
               marks everything read and must not make the list vanish. */}

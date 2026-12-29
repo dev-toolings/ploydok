@@ -234,6 +234,22 @@ export const STORAGE_PROVIDERS: Record<StorageProviderId, StorageProvider> = {
   }),
 }
 
+export const R2_JURISDICTIONS = ["default", "eu", "fedramp"] as const
+export type R2Jurisdiction = (typeof R2_JURISDICTIONS)[number]
+
+export function parseR2Endpoint(endpoint: string | null) {
+  const match =
+    /^https:\/\/([a-z0-9-]+)(?:\.(eu|fedramp))?\.r2\.cloudflarestorage\.com\/?$/i.exec(
+      endpoint ?? ""
+    )
+  if (!match || !STORAGE_ACCOUNT_PATTERN.test(match[1]!.toLowerCase()))
+    return null
+  return {
+    account: match[1]!.toLowerCase(),
+    jurisdiction: (match[2]?.toLowerCase() ?? "default") as R2Jurisdiction,
+  }
+}
+
 /** R2 account IDs and Azure account names: a single DNS label. */
 export const STORAGE_ACCOUNT_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 
@@ -244,7 +260,11 @@ export const STORAGE_ACCOUNT_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
  */
 export function buildStorageProviderEndpoint(
   providerId: StorageProviderId,
-  input: { region?: string | null; account?: string | null }
+  input: {
+    region?: string | null
+    account?: string | null
+    jurisdiction?: R2Jurisdiction
+  }
 ): string | undefined | null {
   const preset = STORAGE_PROVIDERS[providerId]
   if (!preset.endpointTemplate) return undefined
@@ -252,7 +272,12 @@ export function buildStorageProviderEndpoint(
   if (endpoint.includes("{account}")) {
     const account = input.account?.trim().toLowerCase() ?? ""
     if (!STORAGE_ACCOUNT_PATTERN.test(account)) return null
-    endpoint = endpoint.replace("{account}", account)
+    const jurisdiction =
+      providerId === "cloudflare-r2" ? input.jurisdiction : undefined
+    if (jurisdiction && !R2_JURISDICTIONS.includes(jurisdiction)) return null
+    const suffix =
+      jurisdiction && jurisdiction !== "default" ? "." + jurisdiction : ""
+    endpoint = endpoint.replace("{account}", account + suffix)
   }
   if (endpoint.includes("{region}")) {
     const region = input.region?.trim() ?? ""
@@ -267,6 +292,8 @@ export function storageProviderAccount(
   providerId: StorageProviderId,
   endpoint: string | null
 ): string {
+  if (providerId === "cloudflare-r2")
+    return parseR2Endpoint(endpoint)?.account ?? ""
   const template = STORAGE_PROVIDERS[providerId].endpointTemplate
   if (!template?.includes("{account}") || !endpoint) return ""
   const [prefix = "", suffix = ""] = template.split("{account}")

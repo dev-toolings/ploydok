@@ -1,4 +1,12 @@
 {
+  "verification": {
+    "title": "Vérifier l’intégrité",
+    "description": "Relire toute l’archive ({{size}}) et comparer la taille et l’empreinte SHA-256 avec l’original. Aucune ressource active ne sera restaurée et les données ne seront pas déchiffrées. Des frais de stockage peuvent s’appliquer.",
+    "passed": "L’archive relue est identique à l’original.",
+    "failed": "L’archive est illisible ou différente de l’original.",
+    "success": "Intégrité vérifiée",
+    "failure": "Échec de la vérification"
+  },
   "title": "Bases de données",
   "create": {
     "title": "Créer une base de données",

@@ -86,6 +86,7 @@ import {
 import { useRegistryCredentials } from "../../lib/registry-credentials"
 import { usePendingAction } from "../../lib/hooks/use-pending-action"
 import { blankToNull } from "../../lib/apps/transforms"
+import { ApplicationProjectSelect } from "./ApplicationProjectSelect"
 import { RepoSelector } from "./RepoSelector"
 import { GitLabRepoSelector } from "./GitLabRepoSelector"
 import { PlanSelector } from "./PlanSelector"
@@ -111,6 +112,8 @@ import type {
 interface CreateAppModalProps {
   open: boolean
   initialSource?: SourceKind | undefined
+  initialApplicationProjectId?: string
+  initialApplicationEnvironmentId?: string
   organizationId?: string
   onClose: () => void
   onCreated?: (appId: string) => void | Promise<void>
@@ -180,6 +183,8 @@ type BuildConfigField =
   | "runtimePort"
 
 export interface FormState {
+  applicationProjectId?: string
+  applicationEnvironmentId?: string
   name: string
   source: SourceKind
   selectedRepo: GitRepo | null
@@ -479,6 +484,8 @@ function localizedCreateError(error: unknown, fallback: string): string {
 export function CreateAppModal({
   open,
   initialSource,
+  initialApplicationProjectId,
+  initialApplicationEnvironmentId,
   organizationId,
   onClose,
   onCreated,
@@ -748,10 +755,12 @@ export function CreateAppModal({
     if (!open) return
     setForm((prev) => ({
       ...prev,
+      applicationProjectId: initialApplicationProjectId,
+      applicationEnvironmentId: initialApplicationEnvironmentId,
       domainSuffix: prev.domainSuffix || randomDomainSuffix(),
       createRequestId: prev.createRequestId || randomCreateRequestId(),
     }))
-  }, [open])
+  }, [open, initialApplicationProjectId, initialApplicationEnvironmentId])
 
   React.useEffect(() => {
     if (!domainCheck) return
@@ -1796,6 +1805,16 @@ function SourceStep({
           )}
         </p>
       </section>
+
+      {organizationId && (
+        <ApplicationProjectSelect
+          organizationId={organizationId}
+          value={form.applicationProjectId}
+          environmentId={form.applicationEnvironmentId}
+          onEnvironmentChange={(value) => setField("applicationEnvironmentId", value)}
+          onChange={(value) => setField("applicationProjectId", value)}
+        />
+      )}
 
       <section className="space-y-2">
         <label htmlFor="app-public-url" className="text-sm font-medium">
@@ -3552,6 +3571,8 @@ async function resolveDatabaseForCreate({
   createDatabase: (input: {
     organizationId?: string
     projectId: string
+    applicationProjectId?: string
+    applicationEnvironmentId?: string
     kind: DbKind
     name: string
     plan: DbPlan
@@ -3577,6 +3598,8 @@ async function resolveDatabaseForCreate({
   const created = await createDatabase({
     organizationId,
     projectId: organizationId,
+    applicationProjectId: form.applicationProjectId || undefined,
+    applicationEnvironmentId: form.applicationEnvironmentId || undefined,
     kind: form.database.newDatabaseKind,
     name: form.database.newDatabaseName.trim(),
     plan: form.database.newDatabasePlan,
@@ -4542,6 +4565,12 @@ export function buildCreateAppBody(
 
   if (organizationId) {
     body.organizationId = organizationId
+  }
+  if (form.applicationProjectId) {
+    body.applicationProjectId = form.applicationProjectId
+    if (form.applicationEnvironmentId) {
+      body.applicationEnvironmentId = form.applicationEnvironmentId
+    }
   }
   if (generatedDomain) {
     body.domain = generatedDomain

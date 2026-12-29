@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { z } from "zod"
+import {
+  CloudflareHostnameSchema,
+  CloudflareIdSchema,
+  CloudflareOriginSchema,
+  CloudflareTokenSchema,
+} from "./cloudflare"
 
 const HeaderNameSchema = z
   .string()
@@ -30,16 +36,32 @@ export const CdnConfigSchema = z.object({
 })
 export type CdnConfig = z.infer<typeof CdnConfigSchema>
 
-export const CloudflareManagedCdnSchema = z.object({
-  api_token: z.string().min(20).max(512).optional(),
-  zone_id: z.string().min(1).max(128),
-  zone_name: z.string().min(1).max(255).nullable().optional(),
-  hostname: z.string().min(1).max(255),
-  origin: z.string().min(1).max(255),
-  cache_ttl_s: z.number().int().min(0).max(86_400).default(300),
-  cache_paths: z.array(CachePathSchema).max(32).default([]),
-  headers: z.record(HeaderNameSchema, z.string().max(1024)).default({}),
-})
+export const CloudflareManagedCdnSchema = z
+  .object({
+    api_token: CloudflareTokenSchema.optional(),
+    zone_id: CloudflareIdSchema,
+    zone_name: z.string().min(1).max(255).nullable().optional(),
+    hostname: CloudflareHostnameSchema,
+    origin: CloudflareOriginSchema,
+    cache_ttl_s: z.number().int().min(0).max(86_400).default(7200),
+    cache_paths: z.array(CachePathSchema).max(32).default(["/assets/*"]),
+    cache_all: z.boolean().optional(),
+    headers: z.record(HeaderNameSchema, z.string().max(1024)).default({}),
+  })
+  .refine((row) => row.origin.toLowerCase() !== row.hostname, {
+    message: "The origin must differ from the proxied host",
+    path: ["origin"],
+  })
+  .refine(
+    (row) =>
+      !row.cache_ttl_s ||
+      row.cache_all ||
+      (row.cache_paths.length > 0 && !row.cache_paths.includes("/*")),
+    {
+      message: "Confirm caching the entire hostname",
+      path: ["cache_paths"],
+    }
+  )
 export type CloudflareManagedCdn = z.infer<typeof CloudflareManagedCdnSchema>
 
 export interface CloudflareManagedCdnStatus {
@@ -48,7 +70,10 @@ export interface CloudflareManagedCdnStatus {
   zone_name: string | null
   hostname: string | null
   origin: string | null
-  status: "pending" | "syncing" | "configured" | "failed" | null
+  status: "pending" | "syncing" | "configured" | "failed" | "disabled" | null
+  sync_step: "validation" | "cache" | "dns" | "caddy" | "disable" | null
+  last_purged_at: string | null
+  last_purge_error: string | null
   last_sync_error: string | null
   synced_at: string | null
   dns_record_id: string | null

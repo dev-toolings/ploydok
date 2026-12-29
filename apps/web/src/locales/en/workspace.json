@@ -296,6 +296,23 @@
   "deployments": {
     "title": "Deployments",
     "description": "Follow every application deployment in this workspace.",
+    "capacity": {
+      "button": "Concurrency",
+      "title": "Concurrent deployments",
+      "description": "This limit applies to all organizations on this server. Deployments of the same application still run one at a time.",
+      "limit": "Current limit",
+      "running": "Running",
+      "waiting": "Waiting",
+      "host": "{{cpus}} vCPUs · 1 min load of {{load}} · {{available}} GiB available out of {{total}} GiB",
+      "unavailable": "Server measurements are unavailable. Automatic mode allows one deployment at a time.",
+      "mode": "Maximum concurrent deployments",
+      "auto": "Automatic (currently {{limit}})",
+      "hint": "Automatic mode considers server load and available memory. Lowering the limit lets running deployments finish.",
+      "warning": "This limit exceeds the server recommendation and may slow down live applications.",
+      "loadError": "Could not load server capacity.",
+      "saveError": "Could not confirm the new limit. Refresh to check the applied value.",
+      "saved": "Deployment limit saved."
+    },
     "history": "Deployment history",
     "historyHint": "Filter, inspect logs, and manage deployments across applications.",
     "summary": "Deployment summary",

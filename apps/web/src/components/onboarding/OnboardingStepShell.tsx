@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import * as React from "react"
-import { RiCheckLine, RiLogoutBoxRLine } from "@remixicon/react"
+import { useRouter } from "@tanstack/react-router"
+import {
+  RiArrowRightLine,
+  RiCheckLine,
+  RiLogoutBoxRLine,
+} from "@remixicon/react"
+import { toast } from "sonner"
 import { Button } from "@workspace/ui/components/button"
 import {
   Stepper,
@@ -13,7 +18,14 @@ import {
 } from "@workspace/ui/components/stepper"
 import { cn } from "@workspace/ui/lib/utils"
 import { useTranslation } from "react-i18next"
+import { usePendingAction } from "../../lib/hooks/use-pending-action"
+import {
+  onboardingDashboardHref,
+  rememberOnboardingChoice,
+} from "../../lib/onboarding"
 import { ThemeToggle } from "../theme/ThemeToggle"
+import type * as React from "react"
+import type { Me } from "@ploydok/shared"
 
 export type OnboardingStep = "provider" | "project" | "deploy"
 
@@ -38,11 +50,15 @@ const STEP_KEYS: Record<
 }
 
 export function OnboardingStepShell({
+  me,
+  busy = false,
   activeStep,
   children,
   onBack,
   onLogout,
 }: {
+  me: Pick<Me, "id" | "default_organization">
+  busy?: boolean
   activeStep: OnboardingStep
   children: React.ReactNode
   onBack?: () => void
@@ -50,12 +66,20 @@ export function OnboardingStepShell({
 }): React.JSX.Element {
   const { t } = useTranslation("onboarding")
   const activeIndex = stepOrder.indexOf(activeStep)
+  const router = useRouter()
+  const skip = usePendingAction(
+    async () => {
+      rememberOnboardingChoice(me.id, "skipped")
+      await router.navigate({
+        href: onboardingDashboardHref(me.default_organization?.slug),
+        replace: true,
+      })
+    },
+    { keepPendingOnSuccess: true, onError: () => toast.error(t("skipFailed")) }
+  )
 
   return (
     <main className="relative flex min-h-dvh bg-background text-foreground">
-      <div className="absolute top-4 right-4 z-20 hidden md:block">
-        <ThemeToggle />
-      </div>
       <aside className="hidden w-[15rem] shrink-0 p-2 md:block md:w-[19rem] md:p-3 lg:w-[22rem] lg:p-4">
         <div className="relative isolate flex h-full min-h-[calc(100dvh-2rem)] w-full flex-col overflow-hidden rounded-2xl border border-border bg-[#f7f7f8] px-5 pb-5 text-foreground dark:bg-[#09090b]">
           <div
@@ -173,7 +197,34 @@ export function OnboardingStepShell({
         </div>
       </aside>
 
-      <section className="flex min-w-0 flex-1 flex-col overflow-y-auto px-6 py-8 sm:px-10 md:px-14 lg:py-10">
+      <section className="flex min-w-0 flex-1 flex-col px-5 pb-8 sm:px-10 md:px-14 lg:pb-10">
+        <div className="sticky top-0 z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 bg-background py-3 md:-mr-10 md:justify-end md:py-4">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-auto min-h-11 max-w-full gap-1.5 py-2 text-balance whitespace-normal md:min-h-9"
+            disabled={busy}
+            loading={skip.pending}
+            onClick={() => void skip.run().catch(() => undefined)}
+          >
+            {t("skipSetup")}
+            <RiArrowRightLine className="size-4" aria-hidden />
+          </Button>
+          <div className="flex items-center gap-1">
+            <ThemeToggle />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="md:hidden"
+              onClick={onLogout}
+            >
+              <RiLogoutBoxRLine aria-hidden className="size-3.5" />
+              <span className="sr-only">{t("logOut")}</span>
+            </Button>
+          </div>
+        </div>
         <div className="mx-auto flex w-full max-w-[28rem] shrink-0 items-center gap-3 pb-6 md:hidden">
           {onBack ? (
             <Button
@@ -200,20 +251,13 @@ export function OnboardingStepShell({
           <span className="text-xs font-medium text-muted-foreground">
             {t(STEP_KEYS[activeStep].label)}
           </span>
-          <ThemeToggle />
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={onLogout}
-          >
-            <RiLogoutBoxRLine aria-hidden className="size-3.5" />
-            <span className="sr-only">{t("logOut")}</span>
-          </Button>
         </div>
         {/* m-auto rather than justify-center: in a scrollable flex column,
             centering through alignment clips the top once content overflows. */}
-        <div className="m-auto flex w-full max-w-[28rem] flex-col">
+        <div
+          className="m-auto flex w-full max-w-[28rem] flex-col"
+          inert={skip.pending}
+        >
           {children}
         </div>
       </section>

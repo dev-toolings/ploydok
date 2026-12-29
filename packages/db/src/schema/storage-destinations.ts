@@ -37,6 +37,13 @@ export const storage_destinations = pgTable(
       enum: ["success", "failure"],
     }),
     last_test_error: text("last_test_error"),
+    restore_checked_at: timestamp("restore_checked_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    restore_check_status: text("restore_check_status", {
+      enum: ["success", "failure"],
+    }),
     created_at: timestamp("created_at", {
       withTimezone: true,
       mode: "date",

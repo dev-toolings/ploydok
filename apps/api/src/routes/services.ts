@@ -124,6 +124,8 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
     try {
       const row = await installFromTemplate({ agent, db }, user.id, {
         projectId: parsed.data.projectId,
+        applicationProjectId: parsed.data.applicationProjectId,
+        applicationEnvironmentId: parsed.data.applicationEnvironmentId,
         templateId: parsed.data.templateId,
         templateVersion: parsed.data.templateVersion,
         name: parsed.data.name,
@@ -165,6 +167,17 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
     const user = getUser(c)
     const svc = await getServiceForOwner(db, c.req.param("id")!, user.id)
     if (!svc) return c.json({ error: { code: "NOT_FOUND", message: "Service not found" } }, 404)
+    if (svc.template_id === "cloudflared") {
+      return c.json(
+        {
+          error: {
+            code: "FORBIDDEN",
+            message: "Connector credentials cannot be revealed",
+          },
+        },
+        403
+      )
+    }
     const values = await revealServiceSecrets(svc)
     await db.insert(audit_log).values({
       user_id: user.id, action: "service.secrets.revealed", target_type: "service",

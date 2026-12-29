@@ -10,6 +10,9 @@ import i18n from "./i18n"
 
 export interface Backup {
   id: string
+  canVerify?: boolean
+  restoreCheckStatus?: "success" | "failure" | null
+  restoreCheckedAt?: string | null
   databaseId?: string
   appId?: string
   volumeId?: string
@@ -227,6 +230,23 @@ export function useRestoreBackup(databaseId: string) {
     onError: (err: Error) => {
       toast.error(i18n.t("databases:toasts.restoreFailed", { message: err.message }))
     },
+  })
+}
+
+export function useVerifyBackup(target: BackupTarget) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<{ ok: boolean }>(
+        `${backupsPath(target)}/${encodeURIComponent(id)}/verify`,
+        { method: "POST" }
+      ),
+    onSuccess: async (result) => {
+      await qc.invalidateQueries({ queryKey: backupsKey(target) })
+      if (result.ok) toast.success(i18n.t("databases:verification.passed"))
+      else toast.error(i18n.t("databases:verification.failed"))
+    },
+    onError: () => toast.error(i18n.t("databases:verification.failed")),
   })
 }
 

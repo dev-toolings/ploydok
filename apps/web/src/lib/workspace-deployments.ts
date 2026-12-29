@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
 import {
-  keepPreviousData,
+  focusManager,
   useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { apiFetch, invalidateGetCache } from "./api"
-import { useEventsSubscription } from "./events-provider"
+import { useEventsConnected, useEventsSubscription } from "./events-provider"
 import { notifyMutationError } from "./second-factor-toast"
 import i18n from "./i18n"
 import type { ApiError } from "./api"
@@ -136,7 +136,9 @@ export function workspaceDeploymentsQueryKey(
 
 export function workspaceDeploymentsPath(
   orgSlug: string,
-  filters: WorkspaceDeploymentFilters
+  filters: WorkspaceDeploymentFilters,
+  projectId?: string,
+  environmentId?: string | null
 ): string {
   const params = new URLSearchParams({
     page: String(filters.page),
@@ -150,7 +152,11 @@ export function workspaceDeploymentsPath(
         : String(value)
     params.set(key, normalizedValue)
   }
-  return `/organizations/${encodeURIComponent(orgSlug)}/deployments?${params}`
+  if (projectId && environmentId !== undefined) {
+    params.set("environmentId", environmentId ?? "production")
+  }
+  const scope = projectId ? `/application-projects/${encodeURIComponent(projectId)}` : ""
+  return `/organizations/${encodeURIComponent(orgSlug)}${scope}/deployments?${params}`
 }
 
 function normalizeDateForApi(value: string, endOfDay: boolean): string {
@@ -158,11 +164,11 @@ function normalizeDateForApi(value: string, endOfDay: boolean): string {
   return `${value}T${endOfDay ? "23:59:59.999" : "00:00:00.000"}Z`
 }
 
-function hasActiveDeployments(
-  deployments?: Array<WorkspaceDeployment>
-): boolean {
+function hasActiveDeployments(data?: WorkspaceDeploymentsResponse): boolean {
   return Boolean(
-    deployments?.some(
+    data?.summary.pending ||
+    data?.summary.running ||
+    data?.deployments.some(
       (deployment) =>
         deployment.status === "pending" || deployment.status === "running"
     )
@@ -185,14 +191,50 @@ function invalidateWorkspaceDeploymentCaches(
 export function useWorkspaceDeployments(
   orgSlug: string,
   filters: WorkspaceDeploymentFilters,
-  organizationAppIds?: ReadonlyArray<string>
+  organizationAppIds?: ReadonlyArray<string>,
+  projectId?: string,
+  environmentId?: string | null
 ) {
-  const queryClient = useQueryClient()
-  const queryKey = workspaceDeploymentsQueryKey(orgSlug, filters)
+  const baseKey = workspaceDeploymentsQueryKey(orgSlug, filters)
+  const queryKey = projectId ? [...baseKey, projectId, environmentId] : baseKey
+  const path = workspaceDeploymentsPath(orgSlug, filters, projectId, environmentId)
+  const connected = useEventsConnected()
+  const wasConnected = React.useRef(connected)
   const organizationApps = React.useMemo(
     () => (organizationAppIds ? new Set(organizationAppIds) : null),
     [organizationAppIds]
   )
+
+  const result = useQuery<WorkspaceDeploymentsResponse, ApiError>({
+    queryKey,
+    queryFn: () => apiFetch<WorkspaceDeploymentsResponse>(path),
+    enabled: Boolean(orgSlug),
+    staleTime: 0,
+    placeholderData: (previous, previousQuery) =>
+      !projectId && previousQuery?.queryKey[1] === orgSlug
+        ? previous
+        : undefined,
+    refetchOnWindowFocus: "always",
+    refetchOnReconnect: "always",
+    // Browser timers may be throttled. Keep checking known active jobs even
+    // in a hidden tab, then reconcile immediately on focus or SSE reconnect.
+    refetchIntervalInBackground: true,
+    refetchInterval: (query) => {
+      if (hasActiveDeployments(query.state.data)) return 3_000
+      return focusManager.isFocused() ? 30_000 : false
+    },
+  })
+  const { refetch } = result
+  const refresh = React.useCallback(() => {
+    if (!orgSlug) return
+    invalidateGetCache(path)
+    void refetch()
+  }, [orgSlug, path, refetch])
+
+  React.useEffect(() => {
+    if (connected && !wasConnected.current) refresh()
+    wasConnected.current = connected
+  }, [connected, refresh])
 
   const refreshFromEvent = React.useCallback(
     (event: { appId?: string }) => {
@@ -202,12 +244,9 @@ export function useWorkspaceDeployments(
       ) {
         return
       }
-      invalidateGetCache()
-      void queryClient.invalidateQueries({
-        queryKey: ["organizations", orgSlug, "deployments"],
-      })
+      refresh()
     },
-    [organizationApps, orgSlug, queryClient]
+    [organizationApps, refresh]
   )
 
   useEventsSubscription("build.started", refreshFromEvent)
@@ -215,18 +254,7 @@ export function useWorkspaceDeployments(
   useEventsSubscription("build.failed", refreshFromEvent)
   useEventsSubscription("build.cancelled", refreshFromEvent)
 
-  return useQuery<WorkspaceDeploymentsResponse, ApiError>({
-    queryKey,
-    queryFn: () =>
-      apiFetch<WorkspaceDeploymentsResponse>(
-        workspaceDeploymentsPath(orgSlug, filters)
-      ),
-    enabled: Boolean(orgSlug),
-    staleTime: 10_000,
-    placeholderData: keepPreviousData,
-    refetchInterval: (query) =>
-      hasActiveDeployments(query.state.data?.deployments) ? 3_000 : 30_000,
-  })
+  return result
 }
 
 export function useWorkspaceDeploymentActions(orgSlug: string) {

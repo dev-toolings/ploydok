@@ -4,9 +4,11 @@ import { RiArrowLeftLine, RiExternalLinkLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 import {
   LocalFolderSchema,
+  R2_JURISDICTIONS,
   STORAGE_PROVIDERS,
   buildStorageProviderEndpoint,
   parseAzureConnectionString,
+  parseR2Endpoint,
   storageProviderAccount,
 } from "@ploydok/shared"
 import { Button } from "@workspace/ui/components/button"
@@ -31,39 +33,22 @@ import {
 } from "../i18n/dialog"
 import { ApiError } from "../../lib/api/errors"
 import { ProviderMark } from "./ProviderMark"
-import type { StorageProvider } from "@ploydok/shared"
+import type { R2Jurisdiction, StorageProvider } from "@ploydok/shared"
 import type {
   StorageDestination,
   StorageDestinationInput,
   StorageProviderId,
 } from "../../lib/storage-destinations"
 
-const PROVIDER_GROUPS: Array<{
-  key: "groupCloud" | "groupSelfHosted" | "groupServer"
-  providers: Array<StorageProviderId>
-}> = [
-  {
-    key: "groupCloud",
-    providers: [
-      "aws",
-      "cloudflare-r2",
-      "azure-blob",
-      "gcs",
-      "backblaze-b2",
-      "wasabi",
-      "digitalocean-spaces",
-      "hetzner",
-      "scaleway",
-      "ovhcloud",
-    ],
-  },
-  { key: "groupSelfHosted", providers: ["minio", "s3-compatible"] },
+const PROVIDER_GROUPS = [
+  { key: "groupCloud", providers: ["aws", "cloudflare-r2", "scaleway"] },
   { key: "groupServer", providers: ["local"] },
-]
+] as const
 
 interface FormState {
   name: string
   account: string
+  jurisdiction: R2Jurisdiction
   region: string
   bucket: string
   endpoint: string
@@ -98,6 +83,7 @@ function initialState(
     return {
       name: "",
       account: "",
+      jurisdiction: "default",
       region: "",
       bucket: "",
       endpoint: "",
@@ -113,12 +99,18 @@ function initialState(
     ? storageProviderAccount(preset.id, destination.endpoint) ||
       pathStyleAccount(preset, destination.endpoint)
     : ""
+  const jurisdiction =
+    preset.id === "cloudflare-r2"
+      ? (parseR2Endpoint(destination?.endpoint ?? null)?.jurisdiction ??
+        "default")
+      : "default"
   const derived = buildStorageProviderEndpoint(preset.id, {
     account,
+    jurisdiction,
     region: destination?.region ?? preset.defaultRegion,
   })
   // A stored endpoint that the preset would not produce is an override
-  // (EU jurisdiction, Azurite...). Keep it visible instead of losing it.
+  // (private endpoint or emulator). Keep it visible instead of losing it.
   const endpoint =
     destination?.endpoint &&
     (preset.customEndpoint || destination.endpoint !== derived)
@@ -127,6 +119,7 @@ function initialState(
   return {
     name: destination?.name ?? name,
     account,
+    jurisdiction,
     region: destination?.region ?? preset.defaultRegion ?? "",
     bucket: destination?.bucket ?? "",
     endpoint,
@@ -135,7 +128,7 @@ function initialState(
     accountKey: "",
     connectionString: "",
     localFolder: "",
-    createBucket: !destination,
+    createBucket: !destination && preset.id !== "cloudflare-r2",
   }
 }
 
@@ -154,6 +147,7 @@ function pathStyleAccount(
 
 export function DestinationFormDialog({
   open,
+  initialProvider,
   destination,
   localRoot,
   isPending,
@@ -161,8 +155,9 @@ export function DestinationFormDialog({
   onSubmit,
 }: {
   open: boolean
-  destination: StorageDestination | null
+  initialProvider?: "cloudflare-r2"
   localRoot: string | undefined
+  destination: StorageDestination | null
   isPending: boolean
   onOpenChange: (open: boolean) => void
   onSubmit: (
@@ -181,11 +176,17 @@ export function DestinationFormDialog({
 
   React.useEffect(() => {
     if (!open) return
-    const id = destination?.provider ?? null
+    const id = destination?.provider ?? initialProvider ?? null
     setProviderId(id)
-    setForm(initialState(id ? STORAGE_PROVIDERS[id] : null, destination, ""))
+    setForm(
+      initialState(
+        id ? STORAGE_PROVIDERS[id] : null,
+        destination,
+        id ? t(`providers.${id}.defaultName`) : ""
+      )
+    )
     setError(null)
-  }, [destination, open])
+  }, [destination, initialProvider, open, t])
 
   const preset = providerId ? STORAGE_PROVIDERS[providerId] : null
 
@@ -205,6 +206,7 @@ export function DestinationFormDialog({
     key: TKey,
     value: FormState[TKey]
   ): void => {
+    setError(null)
     setForm((current) => ({ ...current, [key]: value }))
   }
 
@@ -232,6 +234,7 @@ export function DestinationFormDialog({
   const derivedEndpoint = preset
     ? buildStorageProviderEndpoint(preset.id, {
         account: form.account,
+        jurisdiction: form.jurisdiction,
         region: form.region,
       })
     : undefined
@@ -298,21 +301,26 @@ export function DestinationFormDialog({
       if (err instanceof ApiError && err.code === "LOCAL_FOLDER_TAKEN") {
         return setError("localFolderTaken")
       }
-      throw err
+      // The mutation already reports the provider error. Keep the form editable.
+      return
     }
   }
 
   const title = destination
     ? t("editTitle")
-    : preset
-      ? t("createTitleFor", { provider: t(`providers.${preset.id}.name`) })
-      : t("createTitle")
+    : preset?.kind === "local"
+      ? t("localTitle")
+      : preset
+        ? t("createTitleFor", { provider: t(`providers.${preset.id}.name`) })
+        : t("createTitle")
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[min(52rem,calc(100dvh-2rem))] overflow-y-auto sm:max-w-3xl">
+      <DialogContent className="max-h-[min(52rem,calc(100dvh-2rem))] grid-cols-1 overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
+          <DialogTitle className="pr-8 leading-snug text-balance">
+            {title}
+          </DialogTitle>
           <DialogDescription>
             {destination
               ? t("editDescription")
@@ -327,17 +335,17 @@ export function DestinationFormDialog({
         ) : (
           <form
             onSubmit={(event) => void handleSubmit(event)}
-            className="space-y-5"
+            className="min-w-0 space-y-5"
             noValidate
           >
-            <div className="flex items-center gap-3 rounded-lg border border-panel-border/70 bg-panel-inset p-3">
+            <div className="flex flex-wrap items-center gap-3 rounded-lg border border-panel-border/70 bg-panel-inset p-3">
               <ProviderMark provider={preset.id} />
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-[1_1_9rem]">
                 <p className="text-sm font-medium text-foreground">
                   {t(`providers.${preset.id}.name`)}
                 </p>
                 {effectiveEndpoint ? (
-                  <p className="truncate font-mono text-xs text-muted-foreground">
+                  <p className="font-mono text-xs wrap-anywhere text-muted-foreground">
                     {effectiveEndpoint}
                   </p>
                 ) : preset.id === "aws" ? (
@@ -352,7 +360,7 @@ export function DestinationFormDialog({
                   variant="ghost"
                   size="sm"
                   onClick={() => setProviderId(null)}
-                  className="gap-1.5"
+                  className="ml-auto gap-1.5"
                 >
                   <RiArrowLeftLine aria-hidden="true" />
                   {t("changeProvider")}
@@ -366,7 +374,6 @@ export function DestinationFormDialog({
                 value={form.name}
                 onChange={(event) => update("name", event.target.value)}
                 required
-                autoFocus
               />
             </Field>
 
@@ -464,7 +471,7 @@ function ProviderPicker({
           <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
             {t(group.key)}
           </h3>
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
             {group.providers.map((id) => (
               <button
                 key={id}
@@ -538,7 +545,7 @@ function RemoteFields({
         </Field>
       ) : null}
 
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         {preset.customEndpoint ? (
           <Field
             id="storage-destination-endpoint"
@@ -575,6 +582,32 @@ function RemoteFields({
           </Field>
         ) : null}
 
+        {preset.id === "cloudflare-r2" ? (
+          <Field
+            id="storage-r2-jurisdiction"
+            label={t("r2Jurisdiction")}
+            hint={form.endpoint ? t("r2Override") : t("r2JurisdictionHint")}
+          >
+            <Select
+              value={form.jurisdiction}
+              disabled={Boolean(form.endpoint.trim())}
+              onValueChange={(value) =>
+                update("jurisdiction", value as R2Jurisdiction)
+              }
+            >
+              <SelectTrigger id="storage-r2-jurisdiction" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {R2_JURISDICTIONS.map((j) => (
+                  <SelectItem key={j} value={j}>
+                    {t(`r2Locations.${j}`)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+        ) : null}
         {preset.regions.length > 0 ? (
           <Field
             id="storage-destination-region"
@@ -632,7 +665,7 @@ function RemoteFields({
               href={preset.credentialsUrl}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+              className="inline-flex min-w-0 items-center gap-1 text-xs font-medium text-pretty text-primary hover:underline"
             >
               {t("credentialsHelp", {
                 provider: t(`providers.${preset.id}.name`),
@@ -654,7 +687,7 @@ function RemoteFields({
             />
           </Field>
         ) : (
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field id="storage-destination-access-key" label={t(labels.access)}>
               <Input
                 id="storage-destination-access-key"
@@ -699,7 +732,9 @@ function RemoteFields({
               {azure ? t("createContainer") : t("createBucket")}
             </span>
             <span className="block text-xs text-muted-foreground">
-              {t("createBucketHint")}
+              {preset.id === "cloudflare-r2"
+                ? t(form.createBucket ? "r2CreateHint" : "r2ExistingHint")
+                : t("createBucketHint")}
             </span>
           </span>
           <Switch
@@ -733,6 +768,7 @@ function RemoteFields({
                 placeholder={
                   buildStorageProviderEndpoint(preset.id, {
                     account: form.account || "account",
+                    jurisdiction: form.jurisdiction,
                     region: form.region,
                   }) ?? undefined
                 }
@@ -773,7 +809,7 @@ function Field({
   children: React.ReactNode
 }): React.JSX.Element {
   return (
-    <div className={cn("space-y-1.5", className)}>
+    <div className={cn("min-w-0 space-y-1.5 wrap-anywhere", className)}>
       <Label htmlFor={id}>{label}</Label>
       {children}
       {error ? (

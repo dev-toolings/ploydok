@@ -22,13 +22,21 @@ import {
   DialogTrigger,
 } from "../../i18n/dialog"
 import { useImportGitHubApp } from "../../../lib/github"
-import { apiBaseUrl } from "../../../lib/api/base"
+import { GitHubUrls } from "./GitHubSetupHelp"
 import { AddGitHubOrganizationApp } from "./AddGitHubOrganizationApp"
-import type { GitHubAppSummary, ImportGitHubAppPayload } from "../../../lib/github"
+import { GitHubWebhookField, useGitHubWebhook } from "./GitHubWebhookField"
+import type {
+  GitHubAppSummary,
+  ImportGitHubAppPayload,
+} from "../../../lib/github"
 
 interface GitHubAppSetupCardProps {
   isPending?: boolean
-  onCreate?: (organization?: string, baseUrl?: string) => void
+  onCreate?: (
+    organization: string | undefined,
+    baseUrl: string | undefined,
+    endpoint: string | null
+  ) => void
   onImported: () => void
   error?: string | null
   mode?: "setup" | "reconnect"
@@ -56,14 +64,16 @@ export function GitHubAppSetupCard({
   const enterpriseErrorId = React.useId()
   const [enterpriseUrl, setEnterpriseUrl] = React.useState("")
   const [enterpriseUrlInvalid, setEnterpriseUrlInvalid] = React.useState(false)
+  const delivery = useGitHubWebhook()
   const handleCreate = (): void => {
+    if (!delivery.valid) return
     const baseUrl = enterpriseUrl.trim()
     // The API holds the full rule; this only catches the obvious typo early.
     if (baseUrl && !/^https:\/\/[^/\s]+\.[^/\s]+\/?$/.test(baseUrl)) {
       setEnterpriseUrlInvalid(true)
       return
     }
-    onCreate?.(undefined, baseUrl || undefined)
+    onCreate?.(undefined, baseUrl || undefined, delivery.endpoint)
   }
   const [selectedAppId, setSelectedAppId] = React.useState("")
   const registeredApp =
@@ -86,7 +96,6 @@ export function GitHubAppSetupCard({
         defaultValue: importApp.error.message,
       })
     : null
-  const reconnectUrls = useReconnectUrls()
   const appId = (registeredApps ? registeredApp?.app_id ?? "" : form.appId).trim()
   const slug = (registeredApps ? registeredApp?.slug ?? "" : form.slug).trim()
   const name = (registeredApps ? registeredApp?.name ?? "" : form.name).trim()
@@ -164,11 +173,18 @@ export function GitHubAppSetupCard({
       {mode === "setup" && !showImport && onCreate && (
         <div className="flex w-full flex-wrap items-center gap-2">
           {!organizationOpen && (
+            <GitHubWebhookField
+              state={delivery}
+              disabled={Boolean(isPending)}
+            />
+          )}
+          {!organizationOpen && (
             <Button
               type="button"
               onClick={handleCreate}
               size="sm"
               loading={isPending}
+              disabled={!delivery.valid}
               className="max-sm:min-h-11"
             >
               {isPending ? t("github.redirecting") : t("github.createApp")}
@@ -180,6 +196,7 @@ export function GitHubAppSetupCard({
             error={error ?? null}
             onOpenChange={setOrganizationOpen}
             initialEnterpriseUrl={enterpriseUrl}
+            delivery={delivery}
           />
         </div>
       )}
@@ -232,13 +249,7 @@ export function GitHubAppSetupCard({
               {showImport ? t("common:cancel") : t("github.reconnectExisting")}
             </Button>
           )}
-          {showImport && (
-            <ReconnectGuide
-              appSlug={slug}
-              apiOrigin={reconnectUrls.apiOrigin}
-              webOrigin={reconnectUrls.webOrigin}
-            />
-          )}
+          {showImport && <ReconnectGuide appSlug={slug} />}
         </div>
       )}
       {showImport && (
@@ -361,40 +372,11 @@ export function GitHubAppSetupCard({
   )
 }
 
-function useReconnectUrls(): { apiOrigin: string; webOrigin: string } {
-  const [origins, setOrigins] = React.useState({
-    apiOrigin: "https://<your-ploydok-api>",
-    webOrigin: "https://<your-ploydok-instance>",
-  })
-
-  React.useEffect(() => {
-    const base = apiBaseUrl().replace(/\/$/, "")
-    const webOrigin = window.location.origin
-    setOrigins({
-      apiOrigin: /^https?:\/\//.test(base) ? base : webOrigin,
-      webOrigin,
-    })
-  }, [])
-
-  return origins
-}
-
-function ReconnectGuide({
-  appSlug,
-  apiOrigin,
-  webOrigin,
-}: {
-  appSlug: string
-  apiOrigin: string
-  webOrigin: string
-}): React.JSX.Element {
+function ReconnectGuide({ appSlug }: { appSlug: string }): React.JSX.Element {
   const { t } = useTranslation("settings")
   const appSettingsUrl = appSlug
     ? `https://github.com/settings/apps/${encodeURIComponent(appSlug)}`
     : "https://github.com/settings/apps"
-  const callbackUrl = `${apiOrigin}/github/app/callback`
-  const setupUrl = `${apiOrigin}/github/app/setup`
-  const webhookUrl = `${apiOrigin}/github/webhook`
 
   return (
     <Dialog>
@@ -467,37 +449,11 @@ function ReconnectGuide({
             <p className="text-muted-foreground">
               {t("github.guideStep2Body")}
             </p>
-            <dl className="grid gap-2 rounded-md bg-muted/50 p-3">
-              <GuideValue label={t("github.homepageUrl")} value={webOrigin} />
-              <GuideValue label={t("github.callbackUrl")} value={callbackUrl} />
-              <GuideValue label={t("github.setupUrl")} value={setupUrl} />
-              <GuideValue label={t("github.webhookUrl")} value={webhookUrl} />
-            </dl>
-            {apiOrigin.includes("localhost") ||
-            apiOrigin.includes("127.0.0.1") ? (
-              <p className="text-muted-foreground">
-                {t("github.localhostHint")}
-              </p>
-            ) : null}
+            <GitHubUrls />
           </div>
         </details>
       </DialogContent>
     </Dialog>
-  )
-}
-
-function GuideValue({
-  label,
-  value,
-}: {
-  label: string
-  value: string
-}): React.JSX.Element {
-  return (
-    <div className="grid gap-0.5 sm:grid-cols-[110px_minmax(0,1fr)] sm:gap-3">
-      <dt className="font-medium text-muted-foreground">{label}</dt>
-      <dd className="font-mono text-[11px] break-all select-all">{value}</dd>
-    </div>
   )
 }
 

@@ -3,6 +3,7 @@ import * as React from "react"
 import { apiFetch } from "../api"
 import { apiBaseUrl, apiWebSocketBaseUrl } from "../api/base"
 import i18n from "../i18n"
+import { useSseEnabled } from "./use-stream-visibility"
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -520,8 +521,9 @@ export type LogSource =
   | { kind: "database"; resourceId: string }
   | { kind: "service"; resourceId: string; containerIndex?: number }
 
-export interface ResolvedLogSource {
-  wsPath: string
+export type ResolvedLogSource = (
+  { ssePath: string; wsPath?: never } | { wsPath: string; ssePath?: never }
+) & {
   snapshot:
     { type: "archive"; path: string } | { type: "runtime"; path: string }
 }
@@ -538,7 +540,7 @@ function isAppBuildSource(
 }
 
 /**
- * Maps a log source to the live WebSocket path and the HTTP snapshot/archive
+ * Maps a log source to the live stream path and the HTTP snapshot/archive
  * fallback used by the same viewer for apps, databases, and services.
  */
 export function resolveLogSource(source: LogSource): ResolvedLogSource {
@@ -580,7 +582,7 @@ export function resolveLogSource(source: LogSource): ResolvedLogSource {
     params.set("source", source.runtimeSource)
   const query = params.size ? `?${params}` : ""
   return {
-    wsPath: `/ws/apps/${source.resourceId}/logs${query}`,
+    ssePath: `/apps/${source.resourceId}/runtime-logs/stream${query}`,
     snapshot: {
       type: "runtime",
       path: `/apps/${source.resourceId}/runtime-logs${query}`,
@@ -610,7 +612,7 @@ export type RuntimeSnapshotFallback =
 
 /**
  * Turns a runtime-log HTTP payload (app, database, or service) into the same
- * envelope lines the live WebSocket feeds into parseLogEntries.
+ * envelope lines the live stream feeds into parseLogEntries.
  */
 export function runtimeSnapshotToFallback(
   data: RuntimeLogSnapshot
@@ -696,17 +698,64 @@ function controlMessageKind(text: string): "missing" | "ignore" | null {
   }
 }
 
+// Runtime SSE sends its tail again after reconnecting. The combined view
+// replays HTTP requests and container output independently. Match occurrences
+// so two identical writes in the same millisecond can both survive.
+function replayFilter(previous: Array<LogLine>) {
+  if (!previous.length) return null
+  const oldest = new Map<boolean, number>()
+  const counts = new Map<string, number>()
+  const key = (entry: LogLine) =>
+    JSON.stringify([
+      entry.t,
+      entry.stream,
+      entry.request?.requestId,
+      entry.text,
+    ])
+  for (const entry of previous) {
+    if (entry.t === undefined) continue
+    const request = Boolean(entry.request)
+    oldest.set(request, Math.min(entry.t, oldest.get(request) ?? Infinity))
+    const id = key(entry)
+    counts.set(id, (counts.get(id) ?? 0) + 1)
+  }
+  return (entry: LogLine) => {
+    // Skip the prefix already trimmed from the viewer, but allow a new
+    // request within the replay window even if completions arrived out of order.
+    if (!counts.size || entry.t === undefined) return true
+    const start = oldest.get(Boolean(entry.request))
+    if (start === undefined) return true
+    if (entry.t < start) return false
+    const id = key(entry)
+    const count = counts.get(id)
+    if (!count) return true
+    if (count === 1) counts.delete(id)
+    else counts.set(id, count - 1)
+    return false
+  }
+}
+
 export function useLogStream({
   source,
   maxLines,
 }: UseLogStreamOptions): UseLogStreamResult {
   const cap = Math.min(maxLines ?? ABSOLUTE_MAX_LINES, ABSOLUTE_MAX_LINES)
   const resolved = resolveLogSource(source)
+  const sseEnabled = useSseEnabled()
+  const suspended = Boolean(resolved.ssePath) && !sseEnabled
   const archiveOnly = source.kind === "app" && Boolean(source.archiveOnly)
   const isBuild = isAppBuildSource(source)
 
   const [provenance, setProvenance] = React.useState<LogProvenance | null>(null)
-  const [lines, setLines] = React.useState<Array<LogLine>>([])
+  const [lines, renderLines] = React.useState<Array<LogLine>>([])
+  // Snapshot and live events can arrive before React commits the previous
+  // batch. Always resume from the last accepted line, even in that interval.
+  const retained = React.useRef(lines)
+  const accept = React.useRef<ReturnType<typeof replayFilter>>(null)
+  const setLines = React.useCallback((next: Array<LogLine>) => {
+    retained.current = next
+    renderLines(next)
+  }, [])
   const [status, setStatus] = React.useState<LogStreamStatus>("connecting")
   const [snapshotLoadedAt, setSnapshotLoadedAt] = React.useState<number | null>(
     null
@@ -725,24 +774,24 @@ export function useLogStream({
 
   const appendParsedEntries = React.useCallback(
     (parsedEntries: Array<ParsedLogLine>) => {
-      if (parsedEntries.length === 0) return
-      const timestamp = parsedEntries[parsedEntries.length - 1].t
+      const fresh = accept.current
+        ? parsedEntries.filter(accept.current)
+        : parsedEntries
+      if (fresh.length === 0) return
+      const timestamp = fresh[fresh.length - 1].t
       setLastLineAt(
         typeof timestamp === "number" && Number.isFinite(timestamp)
           ? timestamp
           : Date.now()
       )
-      setLines((prev) => {
-        const entries = parsedEntries.map((parsed) => {
-          const id = ++counterRef.current
-          const entry: LogLine = { ...parsed, id }
-          return entry
-        })
-        const next = [...prev, ...entries]
-        return next.length > cap ? next.slice(next.length - cap) : next
-      })
+      const entries = fresh.map((parsed) => ({
+        ...parsed,
+        id: ++counterRef.current,
+      }))
+      const next = [...retained.current, ...entries]
+      setLines(next.length > cap ? next.slice(next.length - cap) : next)
     },
-    [cap]
+    [cap, setLines]
   )
 
   const appendLine = React.useCallback(
@@ -758,12 +807,14 @@ export function useLogStream({
 
   // When maxLines changes (user picks a smaller volume), trim existing lines
   React.useEffect(() => {
-    setLines((prev) =>
-      prev.length > cap ? prev.slice(prev.length - cap) : prev
-    )
-  }, [cap])
+    const prev = retained.current
+    if (prev.length > cap) setLines(prev.slice(prev.length - cap))
+  }, [cap, setLines])
 
+  // Only a different source can invalidate the displayed runtime history.
+  const resetAttempt = resolved.ssePath ? 0 : attempt
   React.useEffect(() => {
+    accept.current = null
     setLines([])
     setProvenance(null)
     setError(null)
@@ -771,12 +822,47 @@ export function useLogStream({
     setSnapshotLoadedAt(null)
     setLastLineAt(null)
     normalizerRef.current = createLogEntryNormalizer()
+  }, [
+    resolved.ssePath,
+    resolved.wsPath,
+    resolved.snapshot.path,
+    resolved.snapshot.type,
+    archiveOnly,
+    isBuild,
+    resetAttempt,
+    setLines,
+  ])
+
+  React.useEffect(() => {
+    if (suspended) {
+      setStatus("connecting")
+      return
+    }
 
     let cancelled = false
-    let ws: WebSocket | undefined
+    let connection: WebSocket | EventSource | undefined
+    let retriedAfterSnapshot = false
     let fallbackTriggered = false
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null
     let connectionTimer: ReturnType<typeof setTimeout> | null = null
+
+    function beginReplay() {
+      normalizerRef.current = createLogEntryNormalizer()
+      if (!resolved.ssePath) {
+        setLines([])
+        return
+      }
+      // Respect the same one-hour HTTP history limit after a long suspension.
+      const cutoff = Date.now() - 60 * 60 * 1000
+      const kept = retained.current.filter(
+        (line) => !line.request || (line.t ?? 0) > cutoff
+      )
+      if (kept.length !== retained.current.length) {
+        setLines(kept)
+        setLastLineAt(kept.at(-1)?.t ?? null)
+      }
+      accept.current = replayFilter(kept)
+    }
 
     const loadSnapshot = async (): Promise<void> => {
       try {
@@ -790,13 +876,18 @@ export function useLogStream({
           return
         }
         setProvenance(result.provenance ?? null)
-        setLines([])
-        normalizerRef.current = createLogEntryNormalizer()
+        beginReplay()
         for (const raw of result.lines) appendLine(raw)
         flushPendingLines()
         setSnapshotLoadedAt(Date.now())
         setStatus("snapshot")
         setError(null)
+        // A rejected SSE handshake cannot refresh an expired cookie. The
+        // snapshot goes through apiFetch, so retry once after it succeeds.
+        if (resolved.ssePath && !retriedAfterSnapshot) {
+          retriedAfterSnapshot = true
+          connect()
+        }
       } catch (err: unknown) {
         if (cancelled) return
         setError(err instanceof Error ? err.message : loadFailedMessage())
@@ -804,17 +895,21 @@ export function useLogStream({
       }
     }
 
+    function disconnect() {
+      if (connectionTimer) clearTimeout(connectionTimer)
+      if (!connection) return
+      connection.onopen = null
+      connection.onmessage = null
+      connection.onerror = null
+      if ("onclose" in connection) connection.onclose = null
+      connection.close()
+      connection = undefined
+    }
+
     const scheduleFallback = (): void => {
       if (cancelled || fallbackTriggered) return
       fallbackTriggered = true
-      if (connectionTimer) clearTimeout(connectionTimer)
-      if (ws) {
-        ws.onopen = null
-        ws.onmessage = null
-        ws.onerror = null
-        ws.onclose = null
-        ws.close()
-      }
+      disconnect()
       flushPendingLines()
       setStatus("connecting")
       // Finished builds may persist their archive just after the socket closes.
@@ -824,19 +919,28 @@ export function useLogStream({
       }, 1_000)
     }
 
-    if (archiveOnly && isBuild) {
-      void loadSnapshot()
-    } else {
+    function connect() {
+      fallbackTriggered = false
       try {
-        ws = new WebSocket(`${apiWebSocketBaseUrl()}${resolved.wsPath}`)
+        const live = resolved.ssePath
+          ? new EventSource(`${apiBaseUrl()}${resolved.ssePath}`, {
+              withCredentials: true,
+            })
+          : new WebSocket(`${apiWebSocketBaseUrl()}${resolved.wsPath}`)
+        connection = live
         connectionTimer = setTimeout(scheduleFallback, 10_000)
-        ws.onopen = () => {
+        live.onopen = () => {
           if (cancelled) return
           if (connectionTimer) clearTimeout(connectionTimer)
+          if (resolved.ssePath) {
+            retriedAfterSnapshot = false
+            beginReplay()
+            setSnapshotLoadedAt(null)
+          }
           setStatus("live")
           setError(null)
         }
-        ws.onmessage = (ev: MessageEvent<string>) => {
+        live.onmessage = (ev: MessageEvent<string>) => {
           if (cancelled) return
           const text = typeof ev.data === "string" ? ev.data : String(ev.data)
           if (text.startsWith("{")) {
@@ -864,6 +968,7 @@ export function useLogStream({
           }
           const control = controlMessageKind(text)
           if (control === "missing") {
+            if (resolved.ssePath) disconnect()
             setError(i18n.t("apps:logs.noRuntimeContainer"))
             setStatus("error")
             return
@@ -873,26 +978,32 @@ export function useLogStream({
           setError(null)
           appendLine(text)
         }
-        ws.onerror = scheduleFallback
-        ws.onclose = scheduleFallback
+        if ("onclose" in live) {
+          live.onerror = scheduleFallback
+          live.onclose = scheduleFallback
+        } else {
+          live.onerror = () => {
+            // EventSource reopens a dropped stream unless permanently closed.
+            if (live.readyState === EventSource.CLOSED) scheduleFallback()
+            else setStatus("connecting")
+          }
+        }
       } catch {
         scheduleFallback()
       }
     }
 
+    if (archiveOnly && isBuild) void loadSnapshot()
+    else connect()
+
     return () => {
       cancelled = true
       if (fallbackTimer) clearTimeout(fallbackTimer)
-      if (connectionTimer) clearTimeout(connectionTimer)
-      if (ws) {
-        ws.onopen = null
-        ws.onmessage = null
-        ws.onerror = null
-        ws.onclose = null
-        ws.close()
-      }
+      disconnect()
     }
   }, [
+    suspended,
+    resolved.ssePath,
     resolved.wsPath,
     resolved.snapshot.path,
     resolved.snapshot.type,
@@ -900,6 +1011,7 @@ export function useLogStream({
     isBuild,
     appendLine,
     flushPendingLines,
+    setLines,
     attempt,
   ])
 

@@ -1,0 +1,123 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+/* Keep the inputs and the template switcher steady during every entrance. */
+@media (prefers-reduced-motion: no-preference) {
+  .classic header > *,
+  .classic aside h2,
+  .classic [data-slot="showcase-steps"] > span {
+    animation: reveal 520ms cubic-bezier(0.2, 0.75, 0.25, 1) backwards;
+  }
+
+  .classic header h1 {
+    animation-delay: 80ms;
+  }
+
+  .classic header p:last-child,
+  .classic aside h2 {
+    animation-delay: 160ms;
+  }
+
+  /* Each deployment step occupies three cells in the shared grid. */
+  .classic [data-slot="showcase-steps"] > span {
+    animation-delay: 320ms;
+  }
+
+  .classic [data-slot="showcase-steps"] > span:nth-child(n + 4) {
+    animation-delay: 490ms;
+  }
+
+  .classic [data-slot="showcase-steps"] > span:nth-child(n + 7) {
+    animation-delay: 660ms;
+  }
+
+  .essential header {
+    position: relative;
+    animation: focusTitle 650ms ease-out;
+  }
+
+  .essential header::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    bottom: -0.75rem;
+    height: 2px;
+    margin-inline: auto;
+    border-radius: 2px;
+    background: var(--primary);
+    opacity: 0;
+    animation: underline 1s ease-in-out;
+  }
+
+  .wave {
+    transform-origin: center;
+    animation: unfurl 1000ms cubic-bezier(0.24, 0.77, 0.25, 1) backwards;
+  }
+
+  .midnightCard {
+    position: relative;
+  }
+
+  .midnightCard::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    pointer-events: none;
+    box-shadow:
+      0 0 0 1px var(--ring),
+      0 0 36px var(--ring);
+    opacity: 0;
+    animation: glow 1400ms ease-in-out;
+  }
+}
+
+@keyframes reveal {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+    clip-path: inset(0 0 100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    clip-path: inset(0);
+  }
+}
+
+@keyframes focusTitle {
+  from {
+    filter: blur(5px);
+    opacity: 0.25;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes underline {
+  0% {
+    transform: scaleX(0);
+  }
+  45% {
+    opacity: 0.8;
+    transform: scaleX(0.22);
+  }
+  100% {
+    transform: scaleX(0.86);
+  }
+}
+
+@keyframes unfurl {
+  from {
+    opacity: 0;
+    transform: scaleY(0.12) translateY(45px);
+  }
+  75% {
+    opacity: 1;
+    transform: scaleY(1.05);
+  }
+}
+
+@keyframes glow {
+  42% {
+    opacity: 0.48;
+  }
+}

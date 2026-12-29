@@ -1546,6 +1546,7 @@ impl Agent for AgentService {
             top_consumers,
             cleanup_reclaimable_bytes: Some(cleanup_reclaimable_bytes),
             cleanup_inventory: Some(cleanup_inventory),
+            container_sizes: cleanup::container_sizes(&df),
         }))
     }
 

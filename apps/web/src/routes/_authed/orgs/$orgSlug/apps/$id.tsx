@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import * as React from "react"
 import { cn } from "@workspace/ui/lib/utils"
 import {
   Outlet,
@@ -13,8 +12,9 @@ import { AppBar } from "../../../../../components/apps/AppBar"
 import { normalizeAppDetail, useApp } from "../../../../../lib/apps"
 import { useCurrentOrganizationSlug } from "../../../../../lib/organizations"
 import { apiFetch } from "../../../../../lib/api"
+import type * as React from "react"
 import type { RawAppDetail } from "../../../../../lib/apps"
-import type { Build, OrganizationSummary } from "@ploydok/shared"
+import type { Build } from "@ploydok/shared"
 
 function AppDetailLayout(): React.JSX.Element {
   const { id: routeAppId } = useParams({ strict: false })
@@ -59,15 +59,14 @@ function AppDetailLayout(): React.JSX.Element {
 
 export const Route = createFileRoute("/_authed/orgs/$orgSlug/apps/$id")({
   head: createPageHead("application"),
-  loader: async ({ params }) => {
-    const [organizationData, appData] = await Promise.all([
-      apiFetch<{ organization: OrganizationSummary }>(
-        `/organizations/${params.orgSlug}`
-      ),
+  loader: async ({ params, parentMatchPromise }) => {
+    const [parent, appData] = await Promise.all([
+      parentMatchPromise,
       apiFetch<{ app: RawAppDetail; builds: Array<Build> }>(
         `/apps/${params.id}`
       ),
     ])
+    if (!parent.loaderData) throw new Error("Missing organization route data")
     const app = {
       ...normalizeAppDetail(appData.app),
       builds: appData.builds,
@@ -77,7 +76,7 @@ export const Route = createFileRoute("/_authed/orgs/$orgSlug/apps/$id")({
     }
     if (
       app.organizationId &&
-      app.organizationId !== organizationData.organization.id
+      app.organizationId !== parent.loaderData.organization.id
     ) {
       throw redirect({ href: `/orgs/${params.orgSlug}/apps`, replace: true })
     }

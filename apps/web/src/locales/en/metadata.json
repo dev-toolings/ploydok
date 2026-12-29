@@ -1,4 +1,8 @@
 {
+  "cloudflare": {
+    "title": "Cloudflare",
+    "description": "Manage DNS zones, tunnels and R2 storage."
+  },
   "product": {
     "title": "Ploydok",
     "description": "Manage your applications, databases and deployments."
@@ -162,6 +166,10 @@
   "general": {
     "title": "General settings",
     "description": "Manage general organization settings."
+  },
+  "applicationProject": {
+    "title": "Project",
+    "description": "Project health, resource usage and deployments."
   },
   "applications": {
     "title": "Applications",

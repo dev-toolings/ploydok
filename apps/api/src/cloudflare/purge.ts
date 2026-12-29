@@ -1,43 +1,71 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { eq } from "drizzle-orm"
+import { and, eq } from "drizzle-orm"
 import {
+  apps,
   app_cloudflare_cdn,
   cloudflare_connections,
   type Db,
 } from "@ploydok/db"
-import { decryptField } from "../github/app-credentials"
+import { workspaceClient } from "./connection"
 import { childLogger } from "../logger"
-import { CloudflareClient, type CloudflareFetch } from "./client"
+import {
+  CloudflareError,
+  cloudflareFailure,
+  type CloudflareFetch,
+} from "./client"
 
 const log = childLogger("cloudflare")
 
 export async function purgeCloudflareForApp(
   db: Db,
   appId: string,
-  opts: { fetchFn?: CloudflareFetch } = {}
+  opts: { fetchFn?: CloudflareFetch | undefined; reportError?: boolean } = {}
 ): Promise<boolean> {
   try {
     const rows = await db
-      .select({ cdn: app_cloudflare_cdn, connection: cloudflare_connections })
+      .select({ cdn: app_cloudflare_cdn, orgId: apps.project_id })
       .from(app_cloudflare_cdn)
+      .innerJoin(apps, eq(apps.id, app_cloudflare_cdn.app_id))
       .innerJoin(
         cloudflare_connections,
         eq(app_cloudflare_cdn.connection_id, cloudflare_connections.id)
       )
-      .where(eq(app_cloudflare_cdn.app_id, appId))
+      .where(
+        and(
+          eq(app_cloudflare_cdn.app_id, appId),
+          eq(apps.cdn_mode, "external"),
+          eq(apps.cdn_external_provider, "cloudflare"),
+          eq(apps.project_id, cloudflare_connections.org_id)
+        )
+      )
       .limit(1)
     const row = rows[0]
     if (!row || row.cdn.status !== "configured") return false
 
-    const token = await decryptField(
-      row.connection.api_token_enc as Buffer,
-      row.connection.api_token_nonce as Buffer
-    )
-    const cloudflare = new CloudflareClient(token, opts.fetchFn)
-    await cloudflare.purgeHostname(row.cdn.zone_id, row.cdn.hostname)
+    const { client } = await workspaceClient(db, row.orgId, opts.fetchFn)
+    try {
+      await client.purgeHostname(row.cdn.zone_id, row.cdn.hostname)
+    } catch (error) {
+      await db
+        .update(app_cloudflare_cdn)
+        .set({ last_purge_error: cloudflareFailure(error) })
+        .where(eq(app_cloudflare_cdn.app_id, appId))
+      throw error
+    }
+    await db
+      .update(app_cloudflare_cdn)
+      .set({ last_purged_at: new Date(), last_purge_error: null })
+      .where(eq(app_cloudflare_cdn.app_id, appId))
     return true
   } catch (err) {
-    log.warn({ err, appId }, "cloudflare purge failed")
+    if (opts.reportError)
+      throw err instanceof CloudflareError
+        ? err
+        : new CloudflareError("CF_UNAVAILABLE", 502)
+    log.warn(
+      { reason: cloudflareFailure(err), appId },
+      "cloudflare purge failed"
+    )
     return false
   }
 }

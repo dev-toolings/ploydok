@@ -3,6 +3,7 @@ import { useCallback, useSyncExternalStore } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { ApiError, apiFetch } from "./api"
 import { useEventsStatus, useEventsSubscription } from "./events-provider"
+import { usePageVisible } from "./hooks/use-stream-visibility"
 
 export interface HostStats {
   cpu_percent: number
@@ -187,27 +188,6 @@ function retainLease(onChange: () => void): () => void {
     watchLease = null
     releaseClient(clientId)
   }
-}
-
-function subscribeVisibility(onChange: () => void): () => void {
-  document.addEventListener("visibilitychange", onChange)
-  return () => document.removeEventListener("visibilitychange", onChange)
-}
-
-function pageIsVisible(): boolean {
-  return document.visibilityState === "visible"
-}
-
-function pageIsVisibleOnServer(): boolean {
-  return false
-}
-
-function usePageVisible(): boolean {
-  return useSyncExternalStore(
-    subscribeVisibility,
-    pageIsVisible,
-    pageIsVisibleOnServer
-  )
 }
 
 export function useHostStats(): {

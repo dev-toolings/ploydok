@@ -8,6 +8,8 @@ import type { SQL } from "drizzle-orm"
 import {
   users,
   projects,
+  application_projects,
+  application_environments,
   memberships,
   passkeys,
   apps,
@@ -16,6 +18,7 @@ import {
   secrets,
   app_delete_jobs,
   app_deploy_leases,
+  github_app,
   github_installation_users,
   org_github_installations,
   gitlab_tokens,
@@ -37,7 +40,7 @@ import type { AuthUser } from "../auth/middleware"
 import * as singletons from "../debug/singletons"
 import * as githubModule from "./github"
 import * as gitlabConnectionModule from "../gitlab/connection"
-import { decryptSecret } from "../secrets/crypto"
+import { decryptSecret, encryptSecret } from "../secrets/crypto"
 import { deployQueue } from "../worker/queues"
 import { buildPublicOrigin } from "../domains/app-domain"
 import { eventBus, type NotificationEvent } from "../worker/event-bus"
@@ -656,6 +659,67 @@ describe.skipIf(skip)("POST /apps", () => {
     })
   })
 
+  it("rejects orphan and cross-project environments and saves a matching one", async () => {
+    const folder = nanoid()
+    const otherFolder = nanoid()
+    const environment = nanoid()
+    await db.insert(application_projects).values([
+      { id: folder, org_id: projectId, name: "One" },
+      { id: otherFolder, org_id: projectId, name: "Two" },
+    ])
+    await db.insert(application_environments).values({
+      id: environment,
+      application_project_id: folder,
+      name: "Staging",
+    })
+    const client = buildTestApp(db, fakeUser(userId, "owner@example.test"))
+    const create = (applicationProjectId?: string) => client.request("/apps", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        organizationId: projectId,
+        name: "Demo",
+        gitProvider: "image",
+        imageRef: "nginx:stable",
+        applicationProjectId,
+        applicationEnvironmentId: environment,
+      }),
+    })
+    expect((await create()).status).toBe(404)
+    expect((await create(otherFolder)).status).toBe(404)
+    const response = await create(folder)
+    expect(response.status).toBe(201)
+    const { app } = await response.json() as { app: { id: string } }
+    const [row] = await db.select().from(apps).where(eq(apps.id, app.id))
+    expect(row?.application_environment_id).toBe(environment)
+    expect(row?.application_project_id).toBe(folder)
+  })
+
+  it("accepts only a folder from the selected organization when creating an app", async () => {
+    const other = await createTestProject(db, userId)
+    const folder = nanoid()
+    await db.insert(application_projects).values({ id: folder, org_id: projectId, name: "Website" })
+    const client = buildTestApp(db, fakeUser(userId, "owner@example.test"))
+    const create = (organizationId: string) => client.request("/apps", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        organizationId,
+        name: "Website",
+        gitProvider: "image",
+        imageRef: "nginx:stable",
+        applicationProjectId: folder,
+      }),
+    })
+    expect((await create(other.id)).status).toBe(404)
+    const response = await create(projectId)
+    expect(response.status).toBe(201)
+    const { app } = await response.json() as { app: { id: string } }
+    const [row] = await db.select().from(apps).where(eq(apps.id, app.id))
+    expect(row?.application_project_id).toBe(folder)
+    expect(row?.project_id).toBe(projectId)
+  })
+
   it("rejects another tenant's app and service hostname at preview and creation", async () => {
     const other = await createTestUser(db)
     const otherProject = await createTestProject(db, other.id)
@@ -682,6 +746,35 @@ describe.skipIf(skip)("POST /apps", () => {
       expect(await create.json()).toMatchObject({ error: { code: "DOMAIN_CONFLICT" } })
     }
   }, 15_000)
+
+  it.each([false, true])("sets automatic deployment from the installation webhook (configured = %s)", async (configured) => {
+    const id = nanoid()
+    const hook = await encryptSecret(configured ? nanoid() : "")
+    const unused = Buffer.alloc(0)
+    await db.insert(github_app).values({
+      id, app_id: id, slug: id, client_id: id, name: "Test provider",
+      client_secret_enc: unused, client_secret_nonce: unused,
+      pem_enc: unused, pem_nonce: unused,
+      webhook_secret_enc: hook.enc, webhook_secret_nonce: hook.nonce,
+    })
+    await db.update(provider_installations)
+      .set({ github_app_id: id })
+      .where(eq(provider_installations.id, `github:${githubInstallationId}`))
+    const client = buildTestApp(db, fakeUser(userId, "test@example.invalid"))
+    const response = await client.request("/apps", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Webhook delivery", projectId, gitProvider: "github",
+        installationId: githubInstallationId,
+        repoFullName: "owner/repo", branch: "main", buildMethod: "dockerfile",
+      }),
+    })
+    expect(response.status).toBe(201)
+    expect(await response.json()).toMatchObject({
+      app: { autoDeployEnabled: configured },
+    })
+  })
 
   it("creates an app from an organization grant without a personal link", async () => {
     await db.delete(github_installation_users)

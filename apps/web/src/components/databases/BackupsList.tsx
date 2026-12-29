@@ -9,7 +9,16 @@ import {
   useDeleteBackup,
   useTargetBackupInventory,
   useTargetBackups,
+  useVerifyBackup,
 } from "../../lib/backups"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../i18n/dialog"
 import { RestoreDialog } from "./RestoreDialog"
 import type { Backup, BackupTarget } from "../../lib/backups"
 
@@ -79,6 +88,8 @@ export function BackupsList({
   } = useTargetBackups(target)
   const inventory = useTargetBackupInventory(target)
   const deleteBackup = useDeleteBackup(target)
+  const verify = useVerifyBackup(target)
+  const [toVerify, setToVerify] = React.useState<Backup | null>(null)
   const [restoreBackup, setRestoreBackup] = React.useState<Backup | null>(null)
   const [isRefreshing, setIsRefreshing] = React.useState(false)
   const restoreEnabled = target.kind === "database"
@@ -238,6 +249,19 @@ export function BackupsList({
                   </td>
                   <td className="px-3 py-2">
                     <StatusBadge status={backup.status} />
+                    {backup.restoreCheckStatus && (
+                      <p
+                        className="mt-1 text-xs text-muted-foreground"
+                        role="status"
+                      >
+                        {t("verification." + backup.restoreCheckStatus)} ·{" "}
+                        {formatDate(
+                          backup.restoreCheckedAt ?? null,
+                          i18n.language,
+                          t("common:unavailable")
+                        )}
+                      </p>
+                    )}
                     {backup.error && (
                       <span
                         className="ml-2 text-xs text-destructive"
@@ -253,6 +277,20 @@ export function BackupsList({
                       : t("backupsList.notEncrypted")}
                   </td>
                   <td className="flex items-center gap-2 px-3 py-2">
+                    {backup.canVerify && backup.status === "succeeded" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        loading={
+                          verify.isPending && verify.variables === backup.id
+                        }
+                        disabled={deleteBackup.isPending}
+                        onClick={() => setToVerify(backup)}
+                      >
+                        {t("verification.title")}
+                      </Button>
+                    )}
                     {restoreEnabled && backup.status === "succeeded" && (
                       <Button
                         variant="outline"
@@ -278,6 +316,44 @@ export function BackupsList({
           </tbody>
         </table>
       </div>
+      {toVerify && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !verify.isPending) setToVerify(null)
+          }}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{t("verification.title")}</DialogTitle>
+              <DialogDescription>
+                {t("verification.description", {
+                  size: formatSize(toVerify.sizeBytes, t("common:unavailable")),
+                })}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button
+                variant="outline"
+                disabled={verify.isPending}
+                onClick={() => setToVerify(null)}
+              >
+                {t("common:cancel")}
+              </Button>
+              <Button
+                loading={verify.isPending}
+                onClick={() =>
+                  verify.mutate(toVerify.id, {
+                    onSettled: () => setToVerify(null),
+                  })
+                }
+              >
+                {t("common:confirm")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
       {restoreBackup && (
         <RestoreDialog
           backup={restoreBackup}

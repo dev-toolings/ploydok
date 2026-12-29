@@ -27,6 +27,14 @@ export const volume_backups = pgTable(
     destination_kind: text("destination_kind", { enum: ["s3", "azure", "local"] }),
     location: text("location").notNull(),
     size_bytes: bigint("size_bytes", { mode: "number" }),
+    content_sha256: text("content_sha256"),
+    restore_checked_at: timestamp("restore_checked_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    restore_check_status: text("restore_check_status", {
+      enum: ["success", "failure"],
+    }),
     age_encrypted: boolean("age_encrypted").notNull().default(false),
     status: text("status", { enum: ["running", "succeeded", "failed"] })
       .notNull()

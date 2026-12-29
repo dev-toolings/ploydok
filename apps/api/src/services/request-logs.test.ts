@@ -94,11 +94,82 @@ it("maps primary and extra hosts, normalizes ports and case, and fails closed on
   expect(requestApp(hosts, "a.b.wild.example.com")).toBeUndefined()
 })
 
+it("does not attribute old traffic to a newly attached host or wildcard", () => {
+  const createdAt = new Date()
+  const hosts = mapRequestHosts([
+    { appId: "a", host: "menu.example.com", createdAt },
+    { appId: "b", host: "*.example.com", createdAt },
+  ])
+  expect(
+    requestApp(hosts, "menu.example.com", createdAt.getTime() - 1)
+  ).toBeUndefined()
+  expect(
+    requestApp(hosts, "other.example.com", createdAt.getTime() - 1)
+  ).toBeUndefined()
+  expect(requestApp(hosts, "menu.example.com", createdAt.getTime())).toBe("a")
+  expect(requestApp(hosts, "other.example.com", createdAt.getTime())).toBe("b")
+})
+
 it("validates the runtime source", () => {
   expect(runtimeLogSource()).toBe("app")
   for (const source of ["app", "requests", "all"] as const)
     expect(runtimeLogSource(source)).toBe(source)
   expect(runtimeLogSource("headers")).toBeNull()
+})
+
+it("replays an hour per app even behind 5,000 other lines, then resumes without duplicates", async () => {
+  const start = Date.now()
+  let now = start
+  using _clock = spyOn(Date, "now").mockImplementation(() => now)
+  const hour = 3_600_000
+  const calls: Array<{ sinceUnix: number; tail: number; follow: boolean }> = []
+  const quiet = access({ ts: (start - 56 * 60_000) / 1000 })
+  const busy = { method: "GET", host: "busy.example.com", uri: "/" }
+  const bus = new RequestLogs({
+    agent: () =>
+      ({
+        listContainers: () =>
+          Promise.resolve({
+            containers: [
+              { id: "caddy", name: "ploydok-caddy", status: "running" },
+            ],
+          }),
+        async *containerLogs(options: (typeof calls)[number]) {
+          calls.push(options)
+          if (calls.length > 1) {
+            yield { line: access({ ts: start / 1000, request_id: "overlap" }) }
+            return
+          }
+          yield { line: access({ ts: (start - hour - 1) / 1000 }) }
+          yield Promise.resolve({ line: quiet })
+          for (let i = 0; i < 5_010; i++) {
+            yield { line: access({ request: busy, request_id: String(i) }) }
+          }
+          yield { line: access({ ts: start / 1000, request_id: "overlap" }) }
+        },
+      }) as unknown as Pick<Agent, "listContainers" | "containerLogs">,
+    loadHosts: () =>
+      Promise.resolve([
+        { appId: "a", host: "menu.example.com" },
+        { appId: "b", host: "busy.example.com" },
+      ]),
+  })
+
+  const [a, b] = await Promise.all([bus.replay("a"), bus.snapshot("b", 1000)])
+  expect(a.map((entry) => entry.requestId)).toEqual(["req-123", "overlap"])
+  expect(calls).toHaveLength(1)
+  expect(calls[0]).toMatchObject({
+    sinceUnix: Math.floor((start - hour) / 1000),
+    follow: false,
+    tail: 0,
+  })
+  expect(b).toHaveLength(500)
+  expect(b[0]?.requestId).toBe("4510")
+  expect(b.at(-1)?.requestId).toBe("5009")
+  now += 5 * 60_000
+  expect((await bus.replay("a")).map((e) => e.requestId)).toEqual(["overlap"])
+  expect(calls[1]?.sinceUnix).toBe(Math.floor(start / 1000))
+  expect(await bus.snapshot("b", 1)).toEqual(b.slice(-1))
 })
 
 it("shares a single follow reader, routes and replays per app, and cancels at last unsubscribe", async () => {

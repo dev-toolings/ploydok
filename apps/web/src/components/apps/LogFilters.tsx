@@ -5,6 +5,7 @@ import {
   RiArrowDownLine,
   RiArrowUpLine,
   RiCloseLine,
+  RiKeyboardLine,
   RiMoreLine,
   RiPauseLine,
   RiPlayLine,
@@ -49,11 +50,14 @@ export type VolumeOption = 100 | 500 | 1000 | 5000
 export const VOLUME_OPTIONS: ReadonlyArray<VolumeOption> = [
   100, 500, 1000, 5000,
 ]
+export const HTTP_REQUEST_LIMIT = 500
+const REQUEST_VOLUMES = VOLUME_OPTIONS.filter((v) => v <= HTTP_REQUEST_LIMIT)
 
 export interface LogFiltersState {
   source: RuntimeLogSource
   volume: VolumeOption
   level: LogLevel
+  statusClass: "all" | (typeof HTTP_CLASSES)[number]
   search: string
   paused: boolean
   /** Word-wrap long log lines (default true) */
@@ -63,7 +67,7 @@ export interface LogFiltersState {
 }
 
 export interface LogFiltersProps {
-  showSource?: boolean
+  requestsOnly?: boolean
   state: LogFiltersState
   onChange: (next: Partial<LogFiltersState>) => void
   /** Called when the user clicks Download (raw .log). */
@@ -85,8 +89,89 @@ export function formatVolume(v: VolumeOption): string {
   return v >= 1000 ? `${v / 1000}k` : String(v)
 }
 
+export const LOG_SOURCES = [
+  { value: "app", label: "sourceApp", description: "sourceHelpApp" },
+  {
+    value: "requests",
+    label: "sourceRequests",
+    description: "sourceHelpRequests",
+  },
+  { value: "all", label: "sourceAll", description: "sourceHelpAll" },
+] as const
+
+export function LogSourceSwitch({
+  source,
+  onChange,
+}: {
+  source: RuntimeLogSource
+  onChange: (source: RuntimeLogSource) => void
+}): React.JSX.Element {
+  const { t } = useTranslation("apps")
+  const group = React.useId()
+  return (
+    <div className="flex min-w-0 items-center gap-1">
+      <fieldset className="flex min-w-0 flex-wrap gap-0.5 rounded-lg bg-muted p-0.5">
+        <legend className="sr-only">{t("logs.source")}</legend>
+        {LOG_SOURCES.map(({ value, label }) => (
+          <label key={value} className="cursor-pointer">
+            <input
+              type="radio"
+              name={group}
+              value={value}
+              checked={source === value}
+              onChange={() => onChange(value)}
+              className="peer sr-only"
+            />
+            <span className="flex h-8 items-center rounded-md px-1.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors peer-checked:bg-background peer-checked:text-foreground peer-checked:shadow-sm peer-focus-visible:ring-2 peer-focus-visible:ring-ring hover:text-foreground @min-[26rem]/logs:px-3 @min-[26rem]/logs:text-[13px]">
+              {t(`logs.${label}`)}
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      <Dialog>
+        <DialogTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t("logs.sourceHelp")}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            <RiQuestionLine aria-hidden="true" />
+          </Button>
+        </DialogTrigger>
+        <DialogContent
+          className="max-h-[80dvh] overflow-auto font-sans sm:max-w-lg"
+          aria-describedby={undefined}
+          onKeyDown={(event) => event.stopPropagation()}
+        >
+          <DialogHeader>
+            <DialogTitle>{t("logs.sourceHelpTitle")}</DialogTitle>
+          </DialogHeader>
+          <dl className="space-y-4 text-sm leading-relaxed">
+            {LOG_SOURCES.map(({ label, description }) => (
+              <div key={label}>
+                <dt className="font-medium">{t(`logs.${label}`)}</dt>
+                <dd className="mt-1 text-muted-foreground">
+                  <Trans
+                    t={t}
+                    i18nKey={`logs.${description}`}
+                    components={{ code: <code className="font-mono" /> }}
+                  />
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}
+
+const HTTP_CLASSES = ["1xx", "2xx", "3xx", "4xx", "5xx"] as const
+
 export function LogFilters({
-  showSource = false,
+  requestsOnly = false,
   state,
   onChange,
   onDownload,
@@ -102,7 +187,6 @@ export function LogFilters({
   const debounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const [copied, setCopied] = React.useState(false)
   const [copying, setCopying] = React.useState(false)
-  const sourceId = React.useId()
   const volumeId = React.useId()
   const levelId = React.useId()
 
@@ -143,12 +227,13 @@ export function LogFilters({
     [onChange]
   )
 
-  const handleLevelChange = React.useCallback(
-    (value: string) => {
+  const handleLevelChange = (value: string) => {
+    if (requestsOnly) {
+      onChange({ statusClass: HTTP_CLASSES.find((v) => v === value) ?? "all" })
+    } else {
       onChange({ level: value as LogLevel })
-    },
-    [onChange]
-  )
+    }
+  }
 
   const handleTogglePause = React.useCallback(() => {
     onChange({ paused: !state.paused })
@@ -168,82 +253,13 @@ export function LogFilters({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center gap-2 border-b border-panel-border bg-panel px-4 py-2 font-sans",
+        "flex flex-wrap items-center gap-2 border-b border-panel-border bg-panel px-4 py-2 font-sans @max-[26rem]/logs:gap-1 @max-[26rem]/logs:px-2",
         className
       )}
       role="toolbar"
       aria-label={t("logs.filters")}
     >
-      {showSource && (
-        <div className="flex max-w-full min-w-0 items-center gap-1.5">
-          <label htmlFor={sourceId} className="text-xs text-muted-foreground">
-            {t("logs.source")}
-          </label>
-          <Select
-            value={state.source}
-            onValueChange={(value) =>
-              onChange({ source: value as RuntimeLogSource })
-            }
-          >
-            <SelectTrigger
-              id={sourceId}
-              className="h-9 w-auto min-w-0 text-base md:text-sm"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="app">{t("logs.sourceApp")}</SelectItem>
-              <SelectItem value="requests">
-                {t("logs.sourceRequests")}
-              </SelectItem>
-              <SelectItem value="all">{t("logs.sourceAll")}</SelectItem>
-            </SelectContent>
-          </Select>
-          <Dialog>
-            <DialogTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={t("logs.sourceHelp")}
-                onKeyDown={(event) => event.stopPropagation()}
-              >
-                <RiQuestionLine aria-hidden="true" />
-              </Button>
-            </DialogTrigger>
-            <DialogContent
-              className="max-h-[80dvh] overflow-auto font-sans sm:max-w-lg"
-              aria-describedby={undefined}
-              onKeyDown={(event) => event.stopPropagation()}
-            >
-              <DialogHeader>
-                <DialogTitle>{t("logs.sourceHelpTitle")}</DialogTitle>
-              </DialogHeader>
-              <dl className="space-y-4 text-sm leading-relaxed">
-                {(
-                  [
-                    ["sourceApp", "sourceHelpApp"],
-                    ["sourceRequests", "sourceHelpRequests"],
-                    ["sourceAll", "sourceHelpAll"],
-                  ] as const
-                ).map(([label, description]) => (
-                  <div key={label}>
-                    <dt className="font-medium">{t(`logs.${label}`)}</dt>
-                    <dd className="mt-1 text-muted-foreground">
-                      <Trans
-                        t={t}
-                        i18nKey={`logs.${description}`}
-                        components={{ code: <code className="font-mono" /> }}
-                      />
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </DialogContent>
-          </Dialog>
-        </div>
-      )}
-      <InputGroup className="h-9 basis-full sm:grow sm:basis-56">
+      <InputGroup className="h-9 min-w-0 basis-full sm:grow sm:basis-56 @max-[41rem]/logs:basis-full">
         <InputGroupAddon>
           <RiSearchLine aria-hidden="true" />
         </InputGroupAddon>
@@ -252,7 +268,9 @@ export function LogFilters({
           type="search"
           value={searchDraft}
           onChange={handleSearchChange}
-          placeholder={t("logs.searchPlaceholder")}
+          placeholder={t(
+            requestsOnly ? "logs.requestSearch" : "logs.searchPlaceholder"
+          )}
           aria-label={t("logs.search")}
         />
         {searchDraft && (
@@ -268,10 +286,20 @@ export function LogFilters({
         )}
       </InputGroup>
       <div className="flex min-w-0 items-center gap-1.5">
-        <label htmlFor={volumeId} className="text-xs text-muted-foreground">
+        <label
+          htmlFor={volumeId}
+          className="text-xs text-muted-foreground @max-[27rem]/logs:sr-only"
+        >
           {t("logs.lines")}
         </label>
-        <Select value={String(state.volume)} onValueChange={handleVolumeChange}>
+        <Select
+          value={String(
+            requestsOnly
+              ? Math.min(state.volume, HTTP_REQUEST_LIMIT)
+              : state.volume
+          )}
+          onValueChange={handleVolumeChange}
+        >
           <SelectTrigger
             id={volumeId}
             aria-label={t("logs.maxLines")}
@@ -280,7 +308,7 @@ export function LogFilters({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {VOLUME_OPTIONS.map((v) => (
+            {(requestsOnly ? REQUEST_VOLUMES : VOLUME_OPTIONS).map((v) => (
               <SelectItem key={v} value={String(v)}>
                 {formatVolume(v)}
               </SelectItem>
@@ -289,23 +317,41 @@ export function LogFilters({
         </Select>
       </div>
       <div className="flex min-w-0 items-center gap-1.5">
-        <label htmlFor={levelId} className="text-xs text-muted-foreground">
-          {t("logs.level")}
+        <label
+          htmlFor={levelId}
+          className="text-xs text-muted-foreground @max-[27rem]/logs:sr-only"
+        >
+          {requestsOnly ? t("common:status") : t("logs.level")}
         </label>
-        <Select value={state.level} onValueChange={handleLevelChange}>
+        <Select
+          value={requestsOnly ? state.statusClass : state.level}
+          onValueChange={handleLevelChange}
+        >
           <SelectTrigger
             id={levelId}
-            aria-label={t("logs.levelFilter")}
+            aria-label={
+              requestsOnly ? t("logs.statusFilter") : t("logs.levelFilter")
+            }
             className="h-9 w-auto text-base md:text-sm"
           >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t("logs.all")}</SelectItem>
-            <SelectItem value="debug">{t("logs.debug")}</SelectItem>
-            <SelectItem value="info">{t("logs.info")}</SelectItem>
-            <SelectItem value="warn">{t("logs.warn")}</SelectItem>
-            <SelectItem value="error">{t("logs.error")}</SelectItem>
+            {requestsOnly ? (
+              HTTP_CLASSES.map((code) => (
+                <SelectItem key={code} value={code}>
+                  {code}
+                </SelectItem>
+              ))
+            ) : (
+              <>
+                <SelectItem value="debug">{t("logs.debug")}</SelectItem>
+                <SelectItem value="info">{t("logs.info")}</SelectItem>
+                <SelectItem value="warn">{t("logs.warn")}</SelectItem>
+                <SelectItem value="error">{t("logs.error")}</SelectItem>
+              </>
+            )}
           </SelectContent>
         </Select>
       </div>
@@ -355,8 +401,20 @@ export function LogFilters({
       </Button>
       <Dialog>
         <DialogTrigger asChild>
-          <Button type="button" variant="ghost" size="sm">
-            {t("logs.shortcuts")}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            title={t("logs.shortcuts")}
+            className="@max-[47rem]/logs:size-8 @max-[47rem]/logs:px-0"
+          >
+            <RiKeyboardLine
+              className="hidden @max-[47rem]/logs:block"
+              aria-hidden="true"
+            />
+            <span className="@max-[47rem]/logs:sr-only">
+              {t("logs.shortcuts")}
+            </span>
           </Button>
         </DialogTrigger>
         <DialogContent className="max-h-[80dvh] overflow-auto font-sans">
@@ -375,16 +433,18 @@ export function LogFilters({
                 ["g / G", "shortcutEdges"],
                 ["n / N", "shortcutErrors"],
               ] as const
-            ).map(([keys, label]) => (
-              <React.Fragment key={label}>
-                <dt>
-                  <kbd className="rounded border border-panel-border bg-panel-inset px-2 py-1 font-sans">
-                    {keys}
-                  </kbd>
-                </dt>
-                <dd>{t(`logs.${label}`)}</dd>
-              </React.Fragment>
-            ))}
+            )
+              .filter(([, label]) => !requestsOnly || label !== "shortcutWrap")
+              .map(([keys, label]) => (
+                <React.Fragment key={label}>
+                  <dt>
+                    <kbd className="rounded border border-panel-border bg-panel-inset px-2 py-1 font-sans">
+                      {keys}
+                    </kbd>
+                  </dt>
+                  <dd>{t(`logs.${label}`)}</dd>
+                </React.Fragment>
+              ))}
           </dl>
         </DialogContent>
       </Dialog>
@@ -400,12 +460,14 @@ export function LogFilters({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-64 font-sans">
-          <DropdownMenuCheckboxItem
-            checked={state.wrap}
-            onCheckedChange={(wrap) => onChange({ wrap })}
-          >
-            {t("logs.wrapTitle")}
-          </DropdownMenuCheckboxItem>
+          {!requestsOnly && (
+            <DropdownMenuCheckboxItem
+              checked={state.wrap}
+              onCheckedChange={(wrap) => onChange({ wrap })}
+            >
+              {t("logs.wrapTitle")}
+            </DropdownMenuCheckboxItem>
+          )}
           <DropdownMenuCheckboxItem
             checked={state.timestamps}
             onCheckedChange={(timestamps) => onChange({ timestamps })}
@@ -454,7 +516,7 @@ function loadPrefs(): PersistedPrefs {
   try {
     const raw = window.localStorage.getItem(PREFS_KEY)
     if (!raw) return {}
-    const parsed = JSON.parse(raw) as PersistedPrefs
+    const parsed = JSON.parse(raw) as PersistedPrefs | null
     return parsed && typeof parsed === "object" ? parsed : {}
   } catch {
     return {}
@@ -482,6 +544,7 @@ export function useLogFilters(
           : "app",
       volume: persisted.volume ?? 100,
       level: "all",
+      statusClass: "all",
       search: "",
       paused: false,
       wrap: persisted.wrap ?? true,

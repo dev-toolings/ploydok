@@ -11,6 +11,8 @@ import {
   readTimeZone,
   rememberTimeZone,
 } from "../lib/time-zone"
+import { shouldSsrSession } from "../lib/api"
+import { navigationSession } from "../lib/auth"
 import { requireOnboardedSession } from "../lib/auth-guards"
 import type { Me } from "@ploydok/shared"
 
@@ -36,21 +38,29 @@ function AuthedLayout(): React.JSX.Element {
 // dedicated splat/stub routes — see _authed/dashboard.tsx, _authed/apps.$.tsx
 // and _authed/databases.$.tsx. This layout just runs the shared auth guard.
 export const Route = createFileRoute("/_authed")({
+  ssr: shouldSsrSession,
   head: createPageHead("dashboard"),
-  beforeLoad: async (): Promise<{
+  headers: () => ({ "Cache-Control": "private, no-store" }),
+  beforeLoad: async ({ cause }): Promise<{
     me: Me
     collapsedNavGroups: Array<string>
     timeZone: string
   }> => {
-    return {
-      me: await requireOnboardedSession(),
-      collapsedNavGroups: await readCollapsedNavGroups(),
-      timeZone: await readTimeZone(),
-    }
+    const [me, collapsedNavGroups, timeZone] = await Promise.all([
+      requireOnboardedSession(() => navigationSession(cause === "enter")),
+      readCollapsedNavGroups(),
+      readTimeZone(),
+    ])
+    return { me, collapsedNavGroups, timeZone }
   },
-  component: () => (
-    <EventsProvider>
+  component: AuthedEvents,
+})
+
+function AuthedEvents(): React.JSX.Element {
+  const { me } = Route.useRouteContext()
+  return (
+    <EventsProvider key={me.id} userId={me.id}>
       <AuthedLayout />
     </EventsProvider>
-  ),
-})
+  )
+}

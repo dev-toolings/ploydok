@@ -3,7 +3,18 @@
 // Workspace-wide build history. The project_id predicate is deliberately on
 // the app join: a build can never escape the workspace that owns its app.
 
-import { and, count, desc, eq, gte, ilike, lte, or, sql } from "drizzle-orm"
+import {
+  and,
+  count,
+  desc,
+  eq,
+  gte,
+  ilike,
+  isNull,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm"
 import type { Db } from "../client"
 import { apps, builds, users } from "../schema"
 
@@ -18,6 +29,8 @@ export type OrganizationDeploymentStatus =
 export interface ListOrganizationDeploymentsOptions {
   page: number
   pageSize: number
+  applicationProjectId?: string | undefined
+  environmentId?: string | null
   appId?: string | undefined
   status?: OrganizationDeploymentStatus | undefined
   source?: (typeof builds.$inferSelect)["source"] | undefined
@@ -57,6 +70,16 @@ function filtersFor(
 ) {
   const filters = [eq(apps.project_id, organizationId)]
 
+  if (options.applicationProjectId !== undefined) {
+    filters.push(eq(apps.application_project_id, options.applicationProjectId))
+    if (options.environmentId !== undefined) {
+      filters.push(
+        options.environmentId === null
+          ? isNull(apps.application_environment_id)
+          : eq(apps.application_environment_id, options.environmentId)
+      )
+    }
+  }
   if (options.appId) filters.push(eq(builds.app_id, options.appId))
   if (options.status) filters.push(eq(builds.status, options.status))
   if (options.source) filters.push(eq(builds.source, options.source))

@@ -52,6 +52,7 @@ import { usePendingAction } from "../../../lib/hooks/use-pending-action"
 import { CachedReposPanel, StatusPill, formatAge } from "./CachedReposPanel"
 import { AddGitHubOrganizationApp } from "./AddGitHubOrganizationApp"
 import { GitHubAppSetupCard, GitHubIcon } from "./GitHubAppSetupCard"
+import { GitHubSetupHelp, installationTopic } from "./GitHubSetupHelp"
 import { SyncProgressDialog } from "./SyncProgressDialog"
 import { useSyncWithProgress } from "./useSyncWithProgress"
 import type { CachedReposEntry } from "./CachedReposPanel"
@@ -356,6 +357,17 @@ export function GitHubPanel(): React.JSX.Element {
     return (
       <div className="space-y-6">
         <GitHubUserConnection status={status} />
+        {status && (
+          <GitHubSetupHelp
+            topic={
+              !status.configured
+                ? "waiting"
+                : status.connected
+                  ? "access"
+                  : "install"
+            }
+          />
+        )}
         {status?.configured && <InstallationsCard role="member" />}
       </div>
     )
@@ -398,8 +410,7 @@ export function GitHubPanel(): React.JSX.Element {
             organizationApp: {
               isPending: createApp.isPending,
               error: createApp.error,
-              onCreate: (organization, baseUrl) =>
-                void createApp.start(organization, baseUrl),
+              onCreate: createApp.start,
             },
           }}
         />
@@ -415,6 +426,13 @@ export function GitHubPanel(): React.JSX.Element {
         </div>
       )}
 
+      {appConfig?.configured === false && <GitHubSetupHelp topic="create" />}
+      {installationsEnabled && installations.data && (
+        <GitHubSetupHelp
+          topic={installationTopic(installations.data.installations)}
+          installUrl={installations.data.installUrl}
+        />
+      )}
       <GitHubCredentialsRecovery
         unreadable={credentialsUnreadable}
         apps={appConfig?.apps}
@@ -525,7 +543,11 @@ interface AdminAccountsProps {
   organizationApp: {
     isPending: boolean
     error: string | null
-    onCreate: (organization: string, baseUrl?: string) => void
+    onCreate: (
+      organization: string,
+      baseUrl: string | undefined,
+      endpoint: string | null
+    ) => void
   }
 }
 

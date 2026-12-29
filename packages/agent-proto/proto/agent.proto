@@ -575,6 +575,14 @@ message ImageDfResponse {
   // Everything DockerCleanupSelected accepts. A message, not a bare list, so
   // that a missing inventory (older agent) differs from an empty one.
   CleanupInventory cleanup_inventory = 5;
+  // Absent if the agent or engine does not report individual containers.
+  ContainerSizes container_sizes = 6;
+}
+
+message ContainerSizes {
+  // Full Docker container ID to writable layer bytes. Excludes images and
+  // mounted volumes. Missing keys mean unknown usage. Zero is a measurement.
+  map<string, int64> writable_bytes = 1;
 }
 
 message CleanupInventory { repeated CleanupCandidate candidates = 1; }

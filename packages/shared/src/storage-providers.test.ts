@@ -6,6 +6,8 @@ import {
   parseAzureConnectionString,
   STORAGE_PROVIDERS,
   storageProviderAccount,
+  parseR2Endpoint,
+  R2_JURISDICTIONS,
 } from "./storage-providers"
 import { CreateStorageDestinationSchema } from "./storage-destinations"
 
@@ -29,6 +31,21 @@ describe("storage provider presets", () => {
     expect(
       buildStorageProviderEndpoint("cloudflare-r2", { account: "a.b" })
     ).toBeNull()
+  })
+
+  it("round-trips R2 jurisdiction separately from the account", () => {
+    for (const jurisdiction of R2_JURISDICTIONS) {
+      const account = "f".repeat(32)
+      const endpoint = buildStorageProviderEndpoint("cloudflare-r2", {
+        account,
+        jurisdiction,
+      })!
+      expect(parseR2Endpoint(endpoint)).toEqual({ account, jurisdiction })
+      expect(storageProviderAccount("cloudflare-r2", endpoint)).toBe(account)
+      expect(detectStorageProvider("s3", endpoint)).toBe("cloudflare-r2")
+    }
+    expect(parseR2Endpoint("https://a.fr.r2.cloudflarestorage.com")).toBeNull()
+    expect(parseR2Endpoint("http://localhost:8333")).toBeNull()
   })
 
   it("detects every preset back from its own endpoint", () => {

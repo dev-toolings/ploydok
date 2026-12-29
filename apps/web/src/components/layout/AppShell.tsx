@@ -13,6 +13,7 @@ import {
   RiArrowDownSLine,
   RiBookOpenLine,
   RiCloseLine,
+  RiCloudLine,
   RiCodeBoxLine,
   RiDashboardLine,
   RiDatabase2Line,
@@ -222,6 +223,7 @@ const platformNav: Array<NavItem> = [
 ]
 
 const integrationsNav: Array<NavItem> = [
+  { id: "cloudflare", icon: RiCloudLine, orgPathSuffix: "cloudflare" },
   {
     id: "gitProviders",
     icon: RiPlugLine,
@@ -262,7 +264,7 @@ function TwoFactorPrompt(): React.JSX.Element {
   return (
     <Link
       to="/settings/security/totp"
-      preload={false}
+      preload="intent"
       className="mb-1 flex flex-col gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 transition-colors group-data-[sidebar-state=collapsed]/shell:hidden hover:bg-amber-500/15"
     >
       <span className="flex items-center gap-2 text-xs font-semibold text-amber-800 dark:text-amber-400">
@@ -415,6 +417,7 @@ function resolveWrapperClass(pathname: string): string {
 
 function isNavActive(pathname: string, target: string): boolean {
   if (target === "/dashboard") return pathname === "/dashboard"
+  if (target.endsWith("/apps") && pathname.startsWith(target.slice(0, -4) + "projects/")) return true
   return pathname === target || pathname.startsWith(`${target}/`)
 }
 
@@ -1037,7 +1040,7 @@ export function AppShell({
                             <li key={item.id}>
                               <Link
                                 to={item.to}
-                                preload={false}
+                                preload="intent"
                                 title={item.label}
                                 aria-current={active ? "page" : undefined}
                                 className={cx(
@@ -1228,7 +1231,7 @@ export function AppShell({
                           >
                             <Link
                               to={item.to}
-                              preload={false}
+                              preload="intent"
                               onClick={
                                 showReleaseDot ? markReleaseSeen : undefined
                               }
@@ -1259,7 +1262,7 @@ export function AppShell({
                       >
                         <Link
                           to="/settings/security"
-                          preload={false}
+                          preload="intent"
                           className="flex items-center gap-2.5"
                         >
                           <RiShieldCheckLine className="size-4 shrink-0 text-muted-foreground" />

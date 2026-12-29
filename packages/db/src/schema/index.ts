@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 export { host_disk_samples, type HostDiskSample } from "./host-disk-samples"
+export { application_projects, application_environments, application_shared_variables } from "./application-projects"
 export { apps } from "./apps"
 export { app_volumes } from "./app-volumes"
 export type { AppVolumeRow, AppVolumeInsert } from "./app-volumes"
@@ -92,7 +93,12 @@ export type {
 } from "./preview-deployments"
 export { app_delete_jobs } from "./app-delete-jobs"
 export type { AppDeleteJobRow, AppDeleteJobInsert } from "./app-delete-jobs"
-export { app_cloudflare_cdn, cloudflare_connections } from "./cloudflare-cdn"
+export {
+  app_cloudflare_cdn,
+  cloudflare_connections,
+  cloudflare_tunnels,
+  cloudflare_tunnel_routes,
+} from "./cloudflare-cdn"
 export type {
   AppCloudflareCdnInsert,
   AppCloudflareCdnRow,

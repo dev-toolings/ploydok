@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createReadStream, createWriteStream } from "node:fs"
+import { createHash } from "node:crypto"
 import { mkdir, stat } from "node:fs/promises"
 import path from "node:path"
 import { Transform, type Readable } from "node:stream"
@@ -55,6 +56,7 @@ export interface BackupArtifactMetadata {
 
 class ByteCounter extends Transform {
   bytes = 0
+  readonly hash = createHash("sha256")
 
   override _transform(
     chunk: Buffer | string,
@@ -64,6 +66,7 @@ class ByteCounter extends Transform {
     const size =
       typeof chunk === "string" ? Buffer.byteLength(chunk, encoding) : chunk.length
     this.bytes += size
+    this.hash.update(chunk)
     callback(null, chunk)
   }
 }
@@ -135,7 +138,7 @@ export async function writeBackupStream(
   config: BackupDestinationConfig,
   location: string,
   source: Readable
-): Promise<{ sizeBytes: number }> {
+): Promise<{ sizeBytes: number; sha256: string }> {
   const resolvedConfig = await resolveBackupDestination(db, config)
   const counter = new ByteCounter()
 
@@ -146,16 +149,52 @@ export async function writeBackupStream(
     const store = await openBackupStore(db, resolvedConfig)
     try {
       const { key } = parseRemoteLocation(location)
-      await store.upload(key, source.pipe(counter))
+      // Forward source errors instead of waiting indefinitely for a missing final chunk.
+      const upload = store.upload(key, counter)
+      try {
+        await Promise.all([pipeline(source, counter), upload])
+      } catch (error) {
+        counter.destroy()
+        source.destroy()
+        throw error
+      }
     } finally {
       store.close()
     }
-    return { sizeBytes: counter.bytes }
+    return { sizeBytes: counter.bytes, sha256: counter.hash.digest("hex") }
   }
 
   await mkdir(path.dirname(location), { recursive: true })
   await pipeline(source, counter, createWriteStream(location))
-  return { sizeBytes: counter.bytes }
+  return { sizeBytes: counter.bytes, sha256: counter.hash.digest("hex") }
+}
+
+/** Exercise the same full download as a restore, without writing into a live resource. */
+export async function verifyBackupArtifact(
+  db: Db,
+  backup: {
+    location: string
+    size_bytes: number | null
+    content_sha256: string | null
+  },
+  config: S3BackedConfig | null
+): Promise<boolean> {
+  const size = backup.size_bytes
+  if (!backup.content_sha256 || !size || size < 1) return false
+  const stream = await openBackupArtifact(db, backup.location, config)
+  const hash = createHash("sha256")
+  let bytes = 0
+  try {
+    for await (const chunk of stream) {
+      const buf = Buffer.from(chunk)
+      bytes += buf.length
+      if (bytes > size) return false
+      hash.update(buf)
+    }
+    return bytes === size && hash.digest("hex") === backup.content_sha256
+  } finally {
+    stream.destroy()
+  }
 }
 
 export async function deleteBackupArtifact(
@@ -190,9 +229,14 @@ export async function openBackupArtifact(
   if (!config) throw new Error("Remote backup configuration is unavailable")
   const { key, ...target } = parseRemoteLocation(location)
   const store = await openBackupStore(db, config, target)
-  const stream = await store.download(key)
-  stream.once("close", () => store.close())
-  return stream
+  try {
+    const stream = await store.download(key)
+    stream.once("close", () => store.close())
+    return stream
+  } catch (error) {
+    store.close()
+    throw error
+  }
 }
 
 /**

@@ -29,22 +29,53 @@ describe("buildManifest", () => {
     expect(m).not.toHaveProperty("default_events");
   });
 
+  it.each([
+    "https://[::1]",
+    "https://[fd00::10]",
+    "https://10.12.0.5",
+    "https://172.31.0.1",
+    "https://192.168.1.38",
+    "https://lab.192-168-1-38.sslip.io",
+    "https://192.168.1.38.sslip.io",
+    "https://ploydok.internal",
+    "http://dashboard.example.com",
+  ])("keeps the callback but omits push events for %s", (apiBaseUrl) => {
+    const m = buildManifest({ ...opts, apiBaseUrl });
+    expect(m.redirect_url).toBe(`${apiBaseUrl}/github/app/callback`);
+    expect(m.public).toBe(false);
+    expect(m).not.toHaveProperty("hook_attributes");
+    expect(m).not.toHaveProperty("default_events");
+  });
+
   it("includes hook_attributes + default_events when apiBaseUrl is public", () => {
     const m = buildManifest({
       webBaseUrl: "https://ploydok.example.com",
       apiBaseUrl: "https://api.ploydok.example.com",
-    }) as { hook_attributes: { url: string }; default_events: string[] };
-    expect(m.hook_attributes.url).toBe("https://api.ploydok.example.com/github/webhook");
-    expect(m.default_events).toContain("push");
-    expect(m.default_events).toContain("pull_request");
+    });
+    expect(m).toMatchObject({
+      hook_attributes: { url: "https://api.ploydok.example.com/github/webhook" },
+      default_events: ["push", "pull_request"],
+    });
   });
 
   it("uses explicit webhookUrl override (tunnel URL in local dev)", () => {
     const m = buildManifest({
       ...opts,
       webhookUrl: "https://abc123.ngrok.io/github/webhook",
-    }) as { hook_attributes: { url: string } };
-    expect(m.hook_attributes.url).toBe("https://abc123.ngrok.io/github/webhook");
+    });
+    expect(m).toMatchObject({
+      hook_attributes: { url: "https://abc123.ngrok.io/github/webhook" },
+    });
+  });
+
+  it("can disable delivery on a public instance without changing callbacks or permissions", () => {
+    const apiBaseUrl = "https://api.ploydok.example.com";
+    const m = buildManifest({ ...opts, apiBaseUrl, webhookUrl: null });
+    expect(m).not.toHaveProperty("hook_attributes");
+    expect(m).not.toHaveProperty("default_events");
+    expect(m.public).toBe(false);
+    expect(m.default_permissions.contents).toBe("read");
+    expect(m.redirect_url).toBe(`${apiBaseUrl}/github/app/callback`);
   });
 
   it("sets public: false", () => {

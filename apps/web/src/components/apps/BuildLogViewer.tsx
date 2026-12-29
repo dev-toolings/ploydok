@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
 import { RiArrowDownLine } from "@remixicon/react"
+import { useHydrated } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 import {
   Select,
@@ -18,7 +19,14 @@ import {
   useLogStream,
 } from "../../lib/hooks/use-log-stream"
 import { copyToClipboard, notifyCopyFailed } from "../../lib/clipboard"
-import { LogFilters, useLogFilters } from "./LogFilters"
+import {
+  HTTP_REQUEST_LIMIT,
+  LOG_SOURCES,
+  LogFilters,
+  LogSourceSwitch,
+  useLogFilters,
+} from "./LogFilters"
+import { RequestDetails, RequestHeader, RequestRow } from "./HttpRequestLog"
 import { LogLine } from "./LogLine"
 import type {
   LogLine as LogLineData,
@@ -51,6 +59,9 @@ interface BuildLogViewerProps {
 }
 
 function TitleBar({
+  children,
+  paused,
+  requestsOnly,
   title,
   status,
   snapshotLoadedAt,
@@ -63,6 +74,9 @@ function TitleBar({
   provenance,
   onContainerChange,
 }: {
+  children?: React.ReactNode
+  paused: boolean
+  requestsOnly: boolean
   provenance: LogProvenance | null
   onContainerChange?: (index: number, id: string) => void
   title: string
@@ -110,26 +124,77 @@ function TitleBar({
           second: "2-digit",
         }).format(snapshotLoadedAt)
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-panel-border bg-panel px-4 py-3 font-sans text-xs">
-      <div className="min-w-0 flex-1 space-y-1">
-        <h3 className="text-sm font-medium text-foreground">{title}</h3>
+    <div
+      className={cn(
+        "flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-panel-border bg-panel font-sans text-xs",
+        children
+          ? "bg-background px-2 py-2 @min-[26rem]/logs:px-4"
+          : "px-4 py-3"
+      )}
+    >
+      {children}
+      <div
+        className={
+          children
+            ? "flex min-w-0 flex-auto flex-wrap items-center gap-x-3 gap-y-1 @min-[45rem]/logs:justify-end"
+            : "min-w-0 flex-1 space-y-1"
+        }
+      >
+        <h3
+          className={
+            children ? "sr-only" : "text-sm font-medium text-foreground"
+          }
+        >
+          {title}
+        </h3>
         <p className="text-muted-foreground">
+          {children && !paused && status === "live" && (
+            <span
+              aria-hidden="true"
+              className="mr-1.5 inline-block size-1.5 rounded-full bg-emerald-500 align-middle"
+            />
+          )}
           <span className={cn(status === "error" && "text-destructive")}>
-            {status === "snapshot"
-              ? t("logs.snapshot", { time: snapshotTime })
-              : t(status === "error" ? "logs.statusError" : `logs.${status}`)}
+            {paused && status === "live"
+              ? t("logs.paused")
+              : status === "snapshot"
+                ? t("logs.snapshot", { time: snapshotTime })
+                : t(status === "error" ? "logs.statusError" : `logs.${status}`)}
           </span>
           {" · "}
-          {lastLineAt === null
-            ? t("logs.noLineYet")
-            : t("logs.lastLine", { relative })}
+          {requestsOnly && lastLineAt === null
+            ? t("logs.requestHistory")
+            : lastLineAt === null
+              ? t("logs.noLineYet")
+              : t("logs.lastLine", { relative })}
         </p>
         <p className="text-muted-foreground tabular-nums">
-          {t("logs.viewCounts", {
-            lines: t("logs.linesCount", { count: lineCount }),
-            errors: t("logs.errorsCount", { count: errorCount }),
-            warnings: t("logs.warningsCount", { count: warnCount }),
-          })}
+          {children ? (
+            <>
+              {t(requestsOnly ? "logs.requestsCount" : "logs.linesCount", {
+                count: lineCount,
+              })}
+              {requestsOnly && lastLineAt !== null && (
+                <span> · {t("logs.requestHistory")}</span>
+              )}
+              {errorCount > 0 && (
+                <span className="ml-2 text-destructive">
+                  {t("logs.errorsCount", { count: errorCount })}
+                </span>
+              )}
+              {warnCount > 0 && (
+                <span className="ml-2 text-amber-700 dark:text-amber-300">
+                  {t("logs.warningsCount", { count: warnCount })}
+                </span>
+              )}
+            </>
+          ) : (
+            t("logs.viewCounts", {
+              lines: t("logs.linesCount", { count: lineCount }),
+              errors: t("logs.errorsCount", { count: errorCount }),
+              warnings: t("logs.warningsCount", { count: warnCount }),
+            })
+          )}
         </p>
         {provenance &&
           provenance.containers.some(
@@ -198,10 +263,12 @@ function TitleBar({
 }
 
 function FollowButton({
+  inline,
   visible,
   newCount,
   onClick,
 }: {
+  inline: boolean
   visible: boolean
   newCount: number
   onClick: () => void
@@ -211,10 +278,14 @@ function FollowButton({
   return (
     <Button
       type="button"
-      variant="default"
-      size="lg"
+      variant={inline ? "ghost" : "default"}
+      size={inline ? "sm" : "lg"}
       onClick={onClick}
-      className="absolute right-4 bottom-4 left-4 mx-auto w-fit max-w-[calc(100%-2rem)] text-xs whitespace-normal shadow-lg"
+      className={
+        inline
+          ? "w-full rounded-none border-t border-panel-border text-xs text-primary"
+          : "absolute right-4 bottom-4 left-4 mx-auto w-fit max-w-[calc(100%-2rem)] text-xs whitespace-normal shadow-lg"
+      }
       title={t("logs.returnToLive", { count: newCount })}
     >
       <RiArrowDownLine aria-hidden="true" />
@@ -230,6 +301,7 @@ function EmptyState({
   status,
   hasError,
   waitingHint,
+  requestsOnly,
 }: {
   filtered: number
   total: number
@@ -237,9 +309,13 @@ function EmptyState({
   status: LogStreamStatus
   hasError: boolean
   waitingHint: string
+  requestsOnly: boolean
 }): React.JSX.Element {
   const { t } = useTranslation("apps")
-  const hasFilter = filters.search.length > 0 || filters.level !== "all"
+  const hasFilter =
+    filters.search.length > 0 ||
+    filters.level !== "all" ||
+    filters.statusClass !== "all"
   if (filtered === 0 && total > 0 && hasFilter) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 px-4 py-12 text-center text-sm text-muted-foreground">
@@ -259,7 +335,9 @@ function EmptyState({
           <>
             <span className="inline-flex items-center gap-2">
               <span className="size-2 animate-pulse rounded-full bg-emerald-500" />
-              {t("logs.connectedWaiting")}
+              {t(
+                requestsOnly ? "logs.noRecentRequests" : "logs.connectedWaiting"
+              )}
             </span>
             <span className="text-xs text-muted-foreground">{waitingHint}</span>
           </>
@@ -287,9 +365,17 @@ function LogViewerContent({
 }): React.JSX.Element {
   const { t } = useTranslation("apps")
   const [filters, setFilters] = useLogFilters()
+  const runtime =
+    source.kind === "app" && (!source.buildId || source.buildId === "latest")
+  const requestsOnly = runtime && filters.source === "requests"
+  const detailsId = React.useId()
+  const [inspected, setInspected] = React.useState<LogLineData | null>(null)
+  const selectRequest = React.useCallback((line: LogLineData) => {
+    setInspected((current) => (current === line ? null : line))
+  }, [])
 
   const {
-    lines,
+    lines: bufferedLines,
     status,
     snapshotLoadedAt,
     lastLineAt,
@@ -297,18 +383,24 @@ function LogViewerContent({
     error,
     provenance,
   } = useLogStream({
-    source:
-      source.kind === "app" && (!source.buildId || source.buildId === "latest")
-        ? { ...source, runtimeSource: filters.source }
-        : source,
-    maxLines: filters.volume,
+    source: runtime ? { ...source, runtimeSource: filters.source } : source,
+    maxLines: requestsOnly ? HTTP_REQUEST_LIMIT : filters.volume,
   })
+  // Changing the visible row count should not discard the rest of the replay.
+  const lines = React.useMemo(
+    () =>
+      requestsOnly && bufferedLines.length > filters.volume
+        ? bufferedLines.slice(-filters.volume)
+        : bufferedLines,
+    [bufferedLines, filters.volume, requestsOnly]
+  )
 
   // ---------------------------------------------------------------------------
   // Pause / resume buffer
   // ---------------------------------------------------------------------------
   const [displayLines, setDisplayLines] =
     React.useState<Array<LogLineData>>(lines)
+  const previousBuffer = React.useRef<Array<LogLineData> | null>(null)
   const [selecting, setSelecting] = React.useState(false)
   const selectingRef = React.useRef(false)
   const updateSelecting = React.useCallback((next: boolean) => {
@@ -319,6 +411,9 @@ function LogViewerContent({
   const latestLineId = lines.at(-1)?.id ?? 0
 
   React.useEffect(() => {
+    // The stream effect clears its buffer after the source selector changes.
+    if (previousBuffer.current === lines) return
+    previousBuffer.current = null
     if (!filters.paused && !selecting && displayLines !== lines) {
       setDisplayLines(lines)
     }
@@ -330,12 +425,18 @@ function LogViewerContent({
         followRef.current = false
         detachLineCountRef.current = displayLines.at(-1)?.id ?? 0
       }
+      if (next.search !== undefined || next.statusClass || next.level)
+        setInspected(null)
       if (next.source) {
         updateSelecting(false)
-        setFilters({ ...next, paused: false })
+        setInspected(null)
+        previousBuffer.current = lines
+        setDisplayLines([])
+        followRef.current = true
+        setFilters({ ...next, paused: false, level: "all", statusClass: "all" })
       } else setFilters(next)
     },
-    [displayLines, setFilters, updateSelecting]
+    [displayLines, lines, setFilters, updateSelecting]
   )
 
   // ---------------------------------------------------------------------------
@@ -344,10 +445,23 @@ function LogViewerContent({
   const filtered = React.useMemo(
     () =>
       filterBySearch(
-        filterByLevel(displayLines, filters.level),
+        requestsOnly && filters.statusClass !== "all"
+          ? displayLines.filter(
+              (line) =>
+                line.request &&
+                Math.floor(line.request.status / 100) ===
+                  Number(filters.statusClass[0])
+            )
+          : filterByLevel(displayLines, filters.level),
         filters.search
       ),
-    [displayLines, filters.level, filters.search]
+    [
+      displayLines,
+      filters.level,
+      filters.search,
+      filters.statusClass,
+      requestsOnly,
+    ]
   )
 
   // Counters computed against filtered set so they reflect the view
@@ -600,6 +714,13 @@ function LogViewerContent({
   // ---------------------------------------------------------------------------
   const searchInputRef = React.useRef<HTMLInputElement | null>(null)
   const containerRef = React.useRef<HTMLDivElement>(null)
+  const closeRequest = React.useCallback(() => {
+    const row = logBodyRef.current?.querySelector<HTMLButtonElement>(
+      'button[aria-expanded="true"]'
+    )
+    setInspected(null)
+    ;(row ?? containerRef.current)?.focus({ preventScroll: true })
+  }, [])
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -622,7 +743,7 @@ function LogViewerContent({
         return
       const tag = target.tagName
       const isInput =
-        tag === "INPUT" ||
+        (tag === "INPUT" && !target.matches('[type="radio"]')) ||
         tag === "TEXTAREA" ||
         tag === "SELECT" ||
         target.isContentEditable
@@ -648,6 +769,12 @@ function LogViewerContent({
       if (isInput) return
 
       switch (e.key) {
+        case "Escape":
+          if (inspected) {
+            e.preventDefault()
+            closeRequest()
+          }
+          break
         case "p":
         case "P":
           e.preventDefault()
@@ -655,6 +782,7 @@ function LogViewerContent({
           break
         case "w":
         case "W":
+          if (requestsOnly) return
           e.preventDefault()
           handleFiltersChange({ wrap: !filters.wrap })
           break
@@ -687,6 +815,9 @@ function LogViewerContent({
     filters.paused,
     filters.wrap,
     filters.timestamps,
+    inspected,
+    closeRequest,
+    requestsOnly,
     handleFiltersChange,
     scrollToTop,
     handleFollowLatest,
@@ -696,20 +827,23 @@ function LogViewerContent({
   // ---------------------------------------------------------------------------
   // Title
   // ---------------------------------------------------------------------------
-  const isBuild =
-    source.kind === "app" &&
-    Boolean(source.buildId) &&
-    source.buildId !== "latest"
+  const isBuild = source.kind === "app" && !runtime
+  const selectedSource =
+    runtime && LOG_SOURCES.find((item) => item.value === filters.source)
   const buildIdShort =
     source.kind === "app" && source.buildId ? source.buildId.slice(0, 8) : ""
   const title = isBuild
     ? resourceName
       ? t("logs.buildNamed", { id: buildIdShort, name: resourceName })
       : t("logs.buildOnly", { id: buildIdShort })
-    : t("logs.runtimeLogs")
+    : selectedSource
+      ? t(`logs.${selectedSource.label}`)
+      : t("logs.runtimeLogs")
   const waitingHint = isBuild
     ? t("logs.waitingHint")
-    : t("logs.waitingHintRuntime")
+    : requestsOnly
+      ? t("logs.waitingHintRequests")
+      : t("logs.waitingHintRuntime")
 
   const [maxBodyHeight, setMaxBodyHeight] = React.useState<number | undefined>()
   React.useEffect(() => {
@@ -736,10 +870,13 @@ function LogViewerContent({
       tabIndex={0}
       className={cn(
         "flex min-h-0 w-full flex-col overflow-hidden rounded-lg border border-panel-border bg-panel font-sans outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        runtime && "@container/logs",
         className
       )}
     >
       <TitleBar
+        paused={runtime && filters.paused}
+        requestsOnly={requestsOnly}
         title={title}
         status={status}
         snapshotLoadedAt={snapshotLoadedAt}
@@ -749,22 +886,26 @@ function LogViewerContent({
         lineCount={filtered.length}
         errorCount={errorCount}
         warnCount={warnCount}
-        provenance={provenance}
+        provenance={requestsOnly ? null : provenance}
         onContainerChange={onContainerChange}
-      />
+      >
+        {runtime && (
+          <LogSourceSwitch
+            source={filters.source}
+            onChange={(value) => handleFiltersChange({ source: value })}
+          />
+        )}
+      </TitleBar>
 
       <LogFilters
-        showSource={
-          source.kind === "app" &&
-          (!source.buildId || source.buildId === "latest")
-        }
+        requestsOnly={requestsOnly}
         className={fillHeight ? "shrink-0" : undefined}
         state={filters}
         onChange={handleFiltersChange}
         onDownload={handleDownload}
         onCopy={handleCopy}
         onJumpError={jumpToError}
-        bufferedCount={newLineCount}
+        bufferedCount={runtime ? 0 : newLineCount}
         errorCount={errorCount}
         searchInputRef={searchInputRef}
       />
@@ -786,9 +927,12 @@ function LogViewerContent({
           className={cn(
             "min-h-0 overflow-auto text-xs",
             fillHeight && "flex-1 overscroll-contain",
-            filtered.length > 0
-              ? "bg-[#0d0d0d] font-mono"
-              : "bg-panel font-sans"
+            runtime && "@container/runtime",
+            filtered.length === 0
+              ? "bg-panel font-sans"
+              : requestsOnly
+                ? "bg-background"
+                : "dark bg-[#0d0d0d] font-mono"
           )}
           style={{
             maxHeight: fillHeight ? undefined : maxBodyHeight,
@@ -800,9 +944,12 @@ function LogViewerContent({
         >
           <div
             ref={logBodyRef}
-            className="py-2"
+            className={requestsOnly ? undefined : "py-2"}
             style={{ minHeight: Math.min(192, maxBodyHeight ?? 192) }}
           >
+            {requestsOnly && filtered.length > 0 && (
+              <RequestHeader timestamps={filters.timestamps} />
+            )}
             {filtered.length === 0 ? (
               <EmptyState
                 filtered={filtered.length}
@@ -811,30 +958,54 @@ function LogViewerContent({
                 status={status}
                 hasError={Boolean(error)}
                 waitingHint={waitingHint}
+                requestsOnly={requestsOnly}
               />
             ) : (
-              filtered.map((line) => (
-                <LogLine
-                  key={line.id}
-                  line={line}
-                  onRequestId={(requestId) =>
-                    handleFiltersChange({ search: requestId })
-                  }
-                  search={filters.search}
-                  wrap={filters.wrap}
-                  showTimestamps={filters.timestamps}
-                />
-              ))
+              filtered.map((line) =>
+                line.request ? (
+                  <RequestRow
+                    key={line.id}
+                    line={line}
+                    search={filters.search}
+                    timestamps={filters.timestamps}
+                    selected={inspected === line}
+                    detailsId={detailsId}
+                    onSelect={selectRequest}
+                  />
+                ) : (
+                  <LogLine
+                    key={line.id}
+                    line={line}
+                    search={filters.search}
+                    wrap={filters.wrap}
+                    showTimestamps={filters.timestamps}
+                  />
+                )
+              )
             )}
           </div>
         </div>
 
         <FollowButton
+          inline={runtime}
           visible={showFollowBtn}
           newCount={newLineCount}
           onClick={handleFollowLatest}
         />
       </div>
+      {inspected && (
+        <RequestDetails
+          key={inspected.id}
+          id={detailsId}
+          line={inspected}
+          search={filters.search}
+          onFilter={(requestId) => {
+            handleFiltersChange({ search: requestId })
+            searchInputRef.current?.focus()
+          }}
+          onClose={closeRequest}
+        />
+      )}
     </div>
   )
 }
@@ -846,6 +1017,8 @@ export function LogViewer(props: LogViewerProps): React.JSX.Element {
 }
 
 function LogViewerSession(props: LogViewerProps): React.JSX.Element {
+  const hydrated = useHydrated()
+  const { t } = useTranslation("apps")
   const [containerIndex, setContainerIndex] = React.useState(
     props.source.kind === "service" ? (props.source.containerIndex ?? 0) : 0
   )
@@ -861,6 +1034,21 @@ function LogViewerSession(props: LogViewerProps): React.JSX.Element {
   const isRuntime =
     source.kind === "service" ||
     (source.kind === "app" && (!source.buildId || source.buildId === "latest"))
+  // Only the browser knows the saved source. Do not mount a different stream
+  // or label it as application output while hydrating the runtime page.
+  if (source.kind === "app" && isRuntime && !hydrated) {
+    return (
+      <div
+        role="status"
+        className={cn(
+          "flex items-center justify-center rounded-lg border border-panel-border bg-panel text-sm text-muted-foreground",
+          props.className
+        )}
+      >
+        {t("logs.connecting")}
+      </div>
+    )
+  }
   return (
     <LogViewerContent
       key={containerId ?? containerIndex}

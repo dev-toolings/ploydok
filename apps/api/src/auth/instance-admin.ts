@@ -29,3 +29,13 @@ export function requireInstanceAdmin(db: Db) {
     await next()
   }
 }
+
+/** Host controls require a browser session, including for instance admins. */
+export async function requireAdminSession(c: Context, next: Next) {
+  const user = c.get("user") as AuthUser | undefined
+  if (!user?.session_id || user.pat_id || user.token_kind || user.token_scopes) {
+    return c.json({ error: "session_required" }, 403)
+  }
+  c.header("Cache-Control", "no-store")
+  await next()
+}

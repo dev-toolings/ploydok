@@ -605,7 +605,6 @@ describe("CaddyClient", () => {
               provider: {
                 name: "cloudflare",
                 api_token: "tok123",
-                zone_id: "zone-abc",
               },
             },
           },
@@ -706,7 +705,7 @@ describe("CaddyClient", () => {
     expect(handlers[4]).toMatchObject({ handler: "reverse_proxy" })
   })
 
-  test("upsertDns01TlsPolicy PUTs updated policies list", async () => {
+  test("upsertDns01TlsPolicy initializes missing TLS parents", async () => {
     const calls: MockRequest[] = []
     const existingConfig: CaddyConfig = {
       apps: { http: { servers: { srv0: { listen: [":80"], routes: [] } } } },
@@ -724,10 +723,33 @@ describe("CaddyClient", () => {
     })
 
     const put = calls.find((c) => c.method === "PUT")
-    expect(put?.path).toBe("/config/apps/tls/automation/policies")
-    const policies = put?.body as Array<Record<string, unknown>>
-    expect(Array.isArray(policies)).toBe(true)
-    expect(policies[0]?.["subjects"]).toEqual(["app.example.com"])
+    expect(put?.path).toBe("/config/apps/tls")
+    expect(put?.body).toMatchObject({
+      automation: { policies: [{ subjects: ["app.example.com"] }] },
+    })
+  })
+
+  test("replaces a DNS policy once and preserves other subjects", async () => {
+    const other = { subjects: ["other.example.test"] }
+    const config = { apps: { tls: { automation: { policies: [other] } } } }
+    const writes: MockRequest[] = []
+    handler = (req) => {
+      if (req.method === "GET") return { status: 200, body: config }
+      writes.push(req)
+      config.apps.tls.automation.policies = req.body as (typeof other)[]
+      return { status: 200, body: null }
+    }
+    for (let i = 0; i < 2; i++) {
+      await client.upsertDns01TlsPolicy("*.example.test", "cloudflare", {
+        api_token: "mock",
+        zone_id: "example",
+      })
+    }
+    expect(writes).toHaveLength(1)
+    expect(writes[0]?.method).toBe("PATCH")
+    expect(writes[0]?.path).toBe("/config/apps/tls/automation/policies")
+    expect(JSON.stringify(writes[0]?.body)).not.toContain("zone_id")
+    expect(config.apps.tls.automation.policies[1]).toEqual(other)
   })
 
   test("upsertTcpProxy PUTs a layer4 server with proxy upstream", async () => {

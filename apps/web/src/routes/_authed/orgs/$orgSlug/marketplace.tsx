@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
-import { createFileRoute, useRouter } from "@tanstack/react-router"
+import { Link, createFileRoute, useRouter } from "@tanstack/react-router"
 import {
   RiAlertLine,
   RiExternalLinkLine,
@@ -11,7 +11,7 @@ import {
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
 import { useTranslation } from "react-i18next"
-import { formatTemplateVersion } from "@ploydok/shared"
+import { CLOUDFLARED_VERSION, formatTemplateVersion } from "@ploydok/shared"
 import { createPageHead } from "../../../../lib/page-metadata"
 import { copyToClipboard, notifyCopyFailed } from "../../../../lib/clipboard"
 import {
@@ -26,6 +26,7 @@ import { ShellPage, ShellPanel } from "../../../../components/layout/AppShell"
 import { ScrollToTop } from "../../../../components/layout/ScrollToTop"
 import { useCurrentOrganization } from "../../../../lib/organizations"
 import { useInstallService } from "../../../../lib/services"
+import { usePendingAction } from "../../../../lib/hooks/use-pending-action"
 import { useDebounce } from "../../../../lib/hooks/use-debounce"
 import {
   useMarketplaceCatalog,
@@ -37,6 +38,17 @@ import type { MarketplaceTemplate } from "../../../../lib/marketplace"
 export const Route = createFileRoute("/_authed/orgs/$orgSlug/marketplace")({
   head: createPageHead("marketplace"),
   component: MarketplacePage,
+  validateSearch: (search: Record<string, unknown>): {
+    applicationProjectId?: string
+    applicationEnvironmentId?: string
+  } =>
+    typeof search.applicationProjectId === "string" && search.applicationProjectId
+      ? {
+          applicationProjectId: search.applicationProjectId,
+          applicationEnvironmentId: typeof search.applicationEnvironmentId === "string"
+            ? search.applicationEnvironmentId : undefined,
+        }
+      : {},
 })
 
 function MarketplacePage(): React.JSX.Element {
@@ -217,7 +229,11 @@ function TemplateCard({
         <div className="min-w-0">
           <p className="truncate text-sm font-medium">{template.name}</p>
           <p className="truncate text-xs text-muted-foreground">
-            {formatTemplateVersion(template.version)}
+            {formatTemplateVersion(
+              template.id === "cloudflared"
+                ? CLOUDFLARED_VERSION
+                : template.version
+            )}
           </p>
         </div>
       </div>
@@ -296,6 +312,7 @@ function TemplateDialog({
   const [copied, setCopied] = React.useState(false)
   const [confirmOpen, setConfirmOpen] = React.useState(false)
   const installService = useInstallService()
+  const { applicationProjectId, applicationEnvironmentId } = Route.useSearch()
 
   React.useEffect(() => {
     if (!copied) return
@@ -313,23 +330,26 @@ function TemplateDialog({
     }
   }
 
-  const handleInstall = async (): Promise<void> => {
-    if (!template || !data?.dockerCompose || !organization) return
-    const result = await installService.mutateAsync({
-      projectId: organization.id,
-      templateId: template.id,
-      templateVersion: template.version,
-      name: template.name,
-      compose: data.dockerCompose,
-      templateToml: data.templateToml,
-    })
-    setConfirmOpen(false)
-    onClose()
-    await router.navigate({
-      to: "/orgs/$orgSlug/services/$id",
-      params: { orgSlug: organization.slug, id: result.service.id },
-    })
-  }
+  const install = usePendingAction(
+    async (selectedProjectId?: string, selectedEnvironmentId?: string): Promise<void> => {
+      if (!template || !data?.dockerCompose || !organization) return
+      const result = await installService.mutateAsync({
+        projectId: organization.id,
+        applicationProjectId: selectedProjectId,
+        applicationEnvironmentId: selectedEnvironmentId,
+        templateId: template.id,
+        templateVersion: template.version,
+        name: template.name,
+        compose: data.dockerCompose,
+        templateToml: data.templateToml,
+      })
+      await router.navigate({
+        to: "/orgs/$orgSlug/services/$id",
+        params: { orgSlug: organization.slug, id: result.service.id },
+      })
+    },
+    { keepPendingOnSuccess: true }
+  )
 
   return (
     <>
@@ -344,7 +364,11 @@ function TemplateDialog({
                 <DialogTitle className="flex items-center gap-2">
                   {template.name}
                   <span className="text-xs font-normal text-muted-foreground">
-                    {formatTemplateVersion(template.version)}
+                    {formatTemplateVersion(
+                      template.id === "cloudflared"
+                        ? CLOUDFLARED_VERSION
+                        : template.version
+                    )}
                   </span>
                 </DialogTitle>
                 <DialogDescription>{template.description}</DialogDescription>
@@ -361,6 +385,18 @@ function TemplateDialog({
                 ))}
               </div>
 
+              {(template.id === "cloudflared" || data?.blockedBy) && (
+                <p
+                  className="rounded-lg bg-panel-inset p-3 text-sm text-muted-foreground"
+                  role="status"
+                >
+                  {t(
+                    template.id === "cloudflared"
+                      ? "cloudflare:nativeTemplate"
+                      : "cloudflare:" + data?.blockedBy
+                  )}
+                </p>
+              )}
               <div className="flex min-h-[12rem] flex-col gap-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-muted-foreground">
@@ -433,16 +469,41 @@ function TemplateDialog({
                   <Button type="button" variant="outline" onClick={onClose}>
                     {t("common:close")}
                   </Button>
-                  <Button
-                    type="button"
-                    onClick={() => setConfirmOpen(true)}
-                    loading={installService.isPending}
-                    disabled={!data?.dockerCompose || !organization}
-                  >
-                    {installService.isPending
-                      ? t("install.installing")
-                      : t("install.submit")}
-                  </Button>
+                  {organization &&
+                  (template.id === "cloudflared" ||
+                    ((template.id === "cloudflare-ddns" ||
+                      template.id === "dockroute") &&
+                      data?.blockedBy)) ? (
+                    <Button asChild>
+                      <Link
+                        to="/orgs/$orgSlug/cloudflare"
+                        params={{ orgSlug: organization.slug }}
+                        search={{
+                          tab:
+                            template.id === "cloudflare-ddns"
+                              ? "dns"
+                              : "tunnels",
+                        }}
+                      >
+                        {t("cloudflare:openIntegration")}
+                      </Link>
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      onClick={() => setConfirmOpen(true)}
+                      loading={install.pending}
+                      disabled={
+                        !data?.dockerCompose ||
+                        !organization ||
+                        !!data.blockedBy
+                      }
+                    >
+                      {install.pending
+                        ? t("install.installing")
+                        : t("install.submit")}
+                    </Button>
+                  )}
                 </div>
               </DialogFooter>
             </>
@@ -450,13 +511,19 @@ function TemplateDialog({
         </DialogContent>
       </Dialog>
 
-      {template ? (
+      {template && organization && data?.dockerCompose && confirmOpen ? (
         <InstallDialog
           open={confirmOpen}
+          organizationId={organization.id}
+          initialApplicationProjectId={applicationProjectId}
+          initialApplicationEnvironmentId={applicationEnvironmentId}
           templateName={template.name}
           templateVersion={template.version}
-          isPending={installService.isPending}
-          onConfirm={() => void handleInstall()}
+          isPending={install.pending}
+          onConfirm={(projectId, environmentId) => {
+            // The mutation already reports API errors in a toast.
+            void install.run(projectId, environmentId).catch(() => undefined)
+          }}
           onCancel={() => setConfirmOpen(false)}
         />
       ) : null}

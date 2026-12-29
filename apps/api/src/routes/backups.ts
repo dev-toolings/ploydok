@@ -31,6 +31,7 @@ import {
   createBackupStoreProbe,
   deleteBackupArtifact,
   inspectBackupArtifact,
+  verifyBackupArtifact,
   resolveBackupDestination,
 } from "../backups/storage"
 import { isRemoteLocation, parseRemoteLocation } from "../storage/object-store"
@@ -1180,6 +1181,108 @@ export function createBackupsRouter(db: Db): Hono<any, any, any> {
     }
   )
 
+  // Verification reads the entire artifact but never exposes it to the caller
+  // or invokes the agent's destructive restore RPC.
+  router.post(
+    "/databases/:id/backups/:backupId/verify",
+    databaseBackupsWrite,
+    async (c) => {
+      const id = param(c, "id")
+      const resource = await getDbForUser(db, id, getUser(c).id)
+      const [backup] = resource
+        ? await db
+            .select()
+            .from(backups)
+            .where(
+              and(
+                eq(backups.database_id, id),
+                eq(backups.id, param(c, "backupId"))
+              )
+            )
+            .limit(1)
+        : []
+      if (!backup)
+        return c.json(
+          { error: { code: "NOT_FOUND", message: "Backup not found" } },
+          404
+        )
+      if (!backup.content_sha256 || backup.status !== "succeeded") {
+        return c.json(
+          { error: { code: "NO_CHECKSUM", message: "No checksum available" } },
+          409
+        )
+      }
+      const [config] = backup.config_id
+        ? await db
+            .select()
+            .from(backup_configs)
+            .where(
+              and(
+                eq(backup_configs.database_id, id),
+                eq(backup_configs.id, backup.config_id)
+              )
+            )
+            .limit(1)
+        : []
+      const result = await verifyStoredBackup(db, backup, config)
+      await db.update(backups).set(result).where(eq(backups.id, backup.id))
+      return c.json({ ok: result.restore_check_status === "success" })
+    }
+  )
+
+  router.post(
+    "/apps/:appId/volumes/:volumeId/backups/:backupId/verify",
+    appBackupsWrite,
+    async (c) => {
+      const app = param(c, "appId")
+      const volumeId = param(c, "volumeId")
+      const volume = await getAppVolumeForUser(db, app, volumeId, getUser(c).id)
+      const [backup] = volume
+        ? await db
+            .select()
+            .from(volume_backups)
+            .where(
+              and(
+                eq(volume_backups.app_id, app),
+                eq(volume_backups.volume_id, volumeId),
+                eq(volume_backups.id, param(c, "backupId"))
+              )
+            )
+            .limit(1)
+        : []
+      if (!backup)
+        return c.json(
+          { error: { code: "NOT_FOUND", message: "Backup not found" } },
+          404
+        )
+      if (!backup.content_sha256 || backup.status !== "succeeded") {
+        return c.json(
+          { error: { code: "NO_CHECKSUM", message: "No checksum available" } },
+          409
+        )
+      }
+      const [config] = backup.config_id
+        ? await db
+            .select()
+            .from(volume_backup_configs)
+            .where(
+              and(
+                eq(volume_backup_configs.app_id, app),
+                eq(volume_backup_configs.volume_id, volumeId),
+                eq(volume_backup_configs.id, backup.config_id)
+              )
+            )
+            .limit(1)
+        : []
+      const result = await verifyStoredBackup(db, backup, config)
+      await db
+        .update(volume_backups)
+        .set(result)
+        .where(eq(volume_backups.id, backup.id))
+      return c.json({ ok: result.restore_check_status === "success" })
+    }
+  )
+
   // POST /databases/:id/restore (TOTP required)
   router.post(
     "/databases/:id/restore",
@@ -1454,6 +1557,40 @@ export function createBackupsRouter(db: Db): Hono<any, any, any> {
 // Serialisers
 // ---------------------------------------------------------------------------
 
+async function verifyStoredBackup(
+  db: Db,
+  backup: typeof backups.$inferSelect | typeof volume_backups.$inferSelect,
+  config: S3BackedConfig | undefined
+) {
+  let verified = false
+  try {
+    const destination = config
+      ? await resolveBackupDestination(db, config)
+      : null
+    verified = await verifyBackupArtifact(db, backup, destination)
+  } catch {
+    // Omit provider messages, which can include private connection details.
+  }
+  invalidateInventoryProbeCache({ backupId: backup.id })
+  return {
+    restore_checked_at: new Date(),
+    restore_check_status: verified
+      ? ("success" as const)
+      : ("failure" as const),
+  }
+}
+
+function serializeVerification(
+  row: typeof backups.$inferSelect | typeof volume_backups.$inferSelect
+) {
+  if (!row.content_sha256) return {}
+  return {
+    canVerify: true,
+    restoreCheckedAt: row.restore_checked_at?.toISOString() ?? null,
+    restoreCheckStatus: row.restore_check_status,
+  }
+}
+
 function serializeBackup(row: typeof backups.$inferSelect) {
   return {
     id: row.id,
@@ -1462,6 +1599,7 @@ function serializeBackup(row: typeof backups.$inferSelect) {
     destinationKind: row.destination_kind,
     location: row.location,
     sizeBytes: row.size_bytes,
+    ...serializeVerification(row),
     ageEncrypted: row.age_encrypted,
     status: row.status,
     error: row.error,
@@ -1499,6 +1637,7 @@ function serializeVolumeBackup(
     destinationKind: row.destination_kind,
     location: row.location,
     sizeBytes: row.size_bytes,
+    ...serializeVerification(row),
     ageEncrypted: row.age_encrypted,
     status: row.status,
     error: row.error,

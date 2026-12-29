@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useEffect, useReducer } from "react"
-import { toast } from "sonner"
+import { useEffect, useReducer, useState } from "react"
 import { IN_APP_EVENT_TYPES } from "@ploydok/shared"
 import { apiFetch } from "./api"
 import i18n from "./i18n"
@@ -170,8 +169,10 @@ export function notificationsReducer(
 export function useNotifications(): {
   state: NotificationsState
   markAllRead: () => void
+  markReadFailed: boolean
 } {
   const [state, dispatch] = useReducer(notificationsReducer, initialState)
+  const [markReadFailed, setMarkReadFailed] = useState(false)
   const connected = useEventsConnected()
 
   // Reflect provider connection status into the notifications state.
@@ -248,6 +249,8 @@ export function useNotifications(): {
   }, [subscribe])
 
   const markAllRead = () => {
+    if (state.unreadCount === 0) return
+    setMarkReadFailed(false)
     const previousLastReadAt = state.lastReadAt
     const at = Date.now()
     dispatch({ type: "markAllRead", at })
@@ -263,8 +266,8 @@ export function useNotifications(): {
       // user loses the "I cleared it" signal.
       console.warn("notifications: failed to persist read cursor", err)
       dispatch({ type: "markAllReadRollback", lastReadAt: previousLastReadAt })
-      toast.error(i18n.t("settings:notifications.markReadFailed"))
+      setMarkReadFailed(true)
     })
   }
-  return { state, markAllRead }
+  return { state, markAllRead, markReadFailed }
 }

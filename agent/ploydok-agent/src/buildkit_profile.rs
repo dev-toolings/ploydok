@@ -62,6 +62,23 @@ pub fn relax_profile(spec: &mut ServiceSpec) -> bool {
     true
 }
 
+/// Stack deploy creates the worker at zero replicas. Submit the first replica
+/// and its profile in one versioned update so no task starts with the defaults.
+fn prepare_worker(spec: &mut ServiceSpec) -> bool {
+    if spec.name.as_deref() != Some("ploydok_buildkitd") || !needs_relaxed_profile(spec) {
+        return false;
+    }
+    if !relax_profile(spec) {
+        return false;
+    }
+    if let Some(mode) = spec.mode.as_mut().and_then(|m| m.replicated.as_mut()) {
+        if mode.replicas == Some(0) {
+            mode.replicas = Some(1);
+        }
+    }
+    true
+}
+
 async fn reconcile_once(docker: &bollard::Docker) -> Result<(), bollard::errors::Error> {
     let services = docker
         .list_services(Some(ListServicesOptions {
@@ -85,7 +102,7 @@ async fn reconcile_once(docker: &bollard::Docker) -> Result<(), bollard::errors:
         let Some(mut spec) = current.spec else {
             continue;
         };
-        if !needs_relaxed_profile(&spec) || !relax_profile(&mut spec) {
+        if !prepare_worker(&mut spec) {
             continue;
         }
         let Some(version) = current
@@ -127,7 +144,9 @@ pub fn spawn_reconcile_task(docker: bollard::Docker) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bollard::models::{TaskSpec, TaskSpecContainerSpec};
+    use bollard::models::{
+        ServiceSpecMode, ServiceSpecModeReplicated, TaskSpec, TaskSpecContainerSpec,
+    };
 
     fn spec(privileges: Option<TaskSpecContainerSpecPrivileges>) -> ServiceSpec {
         ServiceSpec {
@@ -140,6 +159,32 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn first_worker_gets_its_profile_and_replica_together() {
+        let mut worker = spec(None);
+        worker.name = Some("ploydok_buildkitd".into());
+        worker.mode = Some(ServiceSpecMode {
+            replicated: Some(ServiceSpecModeReplicated { replicas: Some(0) }),
+            ..Default::default()
+        });
+        assert!(prepare_worker(&mut worker));
+        assert!(!needs_relaxed_profile(&worker));
+        let mode = worker.mode.as_mut().unwrap().replicated.as_mut().unwrap();
+        assert_eq!(mode.replicas, Some(1));
+        // A subsequent manual scale-down retains the profile and must stick.
+        mode.replicas = Some(0);
+        assert!(!prepare_worker(&mut worker));
+        assert_eq!(worker.mode.unwrap().replicated.unwrap().replicas, Some(0));
+    }
+
+    #[test]
+    fn other_services_are_untouched_even_with_matching_labels() {
+        let mut other = spec(None);
+        other.name = Some("other_buildkitd".into());
+        assert!(!prepare_worker(&mut other));
+        assert!(needs_relaxed_profile(&other));
     }
 
     #[test]

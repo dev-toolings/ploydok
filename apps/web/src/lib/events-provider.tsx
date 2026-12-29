@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //
-// EventsProvider — ouvre UNE seule EventSource vers /events et multiplexe les
+// EventsProvider ouvre une seule EventSource vers /events et multiplexe les
 // events nommés auprès des consumers via Context. Remplace les EventSource
 // multiples ouvertes par useNotifications + useMonitoringEvents.
 //
 // Reconnexion: la spec EventSource arrête le retry natif sur réponse non-2xx
 // (typiquement 401 cookie expiré). On gère donc nous-mêmes le reconnect avec
-// backoff exponentiel + refresh token avant chaque tentative.
+// backoff exponentiel et vérification de la session sur reconnexion.
 //
 // Usage:
-//   <EventsProvider>          ← monté dans _authed.tsx (1 instance par session authed)
+//   <EventsProvider userId={me.id}>
 //     <App />
 //   </EventsProvider>
 //
@@ -17,131 +17,107 @@
 //   useEventsSubscription("container.health", (data) => { ... })
 
 import * as React from "react"
-import { triggerRefresh } from "./api"
+import { IN_APP_EVENT_TYPES } from "@ploydok/shared"
+import { apiFetch, getAccessExpiry } from "./api"
 import { apiBaseUrl } from "./api/base"
 import { useBackendUnavailable } from "./backend-status"
+import { connectBrowserEvents } from "./events-channel"
+import { connectEvents } from "./events-connection"
+import { useSseEnabled } from "./hooks/use-stream-visibility"
+import type { EventsStatus } from "./events-channel"
 
 type Listener = (data: unknown) => void
 type Subscribe = (eventType: string, cb: Listener) => () => void
 
-export type EventsStatus = "connecting" | "open" | "reconnecting" | "offline"
+export type { EventsStatus } from "./events-channel"
+
+// Include telemetry even when only a different tab is watching that panel.
+const STREAM_EVENTS = [
+  ...IN_APP_EVENT_TYPES,
+  "host.stats",
+  "provider.sync.progress",
+]
 
 const SubscribeContext = React.createContext<Subscribe | null>(null)
 const StatusContext = React.createContext<EventsStatus>("connecting")
 
-const MAX_BACKOFF_MS = 30_000
-const BASE_BACKOFF_MS = 1_000
-
 export function EventsProvider({
   children,
+  userId,
 }: {
   children: React.ReactNode
+  userId: string
 }): React.JSX.Element {
   const backendUnavailable = useBackendUnavailable()
+  const sseEnabled = useSseEnabled()
   const [status, setStatus] = React.useState<EventsStatus>("connecting")
   const listenersRef = React.useRef(new Map<string, Set<Listener>>())
-  const abortRef = React.useRef<AbortController | null>(null)
-  const attachedRef = React.useRef(new Set<string>())
-  const esRef = React.useRef<EventSource | null>(null)
-  const attemptRef = React.useRef(0)
-  const reconnectTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
-    null
-  )
 
   React.useEffect(() => {
     if (typeof window === "undefined") return
-    if (backendUnavailable.active) {
-      teardown()
-      setStatus("offline")
+    // The previous effect closes its stream and cancels pending reconnects.
+    if (backendUnavailable.active || !sseEnabled) {
+      setStatus(backendUnavailable.active ? "offline" : "connecting")
       return
     }
 
     const abort = new AbortController()
-    abortRef.current = abort
-    attemptRef.current = 0
+    const { signal } = abort
+    let disconnect: (() => void) | undefined
     setStatus("connecting")
 
-    void openConnection(abort)
+    connectBrowserEvents(
+      userId,
+      signal,
+      (message) => {
+        if (message.kind === "status") {
+          setStatus(message.status)
+          return
+        }
+        for (const listener of listenersRef.current.get(message.name) ?? []) {
+          try {
+            listener(message.data)
+          } catch {
+            // One subscriber must not interrupt delivery to the others.
+          }
+        }
+      },
+      (publish) => {
+        disconnect = connectEvents(
+          `${apiBaseUrl()}/events`,
+          async (retry) => {
+            // The route guard checked the initial session. A closed stream
+            // can be a rollout, so let /me confirm a 401 before refreshing.
+            const expiry = getAccessExpiry()
+            if (retry || (expiry !== null && expiry * 1000 <= Date.now())) {
+              await apiFetch("/me")
+            }
+          },
+          (source) => {
+            for (const name of STREAM_EVENTS) {
+              source.addEventListener(name, (event: Event) => {
+                if (signal.aborted || source.readyState === EventSource.CLOSED)
+                  return
+                let data: unknown
+                try {
+                  data = JSON.parse((event as MessageEvent<string>).data)
+                } catch {
+                  return
+                }
+                publish({ kind: "event", name, data })
+              })
+            }
+          },
+          (status) => publish({ kind: "status", status })
+        )
+      }
+    )
 
     return () => {
-      teardown()
-    }
-
-    function teardown(): void {
       abort.abort()
-      if (abortRef.current === abort) abortRef.current = null
-      if (reconnectTimerRef.current) {
-        clearTimeout(reconnectTimerRef.current)
-        reconnectTimerRef.current = null
-      }
-      esRef.current?.close()
-      esRef.current = null
-      attachedRef.current = new Set<string>()
+      disconnect?.()
     }
-
-    async function openConnection(currentAbort: AbortController): Promise<void> {
-      // EventSource cannot retry through apiFetch's 401 refresh path.
-      // Always refresh the access cookie before (re)opening the stream so
-      // the SSE handshake doesn't get rejected on stale tokens.
-      await triggerRefresh().catch(() => undefined)
-      if (currentAbort.signal.aborted) return
-
-      esRef.current?.close()
-      const es = new EventSource(`${apiBaseUrl()}/events`, {
-        withCredentials: true,
-      })
-      esRef.current = es
-      attachedRef.current = new Set<string>()
-
-      es.onopen = () => {
-        if (currentAbort.signal.aborted) return
-        attemptRef.current = 0
-        setStatus("open")
-      }
-
-      es.onerror = () => {
-        if (currentAbort.signal.aborted) return
-        // Browser native retry will fire onopen again on transient errors.
-        // We only schedule our own reconnect when the EventSource has been
-        // permanently closed by the browser (CLOSED == non-2xx response).
-        if (es.readyState === EventSource.CLOSED) {
-          esRef.current?.close()
-          esRef.current = null
-          scheduleReconnect(currentAbort)
-        } else {
-          // Transient — surface the reconnecting state but let the browser
-          // handle the retry. onopen will reset us to "open".
-          setStatus("reconnecting")
-        }
-      }
-
-      // Re-attach every event type already subscribed at the time of mount.
-      // Needed if a consumer subscribed before the EventSource was opened.
-      for (const eventType of listenersRef.current.keys()) {
-        if (!attachedRef.current.has(eventType)) {
-          attachListener(es, eventType, listenersRef.current, currentAbort.signal)
-          attachedRef.current.add(eventType)
-        }
-      }
-    }
-
-    function scheduleReconnect(currentAbort: AbortController): void {
-      if (currentAbort.signal.aborted) return
-      const delay = Math.min(
-        BASE_BACKOFF_MS * Math.pow(2, attemptRef.current),
-        MAX_BACKOFF_MS
-      )
-      attemptRef.current += 1
-      setStatus("reconnecting")
-
-      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
-      reconnectTimerRef.current = setTimeout(() => {
-        reconnectTimerRef.current = null
-        if (currentAbort.signal.aborted) return
-        void openConnection(currentAbort)
-      }, delay)
-    }
-  }, [backendUnavailable.active])
+  }, [backendUnavailable.active, sseEnabled, userId])
 
   const subscribe = React.useCallback<Subscribe>((eventType, cb) => {
     let set = listenersRef.current.get(eventType)
@@ -150,17 +126,6 @@ export function EventsProvider({
       listenersRef.current.set(eventType, set)
     }
     set.add(cb)
-
-    // Attach the DOM dispatcher at most once per type per EventSource,
-    // tracked via attachedRef. Previous impl re-attached when the Set was
-    // emptied then re-populated — that duplicated listener calls on every
-    // resubscription (e.g. after a `connected` flip).
-    const es = esRef.current
-    const abort = abortRef.current
-    if (es && abort && !attachedRef.current.has(eventType)) {
-      attachListener(es, eventType, listenersRef.current, abort.signal)
-      attachedRef.current.add(eventType)
-    }
 
     return () => {
       const s = listenersRef.current.get(eventType)
@@ -174,37 +139,6 @@ export function EventsProvider({
     <SubscribeContext.Provider value={subscribe}>
       <StatusContext.Provider value={status}>{children}</StatusContext.Provider>
     </SubscribeContext.Provider>
-  )
-}
-
-/** Attache un listener unique par type qui dispatch vers tous les abonnés. */
-function attachListener(
-  es: EventSource,
-  eventType: string,
-  map: Map<string, Set<Listener>>,
-  signal: AbortSignal
-): void {
-  es.addEventListener(
-    eventType,
-    (ev: Event) => {
-      const set = map.get(eventType)
-      if (!set || set.size === 0) return
-      const msgEvent = ev as MessageEvent<string>
-      let parsed: unknown
-      try {
-        parsed = JSON.parse(msgEvent.data)
-      } catch {
-        return
-      }
-      for (const cb of set) {
-        try {
-          cb(parsed)
-        } catch {
-          // Subscriber errors must not crash the dispatcher.
-        }
-      }
-    },
-    { signal }
   )
 }
 

@@ -29,7 +29,9 @@ import {
   DeploymentsTable
 } from "../../../../components/apps/DeploymentsTable"
 import { ShellPage } from "../../../../components/layout/AppShell"
+import { DeployCapacityDialog } from "../../../../components/apps/DeployCapacityDialog"
 import { useApps } from "../../../../lib/apps"
+import { useSessionMe } from "../../../../lib/auth"
 import {
   appDeploymentPath,
   useCurrentOrganization,
@@ -57,6 +59,7 @@ export const Route = createFileRoute("/_authed/orgs/$orgSlug/deployments")({
 
 function DeploymentsPage(): React.JSX.Element {
   const { t } = useTranslation("workspace")
+  const me = useSessionMe()
   const { orgSlug } = useParams({ from: Route.id })
   const search = useSearch({ from: Route.id })
   const navigate = useNavigate()
@@ -143,6 +146,7 @@ function DeploymentsPage(): React.JSX.Element {
       title={t("deployments.title")}
       description={t("deployments.description")}
       eyebrow={organization?.name ?? t("eyebrow")}
+      actions={me?.is_instance_admin ? <DeployCapacityDialog /> : null}
     >
       <DeploymentSummary summary={deploymentsQuery.data?.summary} />
 

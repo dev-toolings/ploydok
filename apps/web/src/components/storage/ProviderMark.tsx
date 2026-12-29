@@ -51,7 +51,11 @@ export function ProviderMark({
             height={20}
             className={cn(
               "shrink-0 object-contain",
-              mark.sources.length > 1 ? "size-3.5" : "size-5"
+              provider === "cloudflare-r2"
+                ? "h-5 w-7"
+                : mark.sources.length > 1
+                  ? "size-3.5"
+                  : "size-5"
             )}
           />
         ))}

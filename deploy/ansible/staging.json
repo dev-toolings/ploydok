@@ -2,12 +2,12 @@
   "all": {
     "hosts": {
       "staging": {
-        "ansible_host": "192.168.1.235",
+        "ansible_host": "192.0.2.10",
         "ansible_user": "ops",
         "ansible_port": 22,
         "ansible_python_interpreter": "/usr/bin/python3",
-        "ploydok_public_host": "192-168-1-235.sslip.io",
-        "ploydok_public_url": "http://192-168-1-235.sslip.io",
+        "ploydok_public_host": "staging.example.com",
+        "ploydok_public_url": "http://staging.example.com",
         "ploydok_local_images": true,
         "ploydok_extra_args": [
           "--public-scheme=http"

@@ -9,6 +9,7 @@ import {
   bigint,
   customType,
 } from "drizzle-orm/pg-core"
+import { applicationEnvironmentId, applicationProjectId } from "./application-projects"
 import { projects } from "./projects"
 import { registry_credentials } from "./registry_credentials"
 
@@ -20,6 +21,8 @@ const bytea = customType<{ data: Buffer; notNull: false; default: false }>({
 
 export const apps = pgTable("apps", {
   id: text("id").primaryKey(),
+  application_project_id: applicationProjectId(),
+  application_environment_id: applicationEnvironmentId(),
   project_id: text("project_id")
     .notNull()
     .references(() => projects.id, { onDelete: "cascade" }),

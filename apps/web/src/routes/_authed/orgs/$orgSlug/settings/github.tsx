@@ -22,6 +22,10 @@ import {
 } from "@workspace/ui/components/card"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { createPageHead } from "../../../../../lib/page-metadata"
+import {
+  GitHubSetupHelp,
+  installationTopic,
+} from "../../../../../components/settings/providers/GitHubSetupHelp"
 import { useCurrentOrganization } from "../../../../../lib/organizations"
 import { useMembers } from "../../../../../lib/memberships"
 import {
@@ -219,6 +223,16 @@ function GitHubOrganizationSettingsPage(): React.JSX.Element {
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
+          {installationsQuery.data && !membersQuery.isLoading && (
+            <GitHubSetupHelp
+              topic={
+                !isOwner || claimableInstallations.length > 0
+                  ? "access"
+                  : installationTopic(installations)
+              }
+              installUrl={installationsQuery.data.installUrl}
+            />
+          )}
           {!membersQuery.isLoading && !isOwner && (
             <p className="rounded-md border border-border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
               {t("github.ownerOnly")}

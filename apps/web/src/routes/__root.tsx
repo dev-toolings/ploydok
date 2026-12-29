@@ -8,8 +8,6 @@ import {
   useRouterState,
 } from "@tanstack/react-router"
 import {
-  QueryCache,
-  QueryClient,
   QueryClientProvider,
   useQueryClient,
 } from "@tanstack/react-query"
@@ -22,54 +20,77 @@ import { NotFoundState } from "../components/errors/NotFoundState"
 import { NavigationProgress } from "../components/layout/NavigationProgress"
 import {
   clearBackendUnavailable,
-  setBackendUnavailable,
   useBackendUnavailable,
 } from "../lib/backend-status"
 import {
+  ApiError,
   BackendUnavailableError,
+  apiFetch,
   invalidateGetCache,
   setAuthCallbacks,
 } from "../lib/api"
 import { apiBaseUrl } from "../lib/api/base"
+import { getQueryClient } from "../lib/query-client"
 import { broadcastAuthEvent, subscribeAuthEvents } from "../lib/api/broadcast"
 import { startProactiveRefresh } from "../lib/api/scheduler"
-import i18n from "../lib/i18n"
+import i18n, { getRequestI18n } from "../lib/i18n"
 import { ensureDefaultLocaleSelected } from "../lib/i18n/locale-store"
 import { resolveRequestLocale } from "../lib/i18n/resolve-locale"
 import { createPageHead, formatPageTitle } from "../lib/page-metadata"
 import type { ErrorComponentProps } from "@tanstack/react-router"
 
-function makeQueryClient(): QueryClient {
-  return new QueryClient({
-    queryCache: new QueryCache({
-      onError: (error, query) => {
-        if (!(error instanceof BackendUnavailableError)) return
-        if (query.meta?.["critical"] !== true) return
-        setBackendUnavailable(error.message)
-      },
-    }),
-    defaultOptions: {
-      queries: {
-        staleTime: 30_000,
-        refetchOnWindowFocus: false,
-      },
-    },
-  })
-}
+// A tab left open across a rollout can still import the previous route files.
+// Check the running bundle only after a route actually fails to render. A
+// speculative hover must never discard form input or cause a full navigation.
+function RouteAssetError(): React.JSX.Element {
+  const [checking, setChecking] = React.useState(true)
+  React.useEffect(() => {
+    const navigation = performance.getEntriesByType("navigation").at(0) as
+      | PerformanceNavigationTiming
+      | undefined
+    const bundle = new URL(import.meta.url)
+    if (
+      !navigation ||
+      navigation.type === "reload" ||
+      bundle.origin !== location.origin ||
+      !bundle.pathname.startsWith("/assets/")
+    ) {
+      setChecking(false)
+      return
+    }
 
-let browserQueryClient: QueryClient | undefined
+    const controller = new AbortController()
+    const { signal } = controller
+    const href = location.href
+    void fetch(bundle, { method: "HEAD", cache: "no-store", signal })
+      .then(({ status }) => {
+        if (signal.aborted) return
+        if ((status === 404 || status === 410) && href === location.href) {
+          location.reload()
+          return
+        }
+        setChecking(false)
+      })
+      .catch(() => {
+        if (!signal.aborted) setChecking(false)
+      })
+    return () => controller.abort()
+  }, [])
 
-// A module-level client on the server would share cached responses between
-// SSR requests, and therefore between users.
-function getQueryClient(): QueryClient {
-  if (typeof window === "undefined") return makeQueryClient()
-  return (browserQueryClient ??= makeQueryClient())
+  return checking ? (
+    <p role="status">{i18n.t("common:loading")}</p>
+  ) : (
+    <ApiErrorState
+      code="ROUTE_ASSET_UNAVAILABLE"
+      onRetry={() => location.reload()}
+    />
+  )
 }
 
 function RootErrorComponent({
   error,
-  reset,
 }: ErrorComponentProps): React.JSX.Element {
+  const router = useRouter()
   const status =
     error instanceof Error && "status" in error
       ? (error as Error & { status?: number }).status
@@ -78,14 +99,27 @@ function RootErrorComponent({
     error instanceof Error && "code" in error
       ? (error as Error & { code?: string }).code
       : undefined
+  const message = error instanceof Error ? error.message : String(error)
+  const routeImportFailed =
+    error instanceof TypeError &&
+    /^(Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed)/.test(message)
   return (
-    <div className="flex min-h-screen items-center justify-center p-8">
-      <ApiErrorState
-        code={code}
-        status={status}
-        message={error instanceof Error ? error.message : String(error)}
-        onRetry={reset}
-      />
+    <div className="flex min-h-dvh items-center justify-center p-4 sm:p-8">
+      {routeImportFailed ? (
+        <RouteAssetError />
+      ) : (
+        <ApiErrorState
+          code={code}
+          status={status}
+          requestId={
+            error instanceof ApiError ? error.request?.requestId : undefined
+          }
+          onRetry={async () => {
+            invalidateGetCache()
+            await router.invalidate({ sync: true })
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -93,7 +127,8 @@ function RootErrorComponent({
 export const Route = createRootRoute({
   beforeLoad: async () => {
     const locale = await resolveRequestLocale()
-    if (i18n.language !== locale) await i18n.changeLanguage(locale)
+    const instance = getRequestI18n()
+    if (instance.language !== locale) await instance.changeLanguage(locale)
     return { locale }
   },
   head: ({ matches }) => ({
@@ -115,7 +150,7 @@ export const Route = createRootRoute({
   shellComponent: RootDocument,
   errorComponent: RootErrorComponent,
   notFoundComponent: () => (
-    <div className="flex min-h-screen items-center justify-center p-8">
+    <div className="flex min-h-dvh items-center justify-center p-4 sm:p-8">
       <NotFoundState />
     </div>
   ),
@@ -123,6 +158,9 @@ export const Route = createRootRoute({
 
 function BrandingInjector(): React.JSX.Element {
   const router = useRouter()
+  const session = useRouterState({
+    select: (state) => state.matches.find((match) => match.routeId === "/_authed")?.context.me,
+  })
   const [brandName, setBrandName] = React.useState("Ploydok")
   const pageTitle = useRouterState({
     select: (state) => {
@@ -159,13 +197,8 @@ function BrandingInjector(): React.JSX.Element {
     const loadBranding = async () => {
       try {
         const apiBase = apiBaseUrl()
-        const res = await fetch(`${apiBase}/me`, { credentials: "include" })
-        if (!res.ok) return
-
-        const user = (await res.json()) as {
-          current_organization_slug?: string
-        }
-        if (!user.current_organization_slug) return
+        const user = session as { current_organization_slug?: string } | undefined
+        if (!user?.current_organization_slug) return
 
         const brandingRes = await fetch(
           `${apiBase}/orgs/${user.current_organization_slug}/branding`,
@@ -204,7 +237,7 @@ function BrandingInjector(): React.JSX.Element {
     }
 
     loadBranding()
-  }, [])
+  }, [session])
 
   return <></>
 }
@@ -229,6 +262,10 @@ function AuthSyncProvider({
         // A peer tab refreshed. The browser cookie store already has the new
         // tokens. Drop our cached /me so the next read picks them up.
         invalidateGetCache()
+        void qc.invalidateQueries({
+          queryKey: ["me"],
+          refetchType: document.hidden ? "none" : "active",
+        })
       },
       onLoggedOut: () => {
         // Hard navigate so the React tree, queries and module state all reset.
@@ -246,7 +283,7 @@ function AuthSyncProvider({
       scheduler.stop()
       setAuthCallbacks({})
     }
-  }, [])
+  }, [qc])
 
   // When the tab becomes visible again after a long idle, browsers may have
   // throttled timers and dropped the SSE connection. refetchOnWindowFocus
@@ -277,21 +314,38 @@ function BackendUnavailableGate({
 }): React.JSX.Element {
   const backendUnavailable = useBackendUnavailable()
   const queryClient = useQueryClient()
+  const router = useRouter()
 
-  const handleRetry = React.useCallback(() => {
-    clearBackendUnavailable()
+  const handleRetry = React.useCallback(async () => {
+    // The failed page is unmounted. Refresh only failed critical requests,
+    // including inactive ones, before allowing the route to render again.
     invalidateGetCache()
-    void queryClient.resetQueries()
-    void queryClient.invalidateQueries()
-  }, [queryClient])
+    const health = await apiFetch<{ ok: boolean }>("/health")
+    if (!health.ok) throw new BackendUnavailableError()
+    try {
+      await queryClient.refetchQueries(
+        {
+          type: "all",
+          predicate: (query) =>
+            query.meta?.critical === true &&
+            query.state.error instanceof BackendUnavailableError,
+        },
+        { throwOnError: true }
+      )
+    } catch (error) {
+      // Route guards own sign-in redirects and authorization failures.
+      if (!(error instanceof ApiError) || error.status >= 500) throw error
+    }
+    await router.invalidate({ sync: true })
+    clearBackendUnavailable()
+  }, [queryClient, router])
 
   if (backendUnavailable.active) {
     return (
-      <div className="flex min-h-screen items-center justify-center p-8">
+      <div className="flex min-h-dvh items-center justify-center p-4 sm:p-8">
         <ApiErrorState
           code="BACKEND_UNAVAILABLE"
           status={503}
-          message={backendUnavailable.message}
           onRetry={handleRetry}
         />
       </div>
@@ -307,12 +361,13 @@ function RootDocument({
   children: React.ReactNode
 }): React.JSX.Element {
   const [queryClient] = React.useState(getQueryClient)
+  const instance = getRequestI18n()
   React.useEffect(() => {
     ensureDefaultLocaleSelected()
   }, [])
 
   return (
-    <html lang={i18n.language} className="h-full antialiased" suppressHydrationWarning>
+    <html lang={instance.language} className="h-full antialiased" suppressHydrationWarning>
       <head>
         <HeadContent />
         {/* Default light; cookie overrides (light|dark|system) */}
@@ -323,13 +378,19 @@ function RootDocument({
         />
       </head>
       <body className="min-h-dvh bg-background font-sans text-foreground antialiased">
-        <I18nextProvider i18n={i18n}>
+        <I18nextProvider i18n={instance}>
           <QueryClientProvider client={queryClient}>
             <BrandingInjector />
             <AuthSyncProvider>
               <BackendUnavailableGate>{children}</BackendUnavailableGate>
               <NavigationProgress />
-              <Toaster position="bottom-center" theme="system" />
+              <Toaster
+                position="top-right"
+                theme="system"
+                visibleToasts={1}
+                offset={{ top: "4rem", right: "1rem" }}
+                mobileOffset={{ top: "calc(4rem + env(safe-area-inset-top))" }}
+              />
             </AuthSyncProvider>
           </QueryClientProvider>
         </I18nextProvider>

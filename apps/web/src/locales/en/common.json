@@ -150,6 +150,7 @@
     "eventWebhooksTooltip": "Planned — event webhooks are not generally available.",
     "tags": "Tags",
     "tagsTooltip": "Planned — cross-resource tagging is not generally available.",
+    "cloudflare": "Cloudflare",
     "gitProviders": "Git providers",
     "registry": "Registry",
     "notifications": "Notification channels",

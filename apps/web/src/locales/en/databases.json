@@ -1,4 +1,12 @@
 {
+  "verification": {
+    "title": "Verify integrity",
+    "description": "Read the entire archive ({{size}}) and compare its size and SHA-256 checksum with the original. This does not restore a live resource or decrypt data. Storage charges may apply.",
+    "passed": "The downloaded archive matches the original.",
+    "failed": "The archive could not be read or differs from the original.",
+    "success": "Integrity verified",
+    "failure": "Verification failed"
+  },
   "title": "Databases",
   "create": {
     "title": "Create database",

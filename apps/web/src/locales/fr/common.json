@@ -150,6 +150,7 @@
     "eventWebhooksTooltip": "Prévu — les webhooks d'événements ne sont pas encore disponibles.",
     "tags": "Étiquettes",
     "tagsTooltip": "Prévu — le tagging transversal n'est pas encore disponible.",
+    "cloudflare": "Cloudflare",
     "gitProviders": "Fournisseurs Git",
     "registry": "Registre",
     "notifications": "Canaux de notification",

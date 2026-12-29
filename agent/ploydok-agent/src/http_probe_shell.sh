@@ -11,11 +11,11 @@ for host in 127.0.0.1 "$(hostname 2>/dev/null)"; do
   if command -v wget >/dev/null 2>&1; then
     wget -q -O /dev/null --timeout=5 "$url" && exit 0
   fi
-  if command -v node >/dev/null 2>&1; then
-    node -e 'fetch(process.argv.at(-1),{redirect:"manual",signal:AbortSignal.timeout(5000)}).then((r)=>process.exit(r.status>=200&&r.status<500?0:1),()=>process.exit(1))' "$url" && exit 0
-  elif command -v bun >/dev/null 2>&1; then
-    bun -e 'fetch(process.argv.at(-1),{redirect:"manual",signal:AbortSignal.timeout(5000)}).then((r)=>process.exit(r.status>=200&&r.status<500?0:1),()=>process.exit(1))' "$url" && exit 0
-  fi
+  # A node shim in a Bun image can exist without supporting this invocation.
+  for runtime in node bun; do
+    command -v "$runtime" >/dev/null 2>&1 || continue
+    "$runtime" -e 'fetch(process.argv.at(-1),{redirect:"manual",signal:AbortSignal.timeout(5000)}).then((r)=>process.exit(r.status>=200&&r.status<500?0:1),()=>process.exit(1))' "$url" && exit 0
+  done
   if command -v python3 >/dev/null 2>&1; then
     python3 -c 'import sys,urllib.request,urllib.error
 try:

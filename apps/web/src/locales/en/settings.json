@@ -106,6 +106,18 @@
     "notConfiguredHint": "Choose who will own the private GitHub App. Confirm on GitHub, then select which repositories Ploydok can access. Credentials are set up automatically.",
     "redirecting": "Redirecting to GitHub...",
     "createApp": "Connect my personal account",
+    "delivery": {
+      "title": "GitHub access to Ploydok",
+      "public": "Public",
+      "private": "Private",
+      "privateHint": "To keep your dashboard private and receive GitHub events, expose only the webhook.",
+      "localHint": "This address is local or uses HTTP. GitHub needs a public HTTPS address to send events.",
+      "custom": "Public HTTPS webhook address (optional)",
+      "placeholder": "https://hooks.example.com",
+      "invalid": "Use a public HTTPS address without credentials or parameters. The only supported path is /github/webhook.",
+      "automatic": "GitHub must be able to reach this address to send push and pull request events.",
+      "manual": "Without a public webhook, you can still deploy your repositories manually."
+    },
     "enterpriseUrl": "GitHub Enterprise address (optional)",
     "enterpriseUrlHint": "Leave empty for github.com.",
     "enterpriseUrlInvalid": "Enter an HTTPS address such as https://github.example.com, with nothing after the host.",
@@ -129,7 +141,6 @@
     "callbackUrl": "Callback URL",
     "setupUrl": "Setup URL",
     "webhookUrl": "Webhook URL",
-    "localhostHint": "GitHub cannot deliver webhooks to localhost. Use the public HTTPS URL of your tunnel or deployed API instead of the local webhook URL above.",
     "guideStep3Title": "Get the credentials",
     "guideStep3AppId": "Copy the Client ID from General. If requested, also copy the App ID, name and slug. The slug is the last part of the public URL (github.com/apps/<slug>).",
     "guideStep3Secret": "Use the Client secret you saved, or generate one under Client secrets.",
@@ -381,7 +392,7 @@
   },
   "guide": {
     "title": "Guide",
-    "description": "Operational playbook — GitHub App setup, install flow, and troubleshooting."
+    "description": "Connect GitHub, grant repository access and verify automatic deployments."
   },
   "gitProviders": {
     "title": "Git providers",

@@ -22,9 +22,10 @@ export const servicesKeys = {
   detail: (id: string) => ["services", "detail", id] as const,
 }
 
-export function useServices(projectId?: string) {
+export function useServices(projectId?: string, enabled = true) {
   return useQuery({
     queryKey: servicesKeys.list(projectId),
+    enabled,
     queryFn: async () => {
       const url = projectId ? `/services?projectId=${projectId}` : "/services"
       const res = await apiFetch<{ services: Array<ServiceSummary> }>(url)
@@ -56,6 +57,7 @@ export function useInstallService() {
     },
     onSuccess: (_, vars) => {
       qc.invalidateQueries({ queryKey: servicesKeys.list(vars.projectId) })
+      qc.invalidateQueries({ queryKey: ["application-projects"] })
       toast.success(i18n.t("services:toasts.installStarted"))
     },
     onError: (err: Error) => {

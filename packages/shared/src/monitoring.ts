@@ -81,3 +81,45 @@ export function healthClass(snap: ContainerSnapshot): HealthClass {
       return "down"
   }
 }
+
+export type ResourceHealth = "healthy" | "incident" | "transition" | "stopped" | "unknown"
+
+export interface ProjectUsage {
+  containers: number
+  cpuPercent: number
+  memoryBytes: number
+  writableBytes: number | null
+  restarts: number
+}
+
+export interface ProjectResource {
+  type: "app" | "database" | "service"
+  id: string
+  name: string
+  detail: string | null
+  health: ResourceHealth
+  usage: ProjectUsage | null
+}
+
+export interface ApplicationEnvironment {
+  id: string
+  name: string
+}
+
+export interface ProjectDependency {
+  source: string
+  target: string
+  kind: "database" | "runtime"
+}
+
+export interface ProjectOverview {
+  project: { id: string; name: string; environments?: ApplicationEnvironment[] }
+  environmentId: string | null
+  canManage: boolean
+  health: ResourceHealth | "empty"
+  resources: ProjectResource[]
+  usage: ProjectUsage | null
+  sampledAt: number
+  diskPending: boolean
+  monitoringUnavailable: boolean
+}

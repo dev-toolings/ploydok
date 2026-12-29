@@ -1,7 +1,48 @@
-# Local PVE staging deployment
+# Ploydok deployment on Proxmox
 
-The existing Ploydok installation on VM 235 stays on its single-node Swarm.
-Use the [Ansible inventory](ansible/staging.json) with a clean `main` checkout,
+## VM 237 incremental upgrade
+
+Use the [VM 237 playbook](ansible/pve.yml) for the single managed host
+`ploydok-prod-01`. Run these commands from the repository root.
+The first compares the committed checkout with the live images and prints
+`build` or `reuse` for each one. It does not build, transfer or install anything.
+The second requires a clean `main` checkout. Check the reported revision first.
+Deploying a branch that lacks changes running on the host would remove them.
+
+```bash
+uvx --from ansible-core ansible-playbook -i localhost, deploy/ansible/pve.yml --check
+uvx --from ansible-core ansible-playbook -i localhost, deploy/ansible/pve.yml
+```
+
+The controller needs Python 3.11+, OpenSSL with `-addext`, Bash 4+, Docker
+Buildx and `pvecli` configured for VM 237 with QEMU guest agent access.
+The guest needs Git, jq, curl, Docker with `image save --platform`, access to
+Trivy and its database, and a route back to the controller for HTTPS.
+
+The [selector](ansible/pve.py) matches each Swarm digest to commit tags
+in the VM's loopback registry and compares Git trees. A web-only edit builds
+and sends just the web image. A shared package change can affect both JS
+images. A protocol change affects the agent and API. If no local commit
+proves an image's inputs, that image is rebuilt. Keep the input list and
+[its tests](ansible/test_pve.py) aligned with the Dockerfiles.
+
+With unchanged images and installer, the playbook exits without a rollout.
+Installer-only changes reuse all five images. During an upgrade, the controller
+scans new images and the [guest](ansible/pve-guest.sh) scans the pinned
+images it reuses. The guest verifies the transfer checksum, checks that the
+running references are unchanged, assembles the standard five-image package
+and runs the [server installer](../installer/server-release). It verifies
+the platform config digests after installation. The readiness version identifies
+the API build and can stay the same after a web-only update.
+
+Run `python3 -B deploy/ansible/test_pve.py` for local checks with simulated
+Docker commands and a loopback HTTPS transfer.
+
+## Full package for a separate staging host
+
+The [staging inventory](ansible/staging.json) uses documentation addresses.
+Set the address and hostname for a disposable staging host before use. Keep the
+production VM out of this inventory. Use a clean `main` checkout,
 Bash 4 or newer, jq, Docker Buildx and Ansible Core. The target needs Python 3
 and passwordless sudo for the deployment account. Check the ED25519 host
 fingerprint against the Proxmox guest agent before trusting it and after each
@@ -29,7 +70,7 @@ Ansible checks `/login` and `/api/health/ready` from the workstation. The packag
 script removes its dedicated builder, test tags and temporary scan cache on
 exit. Ansible removes both package directories on success or failure.
 
-On VM 235 a changed Caddy digest starts a temporary `ploydok-caddy-handoff`
+On a staging host a changed Caddy digest starts a temporary `ploydok-caddy-handoff`
 on the same attachable overlays. The upgrader copies live routes over Unix
 sockets and tests the replacement before redirecting new connections. The
 agent drains the old process and restores direct host publishing. The upgrader
@@ -42,7 +83,7 @@ iptables, wildcard TCP bindings and free temporary ports 62880 and 62881.
 Direct network access to the temporary ports is blocked before publishing.
 During the switch Docker can present a proxy address to Caddy.
 
-### Long-lived WebSockets on VM 235
+### Long-lived WebSockets on a staging host
 
 The original Caddy keeps its existing client sockets while the new image
 accepts new HTTP and HTTPS connections on the relay. The agent checks both
@@ -133,7 +174,7 @@ Public releases require the workflow signature checked by the release launcher.
 
 ## Post-deploy smoke test
 
-After a successful upgrade, Ansible runs `bun scripts/staging/smoke.ts`. It redeploys a reference app through the
+After a successful upgrade on a staging host, Ansible runs `bun scripts/staging/smoke.ts`. It redeploys a reference app through the
 public API, waits for its build and requires its public URL to answer
 `ploydok-smoke …`. The app in `scripts/staging/smoke-app/` reproduces the
 conditions that broke real deploys: a slim Node image without curl or wget, a
@@ -154,7 +195,7 @@ One-time setup on the staging instance:
 4. On the operator machine, write `~/.config/ploydok/smoke.env` (mode 0600):
 
    ```bash
-   PLOYDOK_SMOKE_URL=http://192-168-1-235.sslip.io
+   PLOYDOK_SMOKE_URL=http://staging.example.com
    PLOYDOK_SMOKE_APP_ID=<id of the smoke app>
    PLOYDOK_SMOKE_TOKEN=<API token>
    # Optional: recreate the app when someone deletes it from the UI.
@@ -196,7 +237,7 @@ ansible-playbook -i 'ploydok.example.com,' -u root deploy/ansible/install.yml \
 
 ### Staging host with no published image
 
-On a fresh VM 235, the same inventory selects a locally scanned package.
+On a fresh staging host, the same inventory selects a locally scanned package.
 Omit the upgrade flag. This mode is restricted to controlled staging. Read
 the initial setup code as root in `/var/lib/ploydok/secrets/setup-token`.
 

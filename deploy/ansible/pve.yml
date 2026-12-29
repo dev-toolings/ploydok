@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+- name: Incremental Ploydok upgrade on Proxmox VM 237
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Compare live images and deliver only changed components
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ playbook_dir }}/pve.py"
+          - "{{ '--check' if ansible_check_mode else '--apply' }}"
+      check_mode: false
+      register: deployment
+      changed_when: "'Upgraded VM 237' in deployment.stdout_lines"
+    - name: Show image selection and verified digests
+      ansible.builtin.debug:
+        msg: "{{ deployment.stdout_lines }}"

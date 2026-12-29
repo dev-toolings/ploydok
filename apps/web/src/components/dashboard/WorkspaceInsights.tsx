@@ -386,6 +386,7 @@ export function AppsShowcaseCard({
         </div>
         <Link
           to={organizationPath(orgSlug, "apps") as never}
+          preload="render"
           className="inline-flex items-center gap-1 text-sm font-medium text-muted-foreground hover:text-foreground"
         >
           {t("dashboard.viewAll")}

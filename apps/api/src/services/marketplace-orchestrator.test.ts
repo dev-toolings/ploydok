@@ -879,6 +879,27 @@ describe("marketplace Docker dependency readiness", () => {
   });
 });
 
+it("assigns the selected application project when installing a service", async () => {
+  const db = makeDb()
+  ;(db.select as any).mockImplementation(() => ({
+    from: () => ({ where: () => ({ limit: async () => [{ id: "proj-1" }] }) }),
+  }))
+  await installFromTemplate({ db, agent: makeAgent() }, "user-1", {
+    projectId: "proj-1",
+    applicationProjectId: "folder",
+    applicationEnvironmentId: "stage",
+    name: "Website",
+    templateId: "fixture",
+    templateVersion: "1",
+    compose: "services:\n  app:\n    image: nginx",
+  })
+  expect(mockInsertService.mock.calls.at(-1)?.[1]).toMatchObject({
+    project_id: "proj-1",
+    application_project_id: "folder",
+    application_environment_id: "stage",
+  })
+})
+
 it("selects Docker mode for an explicit host IP before durable acceptance", async () => {
   const db = makeDb();
   (db.select as any).mockImplementation(() => ({

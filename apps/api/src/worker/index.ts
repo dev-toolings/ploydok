@@ -15,6 +15,7 @@ import { resolveAppOwner } from "@ploydok/db/queries"
 import { eventBus } from "./event-bus"
 import { env } from "../env"
 import { workerLog as logger } from "./logger"
+import { DEPLOY_WORKER_OPTIONS, type DeployCapacity } from "./deploy-capacity"
 import { handleDeploy } from "./handlers/deploy"
 import { FatalDeployError } from "./errors"
 import { failedDeleteSteps, handleDeleteApp } from "./handlers/delete-app"
@@ -254,73 +255,74 @@ export async function handleGcRegistryJob(
  * Start BullMQ workers for all job types.
  *
  * Each queue maps 1-to-1 to a handler. Deploy jobs can run concurrently for
- * different apps; an in-process per-app lock keeps same-app deploys sequential.
+ * different apps. The database lease serializes deploys for the same app.
  *
  * Pass `opts.signal` to stop via AbortSignal (e.g. from a test or SIGTERM).
  */
 export function startWorker(
   db: Db,
+  capacity: DeployCapacity,
   opts?: { signal?: AbortSignal; agent?: Agent }
 ): WorkerHandle {
   void ensureStateDirs()
   const connection = createRedis(env.REDIS_URL)
   const agent = opts?.agent ?? getSharedAgent()
-  const deployConcurrency = env.PLOYDOK_DEPLOY_CONCURRENCY
-
-  const workers: Worker[] = [
-    new Worker(
-      "deploy",
-      async (job, token) => {
-        const attempt = job.attemptsMade + 1
-        const maxAttempts = job.opts.attempts ?? 1
-        logger.info(
-          { jobId: job.id, name: job.name, attempt, maxAttempts },
-          "deploy job started"
-        )
-        try {
-          const runDeploy = () =>
-            handleDeploy(db, {
-              id: job.id ?? "",
-              payload: JSON.stringify(job.data),
-              attempts: attempt,
-              max_attempts: maxAttempts,
-            })
-          const appId = await resolveDeployJobAppId(db, job.data)
-          const buildId =
-            typeof job.data?.buildId === "string" ? job.data.buildId : null
-          if (appId && buildId) {
-            await runQueuedDeployWithLease(db, appId, buildId, runDeploy, job, token, {
-              retryFailed: attempt > 1,
-            })
-          } else {
-            await runDeploy()
-          }
-        } catch (err) {
-          if (err instanceof DelayedError) {
-            logger.info({ jobId: job.id }, "deploy deferred")
-            throw err
-          }
-          if (err instanceof DeployCancelledError) {
-            logger.info({ jobId: job.id }, "deploy cancelled")
-            throw new UnrecoverableError(err.message)
-          }
-          if (err instanceof FatalDeployError) {
-            logger.error(
-              { jobId: job.id, err, kind: "fatal", attempt, maxAttempts },
-              "deploy.failed kind=fatal: skipping retries"
-            )
-            throw new UnrecoverableError(err.message)
-          }
-          logger.warn(
-            { jobId: job.id, err, kind: "transient", attempt, maxAttempts },
-            "deploy.failed kind=transient: will retry"
-          )
+  const deployWorker = new Worker(
+    "deploy",
+    async (job, token) => {
+      const attempt = job.attemptsMade + 1
+      const maxAttempts = job.opts.attempts ?? 1
+      logger.info(
+        { jobId: job.id, name: job.name, attempt, maxAttempts },
+        "deploy job started"
+      )
+      try {
+        const runDeploy = () =>
+          handleDeploy(db, {
+            id: job.id ?? "",
+            payload: JSON.stringify(job.data),
+            attempts: attempt,
+            max_attempts: maxAttempts,
+            onSwarmHealthWait: (waiting) => capacity.setHealthWait(job, waiting),
+          })
+        const appId = await resolveDeployJobAppId(db, job.data)
+        const buildId =
+          typeof job.data?.buildId === "string" ? job.data.buildId : null
+        if (appId && buildId) {
+          await runQueuedDeployWithLease(db, appId, buildId, runDeploy, job, token, {
+            retryFailed: attempt > 1,
+          })
+        } else {
+          await runDeploy()
+        }
+      } catch (err) {
+        if (err instanceof DelayedError) {
+          logger.info({ jobId: job.id }, "deploy deferred")
           throw err
         }
-      },
-      { connection, concurrency: deployConcurrency }
-    ),
+        if (err instanceof DeployCancelledError) {
+          logger.info({ jobId: job.id }, "deploy cancelled")
+          throw new UnrecoverableError(err.message)
+        }
+        if (err instanceof FatalDeployError) {
+          logger.error(
+            { jobId: job.id, err, kind: "fatal", attempt, maxAttempts },
+            "deploy.failed kind=fatal: skipping retries"
+          )
+          throw new UnrecoverableError(err.message)
+        }
+        logger.warn(
+          { jobId: job.id, err, kind: "transient", attempt, maxAttempts },
+          "deploy.failed kind=transient: will retry"
+        )
+        throw err
+      }
+    },
+    { connection, ...DEPLOY_WORKER_OPTIONS }
+  )
 
+  const workers: Worker[] = [
+    deployWorker,
     new Worker(
       "gc.registry",
       async (job) => {
@@ -608,6 +610,7 @@ export function startWorker(
     })
   }
 
+  const stopCapacity = capacity.start(deployWorker)
   startRegistryGcCron({ db, queue: gcQueue })
   startPurgeWebhookSecretsCron(db)
   startCertExpiryCheckCron(db)
@@ -640,6 +643,7 @@ export function startWorker(
   opts?.signal?.addEventListener("abort", abortHandler)
 
   async function stop() {
+    stopCapacity()
     stopRegistryGcCron()
     stopPurgeWebhookSecretsCron()
     stopCertExpiryCheckCron()

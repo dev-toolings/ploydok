@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { belongsToOrganization } from "./application-projects"
+import {
+  CONNECTOR_TEMPLATE,
+  connectorCompose,
+  secureConnectorCompose,
+} from "../cloudflare/connector"
 import { protectServiceSecrets, resolveServiceCompose } from "./service-secrets"
 import { nanoid } from "nanoid"
 import { eq } from "drizzle-orm"
@@ -170,11 +176,14 @@ export async function installFromTemplate(
   userId: string,
   input: {
     projectId: string
+    applicationProjectId?: string | undefined
+    applicationEnvironmentId?: string | undefined
     templateId: string
     templateVersion: string
     name: string
     compose: string
     templateToml?: string
+    connectorToken?: string
   }
 ): Promise<ServiceRow> {
   const { db } = deps
@@ -191,6 +200,17 @@ export async function installFromTemplate(
     throw Object.assign(new Error("Forbidden"), { code: "FORBIDDEN" })
   }
 
+  if (
+    !(await belongsToOrganization(
+      db,
+      input.projectId,
+      input.applicationProjectId,
+      input.applicationEnvironmentId
+    ))
+  ) {
+    throw Object.assign(new Error("Application project not found"), { code: "NOT_FOUND" })
+  }
+
   const serviceId = nanoid()
   const baseSlug = slugify(input.name) || "service"
   const slug = await uniqueServiceSlug(db, input.projectId, baseSlug)
@@ -204,9 +224,15 @@ export async function installFromTemplate(
     port: env.PLOYDOK_PUBLIC_PORT,
   })
 
+  const connector = input.templateId === CONNECTOR_TEMPLATE
+  if (connector && !input.connectorToken) {
+    throw Object.assign(new Error("CF_TUNNEL_TOKEN"), {
+      code: "VALIDATION_ERROR",
+    })
+  }
   const prepared = prepareTemplateInstall({
-    compose: input.compose,
-    ...(input.templateToml !== undefined
+    compose: connector ? connectorCompose : input.compose,
+    ...(!connector && input.templateToml !== undefined
       ? { templateToml: input.templateToml }
       : {}),
     projectSlug: slug,
@@ -222,7 +248,9 @@ export async function installFromTemplate(
     declaredEntrypoint,
     runtimeMode,
   } = prepared
-  const protectedValues = await protectServiceSecrets(composeResolved, generatedVars)
+  const protectedValues = connector
+    ? await secureConnectorCompose(composeResolved, input.connectorToken!)
+    : await protectServiceSecrets(composeResolved, generatedVars)
   const accepted = await enqueueWithDbRow({
     db,
     queue: serviceInstallQueue,
@@ -236,6 +264,8 @@ export async function installFromTemplate(
       const row = await insertService(tx, {
         id: serviceId,
         project_id: input.projectId,
+        application_project_id: input.applicationProjectId,
+        application_environment_id: input.applicationEnvironmentId,
         name: input.name,
         slug,
         template_id: input.templateId,
@@ -592,6 +622,9 @@ export async function resumeServiceCreation(
       log.info({ serviceId, serviceCount: containers.length }, "service deployed")
     } else {
       const network = await ensureProjectSwarmNetwork(db, service.project_id)
+      if (service.template_id === CONNECTOR_TEMPLATE) {
+        await ensureCaddyOnProjectNetwork(getSharedAgent(), network)
+      }
       const plan = planServiceStack({ ...service, compose_raw: compose }, network, ownerId)
       const planned = plan.services.map((s) => s.name)
       // Every name is recorded before the first Swarm side effect, so a crash
@@ -751,6 +784,9 @@ export async function startService(
     }
     const swarm = deps.swarm ?? swarmAgentFromGrpc(createAgentClient())
     const network = await ensureProjectSwarmNetwork(db, svc.project_id)
+    if (svc.template_id === CONNECTOR_TEMPLATE) {
+      await ensureCaddyOnProjectNetwork(getSharedAgent(), network)
+    }
     const plan = planServiceStack({ ...svc, compose_raw: await resolveServiceCompose(svc) }, network, userId)
     const names = await deployPlannedComposeStack(swarm, plan)
     await updateServiceSwarmNames(db, serviceId, names)

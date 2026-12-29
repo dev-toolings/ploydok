@@ -2,7 +2,7 @@
 //
 // Workspace-wide application deployment history.
 
-import { Hono } from "hono"
+import { Hono, type Handler } from "hono"
 import type { Db } from "@ploydok/db"
 import {
   getMembership,
@@ -18,6 +18,7 @@ import {
 import type { OrganizationDeploymentActivityBucket } from "@ploydok/shared"
 import type { AuthUser } from "../auth/middleware"
 import { requireScope } from "../auth/require-scope"
+import { belongsToOrganization } from "../services/application-projects"
 import { getOrganizationBySlugForUser } from "../services/organizations"
 
 function getUser(c: { get: (key: string) => unknown }): AuthUser | undefined {
@@ -95,7 +96,7 @@ export function createOrganizationDeploymentsRouter(db: Db): Hono {
   const router = new Hono()
   const appsRead = requireScope("apps:read")
 
-  router.get("/:orgSlug/deployments", appsRead, async (c) => {
+  const history: Handler = async (c) => {
     const parsed = OrganizationDeploymentsQuerySchema.safeParse({
       page: c.req.query("page"),
       pageSize: c.req.query("pageSize"),
@@ -158,7 +159,36 @@ export function createOrganizationDeploymentsRouter(db: Db): Hono {
       )
     }
 
+    const membership = await getMembership(db, organization.id, user.id)
+    const applicationProjectId = c.req.param("applicationProjectId")
+    const environment = c.req.query("environmentId")
+    const environmentId = environment === "production" ? null : environment
+    if (
+      applicationProjectId !== undefined &&
+      (!applicationProjectId ||
+        !membership?.accepted_at ||
+        !["member", "owner"].includes(membership.role) ||
+        !(await belongsToOrganization(
+          db,
+          organization.id,
+          applicationProjectId,
+          environmentId ?? undefined
+        )))
+    ) {
+      return c.json(
+        {
+          error: {
+            code: "NOT_FOUND",
+            message: "Application project not found",
+          },
+        },
+        404
+      )
+    }
+
     const result = await listOrganizationDeployments(db, organization.id, {
+      ...(applicationProjectId !== undefined && { applicationProjectId }),
+      ...(applicationProjectId && environmentId !== undefined && {environmentId}),
       page: filters.page,
       pageSize: filters.pageSize,
       ...(filters.appId !== undefined && { appId: filters.appId }),
@@ -169,7 +199,6 @@ export function createOrganizationDeploymentsRouter(db: Db): Hono {
       ...(to !== undefined && { to }),
     })
     const totalPages = Math.ceil(result.total / filters.pageSize)
-    const membership = await getMembership(db, organization.id, user.id)
     const canManage = membership?.role === "owner"
 
     const response = {
@@ -186,7 +215,14 @@ export function createOrganizationDeploymentsRouter(db: Db): Hono {
     }
 
     return c.json(OrganizationDeploymentsResponseSchema.parse(response))
-  })
+  }
+
+  router.get("/:orgSlug/deployments", appsRead, history)
+  router.get(
+    "/:orgSlug/application-projects/:applicationProjectId/deployments",
+    appsRead,
+    history
+  )
 
   router.get("/:orgSlug/deployments/activity", appsRead, async (c) => {
     const parsed = OrganizationDeploymentActivityQuerySchema.safeParse({

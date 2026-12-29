@@ -201,6 +201,23 @@ describe("POST /databases validation", () => {
     expect(data.id).toBe("db-test-id")
   })
 
+  it("forwards the selected application project to the database spawner", async () => {
+    const app = wrapRouter(buildDb({ dbRow: { id: "proj-1" } }))
+    const response = await app.fetch(req("POST", "/", {
+      organizationId: "proj-1",
+      applicationProjectId: "folder",
+      applicationEnvironmentId: "stage",
+      kind: "postgres",
+      name: "orders",
+      plan: "small",
+    }))
+    expect(response.status).toBe(201)
+    expect(mockSpawnDatabase).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ projectId: "proj-1", applicationProjectId: "folder", applicationEnvironmentId: "stage" })
+    )
+  })
+
   it("returns the image pull failure instead of a generic spawn error", async () => {
     const details = "image_pull postgres:16-alpine: registry unavailable"
     mockSpawnDatabase.mockRejectedValueOnce(
@@ -250,6 +267,17 @@ describe("POST /databases validation", () => {
 })
 
 describe("POST /databases/external", () => {
+  it("rejects an environment without a project before registering an external database", async () => {
+    const app = wrapRouter(buildDb({ dbRow: { id: "proj-1" } }))
+    const response = await app.fetch(req("POST", "/external", {
+      projectId: "proj-1",
+      applicationEnvironmentId: "stage",
+      name: "host-postgres",
+      connectionString: "postgres://db.example.test/app",
+    }))
+    expect(response.status).toBe(404)
+  })
+
   it("registers an external PostgreSQL database", async () => {
     const db = buildDb({ dbRow: { id: "proj-1" } })
     const app = wrapRouter(db)

@@ -25,6 +25,7 @@ import { Textarea } from "@workspace/ui/components/textarea"
 import { useApp } from "../../lib/apps"
 import { useUpdateAppSettings } from "../../lib/apps-mutations"
 import { patchAppSettings } from "../../lib/webhooks"
+import { GitHubSetupHelp } from "../settings/providers/GitHubSetupHelp"
 import { ReadOnlyValue } from "./ReadOnlyValue"
 import type { AppDetail } from "../../lib/apps"
 import type { AutoDeploySettings } from "../../lib/webhooks"
@@ -126,6 +127,24 @@ function AutoDeployCard({
         <CardDescription>{t("triggers.autoDeployDesc")}</CardDescription>
       </CardHeader>
 
+      {app.gitProvider === "github" && app.repoFullName && !app.imageRef && (
+        <CardContent className="space-y-2">
+          <p className="text-sm break-words text-muted-foreground">
+            {t(
+              autoSettings.autoDeployEnabled
+                ? "triggers.githubEnabled"
+                : "triggers.githubDisabled",
+              {
+                repository: app.repoFullName,
+                branch: app.branch || t("triggers.configuredBranch"),
+              }
+            )}
+          </p>
+          <GitHubSetupHelp
+            topic={autoSettings.autoDeployEnabled ? "verify" : "webhook"}
+          />
+        </CardContent>
+      )}
       <CardContent className="flex flex-col divide-y divide-border">
         <ToggleRow
           id="auto-deploy-enabled"

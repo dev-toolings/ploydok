@@ -166,6 +166,7 @@ export async function runVolumeBackupOnce(
   const volumeLog = log.child({ appId, volumeId, backupId })
 
   let sizeBytes = 0
+  let sha256: string | null = null
   let error: string | undefined
 
   try {
@@ -181,6 +182,7 @@ export async function runVolumeBackupOnce(
         archive.completed,
       ])
       sizeBytes = stored.sizeBytes
+      sha256 = stored.sha256
       if (sizeBytes === 0 && !isRemoteLocation(location)) {
         sizeBytes = (await stat(location).catch(() => null))?.size ?? 0
       }
@@ -206,6 +208,7 @@ export async function runVolumeBackupOnce(
       status,
       error: error ?? null,
       size_bytes: sizeBytes,
+      content_sha256: error ? null : sha256,
       finished_at: new Date(),
     })
     .where(eq(volume_backups.id, backupId))

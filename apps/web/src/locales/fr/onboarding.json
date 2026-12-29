@@ -2,6 +2,8 @@
   "progress": "Progression de l'onboarding",
   "back": "Retour",
   "logOut": "Se déconnecter",
+  "skipSetup": "Passer la configuration",
+  "skipFailed": "Impossible d’ouvrir le tableau de bord. Réessayez.",
   "steps": {
     "provider": {
       "label": "Fournisseur Git",
@@ -32,7 +34,7 @@
     "welcome": "Bienvenue, {{name}}.",
     "welcomeHint": "Connectez un fournisseur Git pour importer un dépôt, ou continuez avec une image OCI existante. Vous pourrez configurer une autre source plus tard.",
     "chooseSource": "Choisissez une source de déploiement",
-    "chooseSourceHint": "Tout se passe ici. Vous restez dans cet assistant pendant toute la configuration.",
+    "chooseSourceHint": "Pour connecter Git, vous confirmerez l’accès chez votre fournisseur avant de revenir dans Ploydok.",
     "pickHint": "Choisissez une source pour continuer. Les fournisseurs Git restent disponibles dans les réglages.",
     "githubDesc": "Installez la GitHub App Ploydok sur un compte ou une organisation.",
     "gitlabDesc": "Autorisez votre compte GitLab via l'application OAuth de l'instance.",
@@ -42,6 +44,7 @@
     "beta": "Bêta",
     "readyToConnect": "Prêt à connecter",
     "needsSetup": "Configuration d'instance requise d'abord",
+    "githubSetupHint": "Créez une App privée pour le compte ou l’organisation qui détient le dépôt. Vous choisirez les dépôts après la création.",
     "setupGithub": "Configurer la GitHub App",
     "setupGitlab": "Configurer l'application OAuth GitLab",
     "setupHint": "Configuration au niveau de l'instance, une seule fois. Tout le monde sur ce Ploydok s'y connectera.",
@@ -70,7 +73,7 @@
     "continue": "Continuer",
     "url": "URL :",
     "saving": "Enregistrement…",
-    "skip": "Passer",
+    "keepName": "Garder le nom actuel",
     "renameHint": "Vous pourrez le renommer plus tard, et créer d'autres espaces depuis la barre latérale.",
     "imageSelected": "Déploiement d'image OCI sélectionné.",
     "githubConnected": "GitHub connecté.",
@@ -81,58 +84,93 @@
     "subtitle": "Ouvrez le tableau de bord et créez votre première application."
   },
   "guide": {
-    "eyebrow": "Docs",
-    "operational": "Guide opérationnel",
-    "heading": "Guide d'installation de la GitHub App",
-    "intro": "Cette page documente la configuration complète de la GitHub App Ploydok, de la création à la vérification de l'installation et au dépannage. Suivez-la pour créer une app locale, quand le callback GitHub est cassé, ou quand le flux d'installation reste sur GitHub au lieu de revenir à Ploydok.",
-    "appCreated": "GitHub App créée",
-    "activeInstalls": "Installations actives",
-    "expectedSetup": "URL de setup attendue",
-    "expectedCallback": "URL de callback attendue",
+    "eyebrow": "Guide",
+    "heading": "GitHub sur cette instance",
+    "open": "Ouvrir le guide GitHub",
+    "openSettings": "Accéder aux réglages GitHub",
+    "manual": "Le déploiement manuel fonctionne dès que Ploydok peut lire le dépôt. Pour déployer à chaque push, configurez aussi le webhook de la GitHub App.",
+    "appCreated": "GitHub App configurée",
+    "activeInstalls": "Installations actives visibles",
     "yes": "Oui",
     "no": "Non",
-    "ownerChoice": "Les réglages du fournisseur Git proposent le choix du propriétaire avant la création, puis affichent le nom de l’App et le bouton Installer.",
-    "step1Title": "1. Créer l'App",
-    "step1Body": "Choisissez votre compte personnel ou une organisation GitHub. Pour une organisation, saisissez son identifiant et vérifiez le propriétaire proposé. Ploydok configure les identifiants automatiquement.",
-    "step1Cta": "Ouvrir les réglages GitHub",
-    "step2Title": "2. Installer l'App",
-    "step2Body": "Cliquez sur Installer à côté de la nouvelle App. Sur GitHub, sélectionnez les dépôts auxquels donner accès.",
-    "step2Cta": "Ouvrir le flux d'installation",
-    "step3Title": "3. Confirmer le retour",
-    "step3Body": "Après Install, GitHub doit revenir sur /github/app/setup, puis Ploydok doit atterrir sur /settings/git-providers/github.",
-    "step3Cta": "Voir les URL attendues",
-    "prepEyebrow": "Préparation",
-    "prepTitle": "Avant de cliquer quoi que ce soit",
-    "prepDescription": "Ces valeurs doivent être correctes avant de créer ou recréer la GitHub App.",
-    "seeInPloydok": "Ce que vous devriez voir dans Ploydok",
-    "createEyebrow": "Étape 1",
-    "createTitle": "Créer la GitHub App depuis Ploydok",
-    "createDescription": "Ploydok crée un manifeste GitHub App, GitHub le convertit en vraie app, puis redirige vers Ploydok.",
-    "installEyebrow": "Étape 2",
-    "installTitle": "Installer la GitHub App sur votre compte ou organisation",
-    "installDescription": "Le bouton d'installation ne doit plus vous envoyer directement vers une URL GitHub statique. Il doit passer par la route de démarrage de l'API.",
-    "verifyEyebrow": "Étape 3",
-    "verifyTitle": "Vérifier le callback et le retour vers Ploydok",
-    "verifyDescription": "C'est la partie critique du flux. GitHub doit appeler l'URL de setup et Ploydok doit valider l'état avant de rediriger vers l'interface.",
-    "troubleEyebrow": "Dépannage",
-    "troubleTitle": "Quand le flux d'installation est encore cassé",
-    "troubleDescription": "Parcourez cette liste dans l'ordre. Ne commencez pas par déboguer la barre latérale ou TanStack Router ; la plupart des échecs ici viennent de la configuration de la GitHub App.",
-    "urlsTitle": "Référence des URL attendues",
-    "urlsHint": "Gardez ces valeurs alignées entre l'environnement de l'API, le flux de manifeste et la page de réglages de la GitHub App.",
-    "webOrigin": "Origine web Ploydok",
-    "apiOrigin": "Origine API Ploydok",
-    "githubCallback": "Callback GitHub App",
-    "githubSetup": "URL de setup GitHub App",
-    "installStart": "URL de démarrage d'installation",
-    "screen": "Écran {{n}}",
-    "expectedResult": "Résultat attendu",
-    "expectedConfig": "Configuration d'app attendue dans GitHub",
-    "seeOnGitHub": "Ce que vous devriez voir sur GitHub",
-    "stayOnGitHub": "Si vous restez sur GitHub avec « Successfully installed »",
-    "redirectChain": "Chaîne de redirection attendue",
-    "seeBack": "Ce que vous devriez voir de retour dans Ploydok",
-    "signedState": "Pourquoi Ploydok utilise désormais un état signé",
-    "goodLocal": "Bonnes valeurs locales",
-    "badState": "États incorrects fréquents"
+    "unknown": "Inconnu",
+    "loading": "Vérification de la connexion…",
+    "unavailable": "État de la connexion indisponible",
+    "step": "Étape {{count}}",
+    "permissions": "Pour GitHub.com, laissez l’adresse Enterprise vide. Ploydok demande la lecture du code et des membres. Les vérifications, déploiements, statuts et commentaires de pull request nécessitent des droits d’écriture.",
+    "create": {
+      "title": "Quel compte doit créer la GitHub App ?",
+      "first": "Choisissez le propriétaire du dépôt. Pour une organisation GitHub, saisissez son identifiant et faites confirmer la création par une personne autorisée.",
+      "second": "Confirmez la création de l’App privée sur GitHub. Ploydok récupère automatiquement les identifiants. Vous n’avez aucune clé privée à télécharger.",
+      "third": "Si l’App existe déjà, utilisez son bouton d’installation. Les options de récupération servent uniquement à reconnecter une App existante."
+    },
+    "waiting": {
+      "title": "Qui peut configurer GitHub ?",
+      "hint": "Demandez à un administrateur de cette instance de créer la GitHub App pour le compte ou l’organisation qui détient le dépôt. Revenez ici pour installer l’App une fois la configuration terminée."
+    },
+    "install": {
+      "title": "Comment autoriser mes dépôts ?",
+      "first": "Lancez l’installation depuis Ploydok et sélectionnez sur GitHub le compte qui détient les dépôts. Une organisation peut demander l’accord d’un propriétaire.",
+      "second": "Choisissez « Only select repositories », sélectionnez les dépôts à déployer, puis confirmez avec « Install ». Vérifiez les permissions avant de valider.",
+      "third": "De retour dans Ploydok, vérifiez que le compte apparaît. Si l’installation existe déjà, actualisez la connexion pour la retrouver."
+    },
+    "access": {
+      "title": "Comment donner accès au dépôt à mon équipe ?",
+      "first": "Dans les réglages GitHub de l’organisation Ploydok, un propriétaire rattache l’installation au bon espace de travail.",
+      "second": "S’il manque un dépôt, ouvrez la configuration de l’installation sur GitHub et ajoutez-le dans « Repository access ». Enregistrez puis synchronisez les dépôts dans Ploydok.",
+      "third": "Créez une application à partir de GitHub, sélectionnez le dépôt et la branche à suivre. Vérifiez le premier déploiement dans l’onglet Déploiements."
+    },
+    "suspended": {
+      "title": "L’installation GitHub est suspendue",
+      "hint": "Demandez au propriétaire de réactiver l’installation dans les réglages du compte GitHub concerné. Dans Ploydok, synchronisez les dépôts puis vérifiez que le dépôt est accessible."
+    },
+    "recover": {
+      "title": "La connexion GitHub doit être rétablie",
+      "hint": "Ploydok ne peut plus lire les identifiants de cette App. Un administrateur de l’instance peut reconnecter l’App existante dans les réglages GitHub de Ploydok pour conserver les installations."
+    },
+    "webhook": {
+      "title": "Comment déployer à chaque push ?",
+      "first": "Dans les réglages du propriétaire sur GitHub, ouvrez « Developer settings », « GitHub Apps », puis votre App. Dans « General », vérifiez que le webhook est actif, avec l’URL HTTPS attendue et la vérification SSL activée.",
+      "second": "Dans « Permissions & events », cochez « Push » puis enregistrez. « Pull request » sert aux prévisualisations. Inutile d’ajouter un second webhook sur le dépôt.",
+      "third": "Dans Ploydok, ouvrez l’application puis Déploiements et activez le déploiement à chaque push. L’envoi des statuts à GitHub est indépendant et demande une permission d’écriture."
+    },
+    "verify": {
+      "title": "Comment vérifier le déploiement automatique ?",
+      "first": "Poussez un changement sur la branche suivie. Si des chemins sont surveillés, modifiez un fichier concerné.",
+      "second": "Dans la GitHub App, ouvrez « Advanced » puis « Recent deliveries ». Vérifiez que la livraison « push » a reçu une réponse HTTP 2xx.",
+      "third": "Dans Déploiements, cherchez le même identifiant de commit et la source GitHub. Vérifiez le résultat du build puis la version servie par l’application."
+    },
+    "addressHint": "Ces adresses sont déduites de votre configuration. Les URL de retour doivent fonctionner dans votre navigateur. Seul le webhook doit être joignable par GitHub.",
+    "privateEndpoint": "Pour GitHub.com, utilisez un domaine HTTPS public qui transmet uniquement les requêtes POST vers /github/webhook. Votre tableau de bord peut rester privé. Une adresse locale ou HTTP ne convient pas comme URL publique.",
+    "httpsEndpoint": "Vérifiez que GitHub peut joindre cette adresse HTTPS. Si le tableau de bord est privé, publiez uniquement POST /github/webhook sur le domaine de votre choix.",
+    "troubleshooting": "Dépannage",
+    "troubleTitle": "Identifier l’étape qui bloque",
+    "trouble": {
+      "return": {
+        "title": "GitHub ne me renvoie pas vers Ploydok",
+        "body": "Dans les réglages de l’App, vérifiez « Redirect URI » (Callback URL) et « Setup URL ». Désactivez la demande d’autorisation OAuth pendant l’installation et activez « Redirect on update ». Relancez l’installation depuis Ploydok pour obtenir un nouveau lien."
+      },
+      "missing": {
+        "title": "Le dépôt est absent de la liste",
+        "body": "Vérifiez le propriétaire, la sélection des dépôts, les permissions en attente et le rattachement à l’organisation Ploydok. Synchronisez ensuite les dépôts pour actualiser la liste mise en cache."
+      },
+      "delivery": {
+        "title": "Aucune livraison ou erreur 404",
+        "body": "Vérifiez l’événement Push, le domaine HTTPS, le certificat et la route POST /github/webhook. Le nom de domaine d’une application déployée ne correspond pas nécessairement à celui de Ploydok."
+      },
+      "signature": {
+        "title": "GitHub reçoit une erreur 401",
+        "body": "Vérifiez que le secret de signature est identique dans la GitHub App et dans Ploydok. Le secret d’une application déployée est distinct. Si vous utilisez un relais, vérifiez qu’il transmet le corps de la requête et l’en-tête X-Hub-Signature-256 sans modification."
+      },
+      "unconfigured": {
+        "title": "GitHub reçoit une erreur 503",
+        "body": "Dans « Recent deliveries », lisez la réponse. Si elle indique « webhook not configured for this GitHub App », demandez à l’administrateur de renseigner le même secret de webhook dans la GitHub App et dans Ploydok. Sinon, vérifiez que le relais et le serveur répondent. Relancez ensuite la livraison depuis GitHub."
+      },
+      "ignored": {
+        "title": "GitHub reçoit une réponse 2xx mais aucun build ne démarre",
+        "body": "Vérifiez le dépôt, la branche, les chemins surveillés et le déploiement automatique. Les mentions [skip deploy], [skip ci] et [no deploy] ignorent le push. Plusieurs pushs rapprochés peuvent être regroupés."
+      }
+    },
+    "githubDocs": "Documentation GitHub sur les webhooks"
   }
 }

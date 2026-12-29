@@ -3,9 +3,11 @@
 // expires so the user never sees a 401 during normal use. The reactive 401
 // fallback in apiFetch remains active as a safety net.
 
-import { getAccessExpiry as defaultGetAccessExpiry, triggerRefresh as defaultTriggerRefresh } from "../api"
-
-const REFRESH_LEEWAY_SECS = 60
+import {
+  REFRESH_LEEWAY_SECS,
+  getAccessExpiry as defaultGetAccessExpiry,
+  triggerRefresh as defaultTriggerRefresh,
+} from "../api"
 
 export interface ProactiveRefresh {
   stop: () => void
@@ -19,7 +21,9 @@ export interface SchedulerDeps {
   now?: () => number
 }
 
-export function startProactiveRefresh(deps: SchedulerDeps = {}): ProactiveRefresh {
+export function startProactiveRefresh(
+  deps: SchedulerDeps = {}
+): ProactiveRefresh {
   if (typeof window === "undefined") {
     return { stop: () => undefined, reschedule: () => undefined }
   }
@@ -47,7 +51,11 @@ export function startProactiveRefresh(deps: SchedulerDeps = {}): ProactiveRefres
     if (exp === null) return
     // Don't refresh in background tabs — wait for visibilitychange. Saves
     // pointless network traffic on tabs the user has not touched in hours.
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+    if (
+      typeof document !== "undefined" &&
+      document.visibilityState === "hidden"
+    )
+      return
     const nowSecs = now()
     const delaySecs = Math.max(0, exp - nowSecs - REFRESH_LEEWAY_SECS)
     if (delaySecs === 0) {
@@ -59,7 +67,8 @@ export function startProactiveRefresh(deps: SchedulerDeps = {}): ProactiveRefres
 
   const onVis = (): void => {
     if (typeof document === "undefined") return
-    if (document.visibilityState === "visible") reschedule()
+    // Also cancel a refresh that was scheduled while this tab was visible.
+    reschedule()
   }
 
   if (typeof document !== "undefined") {

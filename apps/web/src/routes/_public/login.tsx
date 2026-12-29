@@ -8,12 +8,12 @@ import { toast } from "sonner"
 import { useTranslation } from "react-i18next"
 import { createPageHead } from "../../lib/page-metadata"
 import { apiFetch } from "../../lib/api"
+import { parseLoginTemplate } from "../../components/auth/LoginTemplates"
 import { PasskeyButton } from "../../components/auth/PasskeyButton"
-import { getGitProviderStatus } from "../../lib/git-providers"
-import { resolvePostAuthPath } from "../../lib/auth-guards"
-import { getRememberedOnboardingDeploymentSource } from "../../lib/onboarding"
+import { postLoginDestination } from "../../lib/auth-guards"
 import { usePendingAction } from "../../lib/hooks/use-pending-action"
 import { AuthShell, Field } from "../../components/layout/AuthShell"
+import type { LoginTemplate } from "../../components/auth/LoginTemplates"
 import type { Me } from "@ploydok/shared"
 
 // Compte seedé par `make db-seed` (packages/db/src/seed.ts). Dupliqué ici
@@ -23,10 +23,16 @@ import type { Me } from "@ploydok/shared"
 const DEV_SEED_EMAIL = "dev@ploydok.local"
 const DEV_SEED_PASSWORD = "DEVD-EVDE-VDEV"
 
+const DEFAULT_LOGIN_TEMPLATE: LoginTemplate = "atlas"
+
 export const Route = createFileRoute("/_public/login")({
   head: createPageHead("login"),
-  validateSearch: (search: Record<string, unknown>): { redirect?: string } =>
-    typeof search.redirect === "string" ? { redirect: search.redirect } : {},
+  validateSearch: (
+    search: Record<string, unknown>
+  ): { redirect?: string; template?: LoginTemplate } => ({
+    redirect: typeof search.redirect === "string" ? search.redirect : undefined,
+    template: parseLoginTemplate(search.template),
+  }),
   component: LoginPage,
 })
 
@@ -45,7 +51,19 @@ export function normalizeLoginRedirect(value?: string): string | null {
 function LoginPage(): React.JSX.Element {
   const { t } = useTranslation("auth")
   const router = useRouter()
-  const { redirect } = Route.useSearch()
+  const { redirect, template = DEFAULT_LOGIN_TEMPLATE } = Route.useSearch()
+  const navigate = Route.useNavigate()
+  const changeTemplate = (value: LoginTemplate) => {
+    if (value === template) return
+    void navigate({
+      search: {
+        redirect,
+        template: value === DEFAULT_LOGIN_TEMPLATE ? undefined : value,
+      },
+      replace: true,
+      resetScroll: false,
+    })
+  }
   const [mode, setMode] = React.useState<"password" | "passkey" | "backup">(
     "password"
   )
@@ -57,18 +75,10 @@ function LoginPage(): React.JSX.Element {
   const handleAuthSuccess = async (): Promise<void> => {
     setPostLoginError(null)
     try {
-      const [me, providers] = await Promise.all([
-        apiFetch<Me>("/me"),
-        getGitProviderStatus(),
-      ])
-      const onboardingSource = await getRememberedOnboardingDeploymentSource(
-        me.id
-      )
-      const target = resolvePostAuthPath(
+      const me = await apiFetch<Me>("/me")
+      const target = await postLoginDestination(
         me,
-        providers,
-        normalizeLoginRedirect(redirect),
-        onboardingSource
+        normalizeLoginRedirect(redirect)
       )
       await router.navigate({ href: target })
     } catch {
@@ -81,7 +91,7 @@ function LoginPage(): React.JSX.Element {
       title={t("login.title")}
       subtitle={t("login.subtitle")}
       eyebrow={t("login.eyebrow")}
-      showcase
+      loginLayout={{ value: template, onChange: changeTemplate }}
     >
       {mode === "password" ? (
         <PasswordModePanel
@@ -120,7 +130,7 @@ function LoginPage(): React.JSX.Element {
           </Button>
         </div>
       ) : null}
-      <p className="mt-2 text-center text-xs leading-5 text-muted-foreground">
+      <p className="mt-2 text-center text-xs leading-5 text-balance text-muted-foreground">
         {t("login.credentialsStay")}
       </p>
     </AuthShell>
@@ -169,11 +179,11 @@ function PasswordModePanel({
   return (
     <form
       onSubmit={(e) => void handleSubmit(e)}
-      className="space-y-4"
+      className="relative space-y-4"
       noValidate
     >
       {import.meta.env.DEV ? (
-        <div className="flex justify-end">
+        <div className="absolute -top-1 right-0">
           <Button
             type="button"
             variant="ghost"
@@ -368,7 +378,7 @@ function BackupCodePanel({
           variant="ghost"
           size="sm"
           onClick={onBack}
-          className="w-full"
+          className="h-auto min-h-11 w-full text-balance whitespace-normal"
         >
           {t("login.backup.backToPassword")}
         </Button>
@@ -396,18 +406,18 @@ function AuthSwitches({
           <span className="w-full border-t" />
         </div>
         <div className="relative flex justify-center">
-          <span className="bg-panel-inset px-2 text-xs text-neutral-400">
+          <span className="bg-background px-2 text-xs text-muted-foreground">
             {t("or")}
           </span>
         </div>
       </div>
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8.5rem),1fr))] gap-2">
         <Button
           type="button"
           variant="outline"
           size="sm"
           onClick={onPrimary}
-          className="h-auto py-2 text-center text-xs whitespace-normal"
+          className="h-auto min-h-11 py-2 text-center text-xs text-balance whitespace-normal"
         >
           {primaryLabel}
         </Button>
@@ -416,7 +426,7 @@ function AuthSwitches({
           variant="outline"
           size="sm"
           onClick={onSecondary}
-          className="h-auto py-2 text-center text-xs whitespace-normal"
+          className="h-auto min-h-11 py-2 text-center text-xs text-balance whitespace-normal"
         >
           {secondaryLabel}
         </Button>

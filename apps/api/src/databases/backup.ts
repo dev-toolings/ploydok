@@ -133,6 +133,7 @@ export async function runBackupOnce(db: Db, databaseId: string, scheduledAt?: Da
   }
 
   let sizeBytes = 0
+  let sha256: string | null = null
   let error: string | undefined
 
   try {
@@ -156,6 +157,7 @@ export async function runBackupOnce(db: Db, databaseId: string, scheduledAt?: Da
     // 4. Upload or write
     const stored = await writeBackupStream(db, config, location, source)
     sizeBytes = stored.sizeBytes
+    sha256 = stored.sha256
 
     bkLog.info({ backupId, location, sizeBytes }, "backup completed")
   } catch (err) {
@@ -167,7 +169,13 @@ export async function runBackupOnce(db: Db, databaseId: string, scheduledAt?: Da
   const status = error ? "failed" : "succeeded"
   await db
     .update(backups)
-    .set({ status, error: error ?? null, size_bytes: sizeBytes, finished_at: new Date() })
+    .set({
+      status,
+      error: error ?? null,
+      size_bytes: sizeBytes,
+      content_sha256: error ? null : sha256,
+      finished_at: new Date(),
+    })
     .where(eq(backups.id, backupId))
 
   // 6. Delete backups older than retention_days

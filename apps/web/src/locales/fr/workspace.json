@@ -296,6 +296,23 @@
   "deployments": {
     "title": "Déploiements",
     "description": "Suivez chaque déploiement d'application de cet espace.",
+    "capacity": {
+      "button": "Parallélisme",
+      "title": "Déploiements simultanés",
+      "description": "La limite s’applique à toutes les organisations de ce serveur. Les déploiements d’une même application restent successifs.",
+      "limit": "Limite active",
+      "running": "En cours",
+      "waiting": "En attente",
+      "host": "{{cpus}} vCPU · charge sur 1 min de {{load}} · {{available}} Gio disponibles sur {{total}} Gio",
+      "unavailable": "Mesures du serveur indisponibles. Le mode automatique limite les déploiements à un seul à la fois.",
+      "mode": "Nombre maximal de déploiements",
+      "auto": "Automatique ({{limit}} actuellement)",
+      "hint": "Le mode automatique tient compte de la charge et de la mémoire disponible. Une baisse de la limite laisse les déploiements en cours se terminer.",
+      "warning": "Cette limite dépasse la recommandation du serveur et peut ralentir les applications en ligne.",
+      "loadError": "Impossible de charger la capacité du serveur.",
+      "saveError": "Impossible de confirmer la nouvelle limite. Actualisez pour vérifier la valeur appliquée.",
+      "saved": "Limite de déploiement enregistrée."
+    },
     "history": "Historique des déploiements",
     "historyHint": "Filtrez, inspectez les journaux et gérez les déploiements de toutes les applications.",
     "summary": "Résumé des déploiements",

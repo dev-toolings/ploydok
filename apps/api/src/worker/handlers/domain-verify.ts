@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { eq } from "drizzle-orm"
-import { apps, domains } from "@ploydok/db"
+import { domains } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { getAppForUser } from "@ploydok/db/queries"
 import { verifyDomain } from "../../domains/verifier.js"
-import { getCaddyTlsOptionsForDomain } from "../../domains/caddy-tls.js"
-import { inspectDomainTls } from "../../domains/routing.js"
+import { inspectDomainTls, publishDomainAlias } from "../../domains/routing.js"
+import { caddyStaticRootForApp } from "./build-static.js"
 import { CaddyClient } from "../../caddy/client.js"
 import { claimQueuedRow } from "../queue-claim.js"
 import { auditClaimed, auditUnauthorized } from "../queue-audit.js"
@@ -84,28 +84,25 @@ export async function handleDomainVerify(
   })
 
   // Verify ownership: ensure requester still has access to parent app
-  let parentApp: typeof apps.$inferSelect | null = null
-  if (claimed.requested_by_user_id) {
-    parentApp = await getAppForUser(
-      db,
-      claimed.app_id,
-      claimed.requested_by_user_id
+  const parentApp = await getAppForUser(
+    db,
+    claimed.app_id,
+    claimed.requested_by_user_id
+  )
+  if (!parentApp) {
+    auditUnauthorized({
+      jobName: "domain.verify",
+      jobId: `verify-${domainId}`,
+      payload,
+      reason: "Requester no longer has access to parent app",
+    })
+    throw new Error(
+      `User ${claimed.requested_by_user_id} no longer has access to app ${claimed.app_id}`
     )
-    if (!parentApp) {
-      auditUnauthorized({
-        jobName: "domain.verify",
-        jobId: `verify-${domainId}`,
-        payload,
-        reason: "Requester no longer has access to parent app",
-      })
-      throw new Error(
-        `User ${claimed.requested_by_user_id} no longer has access to app ${claimed.app_id}`
-      )
-    }
   }
 
   if (
-    parentApp?.status &&
+    parentApp.status &&
     parentApp.status !== "running" &&
     parentApp.status !== "serving"
   ) {
@@ -137,30 +134,31 @@ export async function handleDomainVerify(
     "domain verified, registering Caddy route"
   )
 
-  const upstream = await caddyClient.getUpstream(claimed.app_id)
-  if (!upstream) {
-    const reason = "Runtime is not healthy; route registration requires go-live"
-    await db
-      .update(domains)
-      .set({ tls_status: "pending", verify_error: reason, updated_at: new Date() })
-      .where(eq(domains.id, domainId))
-    throw new Error(reason)
-  }
-
-  const tls = await getCaddyTlsOptionsForDomain(
-    db,
-    claimed.app_id,
-    claimed.tls_mode,
-    claimed.dns01_provider
-  )
   try {
-    await caddyClient.upsertRoute({
-      host: claimed.hostname,
-      upstream: `${upstream.host}:${upstream.port}`,
-      appId: `domain-${domainId}`,
-      ...(tls ? { tls } : {}),
-      ...(parentApp ? { middlewares: { cdn: parentApp } } : {}),
-    })
+    const isStatic = parentApp.build_method === "static"
+    const upstream = isStatic
+      ? null
+      : await caddyClient.getUpstream(claimed.app_id)
+    const target = isStatic
+      ? {
+          static: {
+            root: caddyStaticRootForApp(claimed.app_id),
+            spaFallback: parentApp.static_spa_fallback,
+          },
+        }
+      : upstream
+        ? { upstream }
+        : {}
+    await publishDomainAlias(
+      {
+        db,
+        appId: claimed.app_id,
+        caddy: caddyClient,
+        cdn: parentApp,
+        ...target,
+      },
+      claimed
+    )
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err)
     await db

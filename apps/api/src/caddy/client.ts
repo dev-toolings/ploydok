@@ -9,6 +9,7 @@ import type {
   CaddyMiddlewares,
   CaddyRoute,
   CaddyTlsOptions,
+  CaddyTlsPolicy,
 } from "./types.js"
 import {
   requestDefaultLogOutput,
@@ -208,17 +209,26 @@ export class CaddyClient {
     root,
     appId,
     spaFallback = true,
+    tls,
     cdn,
   }: {
     host: string
     root: string
     appId: string
     spaFallback?: boolean
+    tls?: CaddyTlsOptions
     cdn?: CaddyMiddlewares["cdn"]
   }): Promise<void> {
     const routeId = `ploydok-${appId}`
 
     await this.ensureBootstrap()
+    if (tls?.mode === "dns01" && tls.provider) {
+      await this.upsertDns01TlsPolicy(
+        host,
+        tls.provider,
+        tls.providerConfig ?? {}
+      )
+    }
 
     const route: CaddyRoute = {
       "@id": routeId,
@@ -665,49 +675,52 @@ export class CaddyClient {
     provider: string,
     providerConfig: Record<string, string>
   ): Promise<void> {
-    const config = await this.getConfig()
-    const existingPolicies = config.apps?.tls?.automation?.policies ?? []
+    return this.serializeIngress(async () => {
+      const config = await this.getConfig()
+      const existingPolicies = config.apps?.tls?.automation?.policies ?? []
 
-    // Remove any existing policy for this exact hostname to avoid duplicates
-    const filtered = existingPolicies.filter(
-      (p) => !(p.subjects?.length === 1 && p.subjects[0] === hostname)
-    )
+      const filtered = existingPolicies.filter(
+        (p) => !(p.subjects?.length === 1 && p.subjects[0] === hostname)
+      )
+      const policy = this.buildDns01TlsPolicy(
+        hostname,
+        provider,
+        providerConfig
+      )
+      if (
+        filtered.length === existingPolicies.length - 1 &&
+        existingPolicies.some((p) => isDeepStrictEqual(p, policy))
+      )
+        return
 
-    const newPolicy = {
-      subjects: [hostname],
-      issuers: [
-        {
-          module: "acme",
-          challenges: {
-            dns: {
-              provider: {
-                name: provider,
-                ...providerConfig,
-              },
-            },
-          },
-        },
-      ],
-    }
-
-    const updatedPolicies = [...filtered, newPolicy]
-
-    // Ensure apps.tls path exists then PUT policies
-    await this.putOrFail(
-      "/config/apps/tls/automation/policies",
-      updatedPolicies,
-      "tls.automation.policies"
-    )
+      const policies = [policy, ...filtered]
+      const tls = config.apps?.tls
+      const [path, body] = !tls
+        ? ["/config/apps/tls", { automation: { policies } }]
+        : !tls.automation
+          ? ["/config/apps/tls/automation", { policies }]
+          : ["/config/apps/tls/automation/policies", policies]
+      const res = await fetch(`${this.baseUrl}${path}`, {
+        method: tls?.automation?.policies ? "PATCH" : "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      })
+      // Provider validation failures can quote the submitted credentials.
+      if (!res.ok)
+        throw new Error(`Caddy DNS-01 policy rejected (${res.status})`)
+    })
   }
 
   /**
-   * Build a snapshot of the DNS-01 Caddy TLS policy for a hostname (for testing).
+   * Cloudflare discovers the zone through its API. zone_id belongs to the REST client only.
    */
   buildDns01TlsPolicy(
     hostname: string,
     provider: string,
     providerConfig: Record<string, string>
-  ): object {
+  ): CaddyTlsPolicy {
+    const credentials = { ...providerConfig }
+    if (provider === "cloudflare") delete credentials.zone_id
     return {
       subjects: [hostname],
       issuers: [
@@ -717,7 +730,7 @@ export class CaddyClient {
             dns: {
               provider: {
                 name: provider,
-                ...providerConfig,
+                ...credentials,
               },
             },
           },

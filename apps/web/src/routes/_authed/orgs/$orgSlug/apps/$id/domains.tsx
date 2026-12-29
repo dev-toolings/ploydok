@@ -30,9 +30,10 @@ function AppDomainsTab(): React.JSX.Element {
   const appId = routeAppId!
 
   const { data: domains, isLoading, isError } = useDomains(appId)
-  const { mutate: createDomain, isPending: isAdding } = useCreateDomain(appId)
+  const { mutateAsync: createDomain, isPending: isAdding } =
+    useCreateDomain(appId)
   const { mutate: deleteDomain, isPending: isDeleting } = useDeleteDomain(appId)
-  const { mutate: switchTlsMode, isPending: isSwitching } =
+  const { mutateAsync: switchTlsMode, isPending: isSwitching } =
     useSwitchTlsMode(appId)
   const { mutate: retryVerification, isPending: isRetrying } =
     useRetryVerification(appId)
@@ -150,6 +151,7 @@ function AppDomainsTab(): React.JSX.Element {
       {switchTarget && (
         <TlsModeSwitcher
           domainId={switchTarget.id}
+          wildcard={switchTarget.hostname.startsWith("*.")}
           currentMode={switchTarget.tlsMode}
           currentProvider={switchTarget.dns01Provider}
           open={Boolean(switchTarget)}

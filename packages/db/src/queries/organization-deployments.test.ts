@@ -11,7 +11,14 @@ import { join } from "node:path"
 import { nanoid } from "nanoid"
 import postgres from "postgres"
 import { createDb } from "../client"
-import { apps, builds, projects, users } from "../schema"
+import {
+  application_environments,
+  application_projects,
+  apps,
+  builds,
+  projects,
+  users,
+} from "../schema"
 import { listOrganizationDeployments } from "./organization-deployments"
 
 const PG_URL = Bun.env["PLOYDOK_TEST_PG_URL"]
@@ -32,6 +39,8 @@ describe.skipIf(skip)("organization deployment queries", () => {
   const userTwoId = `org-deploy-user-two-${suffix}`
   const orgOneId = `org-deploy-org-one-${suffix}`
   const orgTwoId = `org-deploy-org-two-${suffix}`
+  const folderId = nanoid()
+  const foreignFolderId = nanoid()
   const apiAppId = `org-deploy-api-${suffix}`
   const workerAppId = `org-deploy-worker-${suffix}`
   const otherAppId = `org-deploy-other-${suffix}`
@@ -77,9 +86,14 @@ describe.skipIf(skip)("organization deployment queries", () => {
         created_at: now,
       },
     ])
+    await db.insert(application_projects).values([
+      { id: folderId, org_id: orgOneId, name: "Website" },
+      { id: foreignFolderId, org_id: orgTwoId, name: "Website" },
+    ])
     await db.insert(apps).values([
       {
         id: apiAppId,
+        application_project_id: folderId,
         project_id: orgOneId,
         name: "API service",
         slug: `api-${suffix}`,
@@ -96,6 +110,7 @@ describe.skipIf(skip)("organization deployment queries", () => {
       },
       {
         id: otherAppId,
+        application_project_id: foreignFolderId,
         project_id: orgTwoId,
         name: "Other workspace app",
         slug: `other-${suffix}`,
@@ -176,6 +191,70 @@ describe.skipIf(skip)("organization deployment queries", () => {
       failed: 1,
       running: 1,
     })
+  })
+
+  it("scopes pages and totals before ordering, excluding unassigned and foreign builds", async () => {
+    const filters = { page: 1, pageSize: 1, applicationProjectId: folderId }
+    const result = await listOrganizationDeployments(db, orgOneId, filters)
+    expect(result.total).toBe(2)
+    expect(result.summary).toMatchObject({
+      total: 2,
+      succeeded: 1,
+      failed: 1,
+      running: 0,
+    })
+    expect(result.deployments.map((row) => row.build.id)).toEqual([
+      `org-deploy-new-a-${suffix}`,
+    ])
+    const unassigned = await listOrganizationDeployments(db, orgOneId, {
+      ...filters,
+      appId: workerAppId,
+    })
+    expect(unassigned.total).toBe(0)
+    const foreign = await listOrganizationDeployments(db, orgOneId, {
+      ...filters,
+      applicationProjectId: foreignFolderId,
+    })
+    expect(foreign.total).toBe(0)
+  })
+
+  it("isolates deployment totals by the current environment", async () => {
+    const environmentId = nanoid()
+    await db
+      .insert(application_environments)
+      .values({
+        id: environmentId,
+        application_project_id: folderId,
+        name: "Staging",
+      })
+    await db
+      .update(apps)
+      .set({ application_environment_id: environmentId })
+      .where(eq(apps.id, apiAppId))
+    const filters = { page: 1, pageSize: 10, applicationProjectId: folderId }
+    try {
+      expect(
+        (
+          await listOrganizationDeployments(db, orgOneId, {
+            ...filters,
+            environmentId: null,
+          })
+        ).total
+      ).toBe(0)
+      expect(
+        (
+          await listOrganizationDeployments(db, orgOneId, {
+            ...filters,
+            environmentId,
+          })
+        ).summary
+      ).toMatchObject({ total: 2, succeeded: 1, failed: 1 })
+    } finally {
+      await db
+        .update(apps)
+        .set({ application_environment_id: null })
+        .where(eq(apps.id, apiAppId))
+    }
   })
 
   it("applies filters and paginates within the workspace", async () => {

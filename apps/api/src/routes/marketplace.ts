@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Hono } from "hono"
+import { parse } from "yaml"
+import { CONNECTOR_TEMPLATE, connectorCompose } from "../cloudflare/connector"
 import {
   getCatalog,
   getTemplateFiles,
@@ -7,6 +9,33 @@ import {
   matchesQuery,
   UpstreamUnavailableError,
 } from "../marketplace/catalog"
+
+/** Surface the runtime restrictions while the user is still choosing a template. */
+export function blockedComposeFeature(compose: string) {
+  try {
+    const project = parse(compose) as {
+      services?: Record<
+        string,
+        { network_mode?: string; volumes?: Array<string | { source?: string }> }
+      >
+    }
+    for (const service of Object.values(project.services ?? {})) {
+      if (service.network_mode === "host") return "hostNetwork"
+      if (
+        service.volumes?.some((volume) =>
+          (typeof volume === "string"
+            ? volume.split(":")[0]
+            : volume.source
+          )?.endsWith("/docker.sock")
+        )
+      )
+        return "dockerSocket"
+    }
+  } catch {
+    // The full Compose validator handles malformed files on submission.
+  }
+  return undefined
+}
 
 const DEFAULT_LIMIT = 24
 const MAX_LIMIT = 100
@@ -85,8 +114,12 @@ export function createMarketplaceRouter(): Hono<any, any, any> {
           404
         )
       }
+      if (id === CONNECTOR_TEMPLATE) {
+        return c.json({ templateToml: "", dockerCompose: connectorCompose })
+      }
       const files = await getTemplateFiles(id)
-      return c.json(files)
+      const blockedBy = blockedComposeFeature(files.dockerCompose)
+      return c.json(blockedBy ? { ...files, blockedBy } : files)
     } catch (err) {
       if (err instanceof UpstreamUnavailableError) {
         return c.json(

@@ -32,6 +32,7 @@ export type MarketplaceCatalogPage = z.infer<typeof MarketplaceCatalogPage>
 export const MarketplaceTemplateFiles = z.object({
   templateToml: z.string(),
   dockerCompose: z.string(),
+  blockedBy: z.enum(["hostNetwork", "dockerSocket"]).optional(),
 })
 export type MarketplaceTemplateFiles = z.infer<typeof MarketplaceTemplateFiles>
 
@@ -67,6 +68,8 @@ export const ServiceDetail = ServiceSummary.extend({
 export type ServiceDetail = z.infer<typeof ServiceDetail>
 
 export const CreateServiceFromTemplateBody = z.object({
+  applicationProjectId: z.string().min(1).optional(),
+  applicationEnvironmentId: z.string().min(1).optional(),
   projectId: z.string().min(1),
   templateId: z.string().min(1),
   templateVersion: z.string().min(1),

@@ -92,7 +92,7 @@ mock.module("../worker/queue-enqueue", () => ({
   assertTransactionalQueueRegistry: () => undefined,
 }))
 
-const { createDiskRouter, resetDiskUsageCache } = await import("./disk")
+const { createDiskRouter, readContainerSizes, resetDiskUsageCache } = await import("./disk")
 let persistedUsage: DiskUsageResponse | null = null
 const usageStore = {
   read: mock(async () => persistedUsage),
@@ -330,6 +330,17 @@ describe("GET /disk/usage", () => {
     })
     expect(mockImageDf).toHaveBeenCalledTimes(1)
     expect(mockHostStats).toHaveBeenCalledTimes(1)
+  })
+
+  it("shares the disk scan without exposing individual IDs in host responses or Redis", async () => {
+    const sample = { categories: [], layersSizeBytes: 0, containerSizes: { writableBytes: { demo: 15 } } }
+    mockImageDf.mockResolvedValueOnce(sample)
+    const app = buildTestApp(fakeUser())
+    await warmUsage(app)
+    expect(readContainerSizes()).toEqual({ sizes: { demo: 15 }, pending: false })
+    expect(await (await app.request("/disk/usage")).json()).not.toHaveProperty("containerSizes")
+    expect(persistedUsage).not.toHaveProperty("containerSizes")
+    expect(mockImageDf).toHaveBeenCalledTimes(1)
   })
 
   it("returns host: null when hostStats fails (imageDf still succeeds)", async () => {

@@ -6,6 +6,7 @@ import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
 import { Label } from "@workspace/ui/components/label"
 import { useGitHubOrganizationLookup } from "../../../lib/github"
+import { GitHubWebhookField, useGitHubWebhook } from "./GitHubWebhookField"
 
 // Same rule as GitHub logins: alphanumerics and single hyphens, 39 max.
 const GITHUB_LOGIN_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/
@@ -16,15 +17,23 @@ export function AddGitHubOrganizationApp({
   error,
   onOpenChange,
   initialEnterpriseUrl = "",
+  delivery,
 }: {
   onOpenChange?: (open: boolean) => void
   initialEnterpriseUrl?: string
+  delivery?: ReturnType<typeof useGitHubWebhook>
   isPending: boolean
-  onCreate: (organization: string, baseUrl?: string) => void
+  onCreate: (
+    organization: string,
+    baseUrl: string | undefined,
+    endpoint: string | null
+  ) => void
   error: string | null
 }): React.JSX.Element {
   const { t } = useTranslation("settings")
   const [open, setOpen] = React.useState(false)
+  const localDelivery = useGitHubWebhook()
+  const webhook = delivery ?? localDelivery
   const [organization, setOrganization] = React.useState("")
   const [debounced, setDebounced] = React.useState({ login: "", baseUrl: "" })
   const [enterpriseUrl, setEnterpriseUrl] = React.useState(initialEnterpriseUrl)
@@ -79,7 +88,9 @@ export function AddGitHubOrganizationApp({
       noValidate
       onSubmit={(event) => {
         event.preventDefault()
-        if (found && !isPending) onCreate(found.login, baseUrl || undefined)
+        if (found && !isPending && webhook.valid) {
+          onCreate(found.login, baseUrl || undefined, webhook.endpoint)
+        }
       }}
     >
       <div className="space-y-1">
@@ -118,6 +129,7 @@ export function AddGitHubOrganizationApp({
           aria-invalid={!baseUrlValid}
         />
       </div>
+      <GitHubWebhookField state={webhook} disabled={isPending} />
       <div className="min-h-10 text-sm" aria-live="polite">
         {!baseUrlValid ? (
           <p className="text-destructive">{t("github.enterpriseUrlInvalid")}</p>
@@ -176,7 +188,7 @@ export function AddGitHubOrganizationApp({
         <Button
           type="submit"
           size="sm"
-          disabled={!found}
+          disabled={!found || !webhook.valid}
           loading={isPending}
           className="h-auto min-h-8 whitespace-normal max-sm:min-h-11"
         >

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { belongsToOrganization } from "../services/application-projects"
 import { Hono } from "hono"
 import { AgentError } from "../agent/errors"
 import { logContainers } from "../services/log-provenance"
@@ -100,6 +101,8 @@ const IdempotencyKey = z
 const CreateDatabaseBody = z
   .object({
     organizationId: z.string().min(1).optional(),
+    applicationProjectId: z.string().min(1).optional(),
+    applicationEnvironmentId: z.string().min(1).optional(),
     projectId: z.string().min(1),
     kind: KindEnum,
     name: z
@@ -115,6 +118,8 @@ const CreateDatabaseBody = z
   .or(
     z.object({
       organizationId: z.string().min(1),
+      applicationProjectId: z.string().min(1).optional(),
+      applicationEnvironmentId: z.string().min(1).optional(),
       projectId: z.string().min(1).optional(),
       kind: KindEnum,
       name: z
@@ -139,6 +144,8 @@ const UpdateNetworkBody = z.object({
 
 const RegisterExternalPostgresBody = z.object({
   organizationId: z.string().min(1).optional(),
+  applicationProjectId: z.string().min(1).optional(),
+  applicationEnvironmentId: z.string().min(1).optional(),
   projectId: z.string().min(1).optional(),
   name: z
     .string()
@@ -359,7 +366,15 @@ export function createDatabasesRouter(db: Db): Hono<any, any, any> {
       )
       .where(eq(projects.id, projectId))
       .limit(1)
-    if (!projectRows[0]) {
+    if (
+      !projectRows[0] ||
+      !(await belongsToOrganization(
+        db,
+        projectId,
+        parsed.data.applicationProjectId,
+        parsed.data.applicationEnvironmentId
+      ))
+    ) {
       return c.json(
         { error: { code: "NOT_FOUND", message: "Project not found" } },
         404
@@ -396,6 +411,8 @@ export function createDatabasesRouter(db: Db): Hono<any, any, any> {
 
     try {
       const result = await spawnDatabase(db, {
+        applicationProjectId: parsed.data.applicationProjectId,
+        applicationEnvironmentId: parsed.data.applicationEnvironmentId,
         projectId,
         ownerId: user.id,
         kind,
@@ -465,7 +482,15 @@ export function createDatabasesRouter(db: Db): Hono<any, any, any> {
       )
       .where(eq(projects.id, projectId))
       .limit(1)
-    if (!projectRows[0]) {
+    if (
+      !projectRows[0] ||
+      !(await belongsToOrganization(
+        db,
+        projectId,
+        parsed.data.applicationProjectId,
+        parsed.data.applicationEnvironmentId
+      ))
+    ) {
       return c.json(
         { error: { code: "NOT_FOUND", message: "Project not found" } },
         404
@@ -489,6 +514,8 @@ export function createDatabasesRouter(db: Db): Hono<any, any, any> {
     await db.insert(databases).values({
       id,
       project_id: projectId,
+      application_project_id: parsed.data.applicationProjectId,
+      application_environment_id: parsed.data.applicationEnvironmentId,
       kind: "postgres",
       version: "external",
       name: parsed.data.name,
