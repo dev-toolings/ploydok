@@ -194,14 +194,24 @@ write_file() {
   fi
 }
 
+is_ipv4_host() {
+  [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
+}
+
 render_template() {
   local template="$1"
   local public_host="${PUBLIC_HOST:-localhost}"
   local caddy_admin_address="0.0.0.0:2019"
+  local caddy_default_sni=""
   local control_plane_hosts="localhost ploydok.local"
   local control_plane_site
   if [[ "$RUNTIME" == "swarm" ]]; then
     caddy_admin_address="unix//run/caddy-admin/admin.sock|0660"
+  fi
+  # Clients connecting to a literal IP usually send no TLS server name.
+  # In a container the listener's own address is not the dashboard IP.
+  if [[ "${PUBLIC_SCHEME:-https}" == https ]] && is_ipv4_host "$public_host"; then
+    caddy_default_sni=$'\t'"default_sni $public_host"
   fi
   case "$public_host" in
     localhost) control_plane_hosts="ploydok.local" ;;
@@ -223,6 +233,7 @@ render_template() {
   PLOYDOK_PUBLIC_HOST="$public_host" \
   PLOYDOK_PUBLIC_SCHEME="${PUBLIC_SCHEME:-https}" \
   PLOYDOK_CADDY_ADMIN_ADDRESS="$caddy_admin_address" \
+  PLOYDOK_CADDY_DEFAULT_SNI="$caddy_default_sni" \
   PLOYDOK_API_IMAGE="${PLOYDOK_API_IMAGE:-$IMAGE_REGISTRY/ploydok-api:$VERSION}" \
   PLOYDOK_WEB_IMAGE="${PLOYDOK_WEB_IMAGE:-$IMAGE_REGISTRY/ploydok-web:$VERSION}" \
   PLOYDOK_AGENT_IMAGE="${PLOYDOK_AGENT_IMAGE:-$IMAGE_REGISTRY/ploydok-agent:$VERSION}" \
@@ -230,7 +241,7 @@ render_template() {
   PLOYDOK_CADDY_IMAGE="${PLOYDOK_CADDY_IMAGE:-$IMAGE_REGISTRY/ploydok-caddy:$VERSION}" \
   PLOYDOK_CONTROL_PLANE_SITE="$control_plane_site" \
   PLOYDOK_CONTROL_PLANE_HOSTS="$control_plane_hosts" \
-  envsubst '$PLOYDOK_VERSION $PLOYDOK_MODE $PLOYDOK_IMAGE_REGISTRY $PLOYDOK_API_IMAGE $PLOYDOK_WEB_IMAGE $PLOYDOK_AGENT_IMAGE $PLOYDOK_ADMINER_IMAGE $PLOYDOK_CADDY_IMAGE $PLOYDOK_INSTALL_DIR $PLOYDOK_DATA_DIR $PLOYDOK_HTTP_PORT $PLOYDOK_HTTPS_PORT $PLOYDOK_HTTP_PUBLISHED_PORT $PLOYDOK_HTTPS_PUBLISHED_PORT $PLOYDOK_HTTP_BIND $PLOYDOK_HTTPS_BIND $PLOYDOK_PUBLIC_HOST $PLOYDOK_PUBLIC_SCHEME $PLOYDOK_CADDY_ADMIN_ADDRESS $PLOYDOK_CONTROL_PLANE_SITE $PLOYDOK_CONTROL_PLANE_HOSTS' <"$(install_dir)/templates/$template"
+  envsubst '$PLOYDOK_VERSION $PLOYDOK_MODE $PLOYDOK_IMAGE_REGISTRY $PLOYDOK_API_IMAGE $PLOYDOK_WEB_IMAGE $PLOYDOK_AGENT_IMAGE $PLOYDOK_ADMINER_IMAGE $PLOYDOK_CADDY_IMAGE $PLOYDOK_INSTALL_DIR $PLOYDOK_DATA_DIR $PLOYDOK_HTTP_PORT $PLOYDOK_HTTPS_PORT $PLOYDOK_HTTP_PUBLISHED_PORT $PLOYDOK_HTTPS_PUBLISHED_PORT $PLOYDOK_HTTP_BIND $PLOYDOK_HTTPS_BIND $PLOYDOK_PUBLIC_HOST $PLOYDOK_PUBLIC_SCHEME $PLOYDOK_CADDY_ADMIN_ADDRESS $PLOYDOK_CADDY_DEFAULT_SNI $PLOYDOK_CONTROL_PLANE_SITE $PLOYDOK_CONTROL_PLANE_HOSTS' <"$(install_dir)/templates/$template"
 }
 
 detect_public_host() {
@@ -255,7 +266,7 @@ derive_domain_base() {
     return
   fi
 
-  if [[ "$host" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+  if is_ipv4_host "$host"; then
     printf '%s.sslip.io\n' "${host//./-}"
     return
   fi
