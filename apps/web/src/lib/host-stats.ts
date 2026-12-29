@@ -20,6 +20,7 @@ export interface HostStats {
   load_5: number
   load_15: number
   disk_total_bytes: number
+  disk_device_bytes?: number
   disk_used_bytes: number
   disk_free_bytes: number
   inodes_total: number

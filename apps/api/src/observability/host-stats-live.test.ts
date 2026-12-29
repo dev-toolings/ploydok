@@ -72,8 +72,10 @@ test("one fetch fans out once per leased user with the shared body and no replay
   const response = HostStatsResponse.create({
     cpuCount: 2,
     load1: 4,
+    diskDeviceBytes: 160,
     diskTotalBytes: 100,
     diskUsedBytes: 90,
+    diskFreeBytes: 8,
   })
   const f = fixture(async () => {
     calls++
@@ -93,6 +95,12 @@ test("one fetch fans out once per leased user with the shared body and no replay
   await f.live.tick()
   expect(calls).toBe(1)
   expect(events).toHaveLength(2)
+  expect(events[0]?.data).toMatchObject({
+    disk_device_bytes: 160,
+    disk_total_bytes: 100,
+    disk_used_bytes: 90,
+    disk_free_bytes: 8,
+  })
   for (const event of events) {
     expect(event).toMatchObject({
       type: "host.stats",

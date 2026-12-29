@@ -591,7 +591,10 @@ export interface HostStatsResponse {
   load1: number;
   load5: number;
   load15: number;
-  /** Disk usage on the root filesystem. */
+  /**
+   * Filesystem containing the host data directory. Reserved blocks are
+   * neither used data nor free space available to an unprivileged process.
+   */
   diskTotalBytes: number;
   diskUsedBytes: number;
   diskFreeBytes: number;
@@ -612,6 +615,8 @@ export interface HostStatsResponse {
   gpuName: string;
   /** online sysfs memory blocks, 0 if unknown */
   memConfiguredBytes: number;
+  /** backing block device, 0 if unknown */
+  diskDeviceBytes: number;
 }
 
 export interface ImageDfRequest {
@@ -6779,6 +6784,7 @@ function createBaseHostStatsResponse(): HostStatsResponse {
     gpuMemTotalBytes: 0,
     gpuName: "",
     memConfiguredBytes: 0,
+    diskDeviceBytes: 0,
   };
 }
 
@@ -6852,6 +6858,9 @@ export const HostStatsResponse: MessageFns<HostStatsResponse> = {
     }
     if (message.memConfiguredBytes !== 0) {
       writer.uint32(184).uint64(message.memConfiguredBytes);
+    }
+    if (message.diskDeviceBytes !== 0) {
+      writer.uint32(192).uint64(message.diskDeviceBytes);
     }
     return writer;
   },
@@ -7047,6 +7056,14 @@ export const HostStatsResponse: MessageFns<HostStatsResponse> = {
           message.memConfiguredBytes = longToNumber(reader.uint64());
           continue;
         }
+        case 24: {
+          if (tag !== 192) {
+            break;
+          }
+
+          message.diskDeviceBytes = longToNumber(reader.uint64());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -7169,6 +7186,11 @@ export const HostStatsResponse: MessageFns<HostStatsResponse> = {
         : isSet(object.mem_configured_bytes)
         ? globalThis.Number(object.mem_configured_bytes)
         : 0,
+      diskDeviceBytes: isSet(object.diskDeviceBytes)
+        ? globalThis.Number(object.diskDeviceBytes)
+        : isSet(object.disk_device_bytes)
+        ? globalThis.Number(object.disk_device_bytes)
+        : 0,
     };
   },
 
@@ -7243,6 +7265,9 @@ export const HostStatsResponse: MessageFns<HostStatsResponse> = {
     if (message.memConfiguredBytes !== 0) {
       obj.memConfiguredBytes = Math.round(message.memConfiguredBytes);
     }
+    if (message.diskDeviceBytes !== 0) {
+      obj.diskDeviceBytes = Math.round(message.diskDeviceBytes);
+    }
     return obj;
   },
 
@@ -7274,6 +7299,7 @@ export const HostStatsResponse: MessageFns<HostStatsResponse> = {
     message.gpuMemTotalBytes = object.gpuMemTotalBytes ?? 0;
     message.gpuName = object.gpuName ?? "";
     message.memConfiguredBytes = object.memConfiguredBytes ?? 0;
+    message.diskDeviceBytes = object.diskDeviceBytes ?? 0;
     return message;
   },
 };

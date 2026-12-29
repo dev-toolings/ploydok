@@ -15,6 +15,7 @@ export interface HostStatsBody {
   load_5: number
   load_15: number
   disk_total_bytes: number
+  disk_device_bytes: number
   disk_used_bytes: number
   disk_free_bytes: number
   inodes_total: number
@@ -84,6 +85,7 @@ export function buildHostStatsBody(
     load_5: r.load5,
     load_15: r.load15,
     disk_total_bytes: Number(r.diskTotalBytes),
+    disk_device_bytes: Number(r.diskDeviceBytes ?? 0),
     disk_used_bytes: Number(r.diskUsedBytes),
     disk_free_bytes: Number(r.diskFreeBytes),
     inodes_total: Number(r.inodesTotal),

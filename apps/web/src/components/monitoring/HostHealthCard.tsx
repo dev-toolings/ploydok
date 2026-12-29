@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import * as React from "react"
 import {
   RiCpuLine,
   RiHardDriveLine,
@@ -10,7 +9,9 @@ import { Badge } from "@workspace/ui/components/badge"
 import { cn } from "@workspace/ui/lib/utils"
 import { useTranslation } from "react-i18next"
 import { useHostStats } from "../../lib/host-stats"
-import { CARD, TILE, hostUsage } from "./surface"
+import { CARD, TILE } from "./surface"
+import { useHostReadings } from "./useHostReadings"
+import type * as React from "react"
 import type { HostStats } from "../../lib/host-stats"
 
 function formatBytes(b: number): string {
@@ -71,28 +72,7 @@ export function HostHealthCard(): React.JSX.Element {
 
 function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
   const { t } = useTranslation("monitoring")
-  const reclaimed = data.mem_reclaimed_bytes ?? 0
-  const balloonNote =
-    reclaimed > 0
-      ? t("host.usableOfConfigured", {
-          total: formatBytes(data.mem_total_bytes),
-          configured: formatBytes(data.mem_configured_bytes ?? 0),
-        })
-      : undefined
-  const balloonTitle =
-    reclaimed > 0
-      ? t("host.reclaimedBalloon", {
-          reclaimed: formatBytes(reclaimed),
-        })
-      : undefined
-  const memPct =
-    data.mem_total_bytes > 0
-      ? (data.mem_used_bytes / data.mem_total_bytes) * 100
-      : 0
-  const diskPct =
-    data.disk_total_bytes > 0
-      ? (data.disk_used_bytes / data.disk_total_bytes) * 100
-      : 0
+  const { cpu, memory, disk, updated } = useHostReadings(data)!
   const loadPerCpu =
     data.cpu_count > 0 ? data.load_1 / data.cpu_count : data.load_1
   const inodesPct =
@@ -100,16 +80,13 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
 
   const thresholds = data.thresholds
   const hasAlerts = data.alerts.length > 0
-  const cpu = hostUsage(data.cpu_percent, 1)
-  const memory = hostUsage(memPct)
-  const disk = hostUsage(diskPct)
 
   return (
     <section aria-label={t("host.section")} className={cn(CARD, "gap-3")}>
       <header className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-0.5">
           <span className="text-sm font-medium text-muted-foreground">
-            {t("host.vps")}
+            {t("host.vps")} · {updated}
           </span>
           <p className="text-base font-medium text-foreground">
             {t("host.serverHealth")}
@@ -129,31 +106,31 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
         <Cell
           icon={RiCpuLine}
           label={t("host.cpu")}
-          value={`${cpu.label}%`}
-          sub={t("cores", { count: data.cpu_count })}
-          accent={cpu.text}
-          fill={cpu.percent}
-          fillClassName={cpu.bar}
+          value={cpu.usage?.label ?? t("common:unavailable")}
+          sub={cpu.hint}
+          accent={cpu.usage?.text}
+          fill={cpu.usage?.percent}
+          fillClassName={cpu.usage?.bar}
         />
         <Cell
           icon={RiServerLine}
           label={t("host.memory")}
-          value={`${memory.label}%`}
-          sub={`${formatBytes(data.mem_used_bytes)} / ${formatBytes(data.mem_total_bytes)}`}
-          note={balloonNote}
-          title={balloonTitle}
-          accent={memory.text}
-          fill={memory.percent}
-          fillClassName={memory.bar}
+          value={memory.usage?.label ?? t("common:unavailable")}
+          sub={memory.hint}
+          note={[memory.available, memory.configured].filter(Boolean).join(" · ")}
+          accent={memory.usage?.text}
+          fill={memory.usage?.percent}
+          fillClassName={memory.usage?.bar}
         />
         <Cell
           icon={RiHardDriveLine}
           label={t("host.diskRoot")}
-          value={`${disk.label}%`}
-          sub={`${formatBytes(data.disk_used_bytes)} / ${formatBytes(data.disk_total_bytes)} · ${t("host.inodes", { pct: inodesPct.toFixed(0) })}`}
-          accent={disk.text}
-          fill={disk.percent}
-          fillClassName={disk.bar}
+          value={disk.usage?.label ?? t("common:unavailable")}
+          sub={`${disk.hint} · ${t("host.inodes", { pct: inodesPct.toFixed(0) })}`}
+          note={[disk.available, disk.configured].filter(Boolean).join(" · ")}
+          accent={disk.usage?.text}
+          fill={disk.usage?.percent}
+          fillClassName={disk.usage?.bar}
         />
         <Cell
           icon={RiPulseLine}
@@ -216,7 +193,6 @@ function Cell({
   value,
   sub,
   note,
-  title,
   accent,
   fill,
   fillClassName,
@@ -226,7 +202,6 @@ function Cell({
   value: string
   sub?: string
   note?: string
-  title?: string
   accent?: string
   fill?: number
   fillClassName?: string
@@ -234,7 +209,7 @@ function Cell({
   const clamped =
     fill === undefined ? undefined : Math.min(100, Math.max(0, fill))
   return (
-    <div title={title} className={cn(TILE, "gap-0.5")}>
+    <div className={cn(TILE, "gap-0.5")}>
       <dt className="flex items-center gap-1.5 text-[13px] leading-[18px] font-medium text-muted-foreground">
         <Icon className="size-4 shrink-0" />
         {label}
@@ -253,10 +228,7 @@ function Cell({
         </p>
       ) : null}
       {note ? (
-        <p
-          title={title}
-          className="text-[11px] leading-4 text-muted-foreground"
-        >
+        <p className="text-[11px] leading-4 text-muted-foreground">
           {note}
         </p>
       ) : null}
