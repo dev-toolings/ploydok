@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
-import { Link, createFileRoute } from "@tanstack/react-router"
+import { Link, createFileRoute, redirect } from "@tanstack/react-router"
 import { useQuery } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import {
@@ -19,7 +19,13 @@ import {
   ProjectActions,
 } from "../../../../../components/apps/ProjectActions"
 import { ProjectEnvironments } from "../../../../../components/apps/ProjectEnvironments"
-import { projectPath } from "../../../../../lib/application-projects"
+import {
+  applicationProjectsQuery,
+  productionEnvironment,
+  projectEntryEnvironments,
+  projectPath,
+} from "../../../../../lib/application-projects"
+import { getQueryClient } from "../../../../../lib/query-client"
 import { ProjectResources } from "../../../../../components/apps/ProjectMonitoring"
 import { ProjectDeployments } from "../../../../../components/apps/ProjectDeployments"
 import { ApiError, apiFetch } from "../../../../../lib/api"
@@ -58,6 +64,26 @@ export const Route = createFileRoute(
         ? input.environmentId
         : undefined,
   }),
+  loaderDeps: ({ search: { tab, environmentId } }) => ({ tab, environmentId }),
+  loader: async ({ deps, params, parentMatchPromise }) => {
+    if (deps.environmentId) return
+    const { loaderData } = await parentMatchPromise
+    if (!loaderData) return
+    const inventory = await getQueryClient().fetchQuery(
+      applicationProjectsQuery(loaderData.organization.id)
+    )
+    const environmentId = projectEntryEnvironments(inventory).get(
+      params.projectId
+    )
+    if (environmentId && environmentId !== productionEnvironment) {
+      throw redirect({
+        to: "/orgs/$orgSlug/projects/$projectId",
+        params,
+        search: { tab: deps.tab, environmentId },
+        replace: true,
+      })
+    }
+  },
   component: ProjectPage,
 })
 
@@ -74,10 +100,15 @@ function ProjectPage() {
 function ProjectView({ organizationId }: { organizationId: string }) {
   const { t } = useTranslation("apps")
   const { orgSlug, projectId } = Route.useParams()
-  const { tab: requestedTab = "overview", environmentId } = Route.useSearch()
+  const { tab: requestedTab = "overview", environmentId: selected } =
+    Route.useSearch()
+  const environmentId =
+    selected === productionEnvironment ? undefined : selected
   const navigate = Route.useNavigate()
   const selectEnvironment = (id?: string) =>
-    navigate({ search: { tab: requestedTab, environmentId: id } })
+    navigate({
+      search: { tab: requestedTab, environmentId: id ?? productionEnvironment },
+    })
   const [dialog, setDialog] = React.useState<ProjectDialog | null>(null)
   const query = useQuery({
     queryKey: [
@@ -176,7 +207,7 @@ function ProjectView({ organizationId }: { organizationId: string }) {
               params={{ orgSlug, projectId }}
               search={{
                 tab: id === "overview" ? undefined : id,
-                environmentId,
+                environmentId: selected ?? productionEnvironment,
               }}
               aria-current={tab === id ? "page" : undefined}
               className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring ${tab === id ? "bg-panel-inset text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}

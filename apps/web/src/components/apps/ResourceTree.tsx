@@ -17,6 +17,10 @@ import { Skeleton } from "@workspace/ui/components/skeleton"
 import { DatabaseStatusBadge } from "../databases/DatabaseStatusBadge"
 import { ServiceStatusBadge } from "../services/ServiceStatusBadge"
 import { resolveDisplayedAppState } from "../../lib/app-runtime"
+import {
+  productionEnvironment,
+  projectEntryEnvironments,
+} from "../../lib/application-projects"
 import { organizationPath } from "../../lib/organizations"
 import { NewResourceMenu } from "./ProjectActions"
 import { AppStatusBadge } from "./AppStatusBadge"
@@ -118,6 +122,7 @@ export function ResourceTree(props: Props) {
   const [collapsed, setCollapsed] = React.useState(new Set<string>())
   const needle = query.trim().toLowerCase()
   const assignments = new Map(inventory.assignments.map((a) => [keyOf(a), a]))
+  const entries = projectEntryEnvironments(inventory)
   const projects = new Map(inventory.projects.map((p) => [p.id, p]))
   const rows = rowsFor(props)
   const groups = new Map<string, Array<Row>>()
@@ -242,6 +247,10 @@ export function ResourceTree(props: Props) {
                   <Link
                     to="/orgs/$orgSlug/projects/$projectId"
                     params={{ orgSlug, projectId: project.id }}
+                    search={{
+                      environmentId:
+                        entries.get(project.id) ?? productionEnvironment,
+                    }}
                     className="truncate rounded-sm py-1 text-sm font-medium hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {project.name}

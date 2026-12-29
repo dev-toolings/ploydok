@@ -24,6 +24,23 @@ export interface ProjectInventory {
   canManage: boolean
 }
 
+// A bare URL can choose the only populated environment. An explicit choice
+// of Production must survive tab changes even when Production has no rows.
+export const productionEnvironment = "production"
+
+export function projectEntryEnvironments({ assignments }: ProjectInventory) {
+  const entries = new Map<string, string>()
+  for (const { projectId, environmentId } of assignments) {
+    const id = environmentId ?? productionEnvironment
+    const previous = entries.get(projectId)
+    entries.set(
+      projectId,
+      previous && previous !== id ? productionEnvironment : id
+    )
+  }
+  return entries
+}
+
 export function applicationProjectsQuery(organizationId: string | undefined) {
   return queryOptions({
     queryKey: ["application-projects", organizationId],
