@@ -34,7 +34,7 @@ import { getRequestLogs, runtimeLogSource } from "../services/request-logs"
 import { env } from "../env"
 import type { LogEntry } from "../worker/log-bus"
 import { getSharedAgent } from "../debug/singletons"
-import { appLogSource, logContainers } from "../services/log-provenance"
+import { appLogSource, logContainers, serviceLogSource } from "../services/log-provenance"
 import type { LogContainer } from "../services/log-provenance"
 
 // ---------------------------------------------------------------------------
@@ -251,8 +251,12 @@ function createContainerLogStreamHandler(
         const resolved =
           source === "requests"
             ? { status: "missing" as const }
-            : await resolve(c, userId)
+            : await resolve(c, userId).catch(() => null)
         if (closed) return
+        if (!resolved) {
+          ws.close(1011, "container inventory unavailable")
+          return
+        }
         if (resolved.status === "unauthorized") {
           ws.close(4001, "unauthorized")
           return
@@ -300,7 +304,13 @@ function createContainerLogStreamHandler(
           try {
             for (;;) {
               const next = await iterator.next()
-              if (next.done || closed) break
+              if (closed) break
+              if (next.done) {
+                // A stopped task cannot send more logs. Hand off to the
+                // snapshot and reconnect path instead of pinging forever.
+                if (!appRuntime) ws.close(1000, "container log stream ended")
+                break
+              }
               const line = next.value
               ws.send(
                 JSON.stringify({
@@ -431,14 +441,8 @@ async function resolveServiceContainer(
 
   const idxRaw = Number(c.req.query("container") ?? 0)
   const idx = Number.isFinite(idxRaw) ? Math.max(0, Math.floor(idxRaw)) : 0
-  const containerId = svc.container_ids?.[idx]
-  if (!containerId) return { status: "missing" }
-  return {
-    status: "ok",
-    containerId,
-    containers: await logContainers(getSharedAgent(), svc.container_ids ?? []),
-    index: idx,
-  }
+  const source = await serviceLogSource(getSharedAgent(), svc, idx)
+  return source ? { status: "ok", ...source } : { status: "missing" }
 }
 
 // ---------------------------------------------------------------------------

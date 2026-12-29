@@ -21,6 +21,8 @@ import type { BunWebSocketData } from "hono/bun"
 import { WSContext } from "hono/ws"
 import { ACCESS_COOKIE, signAccessToken } from "../auth/jwt"
 import { logBus } from "../worker/log-bus"
+import * as singletons from "../debug/singletons"
+import type { Agent } from "../agent"
 
 const ownerQuery = {
   from: () => ownerQuery,
@@ -64,6 +66,55 @@ describe("wsRouter shape", () => {
 // ---------------------------------------------------------------------------
 
 describe("wsRouter auth", () => {
+  it("ends a service stream on task exit so reconnect resolves the new replica", async () => {
+    const row: Pick<queries.ServiceRow, "id" | "runtime_mode" | "container_ids" | "swarm_service_names"> = {
+      id: "s1", runtime_mode: "swarm", container_ids: [], swarm_service_names: ["search"],
+    }
+    const service = spyOn(queries, "getServiceForUser").mockResolvedValue(row as queries.ServiceRow)
+    let task = "old"
+    const streamed: string[] = []
+    const agent = spyOn(singletons, "getSharedAgent").mockReturnValue({
+      listContainers: async () => ({ containers: [{
+        id: task, name: `search.1.${task}`, kind: "service", serviceId: "s1",
+        appId: "s1", status: "running",
+      }] }),
+      containerLogs: async function* ({ containerId }: { containerId: string }) {
+        streamed.push(containerId)
+        yield { line: "test line", stream: "stdout", timestamp: "2026-01-01T00:00:00Z" }
+      },
+    } as unknown as Agent)
+    try {
+      const token = await signAccessToken({
+        userId: "member", email: "member@example.test", sessionId: "session-1",
+      })
+      for (task of ["old", "new"]) {
+        const close = mock(() => {})
+        const ws = new WSContext({ send: () => {}, close, readyState: 1 })
+        let events: BunWebSocketData["events"] | undefined
+        await wsRouter.fetch(
+          new Request("http://localhost/services/s1/logs", {
+            headers: { upgrade: "websocket", cookie: `${ACCESS_COOKIE}=${token}` },
+          }),
+          { server: { upgrade: (_req: Request, opts: { data: BunWebSocketData }) => {
+            events = opts.data.events
+            return false
+          } } }
+        )
+        try {
+          await events!.onOpen!(new Event("open"), ws)
+          await new Promise<void>((done) => setImmediate(done))
+          expect(close).toHaveBeenCalledWith(1000, "container log stream ended")
+        } finally {
+          events?.onClose?.(new CloseEvent("close"), ws)
+        }
+      }
+      expect(streamed).toEqual(["old", "new"])
+    } finally {
+      agent.mockRestore()
+      service.mockRestore()
+    }
+  })
+
   it("refuses a build belonging to another app before replaying or subscribing", async () => {
     const foreignBuild = {
       id: "foreign-build",
