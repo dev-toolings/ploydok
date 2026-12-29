@@ -830,6 +830,7 @@ export async function handleDeploy(
       if (app.hooks_pre_deploy) {
         imageLog("[deploy] running pre-deploy hook")
         const hookCtx = {
+          onLog: imageLog,
           db,
           agent: getSharedAgent(),
           appId: app.id,
@@ -892,6 +893,7 @@ export async function handleDeploy(
       if (app.hooks_post_deploy) {
         imageLog("[deploy] running post-deploy hook")
         const postHookCtx = {
+          onLog: imageLog,
           db,
           agent: getSharedAgent(),
           appId: app.id,
@@ -1769,6 +1771,7 @@ export async function handleDeploy(
     if (app.hooks_pre_deploy) {
       onLog("[deploy] running pre-deploy hook")
       const preHookCtx = {
+        onLog,
         db,
         agent: getSharedAgent(),
         appId: app.id,
@@ -1835,6 +1838,7 @@ export async function handleDeploy(
     if (app.hooks_post_deploy) {
       onLog("[deploy] running post-deploy hook")
       const postHookCtx = {
+        onLog,
         db,
         agent: getSharedAgent(),
         appId: app.id,
