@@ -260,6 +260,14 @@ fn swarm_healthcheck(
     })
 }
 
+// A runtime at PID 1 can ignore Docker's normal stop signal. Leave Compose
+// workloads and infrastructure containers in control of their own init.
+fn app_init(labels: &HashMap<String, String>) -> Option<bool> {
+    (labels.get("ploydok.kind").is_some_and(|kind| kind == "app")
+        && !labels.contains_key(crate::validator::MARKETPLACE_VOLUME_ROOT_LABEL))
+    .then_some(true)
+}
+
 fn build_swarm_service_spec(req: &SwarmServiceSpec) -> ServiceSpec {
     let env: Vec<String> = req.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
     let mounts = req
@@ -328,6 +336,7 @@ fn build_swarm_service_spec(req: &SwarmServiceSpec) -> ServiceSpec {
         task_template: Some(TaskSpec {
             container_spec: Some(TaskSpecContainerSpec {
                 image: Some(req.image.clone()),
+                init: app_init(&req.labels),
                 labels: if req.labels.is_empty() {
                     None
                 } else {
@@ -950,6 +959,7 @@ impl Agent for AgentService {
 
         // Resource limits
         let host_config = HostConfig {
+            init: app_init(&req.labels),
             mounts: probe_volume
                 .as_deref()
                 .map(|volume| vec![http_probe::mount(volume, true)]),
@@ -3735,6 +3745,33 @@ mod swarm_restart_policy_tests {
     use ploydok_proto::agent::SwarmServiceSpec;
 
     use super::build_swarm_service_spec;
+
+    #[test]
+    fn only_standalone_apps_opt_in_to_docker_signal_forwarding() {
+        let init = |labels| {
+            build_swarm_service_spec(&SwarmServiceSpec {
+                labels,
+                ..Default::default()
+            })
+            .task_template
+            .unwrap()
+            .container_spec
+            .unwrap()
+            .init
+        };
+        let mut labels = std::collections::HashMap::from([
+            ("ploydok.kind".into(), "app".into()),
+            ("ploydok.runtime".into(), "swarm".into()),
+        ]);
+        assert_eq!(init(labels.clone()), Some(true));
+        labels.insert("ploydok.volume_root".into(), "/volumes/compose".into());
+        assert_eq!(init(labels), None);
+        assert_eq!(
+            init([("ploydok.kind".into(), "database".into())].into()),
+            None
+        );
+        assert_eq!(init(Default::default()), None);
+    }
 
     fn restart_condition(value: &str) -> TaskSpecRestartPolicyConditionEnum {
         build_swarm_service_spec(&SwarmServiceSpec {
