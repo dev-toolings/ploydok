@@ -725,6 +725,7 @@
     "viewCounts": "{{lines}}, {{errors}}, {{warnings}}",
     "snapshot": "Snapshot loaded at {{time}}",
     "lastLine": "last line {{relative}}",
+    "lastError": "Last error in this view on {{time}}",
     "noLineYet": "no lines received yet",
     "snapshotEmpty": "No lines in this snapshot",
     "retry": "Retry",

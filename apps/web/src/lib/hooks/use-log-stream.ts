@@ -65,7 +65,29 @@ const DEBUG_PATTERNS = [/\[DEBUG\]/i, /DEBUG:/i, /\bdebug\b/i]
 
 const INFO_PATTERNS = [/\[INFO\]/i, /INFO:/i, /\binfo\b/i]
 
+// PostgreSQL's default stderr prefix. A SQL statement or a detail mentioning
+// "error" belongs to the preceding record, not a second error.
+const POSTGRES_PREFIX_RE =
+  /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)? (?:[A-Z]{2,6}|[+-]\d{2}(?::?\d{2})?) (\[\d+\]) (LOG|INFO|NOTICE|DETAIL|STATEMENT|HINT|CONTEXT|QUERY|WARNING|ERROR|FATAL|PANIC|DEBUG[1-5]?):\s*/
+
+export function postgresLogPrefix(text: string) {
+  const match = POSTGRES_PREFIX_RE.exec(text)
+  if (!match) return null
+  const [, pid, label] = match
+  const level: LogSeverity =
+    label === "ERROR" || label === "FATAL" || label === "PANIC"
+      ? "error"
+      : label === "WARNING"
+        ? "warn"
+        : label.startsWith("DEBUG")
+          ? "debug"
+          : "info"
+  return { pid, label, level, length: match[0].length }
+}
+
 function detectExplicitLevel(text: string): LogSeverity | null {
+  const postgres = postgresLogPrefix(text)
+  if (postgres) return postgres.level
   const match = EXPLICIT_LEVEL_RE.exec(text.trim())
   const marker = (match?.[1] ?? match?.[2])?.toLowerCase()
   switch (marker) {
@@ -678,7 +700,7 @@ async function loadRuntimeSnapshot(
   return result
 }
 
-function controlMessageKind(text: string): "missing" | "ignore" | null {
+function controlMessageKind(text: string): "missing" | "ping" | "ignore" | null {
   if (!text.startsWith("{")) return null
   try {
     const parsed: unknown = JSON.parse(text)
@@ -691,6 +713,7 @@ function controlMessageKind(text: string): "missing" | "ignore" | null {
     }
     const obj = parsed as Record<string, unknown>
     if (typeof obj.line === "string") return null
+    if (obj.type === "ping") return "ping"
     if (obj.type === "runtime.missing") return "missing"
     if (typeof obj.type === "string") return "ignore"
     return null
@@ -699,7 +722,7 @@ function controlMessageKind(text: string): "missing" | "ignore" | null {
   }
 }
 
-// Runtime SSE sends its tail again after reconnecting. The combined view
+// Runtime streams send their tail again after reconnecting. The combined view
 // replays HTTP requests and container output independently. Match occurrences
 // so two identical writes in the same millisecond can both survive.
 function replayFilter(previous: Array<LogLine>) {
@@ -813,7 +836,7 @@ export function useLogStream({
   }, [cap, setLines])
 
   // Only a different source can invalidate the displayed runtime history.
-  const resetAttempt = resolved.ssePath ? 0 : attempt
+  const resetAttempt = isBuild ? attempt : 0
   React.useEffect(() => {
     accept.current = null
     setLines([])
@@ -849,7 +872,7 @@ export function useLogStream({
 
     function beginReplay() {
       normalizerRef.current = createLogEntryNormalizer()
-      if (!resolved.ssePath) {
+      if (isBuild) {
         setLines([])
         return
       }
@@ -883,9 +906,9 @@ export function useLogStream({
         setSnapshotLoadedAt(Date.now())
         setStatus("snapshot")
         setError(null)
-        // A rejected SSE handshake cannot refresh an expired cookie. The
+        // A rejected live handshake cannot refresh an expired cookie. The
         // snapshot goes through apiFetch, so retry once after it succeeds.
-        if (resolved.ssePath && !retriedAfterSnapshot) {
+        if (!isBuild && !retriedAfterSnapshot) {
           retriedAfterSnapshot = true
           connect()
         }
@@ -933,8 +956,8 @@ export function useLogStream({
         live.onopen = () => {
           if (cancelled) return
           if (connectionTimer) clearTimeout(connectionTimer)
-          if (resolved.ssePath) {
-            retriedAfterSnapshot = false
+          if (!isBuild) {
+            if (resolved.ssePath) retriedAfterSnapshot = false
             beginReplay()
             setSnapshotLoadedAt(null)
           }
@@ -968,8 +991,17 @@ export function useLogStream({
             }
           }
           const control = controlMessageKind(text)
+          if (control === "ping") {
+            // These are application messages, not native WebSocket pings.
+            // The API closes the log stream after two unanswered heartbeats.
+            if ("send" in live && live.readyState === WebSocket.OPEN) {
+              live.send(JSON.stringify({ type: "pong" }))
+              retriedAfterSnapshot = false
+            }
+            return
+          }
           if (control === "missing") {
-            if (resolved.ssePath) disconnect()
+            disconnect()
             setError(i18n.t("apps:logs.noRuntimeContainer"))
             setStatus("error")
             return

@@ -725,6 +725,7 @@
     "viewCounts": "{{lines}}, {{errors}}, {{warnings}}",
     "snapshot": "Figé, instantané chargé à {{time}}",
     "lastLine": "dernière ligne {{relative}}",
+    "lastError": "Dernière erreur affichée le {{time}}",
     "noLineYet": "aucune ligne reçue pour le moment",
     "snapshotEmpty": "Aucune ligne dans cet instantané",
     "retry": "Réessayer",
