@@ -529,7 +529,8 @@ message HostStatsResponse {
   double load_1 = 7;
   double load_5 = 8;
   double load_15 = 9;
-  // Disk usage on the root filesystem.
+  // Filesystem containing the host data directory. Reserved blocks are
+  // neither used data nor free space available to an unprivileged process.
   uint64 disk_total_bytes = 10;
   uint64 disk_used_bytes = 11;
   uint64 disk_free_bytes = 12;
@@ -547,6 +548,7 @@ message HostStatsResponse {
   uint64 gpu_mem_total_bytes = 21;
   string gpu_name = 22;              // first GPU's product name, empty if none
   uint64 mem_configured_bytes = 23;  // online sysfs memory blocks, 0 if unknown
+  uint64 disk_device_bytes = 24;     // backing block device, 0 if unknown
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

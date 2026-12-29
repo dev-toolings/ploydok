@@ -20,7 +20,7 @@ import { useTranslation } from "react-i18next"
 import { AppIcon } from "../apps/AppIcon"
 import { AppStatusBadge } from "../apps/AppStatusBadge"
 import { DeploymentsTable } from "../apps/DeploymentsTable"
-import { hostUsage } from "../monitoring/surface"
+import { useHostReadings } from "../monitoring/useHostReadings"
 import i18n from "../../lib/i18n"
 import {
   formatDuration,
@@ -504,27 +504,25 @@ function relativeTime(value: number | string | undefined): string {
 
 function Gauge({
   label,
-  percent,
+  usage,
   hint,
   note,
-  title,
+  configured,
 }: {
   label: string
-  percent: number
+  usage: { percent: number; label: string; ring: string } | null
   hint: string
   note?: string
-  title?: string
+  configured?: string
 }) {
   const radius = 34
   const circumference = 2 * Math.PI * radius
-  const usage = hostUsage(percent)
   return (
     <div
-      title={title}
-      className="flex min-w-0 flex-col items-center gap-2 rounded-[10px] bg-panel-inset p-3 shadow-[0_1px_1px_0_#0000000d] dark:shadow-[0_1px_1px_0_#00000024]"
+      className="flex min-w-0 flex-col items-center gap-1 rounded-[10px] bg-panel-inset p-3 text-center tabular-nums shadow-[0_1px_1px_0_#0000000d] dark:shadow-[0_1px_1px_0_#00000024]"
     >
-      <div className="relative size-24">
-        <svg viewBox="0 0 80 80" className="size-full -rotate-90">
+      <div className="relative mb-1 size-24 max-w-full">
+        <svg aria-hidden="true" viewBox="0 0 80 80" className="size-full -rotate-90">
           <circle
             cx="40"
             cy="40"
@@ -538,94 +536,70 @@ function Gauge({
             r={radius}
             className={cn(
               "fill-none transition-[stroke-dashoffset] duration-500 ease-out motion-reduce:transition-none",
-              usage.ring
+              usage?.ring ?? "stroke-none"
             )}
             strokeWidth="8"
             strokeLinecap="round"
             strokeDasharray={circumference}
-            strokeDashoffset={circumference * (1 - usage.percent / 100)}
+            strokeDashoffset={circumference * (1 - (usage?.percent ?? 0) / 100)}
           />
         </svg>
-        <span className="absolute inset-0 flex items-center justify-center text-lg font-medium text-foreground tabular-nums">
-          {usage.label}%
+        <span className="absolute inset-0 flex items-center justify-center text-base font-medium text-foreground">
+          {usage?.label}
         </span>
       </div>
       <span className="text-sm font-medium text-foreground">{label}</span>
-      <span className="truncate text-[13px] leading-[18px] font-medium text-muted-foreground">
+      <span className="text-[13px] leading-[18px] font-medium">
         {hint}
       </span>
-      {note ? (
-        <span
-          title={title}
-          className="w-full text-center text-[11px] leading-4 font-normal text-muted-foreground"
-        >
-          {note}
-        </span>
-      ) : null}
+      {note && <span className="text-xs text-muted-foreground">{note}</span>}
+      {configured && <span className="text-xs text-muted-foreground">{configured}</span>}
     </div>
   )
 }
 
-function gib(bytes: number): string {
-  return `${(bytes / 1024 ** 3).toFixed(1)} GB`
-}
-
 export function HostResourcesCard() {
   const { t } = useTranslation("workspace")
-  const { data, isLoading } = useHostStats()
-  const reclaimed = data?.mem_reclaimed_bytes ?? 0
-  const balloonNote =
-    data && reclaimed > 0
-      ? t("dashboard.host.usableOfConfigured", {
-          total: gib(data.mem_total_bytes),
-          configured: gib(data.mem_configured_bytes ?? 0),
-        })
-      : undefined
-  const balloonTitle =
-    data && reclaimed > 0
-      ? t("dashboard.host.reclaimedBalloon", {
-          reclaimed: gib(reclaimed),
-        })
-      : undefined
+  const { data, isLoading, error } = useHostStats()
+  const readings = useHostReadings(data)
 
   return (
     <section className={cn(CARD, "gap-3")}>
-      <CardLabel>{t("dashboard.host.title")}</CardLabel>
-      {isLoading || !data ? (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <CardLabel>{t("dashboard.host.title")}</CardLabel>
+        {readings && <span className="text-xs text-muted-foreground tabular-nums">{readings.updated}</span>}
+      </div>
+      {error && <p role="status" className="text-sm text-muted-foreground">{t("monitoring:host.unavailable")}</p>}
+      {isLoading ? (
         <div className="grid grid-cols-3 gap-2">
           {Array.from({ length: 3 }).map((_, index) => (
             <Skeleton key={index} className="h-44 w-full rounded-[10px]" />
           ))}
         </div>
-      ) : (
-        <div className="grid grid-cols-3 gap-2">
+      ) : readings ? (
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8.5rem),1fr))] gap-2">
           <Gauge
             label={t("dashboard.host.cpu")}
-            percent={data.cpu_percent}
-            hint={t("dashboard.host.cores", { count: data.cpu_count })}
+            usage={readings.cpu.usage}
+            hint={readings.cpu.hint}
+            note={readings.cpu.load}
           />
           <Gauge
             label={t("dashboard.host.memory")}
-            percent={
-              data.mem_total_bytes > 0
-                ? (data.mem_used_bytes / data.mem_total_bytes) * 100
-                : 0
-            }
-            hint={`${gib(data.mem_used_bytes)} / ${gib(data.mem_total_bytes)}`}
-            note={balloonNote}
-            title={balloonTitle}
+            usage={readings.memory.usage}
+            hint={readings.memory.hint}
+            note={readings.memory.available}
+            configured={readings.memory.configured}
           />
           <Gauge
             label={t("dashboard.host.disk")}
-            percent={
-              data.disk_total_bytes > 0
-                ? (data.disk_used_bytes / data.disk_total_bytes) * 100
-                : 0
-            }
-            hint={`${gib(data.disk_used_bytes)} / ${gib(data.disk_total_bytes)}`}
+            usage={readings.disk.usage}
+            hint={readings.disk.hint}
+            note={readings.disk.available}
+            configured={readings.disk.configured}
           />
         </div>
-      )}
+      ) : null}
     </section>
   )
 }

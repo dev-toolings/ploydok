@@ -34,6 +34,7 @@ const hostStats: HostStatsResponse = {
   load5: 0,
   load15: 0,
   diskTotalBytes: 1_000,
+  diskDeviceBytes: 1_200,
   diskUsedBytes: 800,
   diskFreeBytes: 200,
   inodesTotal: 100,

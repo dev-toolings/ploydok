@@ -160,6 +160,7 @@ fn read_host_stats(
         load_5,
         load_15,
         disk_total_bytes: disk_total,
+        disk_device_bytes: disk_device_bytes(Path::new(&disk_path)).unwrap_or(0),
         disk_used_bytes: disk_used,
         disk_free_bytes: disk_free,
         inodes_total,
@@ -284,6 +285,39 @@ fn read_loadavg() -> Result<(f64, f64, f64), String> {
 // Disk usage / inodes for the host-data bind mount.
 // ────────────────────────────────────────────────────────────────────────────
 
+// Use the actual host-data mount, even inside the agent container. A partition
+// has a parent block device. For a logical volume, report that volume only.
+#[cfg(target_os = "linux")]
+fn disk_device_bytes(mount: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let dev = fs::metadata(mount).ok()?.dev();
+    let id = format!("{}:{}", libc::major(dev), libc::minor(dev));
+    device_capacity(&Path::new("/sys/dev/block").join(id))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn disk_device_bytes(_mount: &Path) -> Option<u64> {
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn device_capacity(entry: &Path) -> Option<u64> {
+    let block = fs::canonicalize(entry).ok()?;
+    let device = if block.join("partition").try_exists().ok()? {
+        block.parent()?
+    } else {
+        block.as_path()
+    };
+    // sysfs reports capacity in 512-byte sectors even on 4K devices.
+    let sectors: u64 = fs::read_to_string(device.join("size")).ok()?.trim().parse().ok()?;
+    sectors.checked_mul(512).filter(|bytes| *bytes != 0)
+}
+
+fn filesystem_usage(blocks: u64, free: u64, available: u64, unit: u64) -> (u64, u64, u64) {
+    // Like df, count allocated blocks independently of the filesystem reserve.
+    (blocks * unit, available * unit, blocks.saturating_sub(free) * unit)
+}
+
 fn statvfs_path(path: &str) -> Result<(u64, u64, u64, u64, u64), String> {
     let path = CString::new(path).map_err(|e| e.to_string())?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -299,12 +333,14 @@ fn statvfs_path(path: &str) -> Result<(u64, u64, u64, u64, u64), String> {
         value.into()
     }
 
-    let block_size = counter(stat.f_frsize);
-    let total = counter(stat.f_blocks) * block_size;
-    let free = counter(stat.f_bavail) * block_size;
-    let used = total.saturating_sub(free);
+    let (total, free, used) = filesystem_usage(
+        counter(stat.f_blocks),
+        counter(stat.f_bfree),
+        counter(stat.f_bavail),
+        counter(stat.f_frsize),
+    );
     let inodes_total = counter(stat.f_files);
-    let inodes_used = inodes_total.saturating_sub(counter(stat.f_favail));
+    let inodes_used = inodes_total.saturating_sub(counter(stat.f_ffree));
     Ok((total, free, used, inodes_total, inodes_used))
 }
 
@@ -435,6 +471,34 @@ async fn read_gpu_stats(executable: &Path) -> Option<GpuStats> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reserved_blocks_are_not_counted_as_used_space() {
+        assert_eq!(
+            filesystem_usage(20_040_701, 13_105_087, 13_100_991, 4096),
+            (80_162_804 * 1024, 52_403_964 * 1024, 27_742_456 * 1024)
+        );
+    }
+
+    #[test]
+    fn capacity_follows_the_partition_parent_and_live_growth() {
+        let directory = tempfile::tempdir().unwrap();
+        let disk = directory.path().join("block");
+        let part = disk.join("part1");
+        fs::create_dir_all(&part).unwrap();
+        fs::write(part.join("partition"), "1\n").unwrap();
+        fs::write(part.join("size"), "81786847\n").unwrap();
+        fs::write(disk.join("size"), "83886080\n").unwrap();
+        assert_eq!(device_capacity(&disk), Some(40 << 30));
+        assert_eq!(device_capacity(&part), Some(40 << 30));
+        fs::write(disk.join("size"), "167772160\n").unwrap();
+        assert_eq!(device_capacity(&part), Some(80 << 30));
+        fs::write(disk.join("size"), "invalid").unwrap();
+        assert_eq!(device_capacity(&part), None);
+        fs::remove_file(disk.join("size")).unwrap();
+        assert_eq!(device_capacity(&part), None);
+        assert_eq!(device_capacity(&directory.path().join("unknown")), None);
+    }
 
     #[test]
     fn configured_memory_counts_only_online_blocks_and_fails_closed() {
