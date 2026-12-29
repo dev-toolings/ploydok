@@ -12,50 +12,44 @@ import { classifyAgentError, FatalDeployError } from "./errors"
 // Helpers
 // ---------------------------------------------------------------------------
 
-function makeFrame(fields: {
-  stdout?: string
-  stderr?: string
-  exitCode?: number
-  ready?: boolean
-}) {
-  return {
-    stdout: fields.stdout ? new TextEncoder().encode(fields.stdout) : undefined,
-    stderr: fields.stderr ? new TextEncoder().encode(fields.stderr) : undefined,
-    exit: fields.exitCode !== undefined ? { code: fields.exitCode } : undefined,
-    ready: fields.ready ? { execId: "exec-1" } : undefined,
-  }
-}
-
-async function* makeExecEvents(frames: ReturnType<typeof makeFrame>[]) {
-  for (const f of frames) yield f
-}
-
 function makeAgent(opts: {
   exitCode?: number
   createFail?: boolean
   startFail?: boolean
+  ignored?: boolean
+  state?: object
 }): Agent {
   const { exitCode = 0, createFail = false, startFail = false } = opts
 
-  const execEvents = makeExecEvents([
-    makeFrame({ ready: true }),
-    makeFrame({ stdout: "hook output\n" }),
-    makeFrame({ exitCode }),
-  ])
-
+  let command: string[] = []
   return {
     containerCreate: createFail
       ? mock(() => Promise.reject(new Error("create failed")))
-      : mock(() => Promise.resolve({ containerId: "a".repeat(64) })),
+      : mock(async (req: { command: string[] }) => {
+          command = req.command
+          return { containerId: "a".repeat(64) }
+        }),
     containerStart: startFail
       ? mock(() => Promise.reject(new Error("start failed")))
       : mock(() => Promise.resolve({})),
     containerStop: mock(() => Promise.resolve({})),
     containerRemove: mock(() => Promise.resolve({})),
-    containerExec: mock(() => ({
-      send: mock(() => {}),
-      events: execEvents,
-      close: mock(() => {}),
+    containerExec: mock(() => { throw new Error("exec raced entrypoint") }),
+    containerLogs: mock(async function* () {
+      // Start returned before the entrypoint completed. Only its CMD sees READY.
+      await Promise.resolve()
+      if (opts.ignored || command[0] !== "sh") return
+      const result = Bun.spawnSync(["sh", "-c", 'export READY=yes; exec "$@"', "entrypoint", ...command], {
+        env: { PATH: "/usr/bin:/bin", TOKEN: "secret-value" },
+      })
+      for (const stream of ["stdout", "stderr"] as const) {
+        for (const line of result[stream].toString().trimEnd().split("\n")) {
+          if (line) yield { stream, line, timestamp: "" }
+        }
+      }
+    }),
+    inspectContainerHealth: mock(async () => ({
+      containerMissing: false, state: "exited", running: false, exitCode, ...opts.state,
     })),
     ensureProjectNetwork: mock(() => Promise.resolve("ploydok-proj-1")),
   } as unknown as Agent
@@ -100,6 +94,7 @@ describe("runPreDeployHook", () => {
       for (const appId of ["vAabMU-x0H0WQxlqV9J1-", "A_".repeat(100), "___"]) {
         const names: string[] = []
         const agent = makeAgent({})
+        const create = agent.containerCreate.bind(agent)
         agent.containerCreate = mock(async (req) => {
           names.push(req.name)
           expect(req.name).toMatch(/^ploydok-[a-z0-9][a-z0-9-]{0,62}$/)
@@ -120,52 +115,75 @@ describe("runPreDeployHook", () => {
           expect(req.resourceLimits).toEqual({ cpu: 0.5, memoryBytes: 268435456, pidsLimit: 100 })
           expect(req.resourceLimits!.cpu).toBeLessThanOrEqual(4)
           expect(req.resourceLimits!.memoryBytes).toBeLessThanOrEqual(8 * 1024 ** 3)
-          return { containerId: "a".repeat(64) }
+          return create(req)
         })
-        const send = mock(() => {})
-        agent.containerExec = mock(() => ({ send, events: makeExecEvents([
-          makeFrame({ stdout: "hook output\n", stderr: "hook warning\n" }), makeFrame({ exitCode: 0 }),
-        ]), close: mock(() => {}) }))
+        const stored: string[] = []
+        const buildId = crypto.randomUUID()
+        const onLog = (line: string) => {
+          stored.push(line)
+          logBus.publish(`build:${buildId}`, line)
+        }
         const result = await run({
           db: makeDb(), agent, appId, ownerId: "owner-1", projectId: "proj-1",
-          imageRef: "127.0.0.1:5000/app:tag", env: {}, buildId: "bld-1",
-        }, "echo hello", 60)
+          imageRef: "127.0.0.1:5000/app:tag", env: { TOKEN: "secret-value" }, buildId, onLog,
+        }, 'echo "$READY $TOKEN"; echo warning >&2', 60)
         if (run === runPostDeployHook) expect(result).toEqual({ ok: true })
         expect(names).toHaveLength(1)
         const phase = run === runPreDeployHook ? "pre" : "post"
-        const lines = logBus.replay("build:bld-1").map((entry) => entry.line)
-        expect(lines).toContain(`[hook:${phase}] hook output`)
-        expect(lines).toContain(`[hook:${phase}] [stderr] hook warning`)
-        // Start/exec/stop/remove accept Docker hex ids, and exec requires a shell.
+        expect(logBus.replay(`build:${buildId}`).map((entry) => entry.line)).toEqual(stored)
+        expect(stored.filter(line => line.includes("yes"))).toEqual([`[hook:${phase}] yes [REDACTED]`])
+        expect(stored).toContain(`[hook:${phase}] [stderr] warning`)
+        expect(stored).toContain(`[hook:${phase}] exited with code 0`)
+        expect(stored.join(" ")).not.toMatch(/secret-value|echo|TOKEN/)
         const containerId = "a".repeat(64)
         expect(agent.containerStart).toHaveBeenCalledWith({ containerId })
-        expect(send).toHaveBeenCalledWith({ start: {
-          containerId, cmd: ["sh", "-c", "echo hello"], tty: false,
-          cols: 220, rows: 50, user: "",
-        } })
+        expect(agent.containerExec).not.toHaveBeenCalled()
+        expect(agent.containerLogs).toHaveBeenCalledWith({ containerId, follow: true, sinceUnix: 0, tail: 0 })
+        expect(agent.inspectContainerHealth).toHaveBeenCalledWith({ containerId })
         expect(agent.containerStop).toHaveBeenCalledWith({ containerId, timeoutSeconds: 2 })
         expect(agent.containerRemove).toHaveBeenCalledWith({ containerId, force: true, removeVolumes: false })
       }
     }
   })
 
-  it("fails closed and cleans up when exec is refused or ends without an exit", async () => {
-    for (const refused of [true, false]) {
-      const agent = makeAgent({})
-      agent.containerExec = mock(() => ({
-        send: mock(() => {}), close: mock(() => {}),
-        events: (async function* () {
-          if (refused) throw new Error("exec_cmd_not_allowed")
-        })(),
-      }))
-      await expect(runPreDeployHook({
-        db: makeDb(), agent, appId: "app-1", ownerId: "owner-1", projectId: "proj-1",
-        imageRef: "127.0.0.1:5000/app:tag", env: {}, buildId: "bld-1",
-      }, "echo hello", 60)).rejects.toThrow(refused ? "exec_cmd_not_allowed" : "without exit code")
-      expect(agent.containerRemove).toHaveBeenCalledWith({
-        containerId: "a".repeat(64), force: true, removeVolumes: false,
-      })
+  function context(agent: Agent): HookContext {
+    return {
+      db: makeDb(), agent, appId: "app-1", ownerId: "owner-1", projectId: "proj-1",
+      imageRef: "127.0.0.1:5000/app:tag", env: {}, buildId: "bld-1",
     }
+  }
+
+  it("masks numeric flags without corrupting migration versions or counts", async () => {
+    const output: string[] = []
+    await runPreDeployHook({
+      ...context(makeAgent({})),
+      env: { DEBUG: "0", ENABLED: "1" },
+      onLog: (line) => output.push(line),
+    }, "echo '211 migrations Version20261225163502 flags=0,1'", 60)
+    expect(output).toContain("[hook:pre] 211 migrations Version20261225163502 flags=[REDACTED],[REDACTED]")
+  })
+
+  it("fails closed on ignored CMD, missing container or unavailable terminal state", async () => {
+    for (const options of [
+      { ignored: true }, { state: { containerMissing: true } }, { state: { state: "running" } },
+      { state: { exitCode: undefined } }, { state: { exitCode: -1 } }, { startFail: true },
+    ]) {
+      const agent = makeAgent(options)
+      await expect(runPreDeployHook(context(agent), "true", 60)).rejects.toThrow()
+      expect(agent.containerRemove).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it("cancels a silent log follower on timeout and removes the container", async () => {
+    const agent = makeAgent({})
+    const close = mock(async () => ({ done: true as const, value: undefined }))
+    agent.containerLogs = mock(() => ({
+      [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => {}), return: close }),
+    }))
+    await expect(runPreDeployHook(context(agent), "true", 0.01)).rejects.toThrow("timed out")
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(agent.containerStop).toHaveBeenCalledTimes(1)
+    expect(agent.containerRemove).toHaveBeenCalledTimes(1)
   })
 
   it("preserves agent policy refusals as fatal errors through the hook wrapper", async () => {

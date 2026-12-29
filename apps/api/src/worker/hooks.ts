@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * Deploy hooks — pre/post blue-green swap.
- *
- * Each hook spawns an ephemeral container using the just-built image, runs the
- * hook command via ContainerExec bidi-streaming (which surfaces the exit code),
- * streams stdout/stderr to the log bus, then removes the container.
- * Exit code != 0 throws HookFailedError.
+ * Deploy hooks run as the container command, after image initialization.
  *
  * Pre-deploy failure → throw (abort deploy, mark failed).
  * Post-deploy failure → caller catches and marks build `succeeded_with_warning`
@@ -38,58 +33,47 @@ export class HookFailedError extends Error {
 // Types
 // ---------------------------------------------------------------------------
 
-export interface RunHookOptions {
-  db: Db
-  agent: Agent
-  appId: string
-  ownerId: string
-  projectId: string
-  imageRef: string
-  /** Merged runtime env to inject into the hook container. */
-  env: Record<string, string>
+export interface RunHookOptions extends HookContext {
   /** Shell command string (passed to sh -c). */
   hookCmd: string
   /** Timeout in seconds before the hook container is force-removed. */
   timeoutS: number
-  buildId: string
   phase: "pre" | "post"
 }
 
-// ---------------------------------------------------------------------------
-// runHook — core implementation
-// ---------------------------------------------------------------------------
-
-/**
- * Spawn an ephemeral container, run the hook command via ContainerExec,
- * stream logs, capture exit code. Throws HookFailedError if exit code != 0.
- * Always removes the ephemeral container after completion.
- */
 export async function runHook(opts: RunHookOptions): Promise<void> {
   const { db, agent, appId, ownerId, projectId, imageRef, env, hookCmd, timeoutS, buildId, phase } = opts
 
   const hookLog = log.child({ appId, buildId, phase })
-  hookLog.info({ hookCmd, timeoutS }, "running deploy hook")
+  hookLog.info({ timeoutS }, "running deploy hook")
 
-  const publish = (line: string) => {
-    logBus.publish(`build:${buildId}`, `[hook:${phase}] ${line}`)
-  }
-
-  publish(`→ ${phase}_deploy: ${hookCmd}`)
+  const sink = opts.onLog ?? ((line: string) => logBus.publish(`build:${buildId}`, line))
+  const publish = (line: string) => sink(`[hook:${phase}] ${line}`)
+  const sensitive = [hookCmd, ...Object.values(env)]
+    .flatMap(value => value.split("\n"))
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+    // A numeric configuration flag must not mask every digit in a version.
+    .map(value => /^\d{1,3}$/.test(value) ? new RegExp(`(?<!\\d)${value}(?!\\d)`, "g") : value)
+  const redact = (line: string) => sensitive.reduce<string>(
+    (text, value) => text.replaceAll(value, "[REDACTED]"), line,
+  )
 
   // Resolve network (same project network as the app)
   const networkName = await ensureProjectNetwork(db, projectId, agent)
 
   const containerName = ephemeralContainerName(`hook-${phase}`, appId)
 
-  // Create an idle container, start it, then run the hook through exec.
+  // An entrypoint may ignore CMD and exit successfully. Require a per-run
+  // acknowledgement from our shell before accepting a zero exit status.
+  const marker = `ploydok-hook-${crypto.randomUUID()}`
   let containerId: string
   try {
     const res = await agent.containerCreate({
       name: containerName,
       image: imageRef,
       env,
-      // Idle entrypoint — the real command runs via exec
-      command: ["sleep", String(timeoutS + 30)],
+      command: ["sh", "-c", 'printf "\\n%s\\n" "$0"; exec sh -c "$1"', marker, hookCmd],
       networks: [networkName],
       network: networkName,
       volumes: [],
@@ -106,66 +90,52 @@ export async function runHook(opts: RunHookOptions): Promise<void> {
     })
     containerId = res.containerId
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    hookLog.error({ err }, "failed to create hook container")
-    throw new Error(`Failed to create ${phase}_deploy hook container: ${msg}`, { cause: err })
+    throw new Error(`Failed to create ${phase}_deploy hook container`, { cause: err })
   }
 
-  let exitCode: number | null = null
-  let timedOut = false
+  let exitCode: number
   try {
     await agent.containerStart({ containerId })
-    publish(`container started: ${containerId}`)
-
-    // Open a ContainerExec bidi-stream to run the hook command
-    const exec = agent.containerExec()
-
-    // Collect exit code and stream output
-    const timeoutHandle = setTimeout(() => {
-      // Force-close the exec stream on timeout
-      timedOut = true
-      exec.close()
-    }, timeoutS * 1000)
-
-    try {
-      // Send the start frame
-      exec.send({
-        start: {
-          containerId,
-          cmd: ["sh", "-c", hookCmd],
-          tty: false,
-          cols: 220,
-          rows: 50,
-          user: "",
-        },
-      })
-
-      for await (const frame of exec.events) {
-        if (frame.stdout && frame.stdout.length > 0) {
-          const text = Buffer.from(frame.stdout).toString("utf-8")
-          for (const line of text.split("\n")) {
-            if (line) publish(line)
-          }
+    const logs = agent.containerLogs({
+      containerId, follow: true, sinceUnix: 0, tail: 0,
+    })[Symbol.asyncIterator]()
+    let started = false
+    const follow = async () => {
+      while (true) {
+        const entry = await logs.next()
+        if (entry.done) return
+        const { stream, line } = entry.value
+        if (stream === "stdout" && line === marker) {
+          started = true
+          continue
         }
-        if (frame.stderr && frame.stderr.length > 0) {
-          const text = Buffer.from(frame.stderr).toString("utf-8")
-          for (const line of text.split("\n")) {
-            if (line) publish(`[stderr] ${line}`)
-          }
-        }
-        if (frame.exit !== undefined) {
-          exitCode = frame.exit.code
-          break
-        }
+        if (line) publish(`${stream === "stderr" ? "[stderr] " : ""}${redact(line)}`)
       }
-    } finally {
-      clearTimeout(timeoutHandle)
-      exec.close()
     }
 
-    if (timedOut) throw new Error(`${phase}_deploy hook timed out after ${timeoutS}s`)
-    if (exitCode === null) throw new Error("hook exec ended without exit code")
-    publish(`exited with code ${exitCode}`)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${phase}_deploy hook timed out after ${timeoutS}s`)), timeoutS * 1000)
+    })
+    try {
+      await Promise.race([follow(), deadline])
+      const result = await Promise.race([agent.inspectContainerHealth({ containerId }), deadline])
+      if (result.containerMissing) throw new Error("hook container disappeared")
+      if (result.state !== "exited" || result.running !== false ||
+          result.exitCode === undefined || !Number.isInteger(result.exitCode) || result.exitCode < 0) {
+        throw new Error("hook container ended without a terminal exit code")
+      }
+      exitCode = result.exitCode
+      if (!started && exitCode === 0) throw new Error("hook command did not start")
+      publish(`exited with code ${exitCode}`)
+    } finally {
+      clearTimeout(timer)
+      await logs.return?.()
+    }
+  } catch (err) {
+    const message = redact(err instanceof Error ? err.message : String(err))
+    publish(message)
+    throw new Error(message, { cause: err })
   } finally {
     try {
       await agent.containerStop({ containerId, timeoutSeconds: 2 })
@@ -208,6 +178,7 @@ export interface HookContext {
   imageRef: string
   env: Record<string, string>
   buildId: string
+  onLog?: (line: string) => void
 }
 
 /**
@@ -222,7 +193,7 @@ export async function runPreDeployHook(
 }
 
 /**
- * Run the post-deploy hook. Never throws — returns { ok, error? }.
+ * Run the post-deploy hook. Never throws. Returns { ok, error? }.
  * Build is already succeeded; failure only sets `succeeded_with_warning`.
  */
 export async function runPostDeployHook(
