@@ -28,6 +28,7 @@ import {
 import { encryptField, decryptField } from "../github/app-credentials"
 import { createSession } from "../auth/sessions"
 import { signAccessToken } from "../auth/jwt"
+import { requireScope } from "../auth/require-scope"
 import { childLogger } from "../logger"
 
 const log = childLogger("routes.sso")
@@ -45,7 +46,7 @@ export function createSSORouter(db: Db): Hono<any, any, any> {
   /**
    * GET /orgs/:slug/sso-configs — Get SSO config (summary, no secret).
    */
-  router.get("/orgs/:slug/sso-configs", async (c) => {
+  router.get("/orgs/:slug/sso-configs", requireScope("admin:*"), async (c) => {
     const slug = c.req.param("slug")
     const user = getUser(c)
 
@@ -96,7 +97,7 @@ export function createSSORouter(db: Db): Hono<any, any, any> {
   /**
    * POST /orgs/:slug/sso-configs — Create SSO config.
    */
-  router.post("/orgs/:slug/sso-configs", requireSso, async (c) => {
+  router.post("/orgs/:slug/sso-configs", requireScope("admin:*"), requireSso, async (c) => {
     const slug = c.req.param("slug")
     const user = getUser(c)
 
@@ -177,7 +178,7 @@ export function createSSORouter(db: Db): Hono<any, any, any> {
   /**
    * PATCH /orgs/:slug/sso-configs — Update SSO config.
    */
-  router.patch("/orgs/:slug/sso-configs", requireSso, async (c) => {
+  router.patch("/orgs/:slug/sso-configs", requireScope("admin:*"), requireSso, async (c) => {
     const slug = c.req.param("slug")
     const user = getUser(c)
 
@@ -255,7 +256,7 @@ export function createSSORouter(db: Db): Hono<any, any, any> {
   /**
    * DELETE /orgs/:slug/sso-configs — Delete SSO config.
    */
-  router.delete("/orgs/:slug/sso-configs", requireSso, async (c) => {
+  router.delete("/orgs/:slug/sso-configs", requireScope("admin:*"), requireSso, async (c) => {
     const slug = c.req.param("slug")
     const user = getUser(c)
 
@@ -290,7 +291,7 @@ export function createSSORouter(db: Db): Hono<any, any, any> {
   /**
    * POST /orgs/:slug/sso-configs/test — Test OIDC connection.
    */
-  router.post("/orgs/:slug/sso-configs/test", requireSso, async (c) => {
+  router.post("/orgs/:slug/sso-configs/test", requireScope("admin:*"), requireSso, async (c) => {
     const slug = c.req.param("slug")
     const user = getUser(c)
 

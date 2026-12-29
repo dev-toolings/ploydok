@@ -19,6 +19,7 @@ import {
 } from "@ploydok/db/queries"
 import { apps, memberships, projects, type Db } from "@ploydok/db"
 import type { AuthUser } from "../auth/middleware"
+import { requireScope } from "../auth/require-scope"
 import { childLogger } from "../logger"
 import { getSharedAgent } from "../debug/singletons"
 import {
@@ -107,7 +108,7 @@ export function createScheduledJobsRouter(
   const agent = opts.agent ?? getSharedAgent()
   const runJobNow = opts.runJobNow ?? runScheduledJobNow
 
-  router.get("/", async (c) => {
+  router.get("/", requireScope("admin:*"), async (c) => {
     const user = getUser(c)
     if (!user) return c.json({ error: "Unauthorized" }, 401)
 
@@ -140,7 +141,7 @@ export function createScheduledJobsRouter(
     )
   })
 
-  router.get("/:id", async (c) => {
+  router.get("/:id", requireScope("admin:*"), async (c) => {
     const user = getUser(c)
     if (!user) return c.json({ error: "Unauthorized" }, 401)
 
@@ -188,7 +189,7 @@ export function createScheduledJobsRouter(
     )
   })
 
-  router.post("/", async (c) => {
+  router.post("/", requireScope("admin:*"), async (c) => {
     const user = getUser(c)
     if (!user) return c.json({ error: "Unauthorized" }, 401)
 
@@ -254,7 +255,7 @@ export function createScheduledJobsRouter(
     }
   })
 
-  router.patch("/:id", async (c) => {
+  router.patch("/:id", requireScope("admin:*"), async (c) => {
     const user = getUser(c)
     if (!user) return c.json({ error: "Unauthorized" }, 401)
 
@@ -336,7 +337,7 @@ export function createScheduledJobsRouter(
     }
   })
 
-  router.delete("/:id", async (c) => {
+  router.delete("/:id", requireScope("admin:*"), async (c) => {
     const user = getUser(c)
     if (!user) return c.json({ error: "Unauthorized" }, 401)
 
@@ -366,7 +367,7 @@ export function createScheduledJobsRouter(
     return c.json({ success: true })
   })
 
-  router.post("/:id/run", async (c) => {
+  router.post("/:id/run", requireScope("admin:*"), async (c) => {
     const user = getUser(c)
     if (!user) return c.json({ error: "Unauthorized" }, 401)
 

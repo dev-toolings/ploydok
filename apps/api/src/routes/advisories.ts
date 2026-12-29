@@ -121,7 +121,7 @@ export function createAdvisoriesRouter(db: Db): Hono<AppEnv> {
     }
   )
 
-  router.get("/organizations/:orgSlug/apps/:appId/advisories", async (c) => {
+  router.get("/organizations/:orgSlug/apps/:appId/advisories", requireScope("apps:read"), async (c) => {
     const user = getUser(c)
     if (!user) return c.json({ error: "Unauthorized" }, 401)
     const orgSlug = param(c, "orgSlug")

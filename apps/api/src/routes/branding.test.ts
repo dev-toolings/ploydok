@@ -2,6 +2,7 @@
 import { describe, it, expect, beforeEach, mock } from "bun:test"
 import type { Db } from "@ploydok/db"
 import { createBrandingRouter } from "./branding"
+import { asUser } from "../test/as-user"
 
 const mockDb = {
   query: {
@@ -21,7 +22,7 @@ describe("branding router", () => {
       Promise.resolve(null)
     )
 
-    const router = createBrandingRouter(mockDb)
+    const router = asUser(createBrandingRouter(mockDb))
     const context = {
       req: {
         param: (key: string) => {

@@ -13,6 +13,7 @@ import {
 import { requireFeature } from "../billing/feature-gate"
 import { childLogger } from "../logger"
 import type { AuthUser } from "../auth/middleware"
+import { requireScope } from "../auth/require-scope"
 
 const log = childLogger("branding.routes")
 
@@ -27,7 +28,7 @@ export function createBrandingRouter(db: Db): Hono<any, any, any> {
   const router = new Hono<AppEnv>()
 
   // GET /orgs/:slug/branding
-  router.get("/orgs/:slug/branding", async (c) => {
+  router.get("/orgs/:slug/branding", requireScope("admin:*"), async (c) => {
     const user = getUser(c)
     const slug = c.req.param("slug")
 
@@ -58,6 +59,7 @@ export function createBrandingRouter(db: Db): Hono<any, any, any> {
   // PUT /orgs/:slug/branding
   router.put(
     "/orgs/:slug/branding",
+    requireScope("admin:*"),
     requireFeature(db, "whitelabel"),
     async (c) => {
       const user = getUser(c)
@@ -90,6 +92,7 @@ export function createBrandingRouter(db: Db): Hono<any, any, any> {
   // DELETE /orgs/:slug/branding
   router.delete(
     "/orgs/:slug/branding",
+    requireScope("admin:*"),
     requireFeature(db, "whitelabel"),
     async (c) => {
       const user = getUser(c)

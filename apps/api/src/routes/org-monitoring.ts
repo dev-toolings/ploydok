@@ -27,6 +27,7 @@ import { env } from "../env"
 import { childLogger } from "../logger"
 import { AgentError } from "../agent/errors"
 import type { AuthUser } from "../auth/middleware"
+import { requireScope } from "../auth/require-scope"
 import { getOrganizationBySlugForUser } from "../services/organizations"
 
 const log = childLogger("org-monitoring")
@@ -139,7 +140,7 @@ export function createOrgMonitoringRouter(
   // GET /:orgSlug/monitoring/overview
   // ---------------------------------------------------------------------------
 
-  router.get("/:orgSlug/monitoring/overview", async (c) => {
+  router.get("/:orgSlug/monitoring/overview", requireScope("apps:read"), async (c) => {
     const user = getUser(c) as AuthUser | undefined
 
     if (!user) {
@@ -202,7 +203,7 @@ export function createOrgMonitoringRouter(
     pids: { declared: number }
   }
 
-  router.get("/:orgSlug/monitoring/fleet/quotas", async (c) => {
+  router.get("/:orgSlug/monitoring/fleet/quotas", requireScope("apps:read"), async (c) => {
     const user = getUser(c) as AuthUser | undefined
 
     if (!user) {
@@ -282,7 +283,7 @@ export function createOrgMonitoringRouter(
     timeoutMs: z.number().int().positive().optional(),
   })
 
-  router.post("/:orgSlug/monitoring/ping/:id", async (c) => {
+  router.post("/:orgSlug/monitoring/ping/:id", requireScope("apps:read"), async (c) => {
     const user = getUser(c) as AuthUser | undefined
 
     if (!user) {

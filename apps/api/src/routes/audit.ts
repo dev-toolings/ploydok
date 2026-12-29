@@ -6,6 +6,7 @@ import { createDb } from "@ploydok/db"
 import { listAuditEventsForOrg, getMembership } from "@ploydok/db/queries"
 import { env } from "../env"
 import type { AuthUser } from "../auth/middleware"
+import { requireScope } from "../auth/require-scope"
 
 const db = createDb(env.DATABASE_URL)
 
@@ -17,7 +18,7 @@ export const auditRouter = new Hono()
  * Lists audit events for an organization (requires ownership).
  * Uses cursor-based pagination for efficient scrolling.
  */
-auditRouter.get("/", async (c: Context) => {
+auditRouter.get("/", requireScope("admin:*"), async (c: Context) => {
   const user = c.get("user") as AuthUser
   const orgId = c.req.query("orgId")
   const limitStr = c.req.query("limit") ?? "50"

@@ -36,6 +36,7 @@ import { env } from "../env"
 import { shouldUseSecureCookies } from "../auth/jwt"
 import type { AuthUser } from "../auth/middleware"
 import { requireInstanceAdmin } from "../auth/instance-admin"
+import { requireScope } from "../auth/require-scope"
 import {
   GITLAB_RETURN_FALLBACK,
   buildReturnUrl,
@@ -578,7 +579,7 @@ gitlabRouter.delete("/connect", async (c) => {
 // for the current user.
 // ---------------------------------------------------------------------------
 
-gitlabRouter.post("/installations/sync", async (c) => {
+gitlabRouter.post("/installations/sync", requireScope("apps:write"), async (c) => {
   const user = c.get("user") ?? null
   if (!user) return c.json({ error: "unauthenticated" }, 401)
   const syncId = nanoid()
@@ -619,7 +620,7 @@ gitlabRouter.post("/installations/sync", async (c) => {
 // current user's cached installation.
 // ---------------------------------------------------------------------------
 
-gitlabRouter.get("/installations/cache-status", async (c) => {
+gitlabRouter.get("/installations/cache-status", requireScope("apps:read"), async (c) => {
   const user = c.get("user") ?? null
   if (!user) return c.json({ error: "unauthenticated" }, 401)
 
@@ -676,7 +677,7 @@ async function getProviderAndTokenForUser(userId: string) {
 
 const STALE_THRESHOLD_MS = 10 * 60 * 1000
 
-gitlabRouter.get("/repos", async (c) => {
+gitlabRouter.get("/repos", requireScope("apps:read"), async (c) => {
   const user = c.get("user") ?? null
   if (!user) return c.json({ error: "unauthenticated" }, 401)
 
@@ -778,7 +779,7 @@ gitlabRouter.get("/repos", async (c) => {
   })
 })
 
-gitlabRouter.get("/repos/:fullName{.+}/branches", async (c) => {
+gitlabRouter.get("/repos/:fullName{.+}/branches", requireScope("apps:read"), async (c) => {
   const user = c.get("user") ?? null
   if (!user) return c.json({ error: "unauthenticated" }, 401)
 
@@ -802,7 +803,7 @@ gitlabRouter.get("/repos/:fullName{.+}/branches", async (c) => {
   }
 })
 
-gitlabRouter.get("/repos/:fullName{.+}/file-exists", async (c) => {
+gitlabRouter.get("/repos/:fullName{.+}/file-exists", requireScope("apps:read"), async (c) => {
   const user = c.get("user") ?? null
   if (!user) return c.json({ error: "unauthenticated" }, 401)
 
@@ -830,7 +831,7 @@ gitlabRouter.get("/repos/:fullName{.+}/file-exists", async (c) => {
   }
 })
 
-gitlabRouter.get("/repos/:fullName{.+}/files-exist", async (c) => {
+gitlabRouter.get("/repos/:fullName{.+}/files-exist", requireScope("apps:read"), async (c) => {
   const user = c.get("user") ?? null
   if (!user) return c.json({ error: "unauthenticated" }, 401)
 
@@ -884,7 +885,7 @@ gitlabRouter.get("/repos/:fullName{.+}/files-exist", async (c) => {
   }
 })
 
-gitlabRouter.get("/repos/:fullName{.+}/deployment-targets", async (c) => {
+gitlabRouter.get("/repos/:fullName{.+}/deployment-targets", requireScope("apps:read"), async (c) => {
   const user = c.get("user") ?? null
   if (!user) return c.json({ error: "unauthenticated" }, 401)
   const ctx = await getProviderAndTokenForUser(user.id)
@@ -911,7 +912,7 @@ gitlabRouter.get("/repos/:fullName{.+}/deployment-targets", async (c) => {
   }
 })
 
-gitlabRouter.get("/repos/:fullName{.+}/env-file", async (c) => {
+gitlabRouter.get("/repos/:fullName{.+}/env-file", requireScope("secrets:read"), async (c) => {
   const user = c.get("user") ?? null
   if (!user) return c.json({ error: "unauthenticated" }, 401)
 
@@ -939,7 +940,7 @@ gitlabRouter.get("/repos/:fullName{.+}/env-file", async (c) => {
   }
 })
 
-gitlabRouter.get("/repos/:fullName{.+}/manifest-file", async (c) => {
+gitlabRouter.get("/repos/:fullName{.+}/manifest-file", requireScope("apps:read"), async (c) => {
   const user = c.get("user") ?? null
   if (!user) return c.json({ error: "unauthenticated" }, 401)
 

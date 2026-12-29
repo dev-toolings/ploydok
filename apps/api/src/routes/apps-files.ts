@@ -14,6 +14,7 @@ import { validateContainerPath } from "@ploydok/shared"
 import { env } from "../env"
 import { requireAuth } from "../auth/middleware"
 import type { AuthUser } from "../auth/middleware"
+import { requireScope } from "../auth/require-scope"
 import { getSharedAgent } from "../debug/singletons"
 import { childLogger } from "../logger"
 import { resolveAppRuntimeContainerId } from "../services/runtime-target"
@@ -65,7 +66,7 @@ function pathError(reason: string) {
 // GET /apps/:id/files
 // ---------------------------------------------------------------------------
 
-appsFilesRouter.get("/apps/:id/files", async (c) => {
+appsFilesRouter.get("/apps/:id/files", requireScope("secrets:read"), async (c) => {
   const user = getUser(c)
   const appId = c.req.param("id")
   if (!appId) return c.json({ error: "missing app id" }, 400)
@@ -130,7 +131,7 @@ appsFilesRouter.get("/apps/:id/files", async (c) => {
 // GET /apps/:id/files/content
 // ---------------------------------------------------------------------------
 
-appsFilesRouter.get("/apps/:id/files/content", async (c) => {
+appsFilesRouter.get("/apps/:id/files/content", requireScope("secrets:read"), async (c) => {
   const user = getUser(c)
   const appId = c.req.param("id")
   if (!appId) return c.json({ error: "missing app id" }, 400)

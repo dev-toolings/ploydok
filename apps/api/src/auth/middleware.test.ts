@@ -259,7 +259,7 @@ describe.skipIf(skip)("requireAuth middleware", () => {
     })
 
     const app = new Hono()
-    app.get("/protected", requireAuth(db), (c) => {
+    app.get("/protected", requireAuth(db), requireScope("apps:deploy"), (c) => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const user = (c as any).get("user")
       return c.json({ ok: true, user })
@@ -342,6 +342,34 @@ describe.skipIf(skip)("requireScope middleware", () => {
     expect(res.status).toBe(403)
     const body = (await res.json()) as { error: { code: string } }
     expect(body.error.code).toBe("FORBIDDEN")
+  })
+
+  it("returns 403 to a PAT when the route declares no scope", async () => {
+    const token = await createPat(["admin:*"])
+    const app = new Hono()
+    app.get("/account", requireAuth(db), (c) => c.json({ ok: true }))
+
+    const res = await app.request("/account", {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    expect(res.status).toBe(403)
+    const body = (await res.json()) as { error: { code: string } }
+    expect(body.error.code).toBe("API_TOKEN_NOT_ALLOWED")
+  })
+
+  it("sees the scope of a router that has its own error handler", async () => {
+    const token = await createPat(["apps:read"])
+    const router = new Hono()
+    router.onError((_, c) => c.json({ ok: false }, 500))
+    router.get("/", requireScope("apps:read"), (c) => c.json({ ok: true }))
+    const app = new Hono()
+    app.use("/wrapped", requireAuth(db))
+    app.route("/wrapped", router)
+
+    const res = await app.request("/wrapped", {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    expect(res.status).toBe(200)
   })
 
   it("returns 200 when PAT has the required scope", async () => {

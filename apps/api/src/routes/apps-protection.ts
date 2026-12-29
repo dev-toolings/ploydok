@@ -11,6 +11,7 @@ import { CaddyClient } from "../caddy/client"
 import { childLogger } from "../logger"
 import { requireSecondFactor } from "../auth/middleware"
 import type { AuthUser } from "../auth/middleware"
+import { requireScope } from "../auth/require-scope"
 import { listDomainsForApp } from "@ploydok/db/queries"
 import { CaddyExtraHandlersSchema } from "@ploydok/shared"
 
@@ -172,7 +173,7 @@ export function createAppsProtectionRouter(db: Db): Hono {
   // GET /:id/protection — current protection config
   // -------------------------------------------------------------------------
 
-  router.get("/:id/protection", async (c) => {
+  router.get("/:id/protection", requireScope("apps:read"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")
 
@@ -208,7 +209,7 @@ export function createAppsProtectionRouter(db: Db): Hono {
   // PATCH /:id/protection — update protection settings
   // -------------------------------------------------------------------------
 
-  router.patch("/:id/protection", async (c) => {
+  router.patch("/:id/protection", requireScope("apps:write"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
 
@@ -319,7 +320,7 @@ export function createAppsProtectionRouter(db: Db): Hono {
   // POST /:id/protection/basic-auth/reveal — reveal plaintext credentials
   // -------------------------------------------------------------------------
 
-  router.post("/:id/protection/basic-auth/reveal", sf, async (c) => {
+  router.post("/:id/protection/basic-auth/reveal", requireScope("secrets:read"), sf, async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
 
@@ -360,7 +361,7 @@ export function createAppsProtectionRouter(db: Db): Hono {
   // GET /:id/caddy-extra — current Caddy extra handlers config
   // -------------------------------------------------------------------------
 
-  router.get("/:id/caddy-extra", async (c) => {
+  router.get("/:id/caddy-extra", requireScope("apps:read"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")
 
@@ -388,7 +389,7 @@ export function createAppsProtectionRouter(db: Db): Hono {
   // PATCH /:id/caddy-extra — update custom Caddy handlers
   // -------------------------------------------------------------------------
 
-  router.patch("/:id/caddy-extra", async (c) => {
+  router.patch("/:id/caddy-extra", requireScope("apps:write"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
 

@@ -35,6 +35,7 @@ import { childLogger } from "../logger"
 import { AgentError } from "../agent/errors"
 import { isAgentUnavailable } from "../agent/availability"
 import type { AuthUser } from "../auth/middleware"
+import { requireScope } from "../auth/require-scope"
 import type { Agent } from "../agent/wrapper"
 
 const log = childLogger("monitoring")
@@ -133,7 +134,7 @@ async function resolveContainerOwner(
 // GET /overview
 // ---------------------------------------------------------------------------
 
-monitoringRouter.get("/overview", async (c) => {
+monitoringRouter.get("/overview", requireScope("apps:read"), async (c) => {
   const user = c.get("user") as AuthUser | undefined
 
   if (!user) {
@@ -183,7 +184,7 @@ interface FleetQuotasResponse {
   pids: { declared: number }
 }
 
-monitoringRouter.get("/fleet/quotas", async (c) => {
+monitoringRouter.get("/fleet/quotas", requireScope("apps:read"), async (c) => {
   const user = c.get("user") as AuthUser | undefined
   if (!user) {
     return c.json(
@@ -257,7 +258,7 @@ const PingBodySchema = z.object({
   timeoutMs: z.number().int().positive().optional(),
 })
 
-monitoringRouter.post("/ping/:id", async (c) => {
+monitoringRouter.post("/ping/:id", requireScope("apps:read"), async (c) => {
   const user = c.get("user") as AuthUser | undefined
 
   if (!user) {
