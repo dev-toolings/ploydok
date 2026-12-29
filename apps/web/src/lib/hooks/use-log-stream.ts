@@ -67,13 +67,14 @@ const INFO_PATTERNS = [/\[INFO\]/i, /INFO:/i, /\binfo\b/i]
 
 // PostgreSQL's default stderr prefix. A SQL statement or a detail mentioning
 // "error" belongs to the preceding record, not a second error.
+// pg_ctl writes a waiting message without a newline on start and stop.
 const POSTGRES_PREFIX_RE =
-  /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)? (?:[A-Z]{2,6}|[+-]\d{2}(?::?\d{2})?) (\[\d+\]) (LOG|INFO|NOTICE|DETAIL|STATEMENT|HINT|CONTEXT|QUERY|WARNING|ERROR|FATAL|PANIC|DEBUG[1-5]?):\s*/
+  /^(waiting for server to (?:start|shut down)\.+\s*)?(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)? (?:[A-Z]{2,6}|[+-]\d{2}(?::?\d{2})?)) (\[\d+\]) (LOG|INFO|NOTICE|DETAIL|STATEMENT|HINT|CONTEXT|QUERY|WARNING|ERROR|FATAL|PANIC|DEBUG[1-5]?):\s*/
 
 export function postgresLogPrefix(text: string) {
   const match = POSTGRES_PREFIX_RE.exec(text)
   if (!match) return null
-  const [, pid, label] = match
+  const [, waiting, timestamp, pid, label] = match
   const level: LogSeverity =
     label === "ERROR" || label === "FATAL" || label === "PANIC"
       ? "error"
@@ -82,7 +83,7 @@ export function postgresLogPrefix(text: string) {
         : label.startsWith("DEBUG")
           ? "debug"
           : "info"
-  return { pid, label, level, length: match[0].length }
+  return { waiting, timestamp, pid, label, level, length: match[0].length }
 }
 
 function detectExplicitLevel(text: string): LogSeverity | null {

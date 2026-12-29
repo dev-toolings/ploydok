@@ -207,12 +207,23 @@ export function ImportProgress({
               )}
             </div>
             {busy && (
-              <progress
-                className="block h-1.5 w-full overflow-hidden rounded-full accent-primary"
-                value={percent ?? undefined}
-                max={100}
+              <div
+                role="progressbar"
+                className="h-1.5 overflow-hidden rounded-full bg-muted"
                 aria-label={message}
-              />
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={percent ?? undefined}
+              >
+                {percent === null ? (
+                  <div className="h-full bg-linear-to-r from-primary/10 via-primary to-primary/10 bg-[length:200%_100%] motion-safe:animate-[skeleton-shimmer_1.8s_ease-in-out_infinite]" />
+                ) : (
+                  <div
+                    className="h-full rounded-full bg-primary motion-safe:transition-[width]"
+                    style={{ width: `${percent}%` }}
+                  />
+                )}
+              </div>
             )}
             {metrics && (
               <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-2 text-sm tabular-nums">
