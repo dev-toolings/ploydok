@@ -43,7 +43,7 @@ export type LogSeverity = Exclude<LogLevel, "all">
 // ---------------------------------------------------------------------------
 
 const EXPLICIT_LEVEL_RE =
-  /^(?:PHP\s+)?(?:\[(debug|info|notice|warn|warning|error|critical|alert|emergency)\]|(debug|info|notice|warn|warning|error|critical|alert|emergency):\s)/i
+  /^(?:\[hook:(?:pre|post)\]\s*)?(?:PHP\s+)?(?:\[(ok|debug|info|notice|warn|warning|error|critical|alert|emergency)\]|(debug|info|notice|warn|warning|error|critical|alert|emergency):\s)/i
 
 const ERROR_PATTERNS = [
   /\[ERROR\]/i,
@@ -79,6 +79,7 @@ function detectExplicitLevel(text: string): LogSeverity | null {
     case "alert":
     case "emergency":
       return "error"
+    case "ok":
     case "info":
     case "notice":
       return "info"
