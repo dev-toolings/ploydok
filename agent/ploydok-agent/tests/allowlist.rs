@@ -36,6 +36,7 @@ fn valid_create() -> ContainerCreateRequest {
         user: String::new(),
         networks: vec![],
         healthcheck: None,
+        compose: None,
     }
 }
 
@@ -67,6 +68,88 @@ fn managed_http_probes_validate_the_same_arguments_for_containers_and_swarm() {
             path == "/ready path"
         );
     }
+}
+
+#[test]
+fn compose_files_and_stack_networks_stay_in_their_namespace() {
+    use ploydok_proto::agent::{ComposeFile, ComposeRuntime};
+    let validator = make_validator();
+    let root = "/var/lib/ploydok/volumes/ploydok-svc-service-123";
+    for (file, network, alias, allowed) in [
+        ("/.files/app.ini", "ploydok-stack-abc", "my_db", true),
+        ("/.files/app.ini", "", "", true),
+        ("-other/app.ini", "", "", false),
+        ("/../other/app.ini", "", "", false),
+        ("/.files/app.ini", "ploydok-management", "db", false),
+        ("/.files/app.ini", "ploydok-swarm-proj-abc", "db", false),
+        ("/.files/app.ini", "ploydok-stack-abc", "", false),
+    ] {
+        let compose = Some(ComposeRuntime {
+            files: vec![ComposeFile {
+                host_path: format!("{root}{file}"),
+                content: String::new(),
+            }],
+            stack_network: network.into(),
+            stack_alias: alias.into(),
+            ..Default::default()
+        });
+        let mut container = valid_marketplace_create();
+        container.compose = compose.clone();
+        let mut service = valid_swarm_service();
+        service.labels = marketplace_labels(root);
+        service.compose = compose;
+        let case = format!("{file} {network} {alias}");
+        assert_eq!(
+            validator.validate_container_create(&container).is_ok(),
+            allowed,
+            "container {case}"
+        );
+        assert_eq!(
+            validator.validate_service_create(&service).is_ok(),
+            allowed,
+            "service {case}"
+        );
+    }
+}
+
+#[test]
+fn a_service_purge_is_limited_to_its_own_directory() {
+    use ploydok_proto::agent::ServicePurgeRequest;
+    let validators: [Box<dyn Validator>; 2] = [
+        Box::new(make_validator()),
+        Box::new(ploydok_agent::validator::PermissiveValidator),
+    ];
+    let base = "/var/lib/ploydok/volumes";
+    for (root, allowed) in [
+        (format!("{base}/ploydok-svc-service-123"), true),
+        (format!("{base}/tmp-svc-service-123-search"), true),
+        (format!("{base}/tmp-svc-other-search"), false),
+        (format!("{base}/ploydok-svc-service-123/data"), false),
+        (format!("{base}/ploydok-svc-service-123/"), false),
+        (format!("{base}/ploydok-svc-service-123/.."), false),
+        (base.to_string(), false),
+        ("/etc/tmp-svc-service-123".to_string(), false),
+        ("/".to_string(), false),
+        (String::new(), false),
+    ] {
+        for validator in &validators {
+            let request = ServicePurgeRequest {
+                service_id: "service-123".into(),
+                volume_root: root.clone(),
+                images: Vec::new(),
+            };
+            assert_eq!(
+                validator.validate_service_purge(&request).is_ok(),
+                allowed,
+                "{root}"
+            );
+        }
+    }
+    let request = ServicePurgeRequest {
+        volume_root: format!("{base}/tmp-svc-"),
+        ..Default::default()
+    };
+    assert!(validators[0].validate_service_purge(&request).is_err());
 }
 
 fn valid_swarm_service() -> SwarmServiceSpec {

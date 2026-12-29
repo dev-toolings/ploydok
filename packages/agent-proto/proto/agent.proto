@@ -19,6 +19,55 @@ message VolumeMount {
   bool   read_only = 3;
 }
 
+// What a Compose file asks for beyond the fields shared with other workloads.
+// When a request carries it, `command` is the Compose command: it is passed to
+// the image entrypoint as arguments. The agent also creates the missing bind
+// sources and confirms with `compose_applied`, which an older agent leaves false.
+message ComposeRuntime {
+  // Replaces the image entrypoint. Empty keeps it.
+  repeated string entrypoint = 1;
+  string working_dir = 2;
+  string hostname = 3;
+  optional bool init = 4;
+  bool tty = 5;
+  bool open_stdin = 6;
+  bool read_only = 7;
+  string stop_signal = 8;
+  repeated ComposeTmpfs tmpfs = 9;
+  repeated ComposeUlimit ulimits = 10;
+  repeated string cap_drop = 11;
+  bool no_new_privileges = 12;
+  // Written before the first start, never over an existing file.
+  repeated ComposeFile files = 13;
+  // Container paths of named volumes. Like Docker does, a new one starts with
+  // the content and the owner of that path in the image.
+  repeated string named_volume_paths = 14;
+  // Private network of a stack with several services, where each one answers to
+  // its Compose name. The project network is shared, so two stacks with a
+  // `postgres` service would reach each other there. The agent creates it and
+  // removes it once nothing uses it.
+  string stack_network = 15;
+  string stack_alias = 16;
+}
+
+message ComposeTmpfs {
+  string container_path = 1;
+  int64 size_bytes = 2; // 0 means no limit.
+  uint32 mode = 3;      // 0 means 1777.
+}
+
+message ComposeUlimit {
+  string name = 1;
+  int64 soft = 2;
+  int64 hard = 3;
+}
+
+message ComposeFile {
+  // Under the volume root declared by the `ploydok.volume_root` label.
+  string host_path = 1;
+  string content = 2;
+}
+
 // Port mapping.
 message PortMapping {
   uint32 container_port = 1;
@@ -102,10 +151,13 @@ message ContainerCreateRequest {
 
   // Optional Docker healthcheck.
   optional HealthcheckConfig healthcheck = 13;
+
+  optional ComposeRuntime compose = 14;
 }
 
 message ContainerCreateResponse {
   string container_id = 1;
+  bool compose_applied = 2;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -764,6 +816,7 @@ message SwarmServiceSpec {
   string failure_action = 17;
   uint32 stop_grace_period_seconds = 18;
   string restart_condition = 19;         // "none", "on-failure", or "any".
+  optional ComposeRuntime compose = 20;
 }
 
 message ServiceCreateRequest {
@@ -773,6 +826,7 @@ message ServiceCreateRequest {
 
 message ServiceCreateResponse {
   string service_id = 1;
+  bool compose_applied = 2;
 }
 
 message ServiceUpdateImageRequest {
@@ -810,6 +864,20 @@ message ServiceRemoveRequest {
 }
 
 message ServiceRemoveResponse {}
+
+// Erases what a deleted marketplace service leaves on the host. Refused while
+// one of its containers runs. Repeating it is safe.
+message ServicePurgeRequest {
+  string service_id = 1;
+  // Directory holding every volume and configuration file of the service.
+  string volume_root = 2;
+  // Removed only when no container uses them.
+  repeated string images = 3;
+}
+
+message ServicePurgeResponse {
+  repeated string removed_images = 1;
+}
 
 message SwarmTaskSnapshot {
   string id = 1;
@@ -960,6 +1028,7 @@ service Agent {
   rpc ServiceScale           (ServiceScaleRequest)           returns (ServiceScaleResponse);
   rpc ServiceRollback        (ServiceRollbackRequest)        returns (ServiceRollbackResponse);
   rpc ServiceRemove          (ServiceRemoveRequest)          returns (ServiceRemoveResponse);
+  rpc ServicePurge           (ServicePurgeRequest)           returns (ServicePurgeResponse);
   rpc ListServiceTasks       (ListServiceTasksRequest)       returns (ListServiceTasksResponse);
 
   // Audit log signing

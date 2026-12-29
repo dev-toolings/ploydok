@@ -26,8 +26,8 @@ use ploydok_proto::agent::{
     ImagePushRequest, ImageRemoveRequest, InspectContainerHealthRequest, ListContainerFilesRequest,
     ListServiceTasksRequest, NetworkConnectRequest, NetworkCreateRequest, NetworkDisconnectRequest,
     NetworkRemoveRequest, ReadContainerFileRequest, RegistryGarbageCollectRequest,
-    ServiceRemoveRequest, ServiceRollbackRequest, ServiceScaleRequest, ServiceUpdateImageRequest,
-    SwarmServiceSpec,
+    ServicePurgeRequest, ServiceRemoveRequest, ServiceRollbackRequest, ServiceScaleRequest,
+    ServiceUpdateImageRequest, SwarmServiceSpec,
 };
 use serde::{Deserialize, Serialize};
 use tonic::Status;
@@ -72,6 +72,7 @@ pub trait Validator: Send + Sync + 'static {
     fn validate_service_scale(&self, req: &ServiceScaleRequest) -> ValidatorResult;
     fn validate_service_rollback(&self, req: &ServiceRollbackRequest) -> ValidatorResult;
     fn validate_service_remove(&self, req: &ServiceRemoveRequest) -> ValidatorResult;
+    fn validate_service_purge(&self, req: &ServicePurgeRequest) -> ValidatorResult;
     fn validate_list_service_tasks(&self, req: &ListServiceTasksRequest) -> ValidatorResult;
 }
 
@@ -164,6 +165,10 @@ impl Validator for PermissiveValidator {
     }
     fn validate_service_remove(&self, _req: &ServiceRemoveRequest) -> ValidatorResult {
         Ok(())
+    }
+    // It erases files: the scope holds for the permissive validator too.
+    fn validate_service_purge(&self, req: &ServicePurgeRequest) -> ValidatorResult {
+        validate_purge_scope(req, &default_volume_prefix(), &default_app_volume_prefix())
     }
     fn validate_list_service_tasks(&self, _req: &ListServiceTasksRequest) -> ValidatorResult {
         Ok(())
@@ -350,6 +355,9 @@ fn validate_host_path(host_path: &str, allowed_prefixes: &[&str]) -> Result<(), 
 /// because it is the last boundary before Docker receives a bind mount.
 pub const MARKETPLACE_VOLUME_ROOT_LABEL: &str = "ploydok.volume_root";
 
+/// Private network of one Compose stack.
+pub const STACK_NETWORK_PREFIX: &str = "ploydok-stack-";
+
 fn normalize_absolute_path(candidate: &str) -> Result<PathBuf, String> {
     if candidate.is_empty() || candidate.contains('\0') {
         return Err("path must be a non-empty absolute path without NUL bytes".to_string());
@@ -414,6 +422,48 @@ fn declared_root_scope(labels: &HashMap<String, String>, name: &str) -> (bool, b
         requires_global_root,
         service_scoped || labels.contains_key(MARKETPLACE_VOLUME_ROOT_LABEL),
     )
+}
+
+/// The stack network is a namespace of its own: no request can name the network
+/// of a project or of the control plane there.
+fn validate_stack_network(
+    runtime: Option<&ploydok_proto::agent::ComposeRuntime>,
+) -> ValidatorResult {
+    let Some(runtime) = runtime.filter(|runtime| !runtime.stack_network.is_empty()) else {
+        return Ok(());
+    };
+    let token = |value: &str, extra: &str| {
+        !value.is_empty()
+            && value.len() <= 63
+            && value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+    };
+    let named = runtime
+        .stack_network
+        .strip_prefix(STACK_NETWORK_PREFIX)
+        .is_some_and(|suffix| token(suffix, "-"));
+    if named && token(&runtime.stack_alias, "-_.") {
+        return Ok(());
+    }
+    Err(deny(
+        tonic::Code::InvalidArgument,
+        "stack_network",
+        serde_json::json!({
+            "network": runtime.stack_network,
+            "alias": runtime.stack_alias,
+            "expected_prefix": STACK_NETWORK_PREFIX,
+        }),
+    ))
+}
+
+/// Files the agent writes follow the same rules as the mounts that expose them.
+fn compose_file_paths(
+    runtime: Option<&ploydok_proto::agent::ComposeRuntime>,
+) -> impl Iterator<Item = &str> {
+    runtime
+        .into_iter()
+        .flat_map(|runtime| runtime.files.iter().map(|file| file.host_path.as_str()))
 }
 
 /// Validate bind mounts while preserving the broad legacy roots used by
@@ -730,10 +780,14 @@ impl Validator for StrictValidator {
 
         // 3. Volume host paths: under the allowlisted Ploydok roots, with a
         // strict declared root for Compose and marketplace workloads.
+        validate_stack_network(req.compose.as_ref())?;
         if let Err(reason) = validate_workload_mounts(
             &req.labels,
             &req.name,
-            req.volumes.iter().map(|volume| volume.host_path.as_str()),
+            req.volumes
+                .iter()
+                .map(|volume| volume.host_path.as_str())
+                .chain(compose_file_paths(req.compose.as_ref())),
             &self.cfg.volume_prefix,
             &self.cfg.app_volume_prefix,
         ) {
@@ -1181,10 +1235,14 @@ impl Validator for StrictValidator {
         for network in &req.networks {
             validate_workload_network_name(network)?;
         }
+        validate_stack_network(req.compose.as_ref())?;
         if let Err(reason) = validate_workload_mounts(
             &req.labels,
             &req.name,
-            req.mounts.iter().map(|mount| mount.host_path.as_str()),
+            req.mounts
+                .iter()
+                .map(|mount| mount.host_path.as_str())
+                .chain(compose_file_paths(req.compose.as_ref())),
             &self.cfg.volume_prefix,
             &self.cfg.app_volume_prefix,
         ) {
@@ -1271,9 +1329,58 @@ impl Validator for StrictValidator {
         validate_service_name(&req.service_name)
     }
 
+    fn validate_service_purge(&self, req: &ServicePurgeRequest) -> ValidatorResult {
+        validate_purge_scope(req, &self.cfg.volume_prefix, &self.cfg.app_volume_prefix)
+    }
+
     fn validate_list_service_tasks(&self, req: &ListServiceTasksRequest) -> ValidatorResult {
         validate_service_name(&req.service_name)
     }
+}
+
+/// The directory must be the one the mount rules reserve for this service.
+fn validate_purge_scope(
+    req: &ServicePurgeRequest,
+    volume_prefix: &str,
+    app_volume_prefix: &str,
+) -> ValidatorResult {
+    let plain = |value: &str| {
+        !value.is_empty()
+            && value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+    };
+    let labels = HashMap::from([
+        ("ploydok.kind".to_string(), "service".to_string()),
+        ("ploydok.service_id".to_string(), req.service_id.clone()),
+        (
+            MARKETPLACE_VOLUME_ROOT_LABEL.to_string(),
+            req.volume_root.clone(),
+        ),
+    ]);
+    let name = req.volume_root.rsplit('/').next().unwrap_or_default();
+    let probe = format!("{}/data", req.volume_root);
+    if plain(&req.service_id)
+        && plain(name)
+        && validate_workload_mounts(
+            &labels,
+            "",
+            std::iter::once(probe.as_str()),
+            volume_prefix,
+            app_volume_prefix,
+        )
+        .is_ok()
+    {
+        return Ok(());
+    }
+    Err(deny(
+        tonic::Code::PermissionDenied,
+        "service_purge_scope",
+        serde_json::json!({
+            "service_id": req.service_id,
+            "volume_root": req.volume_root,
+        }),
+    ))
 }
 
 fn validate_service_name(name: &str) -> ValidatorResult {
