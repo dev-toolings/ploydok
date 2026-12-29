@@ -478,6 +478,11 @@ jobs:
           - ploydok-caddy
           - ploydok-adminer
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release-images
+
       - name: Download the browser-tested image manifest
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -493,6 +498,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Promote the browser-tested candidate digest without rebuilding
+        timeout-minutes: 5
         env:
           IMAGE: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.image }}
           VERSION: ${{ needs.gate-policy.outputs.version }}
@@ -505,29 +511,7 @@ jobs:
           tested_ref="$(awk -F= -v key="$key" '$1 == key { print $2 }' /tmp/ploydok-release/release-images.env)"
           [[ "$tested_ref" == "$IMAGE@sha256:"* ]]
           [[ "${tested_ref##*@}" =~ ^sha256:[0-9a-f]{64}$ ]]
-          digest="${tested_ref##*@}"
-          targets=("$IMAGE:$VERSION")
-          if [[ -n "$ALIAS" ]]; then targets+=("$IMAGE:$ALIAS"); fi
-          for target in "${targets[@]}"; do
-            current="$(
-              docker buildx imagetools inspect "$target" 2>/dev/null |
-                awk '$1 == "Digest:" { print $2; exit }' || true
-            )"
-            is_mutable_edge=0
-            [[ "$target" == *:edge || "$target" == *:latest ]] && is_mutable_edge=1
-            if [[ -n "$current" && "$current" != "$digest" && "$is_mutable_edge" -eq 0 ]]; then
-              echo "refusing to reuse immutable release tag $target ($current != $digest)" >&2
-              exit 4
-            fi
-            docker buildx imagetools create --tag "$target" "$tested_ref"
-            published="$(docker buildx imagetools inspect "$target" |
-              awk '$1 == "Digest:" && !seen++ { print $2 }')"
-            [[ "$published" == "$digest" ]] || {
-              echo "published digest mismatch for $target" >&2
-              exit 5
-            }
-            echo "Verified $target@$published"
-          done
+          bash scripts/release-images/promote.sh "$tested_ref" "$VERSION" "$ALIAS"
 
   bootstrap-assets:
     name: signed-bootstrap-assets
