@@ -218,12 +218,8 @@
     "name": "Nom",
     "slug": "Slug",
     "danger": "Zone dangereuse",
-    "dangerHint": "Supprime définitivement cet espace et toutes les applications, bases, variables d'environnement, domaines et journaux d'audit qui y sont rattachés. Irréversible.",
-    "delete": "Supprimer l'espace",
-    "deleteConfirm": "Supprimer cet espace ?",
-    "deleteBody": "Toutes les ressources de {{name}} seront supprimées en cascade — applications, bases, domaines, variables d'environnement, historique d'audit. Irréversible.",
-    "typeToConfirm": "Saisissez {{name}} pour confirmer",
-    "deleting": "Suppression…",
+    "dangerHint": "Vérifiez les ressources concernées avant de supprimer définitivement cet espace.",
+    "delete": "Supprimer l’espace",
     "github": "GitHub"
   },
   "github": {
