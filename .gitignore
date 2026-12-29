@@ -56,6 +56,17 @@ infra/caddy/config/
 # Local agent settings, hooks and worktrees
 .claude/
 .grok/
+!/.claude/
+!/.grok/
+/.claude/*
+/.grok/*
+!/.claude/skills/
+!/.grok/skills/
+/.claude/skills/*
+/.grok/skills/*
+!/.claude/skills/ploydok
+!/.grok/skills/ploydok
+/.agents/skills/ploydok/scripts/__pycache__/
 
 # Project MCP servers written by scripts/mcp/seed.sh (live tokens)
 .mcp.json

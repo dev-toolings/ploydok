@@ -1,0 +1,60 @@
+{
+  "workspace": "example-lab",
+  "project": "Catalog",
+  "environment": "Test",
+  "databases": [
+    {
+      "name": "catalog-postgres",
+      "kind": "postgres",
+      "plan": "small"
+    }
+  ],
+  "apps": [
+    {
+      "name": "catalog-api",
+      "provider": "github",
+      "repo": "example/catalog-api",
+      "branch": "main",
+      "target": ".",
+      "context": ".",
+      "dockerfile": "Dockerfile",
+      "port": 8080,
+      "health": "/ready",
+      "database": "catalog-postgres",
+      "prefix": "DATABASE",
+      "variables": {
+        "APP_SECRET": {
+          "generate": true
+        }
+      }
+    },
+    {
+      "name": "store-web",
+      "provider": "gitlab",
+      "repo": "example/group/store",
+      "branch": "main",
+      "target": "apps/web",
+      "context": ".",
+      "dockerfile": "apps/web/Dockerfile",
+      "port": 3000,
+      "health": "/health",
+      "plan": "medium",
+      "stopGracePeriodS": 20,
+      "watchPaths": [
+        "apps/web/",
+        "packages/",
+        "package.json",
+        "bun.lock"
+      ],
+      "variables": {
+        "API_URL": {
+          "service": "catalog-api"
+        },
+        "PUBLIC_LABEL": {
+          "value": "Test",
+          "phase": "build"
+        }
+      }
+    }
+  ]
+}

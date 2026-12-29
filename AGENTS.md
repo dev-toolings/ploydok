@@ -8,6 +8,13 @@ This file is the repo-level agent guide for Codex-style coding agents. Keep it f
 - If a deeper `AGENTS.md` exists in a subdirectory, the deeper file takes precedence for files under that subtree.
 - Direct user or system instructions override this file.
 
+## Project Deployments
+
+Before connecting GitHub or GitLab, selecting monorepo services, or deploying
+and verifying an application project, read [the Ploydok skill](.agents/skills/ploydok/SKILL.md).
+Use `./scripts/ploydok-project` from this repository. Claude and Grok link to
+the same skill that Codex and other Agent Skills clients read in `.agents/skills`.
+
 ## External References (UX And Feature Parity)
 
 Consult these local reference repositories before designing a feature,
