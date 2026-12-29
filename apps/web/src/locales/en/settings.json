@@ -624,7 +624,7 @@
     "sessionsWeak": "Review other devices and revoke anything unfamiliar."
   },
   "apiTokens": {
-    "title": "MCP & API tokens",
+    "title": "Access tokens",
     "description": "Connect Ploydok CLI through the REST API or an AI agent through MCP.",
     "new": "New MCP token",
     "empty": "No tokens yet",

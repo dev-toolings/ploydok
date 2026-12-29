@@ -145,7 +145,7 @@ export function resolveTopbarBreadcrumb(
       segments[0] === "registry" ||
       segments[0] === "cloudflare" ||
       segments[0] === "notifications" ||
-      segments[0] === "api-tokens"
+      segments[0] === "access-tokens"
     ) {
       items[0] = integrations
     }
@@ -175,7 +175,7 @@ export function resolveTopbarBreadcrumb(
       return items
     }
 
-    if (segments[0] === "api-tokens") {
+    if (segments[0] === "access-tokens") {
       items.push(navItem("apiTokens"))
       return items
     }

@@ -242,7 +242,7 @@ const integrationsNav: Array<NavItem> = [
   {
     id: "apiTokens",
     icon: RiKey2Line,
-    rootSettingsPathSuffix: "api-tokens",
+    rootSettingsPathSuffix: "access-tokens",
   },
 ]
 

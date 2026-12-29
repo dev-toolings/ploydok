@@ -27,7 +27,7 @@ import { Route as AuthedCloudflareCallbackRouteImport } from './routes/_authed/c
 import { Route as AuthedDatabasesSplatRouteImport } from './routes/_authed/databases.$'
 import { Route as AuthedOrgsOrgSlugRouteImport } from './routes/_authed/orgs/$orgSlug'
 import { Route as AuthedSettingsIndexRouteImport } from './routes/_authed/settings/index'
-import { Route as AuthedSettingsApiTokensRouteImport } from './routes/_authed/settings/api-tokens'
+import { Route as AuthedSettingsAccessTokensRouteImport } from './routes/_authed/settings/access-tokens'
 import { Route as AuthedSettingsCloudflareRouteImport } from './routes/_authed/settings/cloudflare'
 import { Route as AuthedSettingsNotificationsRouteImport } from './routes/_authed/settings/notifications'
 import { Route as AuthedSettingsRegistryRouteImport } from './routes/_authed/settings/registry'
@@ -172,11 +172,12 @@ const AuthedSettingsIndexRoute = AuthedSettingsIndexRouteImport.update({
   path: '/settings/',
   getParentRoute: () => AuthedRoute,
 } as any)
-const AuthedSettingsApiTokensRoute = AuthedSettingsApiTokensRouteImport.update({
-  id: '/settings/api-tokens',
-  path: '/settings/api-tokens',
-  getParentRoute: () => AuthedRoute,
-} as any)
+const AuthedSettingsAccessTokensRoute =
+  AuthedSettingsAccessTokensRouteImport.update({
+    id: '/settings/access-tokens',
+    path: '/settings/access-tokens',
+    getParentRoute: () => AuthedRoute,
+  } as any)
 const AuthedSettingsCloudflareRoute =
   AuthedSettingsCloudflareRouteImport.update({
     id: '/settings/cloudflare',
@@ -510,7 +511,7 @@ export interface FileRoutesByFullPath {
   '/cloudflare/callback': typeof AuthedCloudflareCallbackRoute
   '/databases/$': typeof AuthedDatabasesSplatRoute
   '/orgs/$orgSlug': typeof AuthedOrgsOrgSlugRouteWithChildren
-  '/settings/api-tokens': typeof AuthedSettingsApiTokensRoute
+  '/settings/access-tokens': typeof AuthedSettingsAccessTokensRoute
   '/settings/cloudflare': typeof AuthedSettingsCloudflareRoute
   '/settings/notifications': typeof AuthedSettingsNotificationsRoute
   '/settings/registry': typeof AuthedSettingsRegistryRoute
@@ -582,7 +583,7 @@ export interface FileRoutesByTo {
   '/apps/$': typeof AuthedAppsSplatRoute
   '/cloudflare/callback': typeof AuthedCloudflareCallbackRoute
   '/databases/$': typeof AuthedDatabasesSplatRoute
-  '/settings/api-tokens': typeof AuthedSettingsApiTokensRoute
+  '/settings/access-tokens': typeof AuthedSettingsAccessTokensRoute
   '/settings/cloudflare': typeof AuthedSettingsCloudflareRoute
   '/settings/notifications': typeof AuthedSettingsNotificationsRoute
   '/settings/registry': typeof AuthedSettingsRegistryRoute
@@ -655,7 +656,7 @@ export interface FileRoutesById {
   '/_authed/cloudflare/callback': typeof AuthedCloudflareCallbackRoute
   '/_authed/databases/$': typeof AuthedDatabasesSplatRoute
   '/_authed/orgs/$orgSlug': typeof AuthedOrgsOrgSlugRouteWithChildren
-  '/_authed/settings/api-tokens': typeof AuthedSettingsApiTokensRoute
+  '/_authed/settings/access-tokens': typeof AuthedSettingsAccessTokensRoute
   '/_authed/settings/cloudflare': typeof AuthedSettingsCloudflareRoute
   '/_authed/settings/notifications': typeof AuthedSettingsNotificationsRoute
   '/_authed/settings/registry': typeof AuthedSettingsRegistryRoute
@@ -730,7 +731,7 @@ export interface FileRouteTypes {
     | '/cloudflare/callback'
     | '/databases/$'
     | '/orgs/$orgSlug'
-    | '/settings/api-tokens'
+    | '/settings/access-tokens'
     | '/settings/cloudflare'
     | '/settings/notifications'
     | '/settings/registry'
@@ -802,7 +803,7 @@ export interface FileRouteTypes {
     | '/apps/$'
     | '/cloudflare/callback'
     | '/databases/$'
-    | '/settings/api-tokens'
+    | '/settings/access-tokens'
     | '/settings/cloudflare'
     | '/settings/notifications'
     | '/settings/registry'
@@ -874,7 +875,7 @@ export interface FileRouteTypes {
     | '/_authed/cloudflare/callback'
     | '/_authed/databases/$'
     | '/_authed/orgs/$orgSlug'
-    | '/_authed/settings/api-tokens'
+    | '/_authed/settings/access-tokens'
     | '/_authed/settings/cloudflare'
     | '/_authed/settings/notifications'
     | '/_authed/settings/registry'
@@ -1067,11 +1068,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedSettingsIndexRouteImport
       parentRoute: typeof AuthedRoute
     }
-    '/_authed/settings/api-tokens': {
-      id: '/_authed/settings/api-tokens'
-      path: '/settings/api-tokens'
-      fullPath: '/settings/api-tokens'
-      preLoaderRoute: typeof AuthedSettingsApiTokensRouteImport
+    '/_authed/settings/access-tokens': {
+      id: '/_authed/settings/access-tokens'
+      path: '/settings/access-tokens'
+      fullPath: '/settings/access-tokens'
+      preLoaderRoute: typeof AuthedSettingsAccessTokensRouteImport
       parentRoute: typeof AuthedRoute
     }
     '/_authed/settings/cloudflare': {
@@ -1608,7 +1609,7 @@ interface AuthedRouteChildren {
   AuthedCloudflareCallbackRoute: typeof AuthedCloudflareCallbackRoute
   AuthedDatabasesSplatRoute: typeof AuthedDatabasesSplatRoute
   AuthedOrgsOrgSlugRoute: typeof AuthedOrgsOrgSlugRouteWithChildren
-  AuthedSettingsApiTokensRoute: typeof AuthedSettingsApiTokensRoute
+  AuthedSettingsAccessTokensRoute: typeof AuthedSettingsAccessTokensRoute
   AuthedSettingsCloudflareRoute: typeof AuthedSettingsCloudflareRoute
   AuthedSettingsNotificationsRoute: typeof AuthedSettingsNotificationsRoute
   AuthedSettingsRegistryRoute: typeof AuthedSettingsRegistryRoute
@@ -1630,7 +1631,7 @@ const AuthedRouteChildren: AuthedRouteChildren = {
   AuthedCloudflareCallbackRoute: AuthedCloudflareCallbackRoute,
   AuthedDatabasesSplatRoute: AuthedDatabasesSplatRoute,
   AuthedOrgsOrgSlugRoute: AuthedOrgsOrgSlugRouteWithChildren,
-  AuthedSettingsApiTokensRoute: AuthedSettingsApiTokensRoute,
+  AuthedSettingsAccessTokensRoute: AuthedSettingsAccessTokensRoute,
   AuthedSettingsCloudflareRoute: AuthedSettingsCloudflareRoute,
   AuthedSettingsNotificationsRoute: AuthedSettingsNotificationsRoute,
   AuthedSettingsRegistryRoute: AuthedSettingsRegistryRoute,

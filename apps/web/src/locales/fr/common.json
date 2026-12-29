@@ -154,7 +154,7 @@
     "gitProviders": "Fournisseurs Git",
     "registry": "Registre",
     "notifications": "Canaux de notification",
-    "apiTokens": "Jetons API",
+    "apiTokens": "Jetons d’accès",
     "guide": "Guide",
     "changelog": "Journal",
     "settings": "Réglages",
