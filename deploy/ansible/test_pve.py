@@ -19,6 +19,32 @@ REFS = {
 
 
 class Selection(unittest.TestCase):
+    def test_dynamic_memory_warns_without_writing_vm_configuration(self):
+        response = '{"config":{"memory":"6144","balloon":4096}}'
+        with patch.object(pve, "read", return_value=response) as read:
+            warning = pve.swarm_memory_warning() or ""
+        read.assert_called_once_with("pvecli", "vm", "show", pve.VM_ID, "-o", "json")
+        self.assertIn("4096", warning)
+        self.assertIn("6144", warning)
+        self.assertIn("Swarm", warning)
+
+    def test_fixed_memory_does_not_warn(self):
+        for config in (
+            '{"memory":6144}',
+            '{"memory":"6144","balloon":0}',
+            '{"memory":6144,"balloon":"6144"}',
+        ):
+            with (
+                self.subTest(config=config),
+                patch.object(pve, "read", return_value='{"config":' + config + "}"),
+            ):
+                self.assertIsNone(pve.swarm_memory_warning())
+
+    def test_missing_memory_information_keeps_the_check_advisory(self):
+        failure = subprocess.CalledProcessError(1, ["pvecli"])
+        with patch.object(pve, "read", side_effect=failure):
+            self.assertIn("could not verify", pve.swarm_memory_warning() or "")
+
     def test_build_inputs(self):
         examples = {
             "apps/web/src/page.tsx": {"web"},
