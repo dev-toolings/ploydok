@@ -6,6 +6,7 @@ import base64
 import hashlib
 import http.server
 import ipaddress
+import json
 import os
 import re
 import shlex
@@ -28,6 +29,23 @@ GUEST = Path(__file__).with_name("pve-guest.sh")
 
 def read(*args: str) -> str:
     return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+
+
+def swarm_memory_warning() -> str | None:
+    """Keep resource advice separate from image selection and upgrade safety checks."""
+    try:
+        config = json.loads(read("pvecli", "vm", "show", VM_ID, "-o", "json"))["config"]
+        memory = int(config["memory"])
+        floor = int(config.get("balloon", 0))
+    except (subprocess.CalledProcessError, KeyError, TypeError, ValueError):
+        return f"WARNING: could not verify the memory policy of VM {VM_ID}."
+    if 0 < floor < memory:
+        return (
+            f"WARNING: VM {VM_ID} memory can vary from {floor} to {memory} MiB. "
+            "A Swarm session change during startup can leave a healthy task without "
+            "service discovery. Configure fixed memory in Terraform."
+        )
+    return None
 
 
 def affected(path: str) -> set[str]:
@@ -356,6 +374,8 @@ def main() -> None:
     refs, origins = inventory(guest("inspect"))
     build, installer = select(origins, commit)
     print(f"VM 237 | committed revision {commit}")
+    if warning := swarm_memory_warning():
+        print(warning)
     print(
         "Matching server packages:",
         ", ".join(sorted(set.intersection(*origins.values()))) or "none",

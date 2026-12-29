@@ -19,6 +19,14 @@ Buildx and `pvecli` configured for VM 237 with QEMU guest agent access.
 The guest needs Git, jq, curl, Docker with `image save --platform`, access to
 Trivy and its database, and a route back to the controller for HTTPS.
 
+Use fixed RAM on a single-node Swarm host. A change to the memory reported
+by the guest can restart the Swarm agent session while a new task waits for
+its health check. The task can then appear healthy without a service DNS
+entry. The playbook warns about a dynamic balloon range even on a no-op run.
+It never changes the VM configuration. On a managed guest, set the balloon
+floor to the configured memory in Terraform after checking host capacity.
+Verify both values with `pvecli vm show 237 -o json | jq '.config | {memory, balloon}'`.
+
 The [selector](ansible/pve.py) matches each Swarm digest to commit tags
 in the VM's loopback registry and compares Git trees. A web-only edit builds
 and sends just the web image. A shared package change can affect both JS
