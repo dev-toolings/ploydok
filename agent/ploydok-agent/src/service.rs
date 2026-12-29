@@ -3147,7 +3147,7 @@ impl Agent for AgentService {
         let first = stream
             .message()
             .await
-            .map_err(|e| Status::internal(format!("stream read error: {e}")))?
+            .map_err(|_| Status::internal("restore header read failed"))?
             .ok_or_else(|| Status::invalid_argument("empty restore stream — header missing"))?;
 
         let header = match first.payload {
@@ -3155,14 +3155,14 @@ impl Agent for AgentService {
             _ => return Err(Status::invalid_argument("first chunk must be a header")),
         };
 
-        let container_id = header.container_id.clone();
-        let kind = header.kind.clone();
-        let age_identity = header.age_identity.clone();
+        let container_id = header.container_id;
+        let kind = header.kind;
+        let identity = zeroize::Zeroizing::new(header.age_identity);
 
         tracing::info!(
             container_id = %container_id,
             kind = %kind,
-            encrypted = !age_identity.is_empty(),
+            encrypted = !identity.is_empty(),
             "restore_database: starting"
         );
 
@@ -3172,14 +3172,8 @@ impl Agent for AgentService {
             )));
         }
 
-        match restore_database_task(
-            self.docker.clone(),
-            &container_id,
-            &kind,
-            &age_identity,
-            stream,
-        )
-        .await
+        match restore_database_task(self.docker.clone(), &container_id, &kind, &identity, stream)
+            .await
         {
             Ok(()) => Ok(Response::new(RestoreResult {
                 ok: true,
@@ -3248,13 +3242,35 @@ fn dump_cmd(kind: &str) -> Vec<&'static str> {
 }
 
 /// Determine the restore command for a given DB kind.
-fn restore_cmd(kind: &str) -> Vec<&'static str> {
-    match kind {
-        "postgres" => vec!["psql", "-U", "postgres"],
+fn restore_cmd(kind: &str, encrypted: bool) -> anyhow::Result<Vec<&'static str>> {
+    let command = match kind {
+        "postgres" => vec![
+            "sh",
+            "-c",
+            r#"exec psql -X -w -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-ploydok}" -d "${POSTGRES_DB:-app}""#,
+        ],
         "redis" => vec!["redis-cli", "--pipe"],
-        "mongo" => vec!["mongorestore", "--archive"],
-        _ => vec![],
+        "mongo" => vec!["mongorestore", "--archive", "--stopOnError"],
+        _ => anyhow::bail!("unsupported restore kind"),
+    };
+    if !encrypted {
+        return Ok(command);
     }
+    // Read the single identity line before handing the ciphertext to age.
+    // Keep the key off disk and out of argv. If pipefail is unavailable,
+    // fail before starting the database command.
+    let mut wrapped = vec![
+        "sh",
+        "-ec",
+        r#"set -o pipefail
+command -v age >/dev/null
+IFS= read -r identity
+exec 4<&0
+printf '%s\n' "$identity" | age -d -i /dev/fd/3 3<&0 <&4 | "$@""#,
+        "restore",
+    ];
+    wrapped.extend(command);
+    Ok(wrapped)
 }
 
 /// Run the dump via `docker exec`, optionally pipe through `age -r <recipient>`.
@@ -3436,41 +3452,151 @@ async fn dump_database_task(
     Ok(())
 }
 
-/// Stream restore data into the container via `docker exec <restore_cmd>`.
-/// If `age_identity` is non-empty, writes it to a temp file and pipes through `age -d -i <file>`.
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+    use futures::stream;
+    use tokio::io::AsyncReadExt;
+
+    #[test]
+    fn only_a_confirmed_successful_exit_completes_restore() {
+        assert!(check_restore_exit(Some(false), Some(0)).is_ok());
+        assert!(check_restore_exit(Some(true), Some(0)).is_err());
+        assert!(check_restore_exit(None, Some(0)).is_err());
+        assert!(check_restore_exit(Some(false), None).is_err());
+        assert!(check_restore_exit(Some(false), Some(3)).is_err());
+    }
+
+    #[test]
+    fn restore_commands_fail_closed() {
+        let cmd = restore_cmd("postgres", false).unwrap();
+        assert!(cmd[2].contains("ON_ERROR_STOP=1"));
+        assert!(cmd[2].contains(r#""${POSTGRES_USER:-ploydok}""#));
+        assert!(cmd[2].contains(r#""${POSTGRES_DB:-app}""#));
+        let encrypted = restore_cmd("postgres", true).unwrap();
+        assert!(encrypted[2].contains("age -d -i /dev/fd/3"));
+        assert!(encrypted.ends_with(&cmd));
+        assert!(restore_cmd("redis", false).is_ok());
+        assert!(restore_cmd("unknown", false).is_err());
+    }
+
+    #[tokio::test]
+    async fn restore_drains_output_while_writing_and_signals_eof() {
+        let (input, mut peer) = tokio::io::duplex(1);
+        let chunks = stream::iter([Ok(RestoreChunk {
+            payload: Some(restore_chunk::Payload::Data(vec![1, 2, 3])),
+        })]);
+        let output = Box::pin(stream::once(async move {
+            let mut data = Vec::new();
+            peer.read_to_end(&mut data).await.unwrap();
+            assert_eq!(data, [1, 2, 3]);
+            Ok::<_, ()>(())
+        }));
+        let restore = restore_io("postgres", input, output, chunks);
+        tokio::time::timeout(Duration::from_secs(2), restore)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn redis_rejects_rdb_before_writing() {
+        let chunks = stream::iter([Ok(RestoreChunk {
+            payload: Some(restore_chunk::Payload::Data(b"REDIS0011".to_vec())),
+        })]);
+        let mut written = Vec::new();
+        let output = stream::empty::<Result<(), ()>>();
+        assert!(restore_io("redis", &mut written, output, chunks)
+            .await
+            .is_err());
+        assert!(written.is_empty());
+    }
+
+    #[tokio::test]
+    async fn restore_rejects_empty_data_and_redacts_stream_errors() {
+        let empty = stream::empty::<Result<(), ()>>();
+        let restore = restore_io("postgres", tokio::io::sink(), empty, stream::empty());
+        assert!(restore.await.is_err());
+        let output = stream::iter([Err::<(), _>("private output")]);
+        let error = restore_io("postgres", tokio::io::sink(), output, stream::pending())
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "restore output read failed");
+    }
+}
+
+fn check_restore_exit(running: Option<bool>, code: Option<i64>) -> anyhow::Result<()> {
+    anyhow::ensure!(running == Some(false), "restore exit not confirmed");
+    match code {
+        Some(0) => Ok(()),
+        Some(code) => anyhow::bail!("restore command exited with code {code}"),
+        None => anyhow::bail!("restore exit code missing"),
+    }
+}
+
+async fn restore_io<T, E>(
+    kind: &str,
+    mut input: impl tokio::io::AsyncWrite + Unpin,
+    mut output: impl futures::Stream<Item = Result<T, E>> + Unpin,
+    mut stream: impl futures::Stream<Item = Result<RestoreChunk, Status>> + Unpin,
+) -> anyhow::Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let write = async {
+        let mut received = false;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| anyhow::anyhow!("restore stream read failed"))?;
+            let Some(restore_chunk::Payload::Data(data)) = chunk.payload else {
+                anyhow::bail!("expected restore data");
+            };
+            if data.is_empty() {
+                continue;
+            }
+            // redis-cli --pipe expects RESP command arrays, not binary RDB snapshots.
+            if !received && kind == "redis" && data[0] != b'*' {
+                anyhow::bail!("Redis restore requires RESP commands");
+            }
+            received = true;
+            input
+                .write_all(&data)
+                .await
+                .map_err(|_| anyhow::anyhow!("restore input write failed"))?;
+        }
+        anyhow::ensure!(received, "empty restore data");
+        input
+            .shutdown()
+            .await
+            .map_err(|_| anyhow::anyhow!("restore input shutdown failed"))
+    };
+    // Drain both channels concurrently. SQL and diagnostics may contain secrets.
+    let drain = async {
+        while let Some(frame) = output.next().await {
+            frame.map_err(|_| anyhow::anyhow!("restore output read failed"))?;
+        }
+        Ok::<(), anyhow::Error>(())
+    };
+    tokio::try_join!(write, drain)?;
+    Ok(())
+}
+
+/// Stream restore data into the container and verify the command's final status.
 async fn restore_database_task(
     docker: bollard::Docker,
     container_id: &str,
     kind: &str,
-    age_identity: &str,
-    mut stream: tonic::Streaming<RestoreChunk>,
+    identity: &str,
+    stream: tonic::Streaming<RestoreChunk>,
 ) -> anyhow::Result<()> {
-    use bollard::exec::{CreateExecOptions, StartExecOptions, StartExecResults};
     use tokio::io::AsyncWriteExt;
-
-    let cmd = restore_cmd(kind);
-    if cmd.is_empty() {
-        return Err(anyhow::anyhow!("unsupported kind: {kind}"));
+    let encrypted = !identity.is_empty();
+    let identity = identity.trim();
+    if encrypted {
+        anyhow::ensure!(
+            !identity.is_empty() && identity.len() <= 1024 && !identity.contains(['\n', '\r', '\0']),
+            "expected one age identity"
+        );
     }
-
-    // Build final command, with age decryption if identity supplied
-    let final_cmd: Vec<String> = if !age_identity.is_empty() {
-        // Write identity to a tmpfile inside the container via a separate exec
-        // For simplicity, pass identity inline through stdin of a shell wrapper
-        let inner = cmd.join(" ");
-        vec![
-            "sh".to_string(),
-            "-c".to_string(),
-            // age -d reads identity from -i file; we use a here-string via process substitution
-            // but Alpine containers may not support that. Use a tmp file approach:
-            // The identity is written to /tmp/.age_id_$$ before executing restore.
-            format!("age -d -i /dev/stdin | {inner}"),
-        ]
-    } else {
-        cmd.into_iter().map(String::from).collect()
-    };
-
-    let cmd_refs: Vec<&str> = final_cmd.iter().map(String::as_str).collect();
+    let cmd = restore_cmd(kind, encrypted)?;
 
     let exec = docker
         .create_exec(
@@ -3479,12 +3605,12 @@ async fn restore_database_task(
                 attach_stdin: Some(true),
                 attach_stdout: Some(true),
                 attach_stderr: Some(true),
-                cmd: Some(cmd_refs),
+                cmd: Some(cmd),
                 ..Default::default()
             },
         )
         .await
-        .map_err(|e| anyhow::anyhow!("create_exec failed: {e}"))?;
+        .map_err(|_| anyhow::anyhow!("restore exec creation failed"))?;
 
     let start_res = docker
         .start_exec(
@@ -3495,38 +3621,23 @@ async fn restore_database_task(
             }),
         )
         .await
-        .map_err(|e| anyhow::anyhow!("start_exec failed: {e}"))?;
+        .map_err(|_| anyhow::anyhow!("restore exec start failed"))?;
 
-    if let StartExecResults::Attached { mut input, .. } = start_res {
-        // If age_identity is provided, write it first then a separator
-        if !age_identity.is_empty() {
-            input
-                .write_all(age_identity.as_bytes())
-                .await
-                .map_err(|e| anyhow::anyhow!("write age identity failed: {e}"))?;
-            input
-                .write_all(b"\n")
-                .await
-                .map_err(|e| anyhow::anyhow!("write newline failed: {e}"))?;
-        }
-
-        // Stream incoming data chunks to stdin
-        while let Some(chunk) = stream.message().await? {
-            if let Some(restore_chunk::Payload::Data(data)) = chunk.payload {
-                input
-                    .write_all(&data)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("write restore data failed: {e}"))?;
-            }
-        }
-
-        // Close stdin to signal EOF to the container process
-        input
-            .flush()
-            .await
-            .map_err(|e| anyhow::anyhow!("flush failed: {e}"))?;
-        drop(input);
+    let StartExecResults::Attached { mut input, output } = start_res else {
+        anyhow::bail!("restore exec detached");
+    };
+    if encrypted {
+        input.write_all(identity.as_bytes()).await
+            .map_err(|_| anyhow::anyhow!("restore identity write failed"))?;
+        input.write_all(b"\n").await
+            .map_err(|_| anyhow::anyhow!("restore identity write failed"))?;
     }
+    restore_io(kind, input, output, stream).await?;
+    let inspected = docker
+        .inspect_exec(&exec.id)
+        .await
+        .map_err(|_| anyhow::anyhow!("restore exec inspection failed"))?;
+    check_restore_exit(inspected.running, inspected.exit_code)?;
 
     tracing::info!(container_id = %container_id, kind = %kind, "restore completed");
     Ok(())
