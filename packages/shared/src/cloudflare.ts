@@ -28,10 +28,96 @@ export const CloudflareConnectionSchema = z
   })
   .strict()
 
+/**
+ * What a workspace can ask for, and the OAuth scopes each choice needs. Taken
+ * from the permissions Cloudflare documents for the endpoints we call. A write
+ * scope also reads.
+ */
+export const CLOUDFLARE_FEATURE_SCOPES = {
+  dns: ["zone.read", "dns.write"],
+  cdn: [
+    "cache-settings.write",
+    "account-rulesets.write",
+    "account-rule-lists.write",
+    "cache.purge",
+  ],
+  tunnels: ["argotunnel.write"],
+  access: ["access.read", "access-acct.read"],
+} as const
+export const CloudflareFeatureSchema = z.enum([
+  "dns",
+  "cdn",
+  "tunnels",
+  "access",
+])
+export type CloudflareFeature = z.infer<typeof CloudflareFeatureSchema>
+
+type CloudflareScope =
+  (typeof CLOUDFLARE_FEATURE_SCOPES)[CloudflareFeature][number]
+
+/**
+ * Every scope the OAuth client must allow, as Cloudflare's picker shows it:
+ * the row name, then the box to tick. Same order as the picker, top to bottom.
+ * The picker calls the tunnel scope "Argo Tunnel (Legacy)", while Cloudflare's
+ * API calls it "Cloudflare Tunnel Write".
+ */
+export const CLOUDFLARE_SCOPE_PICKER: Record<
+  CloudflareScope,
+  { name: string; box: "Edit" | "Read" | "Purge" }
+> = {
+  "dns.write": { name: "DNS", box: "Edit" },
+  "zone.read": { name: "Zone", box: "Read" },
+  "account-rule-lists.write": { name: "Account Rule Lists", box: "Edit" },
+  "account-rulesets.write": { name: "Account Rulesets", box: "Edit" },
+  "access.read": { name: "Access: Apps and Policies", box: "Read" },
+  "access-acct.read": {
+    name: "Access: Organizations, Identity Providers, and Groups",
+    box: "Read",
+  },
+  "argotunnel.write": { name: "Argo Tunnel (Legacy)", box: "Edit" },
+  "cache.purge": { name: "Cache", box: "Purge" },
+  "cache-settings.write": { name: "Cache Settings", box: "Edit" },
+}
+
+export function cloudflareGrantedFeatures(
+  scopes: readonly string[]
+): CloudflareFeature[] {
+  return CloudflareFeatureSchema.options.filter((feature) =>
+    CLOUDFLARE_FEATURE_SCOPES[feature].every((scope) => scopes.includes(scope))
+  )
+}
+
+export const CloudflareOAuthStartSchema = z
+  .object({ features: z.array(CloudflareFeatureSchema).max(4) })
+  .strict()
+export const CloudflareOAuthClientSchema = z
+  .object({
+    client_id: z
+      .string()
+      .trim()
+      .min(8)
+      .max(256)
+      .regex(/^[\w.~-]+$/),
+    client_secret: z
+      .string()
+      .trim()
+      .min(8)
+      .max(512)
+      .regex(/^[\x21-\x7e]+$/),
+  })
+  .strict()
+export const CloudflareOAuthCompleteSchema = z
+  .object({
+    state: z.string().min(20).max(128),
+    code: z.string().min(1).max(2048).optional(),
+  })
+  .strict()
+
 export interface CloudflareZone {
   id: string
   name: string
   accountId: string | null
+  accountName: string | null
   plan: string | null
   status: string
 }
@@ -126,11 +212,43 @@ export interface CloudflareDnsRecord {
   modified_on: string
 }
 
-export interface CloudflareWorkspace {
+export interface CloudflareConnection {
   connected: boolean
+  /** The credential API calls use. OAuth wins when both exist. */
+  method: "oauth" | "token" | null
   accountId: string | null
-  updatedAt: string | null
-  zones: CloudflareZone[]
+  /** DNS-01 certificates only work with this token: Caddy keeps it for months. */
+  hasApiToken: boolean
+  oauth: {
+    status: "active" | "expired"
+    features: CloudflareFeature[]
+    grantedBy: string | null
+    grantedAt: string
+    refreshedAt: string
+  } | null
+  client: { configured: boolean; canManage: boolean }
+}
+
+/** The OAuth application of the instance, for its administrators. */
+export interface CloudflareOAuthClient {
+  configured: boolean
+  clientId: string | null
+  redirectUri: string
+}
+
+/** One application of the workspace, seen from Cloudflare. */
+export interface CloudflareApplication {
+  id: string
+  name: string
+  status: string
+  hostnames: string[]
+  cdn: {
+    hostname: string
+    status: "pending" | "syncing" | "configured" | "failed" | "disabled"
+    error: string | null
+    lastPurgedAt: string | null
+  } | null
+  tunnels: { hostname: string; tunnel: string }[]
 }
 
 export const CloudflareTunnelCreateSchema = z

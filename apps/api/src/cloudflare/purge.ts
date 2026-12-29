@@ -42,8 +42,8 @@ export async function purgeCloudflareForApp(
     const row = rows[0]
     if (!row || row.cdn.status !== "configured") return false
 
-    const { client } = await workspaceClient(db, row.orgId, opts.fetchFn)
     try {
+      const { client } = await workspaceClient(db, row.orgId, opts.fetchFn)
       await client.purgeHostname(row.cdn.zone_id, row.cdn.hostname)
     } catch (error) {
       await db

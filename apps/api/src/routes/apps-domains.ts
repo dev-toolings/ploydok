@@ -23,6 +23,9 @@ import { childLogger } from "../logger"
 import type { AuthUser } from "../auth/middleware"
 import { requireSecondFactor } from "../auth/middleware"
 import { encryptField, decryptField } from "../github/app-credentials"
+import { listDomainAccess } from "../domains/access"
+import { resolveCertificateValidation } from "../domains/caddy-tls"
+import type { CloudflareFetch } from "../cloudflare/client"
 import { parseAndValidateCert } from "../domains/cert-parser"
 import {
   assertDomainAvailable,
@@ -60,25 +63,24 @@ const log = childLogger("domains")
 // Validation schemas
 // ---------------------------------------------------------------------------
 
-const Dns01ProviderEnum = z.enum([
-  "cloudflare",
-  "route53",
-  "ovh",
-  "digitalocean",
-])
+// Only providers whose credentials getCaddyTlsOptionsForDomain can supply.
+const Dns01ProviderEnum = z.enum(["cloudflare"])
+
+// "auto" is resolved on write: the stored mode is always http01 or dns01.
+const TlsModeEnum = z.enum(["auto", "http01", "dns01"])
 
 const AddDomainBody = z.object({
   hostname: z
     .string()
     .min(4, "Hostname too short")
     .max(255, "Hostname too long"),
-  tls_mode: z.enum(["http01", "dns01"]).optional().default("http01"),
+  tls_mode: TlsModeEnum.optional().default("http01"),
   dns01_provider: Dns01ProviderEnum.optional(),
   wildcard: z.boolean().optional().default(false),
 })
 
 const SwitchTlsModeBody = z.object({
-  tls_mode: z.enum(["http01", "dns01"]),
+  tls_mode: TlsModeEnum,
   dns01_provider: Dns01ProviderEnum.optional(),
 })
 
@@ -178,8 +180,32 @@ async function tryCaddyRemoveDomain(
 // Router factory
 // ---------------------------------------------------------------------------
 
-export function createAppsDomainsRouter(db: Db): Hono {
+export function createAppsDomainsRouter(
+  db: Db,
+  cloudflareFetch?: CloudflareFetch
+): Hono {
   const router = new Hono()
+
+  async function resolveTls(
+    appId: string,
+    hostname: string,
+    body: z.infer<typeof SwitchTlsModeBody>
+  ) {
+    if (body.tls_mode !== "auto")
+      return {
+        tls_mode: body.tls_mode,
+        dns01_provider: body.dns01_provider ?? null,
+      }
+    return resolveCertificateValidation(db, appId, hostname, cloudflareFetch)
+  }
+
+  const wildcardZoneError = {
+    error: {
+      code: "WILDCARD_ZONE_REQUIRED",
+      message:
+        "Wildcard domains need an active Cloudflare zone connected to this workspace and a Cloudflare API token saved in the Cloudflare page, Connection tab. An OAuth connection alone is not enough",
+    },
+  }
 
   const sf = requireSecondFactor(db)
 
@@ -202,6 +228,29 @@ export function createAppsDomainsRouter(db: Db): Hono {
     const rows = await listDomainsForApp(db, appId)
 
     return c.json({ domains: rows.map(serializeDomain) })
+  })
+
+  // -------------------------------------------------------------------------
+  // GET /:id/domains/access: How visitors reach each hostname (live DNS)
+  // -------------------------------------------------------------------------
+
+  router.get("/:id/domains/access", async (c) => {
+    const user = getUser(c)
+    const appId = c.req.param("id")
+
+    const app = await getAppForUser(db, appId, user.id)
+    if (!app) {
+      return c.json(
+        { error: { code: "NOT_FOUND", message: "App not found" } },
+        404
+      )
+    }
+
+    const rows = await listDomainsForApp(db, appId)
+    const hostnames = rows.map((row) => row.hostname)
+    if (app.domain) hostnames.push(app.domain)
+
+    return c.json({ access: await listDomainAccess(db, appId, hostnames) })
   })
 
   // -------------------------------------------------------------------------
@@ -243,7 +292,7 @@ export function createAppsDomainsRouter(db: Db): Hono {
       )
     }
 
-    if (normalized.isWildcard && body.tls_mode !== "dns01") {
+    if (normalized.isWildcard && body.tls_mode === "http01") {
       return c.json(
         {
           error: {
@@ -268,6 +317,8 @@ export function createAppsDomainsRouter(db: Db): Hono {
     }
 
     const hostname = normalized.hostname
+    const tls = await resolveTls(appId, hostname, body)
+    if (!tls) return c.json(wildcardZoneError, 400)
 
     const verifyToken = randomBytes(16).toString("hex")
     let row: Awaited<ReturnType<typeof addDomain>>
@@ -277,8 +328,7 @@ export function createAppsDomainsRouter(db: Db): Hono {
         await lockDomain(txDb, hostname)
         await assertDomainAvailable(txDb, hostname)
         return addDomain(txDb, appId, hostname, {
-          tls_mode: body.tls_mode,
-          dns01_provider: body.dns01_provider ?? null,
+          ...tls,
           verify_token: verifyToken,
           requested_by_user_id: user.id,
           verify_source: "api",
@@ -425,7 +475,7 @@ export function createAppsDomainsRouter(db: Db): Hono {
       )
     }
 
-    if (domain.hostname.startsWith("*.") && body.tls_mode !== "dns01") {
+    if (domain.hostname.startsWith("*.") && body.tls_mode === "http01") {
       return c.json(
         {
           error: {
@@ -449,10 +499,10 @@ export function createAppsDomainsRouter(db: Db): Hono {
       )
     }
 
-    const updated = await updateDomainDns01(db, domainId, {
-      tls_mode: body.tls_mode,
-      dns01_provider: body.dns01_provider ?? null,
-    })
+    const tls = await resolveTls(appId, domain.hostname, body)
+    if (!tls) return c.json(wildcardZoneError, 400)
+
+    const updated = await updateDomainDns01(db, domainId, tls)
     let domainForResponse = updated ?? domain
 
     // Re-enqueue verification on mode switch

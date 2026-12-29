@@ -43,7 +43,7 @@ type TunnelProps = {
   zones: Array<CloudflareZone>
 }
 
-function TunnelDialog({
+export function TunnelDialog({
   org,
   accountId,
   zones,

@@ -93,6 +93,29 @@ export function createTunnelRouter(
     return { row, client, remote: new TunnelClient(client, row.account_id) }
   }
 
+  /**
+   * Host header our own route carries at Cloudflare. An interrupted update
+   * leaves the row unconfigured with the new app_id and the old origin_host,
+   * while the remote route may already target the new app's domain.
+   */
+  async function liveOrigin(
+    org: string,
+    saved: typeof cloudflare_tunnel_routes.$inferSelect,
+    config: TunnelConfig
+  ) {
+    if (saved.status === "configured" || !saved.app_id) return saved.origin_host
+    const live = config.ingress.find((r) => r.hostname === saved.hostname)
+    if (live?.service !== (await runtime.origin())) return saved.origin_host
+    const [app] = await db
+      .select({ domain: apps.domain })
+      .from(apps)
+      .where(and(eq(apps.project_id, org), eq(apps.id, saved.app_id)))
+      .limit(1)
+    return app?.domain && live.originRequest?.httpHostHeader === app.domain
+      ? app.domain
+      : saved.origin_host
+  }
+
   router.post("/connectors", async (c) => {
     const data = cloudflareInput(
       manualConnector,
@@ -392,12 +415,8 @@ export function createTunnelRouter(
     }
     const plan = await client.planProxy(dns)
     const config = await remote.config(row.id)
-    const desired = changeIngress(
-      config,
-      input.hostname,
-      existing?.origin_host ?? null,
-      route
-    )
+    const previous = existing ? await liveOrigin(org, existing, config) : null
+    const desired = changeIngress(config, input.hostname, previous, route)
     const where = and(
       eq(cloudflare_tunnel_routes.hostname, input.hostname),
       eq(cloudflare_tunnel_routes.tunnel_id, row.id)
@@ -417,8 +436,21 @@ export function createTunnelRouter(
         .returning()
       if (!added.length) throw new CloudflareError("CF_ROUTE_CONFLICT", 409)
     }
+    let applied = false
     try {
+      // Record both possible remote origins before the call: the current one,
+      // and the requested one through app_id. See liveOrigin.
+      if (previous)
+        await db
+          .update(cloudflare_tunnel_routes)
+          .set({
+            app_id: input.appId,
+            origin_host: previous,
+            status: "pending",
+          })
+          .where(where)
       await remote.configure(row.id, desired)
+      applied = true
       await db
         .update(cloudflare_tunnel_routes)
         .set({
@@ -442,7 +474,16 @@ export function createTunnelRouter(
     } catch (error) {
       await db
         .update(cloudflare_tunnel_routes)
-        .set({ status: "failed" })
+        .set({
+          status: "failed",
+          // A clear refusal changed nothing remotely: keep the app it serves.
+          ...(existing &&
+          !applied &&
+          error instanceof CloudflareError &&
+          [403, 404, 409, 429].includes(error.status)
+            ? { app_id: existing.app_id }
+            : {}),
+        })
         .where(where)
       throw error
     }
@@ -473,7 +514,12 @@ export function createTunnelRouter(
       .limit(1)
     if (!route) throw new CloudflareError("CF_NOT_FOUND", 404)
     const config: TunnelConfig = await remote.config(row.id)
-    const next = changeIngress(config, hostname, route.origin_host, null)
+    const next = changeIngress(
+      config,
+      hostname,
+      await liveOrigin(c.get("org_id"), route, config),
+      null
+    )
     if (input.deleteDns) {
       if (!route.dns_record_id)
         throw new CloudflareError("CF_DNS_CONFLICT", 409)

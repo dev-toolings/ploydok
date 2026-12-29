@@ -1,7 +1,7 @@
 {
   "cloudflare": {
     "title": "Cloudflare",
-    "description": "Manage DNS zones, tunnels and R2 storage."
+    "description": "Manage the Cloudflare connection, DNS, cache and tunnels."
   },
   "product": {
     "title": "Ploydok",
@@ -226,5 +226,9 @@
   "notificationHistory": {
     "title": "Notifications",
     "description": "History of the events on your apps and databases."
+  },
+  "cloudflareSettings": {
+    "title": "Cloudflare settings",
+    "description": "Prepare the Cloudflare OAuth application of this instance."
   }
 }

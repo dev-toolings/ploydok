@@ -96,6 +96,8 @@ export type { AppDeleteJobRow, AppDeleteJobInsert } from "./app-delete-jobs"
 export {
   app_cloudflare_cdn,
   cloudflare_connections,
+  cloudflare_oauth_client,
+  cloudflare_oauth_grants,
   cloudflare_tunnels,
   cloudflare_tunnel_routes,
 } from "./cloudflare-cdn"
@@ -104,6 +106,7 @@ export type {
   AppCloudflareCdnRow,
   CloudflareConnectionInsert,
   CloudflareConnectionRow,
+  CloudflareOAuthGrantRow,
 } from "./cloudflare-cdn"
 export { provider_credentials } from "./provider-credentials"
 export type {

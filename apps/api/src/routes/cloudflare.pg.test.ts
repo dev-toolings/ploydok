@@ -10,15 +10,23 @@ import {
   memberships,
   cloudflare_tunnels,
   cloudflare_connections,
+  cloudflare_tunnel_routes,
+  domains,
+  secrets,
   type Db,
 } from "@ploydok/db"
 import { createCloudflareRouter, type CloudflareEnv } from "./cloudflare"
 import { createCdnRouter } from "./apps-cdn"
 import { purgeCloudflareForApp } from "../cloudflare/purge"
-import { getCaddyTlsOptionsForDomain } from "../domains/caddy-tls"
+import {
+  getCaddyTlsOptionsForDomain,
+  resolveCertificateValidation,
+} from "../domains/caddy-tls"
+import { listDomainAccess } from "../domains/access"
 import { makeTestDb, TEST_PG_URL } from "../test/db-helpers"
 import { cloudflareFixture } from "../test/cloudflare"
 import type { AuthUser } from "../auth/middleware"
+import type { CloudflareFetch } from "../cloudflare/client"
 
 describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
   let db: Db
@@ -33,6 +41,21 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
   let router: Hono<CloudflareEnv>
   let token: string
   let installCalls: number
+  let routeHost: string
+  // Overrides one Cloudflare answer; null falls through to the fixture.
+  let intercept: (
+    path: string,
+    method: string,
+    forward: () => Promise<Response>
+  ) => Promise<Response> | null
+  const fetchFn: CloudflareFetch = (target, init) => {
+    const forward = () => cf.fetchFn(target, init)
+    const path = new URL(target instanceof Request ? target.url : target)
+      .pathname
+    return intercept(path, init?.method ?? "GET", forward) ?? forward()
+  }
+  const refuse = async () =>
+    Response.json({ success: false, result: null }, { status: 403 })
 
   async function send(method: string, url: string, body?: object) {
     const res = await router.request(url, {
@@ -115,6 +138,8 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
       updated_at: now,
     })
     installCalls = 0
+    routeHost = "app.localhost"
+    intercept = () => null
     router = new Hono<CloudflareEnv>()
     router.use("*", async (c, next) => {
       c.set("user", user)
@@ -123,9 +148,9 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
     router.route(
       "/orgs",
       createCloudflareRouter(db, {
-        fetchFn: cf.fetchFn,
+        fetchFn,
         runtime: {
-          routeHost: async () => "app.localhost",
+          routeHost: async () => routeHost,
           origin: async () => "http://caddy:8181",
           install: async () => {
             installCalls++
@@ -137,7 +162,7 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
         },
       })
     )
-    router.route("/apps", createCdnRouter(db, { cloudflareFetch: cf.fetchFn }))
+    router.route("/apps", createCdnRouter(db, { cloudflareFetch: fetchFn }))
   })
 
   afterEach(async () => {
@@ -191,6 +216,57 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
     expect(tls?.providerConfig?.api_token === token).toBeTrue()
     expect(tls?.providerConfig).not.toHaveProperty("zone_id")
     expect((await send("DELETE", base + "/connection")).status).toBe(200)
+  })
+
+  it("picks DNS-01 only for hostnames in a connected zone", async () => {
+    const resolve = (hostname: string) =>
+      resolveCertificateValidation(db, appId, hostname, fetchFn)
+    const http01 = { tls_mode: "http01", dns01_provider: null } as const
+    const dns01 = { tls_mode: "dns01", dns01_provider: "cloudflare" } as const
+    expect(await resolve("app.example.test")).toEqual(http01)
+    expect(await resolve("*.example.test")).toBeNull()
+    await connect()
+    expect(await resolve("app.example.test")).toEqual(dns01)
+    expect(await resolve("*.example.test")).toEqual(dns01)
+    expect(await resolve("app.another.test")).toEqual(http01)
+    expect(await resolve("*.another.test")).toBeNull()
+    // An unsupported provider must fail instead of falling back to HTTP-01.
+    await expect(
+      getCaddyTlsOptionsForDomain(db, appId, "dns01", "route53")
+    ).rejects.toThrow("not supported")
+    // Records of a zone that is not delegated yet are not public.
+    cf.zone.status = "pending"
+    expect(await resolve("app.example.test")).toEqual(http01)
+  })
+
+  it("lists how the hostnames of an app are reached", async () => {
+    await connect()
+    const [connection] = await db
+      .select()
+      .from(cloudflare_connections)
+      .where(eq(cloudflare_connections.org_id, org))
+    const id = "tunnel-" + org
+    await db.insert(cloudflare_tunnels).values({
+      id,
+      connection_id: connection!.id,
+      account_id: cf.accountId,
+      name: id,
+    })
+    const hostname = org + ".example.test"
+    await db.insert(cloudflare_tunnel_routes).values({
+      hostname,
+      tunnel_id: id,
+      app_id: appId,
+      zone_id: cf.zone.id,
+      origin_host: "app.localhost",
+      status: "configured",
+    })
+    expect(
+      await listDomainAccess(db, appId, ["a.test"], async () => "cloudflare")
+    ).toEqual([
+      { hostname: "a.test", access: "cloudflare" },
+      { hostname, access: "tunnel" },
+    ])
   })
 
   it("scopes record edits to the selected zone and checks the version on deletion", async () => {
@@ -421,5 +497,132 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
       ).status
     ).toBe(404)
     expect(cf.tunnels.has(foreign.id)).toBeTrue()
+  })
+
+  it("keeps a connection that renews DNS-01 certificates", async () => {
+    await connect()
+    const now = new Date()
+    await db.insert(domains).values({
+      id: "domain-" + org,
+      app_id: appId,
+      hostname: "*." + org + "." + cf.zone.name,
+      tls_mode: "dns01",
+      dns01_provider: "cloudflare",
+    })
+    const rotate = () =>
+      send("PUT", base + "/connection", { api_token: token })
+    const blocked = await send("DELETE", base + "/connection")
+    expect(blocked.status).toBe(409)
+    expect(blocked.data.error.code).toBe("CF_IN_USE")
+    expect((await rotate()).status).toBe(200)
+    intercept = (path) =>
+      path.endsWith("/zones")
+        ? Promise.resolve(
+            Response.json({
+              success: true,
+              result: [{ ...cf.zone, id: "c".repeat(32), name: "other.test" }],
+            })
+          )
+        : null
+    expect((await rotate()).data.error?.code).toBe("CF_IN_USE")
+    intercept = () => null
+    await db.insert(secrets).values({
+      id: "secret-" + org,
+      app_id: appId,
+      scope: "shared",
+      phase: "runtime",
+      key: "CLOUDFLARE_API_TOKEN",
+      value_ciphertext: Buffer.from("x"),
+      nonce: Buffer.from("x"),
+      created_at: now,
+    })
+    expect((await send("DELETE", base + "/connection")).status).toBe(200)
+  })
+
+  it("disables the CDN locally only on request and only when Cloudflare refuses access", async () => {
+    await connect()
+    expect((await send("PUT", cdn + "/cloudflare", input())).status).toBe(200)
+    const off = { mode: "off", disable_locally: true }
+    intercept = (path) =>
+      path.includes("/rulesets") ? Promise.reject(new Error("offline")) : null
+    expect((await send("PUT", cdn, off)).status).toBe(502)
+    intercept = (path) => (path.includes("/rulesets") ? refuse() : null)
+    expect((await send("PUT", cdn, { mode: "off" })).status).toBe(403)
+    expect((await send("GET", cdn)).data.mode).toBe("external")
+    const forced = await send("PUT", cdn, off)
+    expect(forced.status).toBe(200)
+    expect(forced.data).toMatchObject({
+      mode: "off",
+      remote_rule_may_remain: true,
+    })
+    expect((await send("GET", cdn + "/cloudflare")).data).toMatchObject({
+      status: "disabled",
+      last_sync_error: "CF_PERMISSION",
+    })
+    expect(cf.rules[0]!.enabled).toBeTrue()
+  })
+
+  it("recovers a tunnel route after a lost response without taking a foreign route", async () => {
+    await connect()
+    const id = (
+      await send("POST", base + "/tunnels", {
+        name: "demo",
+        accountId: cf.accountId,
+      })
+    ).data.id as string
+    const path = base + "/tunnels/" + id + "/routes"
+    const hostname = org + ".example.test"
+    const rename = async (domain: string) => {
+      routeHost = domain
+      await db
+        .update(apps)
+        .set({ status: "running", domain })
+        .where(eq(apps.id, appId))
+    }
+    const save = (previousOrigin?: string) =>
+      send("PUT", path, {
+        zoneId: cf.zone.id,
+        hostname,
+        appId,
+        requireAccess: false,
+        ...(previousOrigin && { previousOrigin }),
+      })
+    const remove = () =>
+      send("DELETE", path + "/" + hostname, { confirm: hostname })
+    const loseResponse = async (previousOrigin: string) => {
+      intercept = (url, method, forward) =>
+        method === "PUT" && url.endsWith("/configurations")
+          ? forward().then(() => Promise.reject(new Error("lost")))
+          : null
+      expect((await save(previousOrigin)).status).toBe(502)
+      intercept = () => null
+    }
+    const header = () => cf.configs.get(id)!.ingress[0]!.originRequest!
+    const first = org + "-1.localhost"
+    const second = org + "-2.localhost"
+    const third = org + "-3.localhost"
+    await rename(first)
+    expect((await save()).status).toBe(200)
+
+    await rename(second)
+    await loseResponse(first)
+    expect(header().httpHostHeader).toBe(second)
+    expect((await save(first)).status).toBe(200)
+
+    await rename(third)
+    await loseResponse(second)
+    // The state left when the API dies right after Cloudflare applied it.
+    await db
+      .update(cloudflare_tunnel_routes)
+      .set({ status: "pending" })
+      .where(eq(cloudflare_tunnel_routes.hostname, hostname))
+    header().httpHostHeader = "foreign.localhost"
+    expect((await save(second)).status).toBe(409)
+    expect((await remove()).status).toBe(409)
+    header().httpHostHeader = third
+    expect((await remove()).status).toBe(200)
+    expect(cf.configs.get(id)!.ingress).toEqual([
+      { service: "http_status:404" },
+    ])
   })
 })

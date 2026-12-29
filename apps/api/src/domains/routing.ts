@@ -78,7 +78,7 @@ function isIp(value: string): boolean {
   return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(value) || value.includes(":")
 }
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+export function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("DNS lookup timed out")), timeoutMs)
@@ -512,7 +512,7 @@ export async function publishDomainAlias(
   const route = {
     host: alias.hostname,
     appId: `domain-${alias.id}`,
-    ...(tls ? { tls } : {}),
+    tls,
   }
   if (input.static) {
     if (!input.caddy.upsertStaticRoute) {

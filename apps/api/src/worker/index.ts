@@ -102,6 +102,10 @@ import {
   stopCaddyReconcileCron,
 } from "./jobs/caddy-reconcile"
 import { startAutoHealCron, stopAutoHealCron } from "./jobs/auto-heal"
+import {
+  startCloudflareGrantCron,
+  stopCloudflareGrantCron,
+} from "./jobs/refresh-cloudflare-grants"
 import { startDiskHistorySampler, stopDiskHistorySampler } from "../disk/history"
 import {
   startImageUpdateWatchCron,
@@ -625,6 +629,7 @@ export function startWorker(
   startCveRefreshCron(db)
   startPurgeBuildLogsCron(db)
   startCaddyReconcileCron(db)
+  startCloudflareGrantCron(db)
   if (isDockerCleanupScheduleEnabled(env.PLOYDOK_DOCKER_CLEANUP_ENABLED)) {
     startDockerCleanupCron({ db, queue: dockerCleanupQueue })
   } else {
@@ -658,6 +663,7 @@ export function startWorker(
     stopCveRefreshCron()
     stopPurgeBuildLogsCron()
     stopCaddyReconcileCron()
+    stopCloudflareGrantCron()
     stopDockerCleanupCron()
     stopAutoHealCron()
     stopDiskHistorySampler()

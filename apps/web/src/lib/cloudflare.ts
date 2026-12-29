@@ -4,9 +4,13 @@ import { toast } from "sonner"
 import { ApiError, apiFetch } from "./api"
 import i18n from "./i18n"
 import type {
+  CloudflareApplication,
+  CloudflareConnection,
   CloudflareDnsRecord,
+  CloudflareFeature,
+  CloudflareOAuthClient,
   CloudflareTunnelList,
-  CloudflareWorkspace,
+  CloudflareZone,
 } from "@ploydok/shared"
 
 const base = (org: string) => `/orgs/${encodeURIComponent(org)}/cloudflare`
@@ -26,8 +30,7 @@ export function cloudflareMessage(error: unknown): string {
 export function useCloudflareConnection(org: string, enabled = true) {
   return useQuery({
     queryKey: [...key(org), "connection"],
-    queryFn: () =>
-      apiFetch<Omit<CloudflareWorkspace, "zones">>(base(org) + "/connection"),
+    queryFn: () => apiFetch<CloudflareConnection>(base(org) + "/connection"),
     enabled: !!org && enabled,
     retry: false,
     staleTime: 30_000,
@@ -38,12 +41,94 @@ export function useZones(org: string, enabled: boolean) {
   return useQuery({
     queryKey: [...key(org), "zones"],
     queryFn: async () =>
-      (await apiFetch<Pick<CloudflareWorkspace, "zones">>(base(org) + "/zones"))
+      (await apiFetch<{ zones: Array<CloudflareZone> }>(base(org) + "/zones"))
         .zones,
     enabled: !!org && enabled,
     retry: false,
     staleTime: 60_000,
   })
+}
+
+export function useCloudflareApplications(org: string) {
+  return useQuery({
+    queryKey: [...key(org), "applications"],
+    queryFn: async () =>
+      (
+        await apiFetch<{ applications: Array<CloudflareApplication> }>(
+          base(org) + "/applications"
+        )
+      ).applications,
+    retry: false,
+  })
+}
+
+/** Returns the Cloudflare page where the owner grants the chosen access. */
+export async function requestCloudflareAccess(
+  org: string,
+  features: Array<CloudflareFeature>
+): Promise<string> {
+  const { url } = await apiFetch<{ url: string }>(
+    base(org) + "/connection/oauth",
+    { method: "POST", body: { features } }
+  )
+  return url
+}
+
+/** Ends the round trip. `error` is set when Cloudflare or we refused it. */
+export function useCompleteCloudflareAccess() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (body: { state: string; code?: string }) =>
+      apiFetch<{ orgSlug: string; error: string | null }>(
+        "/cloudflare/oauth/complete",
+        { method: "POST", body }
+      ),
+    onSuccess: ({ orgSlug, error }) => {
+      qc.removeQueries({ queryKey: key(orgSlug) })
+      if (!error) toast.success(i18n.t("cloudflare:connected"))
+    },
+  })
+}
+
+/** The OAuth application is shared by the instance. Administrators only. */
+export function useCloudflareOAuthClient(enabled: boolean) {
+  return useQuery({
+    queryKey: ["cloudflare", "oauth-client"],
+    queryFn: () => apiFetch<CloudflareOAuthClient>("/cloudflare/oauth/client"),
+    enabled,
+    retry: false,
+  })
+}
+
+function useOAuthClientMutation<T>(
+  mutationFn: (input: T) => Promise<unknown>,
+  success: string
+) {
+  const qc = useQueryClient()
+  return useMutation({
+    gcTime: 0,
+    mutationFn,
+    onSuccess: async () => {
+      // Every workspace depends on it.
+      await qc.invalidateQueries({ queryKey: ["cloudflare"] })
+      toast.success(i18n.t("cloudflare:client." + success))
+    },
+  })
+}
+
+export function useSaveCloudflareOAuthClient() {
+  return useOAuthClientMutation(
+    (body: { client_id: string; client_secret: string }) =>
+      apiFetch("/cloudflare/oauth/client", { method: "PUT", body }),
+    "saved"
+  )
+}
+
+export function useRemoveCloudflareOAuthClient() {
+  return useOAuthClientMutation<void>(
+    () => apiFetch("/cloudflare/oauth/client", { method: "DELETE" }),
+    "removed"
+  )
 }
 
 export function useDnsRecords(org: string, zone: string) {
@@ -87,7 +172,7 @@ export function useCloudflareAction<T = { warning?: string }>(org: string) {
       apiFetch<T>(base(org) + path, { method, ...(body ? { body } : {}) }),
     onSuccess: async (data, input) => {
       if (input.path === "/connection" && input.method === "POST") return
-      if (input.path === "/connection")
+      if (input.path.startsWith("/connection"))
         qc.removeQueries({ queryKey: key(org), type: "inactive" })
       await qc.invalidateQueries({ queryKey: key(org) })
       if (input.path.startsWith("/tunnels") || input.path === "/connectors") {

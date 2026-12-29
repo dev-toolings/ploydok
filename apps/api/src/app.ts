@@ -26,6 +26,7 @@ import { appsDomainsRouter } from "./routes/apps-domains"
 import { appsVolumesRouter } from "./routes/apps-volumes"
 import { createCdnRouter } from "./routes/apps-cdn"
 import { createCloudflareRouter } from "./routes/cloudflare"
+import { createCloudflareOAuthRouter } from "./routes/cloudflare-oauth"
 import { createPreviewsRoute } from "./routes/apps-previews"
 import { githubRouter } from "./routes/github"
 import { gitlabRouter } from "./routes/gitlab"
@@ -557,6 +558,10 @@ app.use("/orgs/*", requireAuth(db))
 app.use("/orgs/:orgId/members/invite", invitationOwnerRateLimit)
 app.route("/orgs", createMembershipsRouter(db))
 app.route("/orgs", createCloudflareRouter(db))
+
+// Cloudflare sends the browser back to the web app, which posts the code here.
+app.use("/cloudflare/*", requireAuth(db))
+app.route("/cloudflare", createCloudflareOAuthRouter(db))
 
 // Invitations — preview/register are public; acceptance requires the session
 // whose verified account email matches the invitation.

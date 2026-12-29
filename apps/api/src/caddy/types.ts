@@ -3,7 +3,7 @@
 
 export interface CaddyTlsOptions {
   mode: "http01" | "dns01"
-  // DNS-01 specific: provider module name (e.g. "cloudflare", "route53")
+  // DNS-01 specific: provider module name ("cloudflare")
   provider?: string
   // Arbitrary provider credentials passed as-is into Caddy TLS policy
   providerConfig?: Record<string, string>

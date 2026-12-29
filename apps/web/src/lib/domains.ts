@@ -12,14 +12,16 @@ import type { ApiError } from "./api"
 
 export type TlsStatus = "pending" | "issued" | "failed" | "not_required"
 export type TlsMode = "http01" | "dns01"
-export type Dns01Provider = "cloudflare" | "route53" | "ovh" | "digitalocean"
+/** "auto" lets the API pick the challenge; it always stores a TlsMode. */
+export type TlsModeInput = "auto" | TlsMode
+export type DomainAccess = "direct" | "cloudflare" | "tunnel" | "unknown"
 
 export interface Domain {
   id: string
   hostname: string
   tlsStatus: TlsStatus
   tlsMode: TlsMode
-  dns01Provider: Dns01Provider | null
+  dns01Provider: string | null
   verifyToken: string | null
   verifyError: string | null
   createdAt: string | null
@@ -35,8 +37,8 @@ interface DomainResponse {
 
 export interface CreateDomainParams {
   hostname: string
-  tls_mode?: TlsMode
-  dns01_provider?: Dns01Provider
+  tls_mode?: TlsModeInput
+  dns01_provider?: "cloudflare"
   wildcard?: boolean
 }
 
@@ -66,6 +68,32 @@ export function useDomains(appId: string) {
 }
 
 // ---------------------------------------------------------------------------
+// useDomainAccess: GET /apps/:id/domains/access (live DNS, so never polled)
+// ---------------------------------------------------------------------------
+
+export function useDomainAccess(appId: string) {
+  return useQuery<Array<{ hostname: string; access: DomainAccess }>, ApiError>({
+    queryKey: [...domainsQueryKey(appId), "access"],
+    queryFn: async () => {
+      const data = await apiFetch<{
+        access: Array<{ hostname: string; access: DomainAccess }>
+      }>(`/apps/${appId}/domains/access`)
+      return data.access
+    },
+    enabled: Boolean(appId),
+    staleTime: 60_000,
+  })
+}
+
+function notifyDomainError(error: ApiError, fallback: string) {
+  if (error.code === "WILDCARD_ZONE_REQUIRED") {
+    toast.error(i18n.t("apps:domains.wildcardZoneRequired"))
+    return
+  }
+  notifyMutationError(error, fallback)
+}
+
+// ---------------------------------------------------------------------------
 // useCreateDomain — POST /apps/:id/domains
 // ---------------------------------------------------------------------------
 
@@ -86,7 +114,7 @@ export function useCreateDomain(appId: string) {
       void qc.invalidateQueries({ queryKey: domainsQueryKey(appId) })
     },
     onError: (error) => {
-      notifyMutationError(error, i18n.t("apps:toasts.addDomainFailed"))
+      notifyDomainError(error, i18n.t("apps:toasts.addDomainFailed"))
     },
   })
 }
@@ -126,7 +154,11 @@ export function useSwitchTlsMode(appId: string) {
   return useMutation<
     Domain,
     ApiError,
-    { domainId: string; tls_mode: TlsMode; dns01_provider?: Dns01Provider }
+    {
+      domainId: string
+      tls_mode: TlsModeInput
+      dns01_provider?: "cloudflare"
+    }
   >({
     mutationFn: async ({ domainId, ...body }) => {
       const data = await apiFetch<DomainResponse>(
@@ -140,7 +172,7 @@ export function useSwitchTlsMode(appId: string) {
       void qc.invalidateQueries({ queryKey: domainsQueryKey(appId) })
     },
     onError: (error) => {
-      notifyMutationError(error, i18n.t("apps:toasts.switchTlsFailed"))
+      notifyDomainError(error, i18n.t("apps:toasts.switchTlsFailed"))
     },
   })
 }

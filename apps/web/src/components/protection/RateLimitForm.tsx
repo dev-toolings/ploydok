@@ -31,8 +31,8 @@ export function RateLimitForm({ appId }: RateLimitFormProps): React.JSX.Element 
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between">
+    <div className="flex flex-col gap-3 py-3">
+      <div className="flex items-center justify-between gap-4">
         <div>
           <p className="text-sm font-medium">{t("protection.rateLimit")}</p>
           <p className="text-xs text-muted-foreground">
@@ -40,6 +40,7 @@ export function RateLimitForm({ appId }: RateLimitFormProps): React.JSX.Element 
           </p>
         </div>
         <Switch
+          aria-label={t("protection.rateLimit")}
           checked={enabled}
           onCheckedChange={(v) => {
             setEnabled(v)
@@ -49,7 +50,7 @@ export function RateLimitForm({ appId }: RateLimitFormProps): React.JSX.Element 
       </div>
 
       {enabled && (
-        <div className="flex flex-col gap-3 rounded-md border border-border p-4">
+        <div className="flex flex-col gap-3 rounded-lg bg-panel p-3">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="rl-rps">{t("protection.rpsLabel")}</Label>
             <Input

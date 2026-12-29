@@ -28,8 +28,9 @@ export const cloudflare_connections = pgTable(
       .references(() => projects.id, { onDelete: "cascade" }),
     label: text("label").notNull().default("Cloudflare"),
     account_id: text("account_id"),
-    api_token_enc: bytea("api_token_enc").notNull(),
-    api_token_nonce: bytea("api_token_nonce").notNull(),
+    // Null when the workspace only uses OAuth. DNS-01 always needs this token.
+    api_token_enc: bytea("api_token_enc"),
+    api_token_nonce: bytea("api_token_nonce"),
     created_by_user_id: text("created_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
@@ -47,6 +48,49 @@ export const cloudflare_connections = pgTable(
     ),
   ]
 )
+
+/** Singleton row (id = 'singleton'): the instance's Cloudflare OAuth client. */
+export const cloudflare_oauth_client = pgTable("cloudflare_oauth_client", {
+  id: text("id").primaryKey(),
+  client_id: text("client_id").notNull(),
+  client_secret_enc: bytea("client_secret_enc").notNull(),
+  client_secret_nonce: bytea("client_secret_nonce").notNull(),
+  updated_by_user_id: text("updated_by_user_id").references(() => users.id, {
+    onDelete: "set null",
+  }),
+  updated_at: timestamp("updated_at", { withTimezone: true, mode: "date" })
+    .notNull()
+    .defaultNow(),
+})
+
+export const cloudflare_oauth_grants = pgTable("cloudflare_oauth_grants", {
+  connection_id: text("connection_id")
+    .primaryKey()
+    .references(() => cloudflare_connections.id, { onDelete: "cascade" }),
+  // The OAuth client that issued the tokens. Only it can refresh them.
+  client_id: text("client_id").notNull(),
+  access_token_enc: bytea("access_token_enc").notNull(),
+  access_token_nonce: bytea("access_token_nonce").notNull(),
+  refresh_token_enc: bytea("refresh_token_enc").notNull(),
+  refresh_token_nonce: bytea("refresh_token_nonce").notNull(),
+  expires_at: timestamp("expires_at", {
+    withTimezone: true,
+    mode: "date",
+  }).notNull(),
+  scopes: text("scopes").array().notNull(),
+  status: text("status", { enum: ["active", "expired"] })
+    .notNull()
+    .default("active"),
+  granted_by_user_id: text("granted_by_user_id").references(() => users.id, {
+    onDelete: "set null",
+  }),
+  granted_at: timestamp("granted_at", { withTimezone: true, mode: "date" })
+    .notNull()
+    .defaultNow(),
+  refreshed_at: timestamp("refreshed_at", { withTimezone: true, mode: "date" })
+    .notNull()
+    .defaultNow(),
+})
 
 export const app_cloudflare_cdn = pgTable("app_cloudflare_cdn", {
   app_id: text("app_id")
@@ -128,5 +172,7 @@ export const cloudflare_tunnel_routes = pgTable(
 export type CloudflareConnectionRow = typeof cloudflare_connections.$inferSelect
 export type CloudflareConnectionInsert =
   typeof cloudflare_connections.$inferInsert
+export type CloudflareOAuthGrantRow =
+  typeof cloudflare_oauth_grants.$inferSelect
 export type AppCloudflareCdnRow = typeof app_cloudflare_cdn.$inferSelect
 export type AppCloudflareCdnInsert = typeof app_cloudflare_cdn.$inferInsert

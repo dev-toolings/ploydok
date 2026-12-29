@@ -51,6 +51,7 @@ function zoneSummary(zone: CfZone): CloudflareZone {
     id: zone.id,
     name: zone.name.toLowerCase(),
     accountId: zone.account?.id ?? null,
+    accountName: zone.account?.name ?? null,
     plan: zone.plan?.name ?? null,
     status: zone.status ?? "unknown",
   }
