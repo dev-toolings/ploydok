@@ -22,6 +22,13 @@ function task(
 }
 
 describe("taskIsHealthy", () => {
+  it("does not publish an app until Swarm advertises its endpoint", () => {
+    const running = task({ running: true, healthStatus: "healthy" })
+    expect(taskIsHealthy({ ...running, serviceBinding: "pending" })).toBe(false)
+    expect(taskIsHealthy({ ...running, serviceBinding: "missing" })).toBe(false)
+    expect(taskIsHealthy({ ...running, serviceBinding: "ready" })).toBe(true)
+  })
+
   it("requires a running task and the explicit healthy health status", () => {
     expect(
       taskIsHealthy(task({ running: true, healthStatus: "healthy" }))
@@ -133,7 +140,13 @@ describe("Swarm rollout convergence", () => {
   })
   function agentFor(snapshots: ListServiceTasksResponse[]) {
     let polls = 0
+    const stopped: string[] = []
     const agent = {
+      containerStop(req: { containerId: string }, callback: (err: null, result: object) => void) {
+        stopped.push(req.containerId)
+        callback(null, {})
+        return {}
+      },
       listServiceTasks(_req: unknown, callback: (err: null, result: ListServiceTasksResponse) => void) {
         callback(null, snapshots[Math.min(polls++, snapshots.length - 1)]!)
         return {}
@@ -147,7 +160,7 @@ describe("Swarm rollout convergence", () => {
         return stream
       },
     } as unknown as InstanceType<typeof AgentClient>
-    return { agent, polls: () => polls }
+    return { agent, stopped, polls: () => polls }
   }
   const wait = (agent: InstanceType<typeof AgentClient>, extra = {}) => waitForServiceHealthy({
     agent, serviceName: "ploydok-app-demo", replicas: 1, channel: "test",
@@ -186,6 +199,44 @@ describe("Swarm rollout convergence", () => {
     const snapshot = { updateState: "", tasks: [healthy()] }
     const { agent } = agentFor([snapshot])
     expect(await wait(agent, { expectUpdate: false })).toBe(snapshot)
+  })
+
+  it("lets a transient registration settle without stopping a task", async () => {
+    const ready = { updateState: "", tasks: [healthy({ serviceBinding: "ready" })] }
+    const fixture = agentFor([
+      { updateState: "", tasks: [healthy({ serviceBinding: "pending" })] },
+      { updateState: "", tasks: [healthy({ serviceBinding: "missing" })] },
+      ready,
+    ])
+    expect(await wait(fixture.agent, { expectUpdate: false, repairBinding: true })).toBe(ready)
+    expect(fixture.stopped).toEqual([])
+  })
+
+  it("replaces only the confirmed unadvertised task once and waits for its successor", async () => {
+    const unbound = healthy({ serviceBinding: "missing" })
+    const snapshot = { updateState: "completed", tasks: [
+      unbound,
+      healthy({ slot: 2, id: "serving", containerId: "good", serviceBinding: "ready" }),
+      healthy({ slot: 3, containerId: "stale", matchesServiceSpec: false, serviceBinding: "missing" }),
+    ] }
+    const ready = { updateState: "completed", tasks: [
+      healthy({ id: "new", containerId: "replacement", serviceBinding: "ready" }), snapshot.tasks[1]!,
+    ] }
+    const fixture = agentFor([snapshot, snapshot, snapshot, ready])
+    expect(await wait(fixture.agent, { replicas: 2, repairBinding: true })).toBe(ready)
+    expect(fixture.stopped).toEqual(["container-1"])
+  })
+
+  it("does not keep recycling a broken slot, or restart tasks on a read-only check", async () => {
+    const missing = { updateState: "completed", tasks: [healthy({ serviceBinding: "missing" })] }
+    const second = { updateState: "completed", tasks: [healthy({
+      serviceBinding: "missing", id: "new", containerId: "replacement",
+    })] }
+    for (const repairBinding of [true, false]) {
+      const fixture = agentFor([missing, missing, second])
+      await expect(wait(fixture.agent, { repairBinding, timeoutMs: 45 })).rejects.toThrow("binding=missing")
+      expect(fixture.stopped).toEqual(repairBinding ? ["container-1"] : [])
+    }
   })
 
   it("waits for update completion and all desired replica slots before succeeding", async () => {

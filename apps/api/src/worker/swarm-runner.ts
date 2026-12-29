@@ -121,6 +121,7 @@ export function taskIsHealthy(
   hasHealthcheck = true
 ): boolean {
   if (task.running === false) return false
+  if (task.serviceBinding !== undefined && task.serviceBinding !== "ready") return false
   const reportedCheck = task.healthStatus !== undefined && task.healthStatus !== "none"
   const legacyCheck = /\((?:healthy|unhealthy|health:\s*starting)\)/i.test(task.status)
   if (!hasHealthcheck && !reportedCheck && !legacyCheck) {
@@ -148,6 +149,7 @@ export function describeTasks(tasks: readonly SwarmTaskSnapshot[]): string {
         task.healthStatus && task.healthStatus !== "none"
           ? `health=${task.healthStatus}`
           : null,
+        task.serviceBinding ? `binding=${task.serviceBinding}` : null,
         task.error ? `error=${task.error}` : null,
       ]
         .filter(Boolean)
@@ -213,11 +215,14 @@ export async function waitForServiceHealthy(opts: {
   pollMs?: number
   expectUpdate?: boolean
   nativeRollback?: boolean
+  repairBinding?: boolean
 }) {
   const timeoutAt = Date.now() + (opts.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS)
   let last: ListServiceTasksResponse | null = null
   let failure: string | undefined
   let automaticRollback = false
+  let unbound = new Set<string>()
+  const replacedSlots = new Set<number>()
   while (Date.now() < timeoutAt) {
     await fenceDeploySideEffect()
     last = await grpcUnary<ListServiceTasksResponse>(
@@ -250,6 +255,29 @@ export async function waitForServiceHealthy(opts: {
       ? state === "rollback_completed"
       : state === "completed" || (!opts.expectUpdate && state === "")
     if (completed && healthy.size >= opts.replicas) return last
+    // Swarm can lose the service binding while a health check is starting.
+    // Only the deployment owns task replacement. Require two positive reports
+    // for the same unadvertised endpoint, never a DNS timeout or a stale slot.
+    if (opts.repairBinding && !opts.nativeRollback) {
+      const missing = last.tasks.filter((task) =>
+        task.serviceBinding === "missing" && task.running && task.healthStatus === "healthy" &&
+        task.matchesServiceSpec && task.desiredState === "running" &&
+        task.serviceName === opts.serviceName && task.containerId && !healthy.has(task.slot)
+      )
+      for (const task of missing) {
+        if (!unbound.has(task.containerId) || replacedSlots.has(task.slot)) continue
+        await fenceDeploySideEffect()
+        replacedSlots.add(task.slot)
+        logBus.publish(opts.channel, `[swarm] replacing task ${task.id.slice(0, 12)} missing from service discovery`)
+        // The app service uses restart_condition=any. Swarm schedules a new
+        // task without changing the service definition or its rollback target.
+        await grpcUnary(opts.agent.containerStop.bind(opts.agent), {
+          containerId: task.containerId,
+          timeoutSeconds: 0,
+        })
+      }
+      unbound = new Set(missing.map((task) => task.containerId))
+    }
     logBus.publish(
       opts.channel,
       `[swarm] waiting for healthy tasks ${healthy.size}/${opts.replicas} (update=${state || "none"})`
@@ -468,13 +496,14 @@ export async function runSwarmDeploy(
         channel,
         hasHealthcheck: Boolean(spec.healthcheck),
         expectUpdate: !createsService,
+        repairBinding: true,
       })
     } finally {
       await opts.onHealthWait?.(false)
     }
 
     // A fresh overlay only exists locally once a workload task has joined it.
-    // Caddy is itself a Swarm task, so Docker cannot materialize it on connect.
+    // Attach the standalone ingress after Swarm advertises the app endpoints.
     await fenceDeploySideEffect()
     await ensureCaddyOnProjectNetwork(sharedAgent, network)
 
@@ -909,7 +938,17 @@ export async function listSwarmTasks(appId: string, db: Db) {
       const latest = slots.get(task.slot)
       if (!latest || (!active(latest) && active(task))) slots.set(task.slot, task)
     }
-    return [...slots.values()]
+    // Keep the agent-only binding state off the public runtime response.
+    return [...slots.values()].map(({ serviceBinding, ...task }) => {
+      if (serviceBinding === "missing") return {
+        ...task, healthStatus: "unhealthy",
+        error: task.error || "Swarm endpoint missing from service discovery",
+      }
+      if (serviceBinding === "pending" && task.healthStatus === "healthy") {
+        return { ...task, healthStatus: "starting" }
+      }
+      return task
+    })
   } finally {
     agent.close()
   }
