@@ -10,7 +10,7 @@ import { Badge } from "@workspace/ui/components/badge"
 import { cn } from "@workspace/ui/lib/utils"
 import { useTranslation } from "react-i18next"
 import { useHostStats } from "../../lib/host-stats"
-import { CARD, TILE } from "./surface"
+import { CARD, TILE, hostUsage } from "./surface"
 import type { HostStats } from "../../lib/host-stats"
 
 function formatBytes(b: number): string {
@@ -30,18 +30,9 @@ function formatUptime(secs: number): string {
   return `${m}m`
 }
 
-const PCT_WARN = 70
-const PCT_CRIT = 90
-
-function pctClass(pct: number): string {
-  if (pct >= PCT_CRIT) return "text-destructive"
-  if (pct >= PCT_WARN) return "text-amber-600 dark:text-amber-400"
-  return "text-foreground"
-}
-
-function fillClass(pct: number): string {
-  if (pct >= PCT_CRIT) return "bg-neg-600"
-  if (pct >= PCT_WARN) return "bg-warn-600"
+function gpuFillClass(pct: number): string {
+  if (pct >= 90) return "bg-neg-600"
+  if (pct >= 70) return "bg-warn-600"
   return "bg-viz-400"
 }
 
@@ -109,6 +100,9 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
 
   const thresholds = data.thresholds
   const hasAlerts = data.alerts.length > 0
+  const cpu = hostUsage(data.cpu_percent, 1)
+  const memory = hostUsage(memPct)
+  const disk = hostUsage(diskPct)
 
   return (
     <section aria-label={t("host.section")} className={cn(CARD, "gap-3")}>
@@ -135,30 +129,31 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
         <Cell
           icon={RiCpuLine}
           label={t("host.cpu")}
-          value={`${data.cpu_percent.toFixed(1)}%`}
+          value={`${cpu.label}%`}
           sub={t("cores", { count: data.cpu_count })}
-          fill={data.cpu_percent}
-          fillClassName={fillClass(data.cpu_percent)}
+          accent={cpu.text}
+          fill={cpu.percent}
+          fillClassName={cpu.bar}
         />
         <Cell
           icon={RiServerLine}
           label={t("host.memory")}
-          value={`${memPct.toFixed(0)}%`}
+          value={`${memory.label}%`}
           sub={`${formatBytes(data.mem_used_bytes)} / ${formatBytes(data.mem_total_bytes)}`}
           note={balloonNote}
           title={balloonTitle}
-          accent={pctClass(memPct)}
-          fill={memPct}
-          fillClassName={fillClass(memPct)}
+          accent={memory.text}
+          fill={memory.percent}
+          fillClassName={memory.bar}
         />
         <Cell
           icon={RiHardDriveLine}
           label={t("host.diskRoot")}
-          value={`${diskPct.toFixed(0)}%`}
+          value={`${disk.label}%`}
           sub={`${formatBytes(data.disk_used_bytes)} / ${formatBytes(data.disk_total_bytes)} · ${t("host.inodes", { pct: inodesPct.toFixed(0) })}`}
-          accent={pctClass(diskPct)}
-          fill={diskPct}
-          fillClassName={fillClass(diskPct)}
+          accent={disk.text}
+          fill={disk.percent}
+          fillClassName={disk.bar}
         />
         <Cell
           icon={RiPulseLine}
@@ -192,7 +187,7 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
             value={`${data.gpu_utilization_pct.toFixed(0)}%`}
             sub={`${formatBytes(data.gpu_mem_used_bytes)} / ${formatBytes(data.gpu_mem_total_bytes)}${data.gpu_name ? ` · ${data.gpu_name}` : ""}${data.gpu_count > 1 ? ` · ${data.gpu_count} GPUs` : ""}`}
             fill={data.gpu_utilization_pct}
-            fillClassName={fillClass(data.gpu_utilization_pct)}
+            fillClassName={gpuFillClass(data.gpu_utilization_pct)}
           />
         ) : null}
       </dl>

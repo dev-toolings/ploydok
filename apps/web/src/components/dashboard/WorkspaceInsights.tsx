@@ -20,6 +20,7 @@ import { useTranslation } from "react-i18next"
 import { AppIcon } from "../apps/AppIcon"
 import { AppStatusBadge } from "../apps/AppStatusBadge"
 import { DeploymentsTable } from "../apps/DeploymentsTable"
+import { hostUsage } from "../monitoring/surface"
 import i18n from "../../lib/i18n"
 import {
   formatDuration,
@@ -505,26 +506,18 @@ function Gauge({
   label,
   percent,
   hint,
-  warnAt,
   note,
   title,
 }: {
   label: string
   percent: number
   hint: string
-  warnAt: number
   note?: string
   title?: string
 }) {
   const radius = 34
   const circumference = 2 * Math.PI * radius
-  const clamped = Math.min(100, Math.max(0, percent))
-  const tone =
-    clamped >= 90
-      ? "stroke-neg-600"
-      : clamped >= warnAt
-        ? "stroke-warn-600"
-        : "stroke-viz-400"
+  const usage = hostUsage(percent)
   return (
     <div
       title={title}
@@ -545,16 +538,16 @@ function Gauge({
             r={radius}
             className={cn(
               "fill-none transition-[stroke-dashoffset] duration-500 ease-out motion-reduce:transition-none",
-              tone
+              usage.ring
             )}
             strokeWidth="8"
             strokeLinecap="round"
             strokeDasharray={circumference}
-            strokeDashoffset={circumference * (1 - clamped / 100)}
+            strokeDashoffset={circumference * (1 - usage.percent / 100)}
           />
         </svg>
         <span className="absolute inset-0 flex items-center justify-center text-lg font-medium text-foreground tabular-nums">
-          {Math.round(clamped)}%
+          {usage.label}%
         </span>
       </div>
       <span className="text-sm font-medium text-foreground">{label}</span>
@@ -610,7 +603,6 @@ export function HostResourcesCard() {
             label={t("dashboard.host.cpu")}
             percent={data.cpu_percent}
             hint={t("dashboard.host.cores", { count: data.cpu_count })}
-            warnAt={70}
           />
           <Gauge
             label={t("dashboard.host.memory")}
@@ -622,7 +614,6 @@ export function HostResourcesCard() {
             hint={`${gib(data.mem_used_bytes)} / ${gib(data.mem_total_bytes)}`}
             note={balloonNote}
             title={balloonTitle}
-            warnAt={data.thresholds.mem_warn_pct}
           />
           <Gauge
             label={t("dashboard.host.disk")}
@@ -632,7 +623,6 @@ export function HostResourcesCard() {
                 : 0
             }
             hint={`${gib(data.disk_used_bytes)} / ${gib(data.disk_total_bytes)}`}
-            warnAt={data.thresholds.disk_warn_pct}
           />
         </div>
       )}
