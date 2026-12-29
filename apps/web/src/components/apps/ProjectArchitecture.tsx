@@ -213,13 +213,15 @@ export default function ProjectArchitecture({
             ref={viewport}
             className="max-h-[65vh] overflow-auto rounded-xl border border-border bg-panel-inset"
             style={{
+              // Scrollbars must not change the width used to fit the graph.
+              scrollbarGutter: "stable",
               backgroundImage:
                 "radial-gradient(circle, color-mix(in srgb, var(--muted-foreground) 25%, transparent) 1px, transparent 1px)",
               backgroundSize: "18px 18px",
             }}
           >
             <div
-              className="relative mx-auto"
+              className="relative mx-auto overflow-clip"
               style={{
                 width: canvasWidth * scale,
                 height: canvasHeight * scale,
