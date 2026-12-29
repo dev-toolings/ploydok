@@ -157,8 +157,19 @@ change() {
   }
   current="$(current_version)"
   [[ "$current" =~ $stable ]] || fail 'no confirmed release'
-  target='' reason=''
-  trap 'if [[ $? != 0 && -n "$reason" ]]; then
+  target='' reason='' trigger="$1"
+  # server-release exits 75 when an upgrade or a Caddy drain holds its lock.
+  # Nothing was installed: the package stays ready for the next tick.
+  trap 'rc=$?
+  if [[ "$rc" != 0 && -n "$reason" ]]; then
+    if [[ "$reason" == install && "$rc" == 75 ]]; then
+      if [[ "$trigger" == refresh ]]; then
+        phase ready
+        echo "Deferred v$target: another upgrade is still finishing"
+        exit 0
+      fi
+      reason=busy
+    fi
     if [[ "$reason" == install ]]; then rm -f "$state/auto"; fi
     phase failed "$reason"
   fi' EXIT

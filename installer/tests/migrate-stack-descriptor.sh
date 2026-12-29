@@ -126,4 +126,21 @@ cmp -s "$TMP/current.yml" "$TMP/worker.yml" || fail "worker migration changed ot
 [[ -z "$(bash "$MIGRATE" "$TMP/current.yml")" ]] || fail "current template must not need migration"
 cmp -s "$ROOT/installer/templates/docker-stack.yml" "$TMP/current.yml" || fail "current template was rewritten"
 
+# HTTP/3: only a public port 443 gains a UDP entry, once, and never when
+# another program already listens on it.
+mkdir "$TMP/bin"
+printf '#!/bin/sh\nprintf "%%s" "$UDP_BUSY"\n' > "$TMP/bin/ss"
+chmod +x "$TMP/bin/ss"
+export PATH="$TMP/bin:$PATH" UDP_BUSY=
+sed 's/\${PLOYDOK_HTTPS_PUBLISHED_PORT}/443/; s/\${PLOYDOK_HTTP3_STACK_PORT}//' "$ROOT/installer/templates/docker-stack.yml" > "$TMP/tls.yml"
+cp "$TMP/tls.yml" "$TMP/before.yml"
+[[ -z "$(UDP_BUSY=wireguard bash "$MIGRATE" "$TMP/tls.yml" 2>/dev/null)" ]] || fail "busy UDP port was published"
+cmp -s "$TMP/before.yml" "$TMP/tls.yml" || fail "busy UDP port changed the descriptor"
+[[ "$(bash "$MIGRATE" "$TMP/tls.yml")" == migrated ]] || fail "HTTP/3 port was not added"
+[[ "$(diff "$TMP/before.yml" "$TMP/tls.yml" | grep '^[<>]')" == $'>       - target: 443\n>         published: 443\n>         protocol: udp\n>         mode: host' ]] ||
+  fail "unexpected HTTP/3 rewrite"
+[[ -z "$(bash "$MIGRATE" "$TMP/tls.yml")" ]] || fail "HTTP/3 migration must be idempotent"
+sed 's/published: 443/published: 8443/' "$TMP/before.yml" > "$TMP/loopback.yml"
+[[ -z "$(bash "$MIGRATE" "$TMP/loopback.yml")" ]] || fail "loopback-only port was published over UDP"
+
 echo "migrate-stack-descriptor tests OK"

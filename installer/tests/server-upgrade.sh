@@ -39,11 +39,14 @@ if server_images='declare -A server_images=()' SERVER_UPGRADE=1 bash "$installer
     case "$1 $3" in
       "port 80/tcp") printf '0.0.0.0:%s\n[::]:80\n' "${http_bind:-80}" ;;
       "port 443/tcp") printf '0.0.0.0:443\n[::]:%s\n' "${https_bind:-443}" ;;
+      "port 443/udp") [[ "${http3:-off}" == on ]] ;;
       "exec nc") [[ "${tls:-on}" == on ]] ;;
       *) return 1 ;;
     esac
   }
-  ss() { if [[ "${busy:-}" == yes ]]; then echo occupied; fi; }
+  ss() {
+    if [[ "${busy:-}" == yes || ( "$1" == -lnuH && "$2" == "sport = :${udp_busy:-none}" ) ]]; then echo occupied; fi
+  }
   if http_bind=8080 handoff_bindings primary 80 443 ||
      tls=off https_bind=8443 handoff_bindings primary 80 443 ||
      busy=yes handoff_bindings primary 80 443; then exit 1; fi
@@ -52,7 +55,41 @@ if server_images='declare -A server_images=()' SERVER_UPGRADE=1 bash "$installer
   [[ "${handoff_ports[*]}" == '80:62880' ]]
   handoff_ports=()
   handoff_bindings primary 80 443
+  [[ "${handoff_ports[*]}" == '80:62880 443:62881 443:62881/udp' ]]
+  [[ "${handoff_options[*]}" == *'--publish 62881:443 --publish 62881:443/udp' ]]
+  # Another program owns UDP 443: relay TCP only. Caddy itself owning it is fine.
+  handoff_ports=()
+  udp_busy=443 handoff_bindings primary 80 443
   [[ "${handoff_ports[*]}" == '80:62880 443:62881' ]]
+  handoff_ports=()
+  http3=on udp_busy=443 handoff_bindings primary 80 443
+  [[ "${handoff_ports[*]}" == '80:62880 443:62881 443:62881/udp' ]]
+  if udp_busy=62881 handoff_bindings primary 80 443; then exit 1; fi
+  # A loopback-only HTTPS port never gets a UDP relay.
+  docker() {
+    case "$1 $3" in
+      "port 80/tcp") printf '0.0.0.0:8080\n[::]:8080\n' ;;
+      "port 443/tcp") printf '0.0.0.0:8443\n[::]:8443\n' ;;
+      "exec nc") ;;
+      *) return 1 ;;
+    esac
+  }
+  handoff_ports=()
+  handoff_bindings primary 8080 8443
+  [[ "${handoff_ports[*]}" == '8080:62880 8443:62881' ]]
+  # The protocol reaches both firewall rules.
+  iptables() { echo "$*"; }
+  [[ "$(handoff_guard -I iptables 62881/udp)" == *'-p udp --dport 62881 '* ]]
+  [[ "$(handoff_redirect -I iptables OUTPUT 443 62881/udp)" == *'-p udp --dport 443 '*'--to-ports 62881' ]]
+  [[ "$(handoff_redirect -I iptables OUTPUT 443 62881)" == *'-p tcp --dport 443 '* ]]
+)
+# HTTP/3 publishes port 443 twice. The CLI must still find the TCP port.
+(
+  source <(sed -n '/^caddy_published_port() {$/,/^}$/p' "$installer/ploydok-cli")
+  printf '  caddy:\n    ports:\n      - target: 443\n        published: 443\n        protocol: %s\n      - target: 443\n        published: 444\n        protocol: %s\n    networks:\n' tcp udp > "$root/ports"
+  [[ "$(caddy_published_port "$root/ports" 443)" == 443 ]]
+  sed -i -e 's/tcp/swap/' -e 's/udp/tcp/' -e 's/swap/udp/' "$root/ports"
+  [[ "$(caddy_published_port "$root/ports" 443)" == 444 ]]
 )
 
 for FAIL in missing-array missing altered unlocked wrong-lock locked; do
@@ -82,5 +119,6 @@ FAIL=handoff-deploy expect_failure
 FAIL=handoff-drain upgrade
 [[ "$(grep -cx pull "$events")" == 5 && "$(grep -c "@$digest" "$active")" == 6 ]]
 [[ "$(tail -12 "$events" | xargs)" == 'validate migrate agent-update agent-check bridge warm deploy primary ready primary retired-new ready' ]]
-[[ "$(sha256sum "$data/.env")" == "$env_before" && ! -d "$data/backups" ]]
+[[ "$(sha256sum "$data/.env")" == "$env_before" ]]
+grep -qx dump "$events"
 echo 'Packaged server upgrade tests OK'

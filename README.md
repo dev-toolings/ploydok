@@ -37,7 +37,7 @@ sudo access. Pick ARM64 or AMD64 with AVX2. Allow at least 2 GB of RAM and
 10 GB of free disk. See [host sizing](#host-requirements) for workloads.
 
 Point a DNS name such as `dashboard.example.org` at the server. Allow inbound
-TCP 80 and 443 and keep the registry port 5000 private. Run this command as
+TCP 80 and 443, plus UDP 443 for HTTP/3, and keep the registry port 5000 private. Run this command as
 your regular user and enter the DNS name when prompted.
 
 ```bash
@@ -166,12 +166,22 @@ If installation fails, inspect `ploydok status` and `ploydok doctor` before
 retrying. The API only sends limited requests to a host service over a Unix
 socket. The service keeps running while the API restarts.
 
-An ingress change requires a single manager and direct Caddy bindings on
-ports 80 and 443. The CLI refuses an unsupported handoff before migration.
+An ingress change requires a single manager and direct Caddy bindings on the
+two ports published by the installed stack: 80 and 443, or the ones chosen in
+`coexist` and `bootstrap-http` modes (8080 and 8443 by default). The CLI
+refuses an unsupported handoff before migration.
+When Ploydok owns port 443, upgrades also publish it over UDP for HTTP/3. If
+another program already uses UDP 443, HTTP/3 stays disabled. Behind a
+Cloudflare proxy, visitors get HTTP/3 from Cloudflare instead.
 The old Caddy or its relay can stay active until the last existing connection
-closes. The upgrade lock covers that drain. The packaged rollout does not
-take a database snapshot. Reapplying an active descriptor cannot undo a
-database migration or keep a replaced upstream process alive.
+closes. The upgrade lock covers that drain.
+
+Every upgrade first dumps the control-plane database to
+`/var/lib/ploydok/backups/pre-upgrade-<version>-<date>.sql` (mode 0600) and
+stops before migration if the dump fails or is empty. The five newest
+dumps are kept. `PLOYDOK_SKIP_DB_SNAPSHOT=1` skips this step. Restoring a dump
+is manual: reapplying an active descriptor cannot undo a database migration or
+keep a replaced upstream process alive.
 
 ## Reference
 

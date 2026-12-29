@@ -108,6 +108,7 @@ services:
     ports:
       - "${PLOYDOK_HTTP_BIND}:80"
       - "${PLOYDOK_HTTPS_BIND}:443"
+      # HTTP/3 (UDP) is only published when Ploydok owns public port 443.${PLOYDOK_HTTP3_COMPOSE_PORT}
       - "127.0.0.1:2019:2019"
     networks:
       - ploydok

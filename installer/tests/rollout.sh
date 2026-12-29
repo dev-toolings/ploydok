@@ -10,7 +10,7 @@ active="$root/opt/ploydok/docker-stack.yml"
 export PATH="$root/bin:$PATH" TEST_ACTIVE_STACK="$active" events="$root/events"
 data="$root/var/lib/ploydok"
 lib="$root/usr/local/lib/ploydok"
-mkdir -p "$root/bin" "$lib" "$(dirname "$active")" "$data"/{secrets,config,storage}
+mkdir -p "$root/bin" "$lib" "$(dirname "$active")" "$data"/{secrets,config,storage,backups}
 ln -s "$installer/verify-release-images" "$lib/verify-release-images"
 echo 'test "$1" = wait' > "$lib/stop-stack.sh"
 for file in prometheus ploydok-alerts alertmanager; do
@@ -41,6 +41,20 @@ services:
 YAML
 for service in api web agent caddy caddy-admin adminer; do
   printf '  %s:\n    image: example.test/ploydok-%s:old\n' "$service" "${service%-admin}" >> "$active"
+  if [[ "$service" == caddy ]]; then
+    # Ports of a coexist or bootstrap-http installation.
+    cat >> "$active" <<'YAML'
+    ports:
+      - target: 80
+        published: 8080
+        protocol: tcp
+        mode: host
+      - target: 443
+        published: 8443
+        protocol: tcp
+        mode: host
+YAML
+  fi
 done
 printf 'volumes:\n  buildkit-rootless-cache:\n' >> "$active"
 chmod 0640 "$active"
@@ -169,7 +183,10 @@ case "$1 $2" in
           exit 1
         fi
         echo worker ;;
-      *pg_dump*) echo dump >> "$events"; exit 1 ;;
+      *pg_dump*)
+        echo dump >> "$events"
+        [[ "$FAIL" != dump-failed ]] || { echo partial; exit 1; }
+        [[ "$FAIL" == dump-empty ]] || echo 'CREATE TABLE users();' ;;
       *'SELECT count(*) FROM users'*) echo "${TEST_USERS:-0}" ;;
       *alertmanagers*) echo '{"activeAlertmanagers":[{}]}' ;;
       *query*) echo '{"result":[{}]}' ;;
@@ -208,21 +225,21 @@ expect_failure() {
   : > "$events"
   if upgrade "$@" > "$root/log" 2>&1; then echo "unexpected success for $FAIL"; exit 1; fi
   [[ "$(sha256sum "$active")" == "$original" && "$(sha256sum "$data/.env")" == "$env_before" ]]
-  [[ ! -d "$data/backups" && -z "$(find "$(dirname "$active")" -type f ! -name docker-stack.yml)" ]]
-  ! grep -Eq '^(dump|copy|early-promotion|unexpected|worker-redeployed)$' "$events" || exit 1
+  [[ -z "$(find "$(dirname "$active")" "$data/backups" -type f ! -name docker-stack.yml ! -name 'pre-upgrade-*.sql')" ]]
+  ! grep -Eq '^(copy|early-promotion|unexpected|worker-redeployed)$' "$events" || exit 1
   if grep -qx rollback "$events"; then grep -qx worker-recovered "$events"; fi
 }
 # A real digest change must warm the bridge and data plane before deployment.
 # On failure the relay stays until the active descriptor has been reapplied.
 cat > "$lib/ingress-handoff" <<'SH'
 handoff_preflight() {
-  [[ "$*" == "ploydok-caddy /test/admin 80 443" ]] || return 1
+  [[ "$*" == "ploydok-caddy /test/admin 8080 8443" ]] || return 1
   echo preflight >> "$events"
   [[ "$FAIL" != handoff-unsupported ]]
 }
 handoff_bridge() { echo bridge >> "$events"; }
 handoff_start() {
-  [[ "$*" == "127.0.0.1:5000/ploydok-caddy@$digest ploydok-caddy /test/admin 80 443" ]]
+  [[ "$*" == "127.0.0.1:5000/ploydok-caddy@$digest ploydok-caddy /test/admin 8080 8443" ]]
   handoff_dir=/test/admin/handoff
   echo warm >> "$events"
   [[ "$FAIL" != handoff-start ]]
@@ -260,6 +277,13 @@ for FAIL in config filtered-config missing-worker wrong-worker offline-worker em
     *) [[ "$(grep -cx rollback "$events")" == 1 ]]; grep -qx ready "$events" ;;
   esac
 done
+rm -f "$data"/backups/*.sql
+for FAIL in dump-failed dump-empty; do
+  expect_failure
+  grep -qx dump "$events"
+  ! grep -Eq '^(migrate|agent-update|deploy|rollback)$' "$events" || exit 1
+  [[ -z "$(ls -A "$data/backups")" ]]
+done
 FAIL=handoff-start expect_failure
 grep -qx warm "$events"
 ! grep -qx deploy "$events" || exit 1
@@ -277,8 +301,18 @@ grep -q 'dry-run: cp ' "$root/standard"
 grep -q 'pg_dump' "$root/standard"
 grep -q 'stack deploy .*--prune' "$root/standard"
 ! grep -q -- '--detach=false' "$root/standard" || exit 1
-rmdir "$data/backups"
+# A successful snapshot is private and only the newest five are kept.
+rm -f "$data"/backups/*.sql
+for day in 1 2 3 4 5 6; do touch -d "2026-01-0$day" "$data/backups/pre-upgrade-old$day.sql"; done
+: > "$events"
 FAIL=unchanged upgrade
+[[ "$(grep -E '^(dump|migrate)$' "$events" | xargs)" == 'dump migrate' ]]
+[[ "$(ls "$data/backups" | wc -l)" == 5 && ! -e "$data/backups/pre-upgrade-old2.sql" && -e "$data/backups/pre-upgrade-old3.sql" ]]
+[[ "$(stat -c %a "$data"/backups/pre-upgrade-0.1.0-rc.1-*.sql)" == 600 ]]
+grep -q 'CREATE TABLE' "$data"/backups/pre-upgrade-0.1.0-rc.1-*.sql
+rm -f "$data"/backups/*.sql
+PLOYDOK_SKIP_DB_SNAPSHOT=1 FAIL=unchanged bash -c 'sed -i "s/@$digest/:old/" "$TEST_ACTIVE_STACK"; : > "$events"; bash "$1"' _ "$root/server-release"
+! grep -qx dump "$events" && [[ -z "$(ls -A "$data/backups")" ]] || exit 1
 [[ "$(tail -5 "$events" | xargs)" == 'validate migrate agent-check deploy ready' ]]
 ! grep -qx agent-update "$events" || exit 1
 sed -i "s/@$digest/:old/" "$active"
@@ -290,7 +324,7 @@ sed -i "s/@$digest/:old/" "$active"
 FAIL=handoff-success upgrade
 grep -qx '    image: buildkit-rootless@sha256:fixture' "$active"
 [[ "$(grep -c "@$digest" "$active")" == 6 && "$(stat -c '%a' "$active")" == 640 ]]
-[[ "$(sha256sum "$data/.env")" == "$env_before" && ! -d "$data/backups" ]]
+[[ "$(sha256sum "$data/.env")" == "$env_before" ]]
 [[ "$(tail -12 "$events" | xargs)" == 'validate migrate agent-update agent-check bridge warm deploy primary ready primary retired-new ready' ]]
 sed -i "s/@$digest/:old/" "$active"
 : > "$events"
@@ -299,7 +333,7 @@ FAIL=handoff-drain upgrade
 echo "Server rollout and recovery tests OK"
 
 # A signed, newly installed CI host must exercise the same rollout and
-# recovery checks without taking a snapshot or opting out of signatures.
+# recovery checks, snapshot included, without opting out of signatures.
 export TEST_REGISTRY=ghcr.io/dev-toolings PLOYDOK_RELEASE_GATE=1
 export PLOYDOK_INSTALL_SKIP_COSIGN=0 FAIL=unchanged
 version="candidate-$(printf 'a%.0s' {1..40})"
@@ -332,6 +366,77 @@ grep -qx signed "$events"
 ! grep -Eq '^(migrate|deploy|copy|dump)$' "$events" || exit 1
 : > "$events"
 signed_upgrade
-[[ "$(grep -c '^signed$' "$events")" == 5 && ! -d "$data/backups" ]]
+[[ "$(grep -c '^signed$' "$events")" == 5 && "$(grep -c '^dump$' "$events")" == 1 ]]
 [[ "$(tail -5 "$events" | xargs)" == 'validate migrate agent-check deploy ready' ]]
 echo "Signed disposable upgrade tests OK"
+
+# A direct upgrade redeploys the whole stack, worker included, at zero
+# replicas. Only an agent updated beforehand starts the worker again.
+unset PLOYDOK_RELEASE_GATE TEST_REGISTRY
+export PLOYDOK_INSTALL_SKIP_COSIGN=1
+rm "$root/bin/cp"
+sed -i -e "s/@$digest/:old/" -e '/buildkit-rootless@/a\    deploy:\n      replicas: 1' "$active"
+original="$(sha256sum "$active")"
+cat > "$root/bin/docker" <<'SH'
+#!/usr/bin/env bash
+set -eu
+state="$PLOYDOK_INSTALL_ROOT/state"
+new_agent="127.0.0.1:5000/ploydok-agent@$digest"
+case "$1 $2" in
+  'info --format') echo 2 ;;
+  'pull '*) ;;
+  'image inspect') echo "${!#}" ;;
+  'run --rm') echo migrate >> "$events" ;;
+  'service update')
+    if [[ "${!#}" == ploydok_agent ]]; then
+      echo agent-update >> "$events"
+      [[ "$FAIL" != agent ]] || exit 1
+      echo "$new_agent" > "$state/agent"
+    fi ;;
+  'service inspect') if [[ "$*" == *Replicas* ]]; then echo 1; else cat "$state/agent"; fi ;;
+  'service ps') echo task ;;
+  'inspect --type') echo current-agent ;;
+  'inspect --format')
+    case "${!#}" in
+      current-agent) echo "$(<"$state/agent") true healthy" ;;
+      *buildkitd) echo buildkit-rootless@sha256:fixture ;;
+      *) echo healthy ;;
+    esac ;;
+  'stack deploy')
+    [[ "$*" == *' --prune -c '* ]]
+    file="${@: -2:1}"
+    replicas="$(sed -n '/^  buildkitd:/,/replicas:/s/^      replicas: //p' "$file")"
+    if [[ "$replicas" == 0 && "$FAIL" != worker && "$(<"$state/agent")" == "$new_agent" ]]; then replicas=1; fi
+    echo "$replicas" > "$state/worker"
+    awk '/image: .*ploydok-agent/ { print $2 }' "$file" > "$state/agent"
+    if grep -q 'ploydok-api:old$' "$file"; then echo restore >> "$events"; else echo deploy >> "$events"; fi ;;
+  'ps -q') if [[ "${!#}" != *buildkitd || "$(<"$state/worker")" == 1 ]]; then echo "${!#}"; fi ;;
+  'exec '*)
+    case "$*" in
+      *buildctl*) echo worker ;;
+      *pg_dump*) echo dump >> "$events"; echo sql ;;
+      *alertmanagers*) echo '{"activeAlertmanagers":[{}]}' ;;
+      *query*) echo '{"result":[{}]}' ;;
+      *health/ready*) ;;
+      *) exit 1 ;;
+    esac ;;
+  *) echo "unexpected docker call: $*" >&2; exit 1 ;;
+esac
+SH
+direct_upgrade() {
+  mkdir -p "$root/state"
+  echo old > "$root/state/agent"
+  echo 1 > "$root/state/worker"
+  : > "$events"
+  bash "$installer/ploydok-cli" upgrade --version=fixture --image-manifest=/images --include-data-plane > "$root/log" 2>&1
+}
+for FAIL in agent worker; do
+  if direct_upgrade; then echo "unexpected success for $FAIL"; exit 1; fi
+  [[ "$(sha256sum "$active")" == "$original" && "$(<"$root/state/worker")" == 1 ]]
+  [[ "$(tail -1 "$events")" == restore ]]
+done
+grep -q 'BuildKit did not recover; restoring previous stack descriptor' "$root/log"
+FAIL=none direct_upgrade
+[[ "$(xargs < "$events")" == 'dump migrate agent-update deploy' && "$(<"$root/state/worker")" == 1 ]]
+grep -A3 '^  buildkitd:' "$active" | grep -qx '      replicas: 0'
+echo "Direct upgrade BuildKit tests OK"
