@@ -1063,7 +1063,7 @@
       "stopped": "Stopped",
       "unknown": "Unknown",
       "transition": "In progress",
-      "empty": "Empty project"
+      "empty": "Empty environment"
     },
     "coverage": "Metrics for {{measured}} of {{total}} resources · Active containers: {{containers}}.",
     "cpuPercent": "CPU",
@@ -1077,7 +1077,7 @@
     "samplingStart_other": "{{count}} of 4 readings collected for the chart.",
     "resources": "Project resources",
     "updated": "Last updated",
-    "empty": "Add a resource or move one here from Applications.",
+    "empty": "No resources in this environment. Choose another environment or add a resource here.",
     "unavailable": "Live metrics are unavailable. Known statuses are still shown.",
     "missing": "This project could not be found in this organization.",
     "deploymentSummary": "Total: {{total}} · In progress: {{active}} · Failed: {{failed}}"

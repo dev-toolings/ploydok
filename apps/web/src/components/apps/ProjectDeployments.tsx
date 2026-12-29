@@ -12,6 +12,7 @@ import {
   SelectValue,
 } from "@workspace/ui/components/select"
 import { appDeploymentPath, organizationPath } from "../../lib/organizations"
+import { productionEnvironment } from "../../lib/application-projects"
 import {
   useWorkspaceDeploymentActions,
   useWorkspaceDeployments,
@@ -79,7 +80,7 @@ export function ProjectDeployments({
               params={{ orgSlug, projectId }}
               search={{
                 tab: "deployments",
-                environmentId: overview.environmentId ?? undefined,
+                environmentId: overview.environmentId ?? productionEnvironment,
               }}
             >
               {t("dashboard.viewAll")}

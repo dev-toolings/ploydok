@@ -1063,7 +1063,7 @@
       "stopped": "À l’arrêt",
       "unknown": "État inconnu",
       "transition": "En cours",
-      "empty": "Projet vide"
+      "empty": "Environnement vide"
     },
     "coverage": "Mesures sur {{measured}} des {{total}} ressources · Conteneurs actifs : {{containers}}.",
     "cpuPercent": "Processeur",
@@ -1077,7 +1077,7 @@
     "samplingStart_other": "{{count}} mesures sur 4 avant affichage du graphique.",
     "resources": "Ressources du projet",
     "updated": "Dernier relevé",
-    "empty": "Ajoutez une ressource ou déplacez-en une depuis Applications.",
+    "empty": "Cet environnement ne contient aucune ressource. Choisissez un autre environnement ou ajoutez une ressource ici.",
     "unavailable": "Les mesures en direct sont indisponibles. Les états connus restent affichés.",
     "missing": "Ce projet est introuvable dans cette organisation.",
     "deploymentSummary": "Total : {{total}} · En cours : {{active}} · Échecs : {{failed}}"
