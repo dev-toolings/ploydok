@@ -14,12 +14,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../i18n/dialog"
-import { useRestoreBackup } from "../../lib/backups"
-import type { Backup } from "../../lib/backups"
+import type { Backup, useRestoreBackup } from "../../lib/backups"
 
 interface RestoreDialogProps {
   backup: Backup
-  databaseId: string
+  restore: ReturnType<typeof useRestoreBackup>
   databaseName: string
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -27,13 +26,12 @@ interface RestoreDialogProps {
 
 export function RestoreDialog({
   backup,
-  databaseId,
+  restore,
   databaseName,
   open,
   onOpenChange,
 }: RestoreDialogProps): React.JSX.Element {
   const { t } = useTranslation("databases")
-  const restore = useRestoreBackup(databaseId)
   const [ageIdentity, setAgeIdentity] = React.useState("")
   const [confirm, setConfirm] = React.useState("")
   const expectedConfirm = `restore ${databaseName}`
@@ -44,9 +42,10 @@ export function RestoreDialog({
     onOpenChange(false)
   }
 
-  async function handleSubmit(e: React.FormEvent) {
+  function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    await restore.mutateAsync({
+    if (restore.isPending || confirm !== expectedConfirm) return
+    restore.mutate({
       backupId: backup.id,
       ageIdentity: ageIdentity || undefined,
       confirm,

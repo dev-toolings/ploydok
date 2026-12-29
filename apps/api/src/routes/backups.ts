@@ -24,6 +24,7 @@ import { requireTotpVerified } from "../auth/second-factor"
 import { runBackupOnce } from "../databases/backup"
 import { runVolumeBackupOnce } from "../backups/volume"
 import { runRestore } from "../databases/restore"
+import { eventBus } from "../worker/event-bus"
 import { childLogger } from "../logger"
 import type { AuthUser } from "../auth/middleware"
 import { requireAnyScope, requireScope } from "../auth/require-scope"
@@ -1365,6 +1366,13 @@ export function createBackupsRouter(db: Db): Hono<any, any, any> {
         const result = await runRestore(db, {
           backupId,
           databaseId: dbId,
+          onProgress: ({ phase, bytes, totalBytes }) => {
+            eventBus.publishEphemeral(`user:${user.id}`, {
+              type: "database.restore.progress",
+              message: "",
+              data: { databaseId: dbId, backupId, phase, bytes, totalBytes },
+            })
+          },
           ...(ageIdentity ? { ageIdentity } : {}),
         })
         if (!result.ok) {

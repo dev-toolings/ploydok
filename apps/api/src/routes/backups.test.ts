@@ -61,6 +61,7 @@ const runRestoreMock = mock(async () => ({ ok: true as const }))
 mock.module("../databases/restore", () => ({ runRestore: runRestoreMock }))
 
 const { createBackupsRouter } = await import("./backups")
+const { eventBus } = await import("../worker/event-bus")
 
 const fakeUser = {
   id: "user-1",
@@ -1237,8 +1238,29 @@ describe("database backup routes", () => {
     expect(runRestoreMock).toHaveBeenCalledWith(db, {
       backupId: "backup-a",
       databaseId: "db-a",
+      onProgress: expect.any(Function),
       ageIdentity: "AGE-PRIVATE-KEY",
     })
+    const received = mock(() => {})
+    const other = mock(() => {})
+    const unsubscribe = eventBus.subscribe("user:user-1", received)
+    const unsubscribeOther = eventBus.subscribe("user:other", other)
+    try {
+      const args = runRestoreMock.mock.calls[0] as unknown as [
+        Db, { onProgress: (values: Record<string, unknown>) => void },
+      ]
+      const counts = { phase: "transferring", bytes: 24, totalBytes: 40 }
+      args[1].onProgress({ ...counts, unexpected: "private" })
+      expect(received).toHaveBeenCalledWith(expect.objectContaining({
+        type: "database.restore.progress",
+        data: { databaseId: "db-a", backupId: "backup-a", ...counts },
+      }))
+      expect(other).not.toHaveBeenCalled()
+      expect(eventBus.replay("user:user-1", 10)).toHaveLength(0)
+    } finally {
+      unsubscribe()
+      unsubscribeOther()
+    }
     expect(inserts).toHaveLength(0)
     expect(updates).toHaveLength(0)
     expect(deletes).toHaveLength(0)

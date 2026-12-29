@@ -36,6 +36,7 @@ import {
   RotationFailedError,
 } from "../databases/rotation"
 import { getSharedAgent } from "../debug/singletons"
+import { readImportProgress } from "../databases/import-progress"
 import { childLogger } from "../logger"
 import type { AuthUser } from "../auth/middleware"
 import { ensureDefaultOrganizationForUser } from "../services/organizations"
@@ -1011,6 +1012,23 @@ export function createDatabasesRouter(db: Db): Hono<any, any, any> {
         },
         500
       )
+    }
+  })
+
+  router.get("/:id/import-progress", databasesRead, async (c) => {
+    const row = await getDbForUser(db, c.req.param("id")!, getUser(c).id)
+    if (!row) {
+      return c.json({ error: { code: "NOT_FOUND", message: "Database not found" } }, 404)
+    }
+    if (row.kind !== "postgres" || isExternalDatabase(row) ||
+        row.status !== "running" || !row.container_id) {
+      return c.json({ error: { code: "IMPORT_UNAVAILABLE", message: "Requires a running managed PostgreSQL database" } }, 409)
+    }
+    c.header("Cache-Control", "private, no-store")
+    try {
+      return c.json(await readImportProgress(getSharedAgent(), row.container_id))
+    } catch {
+      return c.json({ error: { code: "PROGRESS_UNAVAILABLE", message: "Import counters unavailable" } }, 503)
     }
   })
 

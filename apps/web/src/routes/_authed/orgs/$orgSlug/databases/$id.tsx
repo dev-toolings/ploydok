@@ -37,11 +37,12 @@ import { RestartDatabaseDialog } from "../../../../../components/databases/Resta
 import { RotationPanel } from "../../../../../components/databases/RotationPanel"
 import { BackupConfigPanel } from "../../../../../components/databases/BackupConfigPanel"
 import { BackupsList } from "../../../../../components/databases/BackupsList"
+import { ImportProgress } from "../../../../../components/databases/ImportProgress"
 import { DeleteDatabaseDialog } from "../../../../../components/databases/DeleteDatabaseDialog"
 import { DatabaseStatusBadge } from "../../../../../components/databases/DatabaseStatusBadge"
 import { OpenAdminerDialog } from "../../../../../components/databases/OpenAdminerDialog"
 import { ResourceCard } from "../../../../../components/monitoring/ResourceCard"
-import { useBackupNow } from "../../../../../lib/backups"
+import { useBackupNow, useRestoreBackup } from "../../../../../lib/backups"
 import {
   useMonitoring,
   useMonitoringEvents,
@@ -223,6 +224,7 @@ function DatabaseDetailPage(): React.JSX.Element {
   const { mutate: startDb, isPending: isStarting } = useStartDatabase()
   const { mutate: stopDb, isPending: isStopping } = useStopDatabase()
   const { mutate: backupNow, isPending: isBackingUp } = useBackupNow(dbId)
+  const restore = useRestoreBackup(dbId)
   const { mutate: updateNetwork, isPending: isUpdatingNetwork } =
     useUpdateDatabaseNetwork()
 
@@ -269,8 +271,11 @@ function DatabaseDetailPage(): React.JSX.Element {
             })
       }
       actions={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <DatabaseStatusBadge status={db.status} health={db.health_status} />
+          {!isExternal && (
+            <ImportProgress key={db.id} database={db} restore={restore} />
+          )}
           <Button variant="destructive" onClick={() => setDeleteOpen(true)}>
             {t("common:delete")}
           </Button>
@@ -608,6 +613,7 @@ function DatabaseDetailPage(): React.JSX.Element {
                   <BackupsList
                     target={{ kind: "database", databaseId: dbId }}
                     restoreLabel={db.name}
+                    restore={restore}
                     onBackupNow={() => backupNow()}
                     backupNowLoading={isBackingUp}
                   />

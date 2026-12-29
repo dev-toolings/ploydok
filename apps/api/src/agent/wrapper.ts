@@ -693,10 +693,11 @@ export class Agent {
     log.debug("restoreDatabase: opening client stream")
 
     return new Promise<RestoreResult>((resolve, reject) => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const stream = (this.client as any).restoreDatabase(
+      let finished = false
+      const stream = this.client.restoreDatabase(
         new grpc.Metadata(),
         (err: grpc.ServiceError | null, res: RestoreResult) => {
+          finished = true
           if (err) return reject(toAgentError(err))
           resolve(res)
         }
@@ -704,12 +705,21 @@ export class Agent {
 
       async function writeAll() {
         for await (const chunk of chunks) {
-          stream.write(chunk)
+          if (finished) return
+          // Do not buffer an entire archive in gRPC or count queued bytes
+          // as transmitted while the database is still consuming the stream.
+          await new Promise<void>((done, fail) => {
+            stream.write(chunk, (err?: Error | null) => err ? fail(err) : done())
+          })
+          if (finished) return
         }
-        stream.end()
+        if (!finished) stream.end()
       }
 
-      writeAll().catch(reject)
+      writeAll().catch((err) => {
+        reject(err)
+        if (!finished) stream.cancel()
+      })
     })
   }
 

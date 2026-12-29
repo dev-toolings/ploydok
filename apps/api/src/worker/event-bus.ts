@@ -20,12 +20,13 @@ import type { InAppEventType } from "@ploydok/shared"
 // Types
 // ---------------------------------------------------------------------------
 
-// `host.stats` and `provider.sync.progress` are live telemetry: they travel on
+// Live telemetry and progress travel on
 // the bus but are not notifications, so the bell and its history ignore them.
 export type NotificationType =
   | InAppEventType
   | "host.stats"
   | "provider.sync.progress"
+  | "database.restore.progress"
 
 export interface NotificationEvent {
   id: string
