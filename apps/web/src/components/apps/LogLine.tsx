@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
-import { lineLevel, parseStructuredLine } from "../../lib/hooks/use-log-stream"
+import {
+  lineLevel,
+  parseStructuredLine,
+  postgresLogPrefix,
+} from "../../lib/hooks/use-log-stream"
 import type {
   LogLine as LogLineData,
   LogSeverity,
@@ -186,16 +190,21 @@ export const LogLine = React.memo(function LogLineRow({
   showTimestamps = true,
   lineNumber,
 }: LogLineProps): React.JSX.Element {
-  const level = lineLevel(line)
+  const postgres = line.t !== undefined && !line.request
+    ? postgresLogPrefix(line.text)
+    : null
+  const level = postgres?.level ?? lineLevel(line)
   const isError = level === "error"
   const isWarn = level === "warn"
   const isDebug = level === "debug"
   const isStackTrace = STACK_TRACE_RE.test(line.text)
 
   const inlineMatch = TIMESTAMP_PREFIX_RE.exec(line.text)
-  const bodyText = inlineMatch
-    ? line.text.slice(inlineMatch[0].length)
-    : line.text
+  const bodyText = postgres
+    ? `${postgres.pid} ${line.text.slice(postgres.length)}`
+    : inlineMatch
+      ? line.text.slice(inlineMatch[0].length)
+      : line.text
   const structured = isStackTrace ? null : parseStructuredLine(bodyText)
 
   const textColor = isStackTrace ? "text-white/55" : levelColorClass(level)
@@ -228,6 +237,7 @@ export const LogLine = React.memo(function LogLineRow({
       {showTimestamps && (
         <span
           className="w-[7.5rem] shrink-0 text-right text-white/55 tabular-nums select-none @max-[28rem]/runtime:w-[8ch] @max-[28rem]/runtime:overflow-hidden @max-[28rem]/runtime:text-left @max-[28rem]/runtime:whitespace-nowrap @min-[28rem]/runtime:w-[12ch]"
+          title={postgres ? line.text.slice(0, line.text.indexOf(" [")) : undefined}
           aria-hidden="true"
         >
           {line.t !== undefined
@@ -240,11 +250,11 @@ export const LogLine = React.memo(function LogLineRow({
 
       {/* Level badge */}
       <span
-        className={`w-12 shrink-0 text-right font-semibold select-none @max-[36rem]/runtime:w-[4ch] ${levelColorClass(level)}`}
+        className={`${postgres ? "w-[9ch]" : "w-12 @max-[36rem]/runtime:w-[4ch]"} shrink-0 text-right font-semibold select-none ${levelColorClass(level)}`}
         aria-hidden="true"
       >
         <span className={level === "info" ? "text-white/50" : undefined}>
-          {levelLabel(level)}
+          {postgres?.label ?? levelLabel(level)}
         </span>
       </span>
 

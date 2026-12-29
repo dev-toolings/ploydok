@@ -70,6 +70,7 @@ function TitleBar({
   lineCount,
   errorCount,
   warnCount,
+  lastDatabaseErrorAt,
   error,
   provenance,
   onContainerChange,
@@ -87,6 +88,7 @@ function TitleBar({
   lineCount: number
   errorCount: number
   warnCount: number
+  lastDatabaseErrorAt?: number
   error: string | null
 }): React.JSX.Element {
   const { t, i18n } = useTranslation("apps")
@@ -194,6 +196,17 @@ function TitleBar({
               errors: t("logs.errorsCount", { count: errorCount }),
               warnings: t("logs.warningsCount", { count: warnCount }),
             })
+          )}
+          {lastDatabaseErrorAt !== undefined && (
+            <span>
+              {" · "}
+              {t("logs.lastError", {
+                time: new Intl.DateTimeFormat(i18n.language, {
+                  dateStyle: "medium",
+                  timeStyle: "medium",
+                }).format(lastDatabaseErrorAt),
+              })}
+            </span>
           )}
         </p>
         {provenance &&
@@ -465,15 +478,19 @@ function LogViewerContent({
   )
 
   // Counters computed against filtered set so they reflect the view
-  const { errorCount, warnCount } = React.useMemo(() => {
+  const { errorCount, warnCount, lastErrorAt } = React.useMemo(() => {
     let e = 0
     let w = 0
+    let latest: number | undefined
     for (const l of filtered) {
       const lvl = lineLevel(l)
-      if (lvl === "error") e++
-      else if (lvl === "warn") w++
+      if (lvl === "error") {
+        e++
+        if (l.t !== undefined && (latest === undefined || l.t > latest))
+          latest = l.t
+      } else if (lvl === "warn") w++
     }
-    return { errorCount: e, warnCount: w }
+    return { errorCount: e, warnCount: w, lastErrorAt: latest }
   }, [filtered])
 
   // ---------------------------------------------------------------------------
@@ -838,7 +855,9 @@ function LogViewerContent({
       : t("logs.buildOnly", { id: buildIdShort })
     : selectedSource
       ? t(`logs.${selectedSource.label}`)
-      : t("logs.runtimeLogs")
+      : source.kind === "database" && resourceName
+        ? t("logs.runtimeNamed", { name: resourceName })
+        : t("logs.runtimeLogs")
   const waitingHint = isBuild
     ? t("logs.waitingHint")
     : requestsOnly
@@ -875,7 +894,7 @@ function LogViewerContent({
       )}
     >
       <TitleBar
-        paused={runtime && filters.paused}
+        paused={filters.paused}
         requestsOnly={requestsOnly}
         title={title}
         status={status}
@@ -886,6 +905,9 @@ function LogViewerContent({
         lineCount={filtered.length}
         errorCount={errorCount}
         warnCount={warnCount}
+        lastDatabaseErrorAt={
+          source.kind === "database" ? lastErrorAt : undefined
+        }
         provenance={requestsOnly ? null : provenance}
         onContainerChange={onContainerChange}
       >
