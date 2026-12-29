@@ -9,6 +9,7 @@ launcher=/usr/local/lib/ploydok/update-package
 lock=/run/ploydok-updates.lock
 legacy_commit=ac8c1b1279a75b6edf3e43b2dc28616dd907b23a
 stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+prerelease="${stable%$}"'-[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$'
 
 fail() { echo "Ploydok: $*" >&2; exit 1; }
 newer() {
@@ -34,24 +35,33 @@ matches_release() {
 current_version() {
   if [[ -s "$state/release" ]]; then
     jq -er .current "$state/release"
-  elif matches_release api "$legacy_commit"; then
+  elif matches_release api "$legacy_commit" 2>/dev/null; then
     # The first stable release predates the host receipt.
     echo 0.1.0
   fi
 }
 
 record() {
-  [[ "$1" =~ $stable && "$2" =~ ^[0-9a-f]{40}$ && ( -z "$3" || "$3" =~ $stable ) ]] || fail 'invalid receipt'
+  local previous="$3"
+  # A prerelease identifies a verified rollout, never a rollback destination.
+  if [[ "$previous" =~ $prerelease ]]; then previous=''; fi
+  [[ ( "$1" =~ $stable || "$1" =~ $prerelease ) && "$2" =~ ^[0-9a-f]{40}$ &&
+     ( -z "$previous" || "$previous" =~ $stable ) ]] || fail 'invalid receipt'
   install -d -m 0700 "$state"
-  jq -n --arg current "$1" --arg commit "$2" --arg previous "$3" \
+  jq -n --arg current "$1" --arg commit "$2" --arg previous "$previous" \
     '{current:$current,commit:$commit,previous:($previous|select(.!="") // null)}' >"$state/release.tmp"
   mv -f "$state/release.tmp" "$state/release"
   rm -f "$state/progress" "$state/latest"
-  rm -f "$cache"/ploydok-server-*-linux-*.tar.gz{,.sigstore.json}
+  if [[ "$1" =~ $prerelease ]]; then
+    rm -f "$state/auto"
+  else
+    rm -f "$cache"/ploydok-server-*-linux-*.tar.gz{,.sigstore.json}
+  fi
 }
 
 status_json() {
   local auto=false files=("$state/release")
+  [[ -s "$state/release" ]] || fail 'no confirmed server package'
   [[ ! -e "$state/auto" ]] || auto=true
   [[ ! -f "$state/latest" ]] || files+=("$state/latest")
   [[ ! -f "$state/progress" ]] || files+=("$state/progress")
@@ -194,7 +204,10 @@ change() {
 
 set_auto() {
   case "$1" in
-    on) touch "$state/auto" ;;
+    on)
+      [[ "$(current_version)" =~ $stable ]] || fail 'automatic updates require a stable release'
+      touch "$state/auto"
+      ;;
     off) rm -f "$state/auto" ;;
     *) fail 'expected auto on|off' ;;
   esac
@@ -219,18 +232,34 @@ serve() {
 }
 
 doctor() {
-  local commit component api
+  local version commit component api workers
+  [[ -s "$state/release" ]] || fail 'no confirmed server package'
+  version="$(current_version)"
   commit="$(jq -er .commit "$state/release")"
+  [[ ( "$version" =~ $stable || "$version" =~ $prerelease ) &&
+     "$commit" =~ ^[0-9a-f]{40}$ ]] || fail 'invalid receipt'
+  echo "Ploydok v$version ($commit)"
   for component in api web agent caddy adminer; do
     matches_release "$component" "$commit" || fail "unexpected $component image"
     echo "$component OK"
   done
-  systemctl is-active --quiet ploydok-updates.socket
-  systemctl is-active --quiet ploydok-refresh.timer
-  [[ -S /var/lib/ploydok/agent/updates.sock ]] || fail 'missing update socket'
-  api="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_api | head -1)"
-  docker exec "$api" bun -e 'process.exit((await fetch("http://127.0.0.1:3335/health/ready")).ok ? 0 : 1)'
-  echo 'Updates and API readiness OK'
+  if [[ "$version" =~ $stable ]]; then
+    systemctl is-active --quiet ploydok-updates.socket || fail 'update socket is inactive'
+    systemctl is-active --quiet ploydok-refresh.timer || fail 'refresh timer is inactive'
+    [[ -S /var/lib/ploydok/agent/updates.sock ]] || fail 'missing update socket'
+    echo 'Updates OK'
+  else
+    echo 'Prerelease package. Use the deployment controller for updates.'
+  fi
+  api="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_api --filter health=healthy | head -1)"
+  [[ -n "$api" ]] || fail 'no healthy API task'
+  docker exec "$api" bun -e 'process.exit((await fetch("http://127.0.0.1:3335/health/ready", {signal: AbortSignal.timeout(8000)})).ok ? 0 : 1)' ||
+    fail 'API readiness check failed'
+  echo 'API readiness OK'
+  # Check the same endpoint and DNS namespace used by the deployment worker.
+  workers="$(docker exec "$api" sh -ec 'buildctl --addr "$PLOYDOK_BUILDKIT_ADDR" --timeout 5 debug workers --format "{{range .}}{{println .ID}}{{end}}"' 2>/dev/null)" &&
+    [[ -n "$workers" ]] || fail 'no BuildKit worker reachable from the API'
+  echo 'BuildKit worker OK'
 }
 
 main() {
@@ -239,12 +268,27 @@ main() {
     current) current_version ;;
     record) record "$2" "$3" "$4" ;;
     serve) serve ;;
-    version) current_version ;;
+    version)
+      local installed
+      installed="$(current_version)"
+      [[ -n "$installed" ]] || fail 'no confirmed server package'
+      echo "$installed"
+      ;;
     doctor) doctor ;;
     status)
       case "${2:-}" in
         --json) status_json ;;
-        '') status_json | jq -r '"Ploydok v\(.current)  \(.phase)\nLatest: \(.latest // "unchecked")  Previous: \(.previous // "none")  Auto: \(.auto)\nLast check: \(.checkedAt // "never")  Error: \(.reason // "none")"' ;;
+        '')
+          status_json | jq -r '
+            if .current | contains("-") then
+              "Ploydok v\(.current)  \(.commit)",
+              "Prerelease package. Use the deployment controller for updates."
+            else
+              "Ploydok v\(.current)  \(.phase)",
+              "Latest: \(.latest // "unchecked")  Previous: \(.previous // "none")  Auto: \(.auto)",
+              "Last check: \(.checkedAt // "never")  Error: \(.reason // "none")"
+            end'
+          ;;
         *) fail 'expected status [--json]' ;;
       esac ;;
     auto) [[ $# == 2 ]] || fail 'expected auto on|off'; set_auto "$2"; status_json ;;

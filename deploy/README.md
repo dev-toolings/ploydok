@@ -43,6 +43,13 @@ and runs the [server installer](../installer/server-release). It verifies
 the platform config digests after installation. The readiness version identifies
 the API build and can stay the same after a web-only update.
 
+On the VM, run `sudo ploydok status --json | jq '{current, commit, auto}'`
+to check the installed package against the playbook revision. The local
+package keeps the version `0.1.0-rc.local` across rollouts. Use the commit
+to tell them apart. Run `sudo ploydok doctor` to check the five image
+digests, API readiness and BuildKit discovery from the API container.
+Keep using Ansible for this host. Only stable packages enable the update timer.
+
 Run `python3 -B deploy/ansible/test_pve.py` for local checks with simulated
 Docker commands and a loopback HTTPS transfer.
 

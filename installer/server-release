@@ -195,10 +195,14 @@ server_release() {
     # shellcheck source=installer/ploydok-cli
     (source installer/ploydok-cli upgrade "--version=$version" "--image-manifest=$manifest" --include-data-plane)
   fi
+  # Every completed package needs a receipt for status and diagnostics.
+  # Only stable versions can use the signed update channel.
+  bash installer/server-updates record "$version" "$commit" "$previous"
   if [[ "$version" != *-* ]]; then
-    bash installer/server-updates record "$version" "$commit" "$previous"
     systemctl daemon-reload
     systemctl enable --now ploydok-updates.socket ploydok-refresh.timer
+  elif [[ -n "$previous" && "$previous" != *-* ]]; then
+    systemctl disable --now ploydok-updates.socket ploydok-refresh.timer
   fi
 }
 
