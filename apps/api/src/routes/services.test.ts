@@ -50,6 +50,14 @@ mock.module("../debug/singletons", () => ({
         { id: "ctr-web", name: "service-web" },
         { id: "ctr-worker", name: "service-worker" },
         { id: "unrelated", name: "another-service" },
+        {
+          id: "task-web",
+          name: "stack-web.1.abc",
+          kind: "service",
+          serviceId: "svc-1",
+          appId: "svc-1",
+          status: "running",
+        },
       ],
     }),
     containerLogs: async function* (options: { containerId: string }) {
@@ -190,6 +198,22 @@ describe("GET /services", () => {
 // ---------------------------------------------------------------------------
 
 describe("GET /services/:id/logs", () => {
+  it("reads a Swarm task without stored container IDs", async () => {
+    mockGetServiceForUser.mockResolvedValueOnce({
+      id: "svc-1",
+      runtime_mode: "swarm",
+      swarm_service_names: ["stack-web"],
+      container_ids: [],
+    })
+    const res = await makeApp(makeDb()).request("/services/svc-1/logs")
+    const body = await json(res)
+    expect(body.containerFound).toBe(true)
+    expect(body.lines[0].line).toBe("task-web")
+    expect(body.containers).toEqual([
+      { id: "task-web", name: "stack-web.1.abc", index: 0 },
+    ])
+  })
+
   it("returns the selected container's logs and observed source names in stored index order", async () => {
     mockGetServiceForUser.mockResolvedValueOnce({
       id: "svc-1",

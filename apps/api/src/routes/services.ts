@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Hono } from "hono"
-import { logContainers } from "../services/log-provenance"
+import { serviceLogSource } from "../services/log-provenance"
 import type { MiddlewareHandler } from "hono"
 import { audit_log } from "@ploydok/db"
 import { maskServiceSecrets, revealServiceSecrets } from "../services/service-secrets"
@@ -311,15 +311,12 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
       )
     }
 
-    const ids = svc.container_ids ?? []
-    const idx = Number.isFinite(containerIdx) ? Math.max(0, containerIdx) : 0
-    const containerId = ids[idx]
-    if (!containerId) {
-      return c.json({ lines: [], containerFound: false })
-    }
-
+    const idx = Number.isFinite(containerIdx) ? Math.max(0, Math.floor(containerIdx)) : 0
     try {
       const agent = getSharedAgent()
+      const source = await serviceLogSource(agent, svc, idx)
+      if (!source) return c.json({ lines: [], containerFound: false })
+      const { containerId, containers, index } = source
       const lines: Array<{
         t: number
         line: string
@@ -343,8 +340,8 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
       return c.json({
         lines,
         containerFound: true,
-        containers: await logContainers(agent, ids),
-        index: idx,
+        containers,
+        index,
       })
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)

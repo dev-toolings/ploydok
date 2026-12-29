@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { AppRow } from "@ploydok/db/queries"
+import type { AppRow, ServiceRow } from "@ploydok/db/queries"
 import type { Agent } from "../agent"
 import { resolveRuntimeContainer } from "./runtime-containers"
 
@@ -26,6 +26,50 @@ export async function logContainers(
     // Provenance is optional; a failed inventory must not prevent log delivery.
     return []
   }
+}
+
+export async function serviceLogSource(
+  agent: Agent,
+  service: Pick<
+    ServiceRow,
+    "id" | "runtime_mode" | "container_ids" | "swarm_service_names"
+  >,
+  index: number
+) {
+  const names = service.swarm_service_names ?? []
+  const mode = service.runtime_mode ?? (names.length ? "swarm" : "docker")
+  if (mode !== "swarm") {
+    const ids = service.container_ids ?? []
+    const containerId = ids[index]
+    if (!containerId) return null
+    return { containerId, containers: await logContainers(agent, ids), index }
+  }
+
+  if (!names[index]) return null
+  const inventory = await agent.listContainers({ kindFilter: "service" })
+  // The agent exposes task names (<service>.<slot>.<task>), not Swarm labels.
+  // Prefer running replicas and break ties independently of inventory order.
+  const tasks = inventory.containers
+    .filter(
+      (task) =>
+        task.kind === "service" &&
+        task.appId === service.id &&
+        task.serviceId === service.id
+    )
+    .sort(
+      (a, b) =>
+        Number(b.status === "running") - Number(a.status === "running") ||
+        a.name.localeCompare(b.name, "en", { numeric: true }) ||
+        a.id.localeCompare(b.id)
+    )
+  const containers = names.flatMap((name, index) => {
+    const task = tasks.find(
+      (task) => /^(.+)\.\d+\.[a-z0-9]+$/.exec(task.name)?.[1] === name
+    )
+    return task ? [{ id: task.id, name: task.name, index }] : []
+  })
+  const containerId = containers.find((item) => item.index === index)?.id
+  return containerId ? { containerId, containers, index } : null
 }
 
 export async function appLogSource(
