@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Context, Env, Input, Next } from "hono"
+import type { Context, Next } from "hono"
 import { matchedRoutes } from "hono/route"
 import type { RouterRoute } from "hono/types"
 import { findTargetHandler } from "hono/utils/handler"
@@ -7,8 +7,9 @@ import { tokenHasScope } from "@ploydok/shared"
 import type { AuthUser } from "./middleware"
 
 // Generic so the next handler keeps its typed path params.
-type ScopeGuard = <E extends Env, P extends string, I extends Input>(
-  c: Context<E, P, I>,
+type ScopeGuard = <P extends string>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  c: Context<any, P>,
   next: Next
 ) => Promise<Response | void>
 
@@ -46,7 +47,7 @@ export function routeAcceptsApiTokens(c: Context): boolean {
  */
 export function requireScope(required: string) {
   return scopeGuard(async (c, next) => {
-    const user = (c as Context).get("user") as AuthUser | undefined
+    const user = c.get("user") as AuthUser | undefined
 
     if (!user) {
       return c.json(
@@ -84,7 +85,7 @@ export function requireScope(required: string) {
 
 export function requireAnyScope(requiredScopes: readonly string[]) {
   return scopeGuard(async (c, next) => {
-    const user = (c as Context).get("user") as AuthUser | undefined
+    const user = c.get("user") as AuthUser | undefined
 
     if (!user) {
       return c.json(
