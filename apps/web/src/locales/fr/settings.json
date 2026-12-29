@@ -586,11 +586,23 @@
   },
   "apiTokens": {
     "title": "Jetons MCP et API",
-    "description": "Connectez un agent IA ou un harness (Claude Code, Codex, Cursor) à Ploydok via MCP pour lire les logs et lancer des déploiements.",
+    "description": "Connectez Ploydok CLI via l’API REST ou un agent IA via MCP.",
     "new": "Nouveau jeton MCP",
     "empty": "Aucun jeton",
-    "emptyHint": "Créez un jeton MCP pour qu'un agent IA lise les logs de vos apps et, si vous l'autorisez, les déploie.",
+    "emptyHint": "Créez un jeton CLI personnel ou un jeton MCP pour un agent IA.",
     "revoked": "Jeton révoqué",
+    "cli": {
+      "new": "Nouveau jeton CLI",
+      "title": "Jeton personnel pour Ploydok CLI",
+      "access": "Pendant 24 h, ce jeton REST permet de lire et modifier les applications, services et bases de données et de déployer les applications dans tous les espaces de travail auxquels vous avez accès.",
+      "consent": "J’autorise ces actions dans tous mes espaces de travail accessibles.",
+      "create": "Créer un jeton de 24 h",
+      "created": "Jeton CLI créé",
+      "once": "Copiez ce jeton maintenant. Après la fermeture de cette fenêtre, vous pourrez uniquement le révoquer dans la liste.",
+      "copy": "Copier le jeton CLI",
+      "denied": "Vous ne disposez pas de toutes les permissions nécessaires pour ce jeton.",
+      "failed": "Impossible de créer le jeton CLI."
+    },
     "form": {
       "title": "Nouveau jeton MCP",
       "hint": "Le jeton ne fonctionne que sur l'endpoint MCP et uniquement pour l'organisation choisie.",

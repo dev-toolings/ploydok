@@ -8,6 +8,7 @@ import { Button } from "@workspace/ui/components/button"
 import { cn } from "@workspace/ui/lib/utils"
 import { createPageHead } from "../../../lib/page-metadata"
 import { ShellPage } from "../../../components/layout/AppShell"
+import { CliTokenDialog } from "../../../components/settings/api-tokens/CliTokenDialog"
 import { McpTokenForm } from "../../../components/settings/api-tokens/McpTokenForm"
 import { McpTokenCreatedDialog } from "../../../components/settings/api-tokens/McpTokenCreatedDialog"
 import { useOrganizations } from "../../../lib/organizations"
@@ -32,10 +33,13 @@ function ApiTokensPage(): React.JSX.Element {
       description={t("apiTokens.description")}
       actions={
         !showForm ? (
-          <Button size="sm" onClick={() => setShowForm(true)}>
-            <RiAddLine />
-            {t("apiTokens.new")}
-          </Button>
+          <>
+            <CliTokenDialog />
+            <Button size="sm" onClick={() => setShowForm(true)}>
+              <RiAddLine />
+              {t("apiTokens.new")}
+            </Button>
+          </>
         ) : null
       }
     >

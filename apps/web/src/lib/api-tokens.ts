@@ -5,7 +5,7 @@ import { apiFetch } from "./api"
 import { apiBaseUrl } from "./api/base"
 import i18n from "./i18n"
 import type { ApiError } from "./api"
-import type { McpTokenCreateInput } from "@ploydok/shared"
+import type { ApiTokenCreateInput, McpTokenCreateInput } from "@ploydok/shared"
 
 export interface ApiToken {
   id: string
@@ -33,6 +33,34 @@ export function useApiTokens() {
     queryFn: async () =>
       (await apiFetch<{ tokens: Array<ApiToken> }>("/api-tokens")).tokens,
     staleTime: 30_000,
+  })
+}
+
+export function useCreateCliToken(onCreated: (token: string) => void) {
+  const qc = useQueryClient()
+  return useMutation<void, ApiError, string>({
+    mutationFn: async (name) => {
+      const body: ApiTokenCreateInput = {
+        name,
+        expiresInDays: 1,
+        scopes: [
+          "apps:read",
+          "apps:write",
+          "apps:deploy",
+          "services:read",
+          "services:write",
+          "databases:read",
+          "databases:write",
+        ],
+      }
+      const { token } = await apiFetch<CreatedToken>("/api-tokens", {
+        method: "POST",
+        body,
+      })
+      // Keep the secret out of the mutation cache.
+      onCreated(token)
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: TOKENS_KEY }),
   })
 }
 

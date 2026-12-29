@@ -586,11 +586,23 @@
   },
   "apiTokens": {
     "title": "MCP & API tokens",
-    "description": "Connect an AI agent or harness (Claude Code, Codex, Cursor) to Ploydok through MCP to read logs and run deployments.",
+    "description": "Connect Ploydok CLI through the REST API or an AI agent through MCP.",
     "new": "New MCP token",
     "empty": "No tokens yet",
-    "emptyHint": "Create an MCP token to let an AI agent read your apps' logs and, if you allow it, deploy them.",
+    "emptyHint": "Create a personal CLI token or an MCP token for an AI agent.",
     "revoked": "Token revoked",
+    "cli": {
+      "new": "New CLI token",
+      "title": "Personal Ploydok CLI token",
+      "access": "For 24 hours, this REST token can read and modify apps, services and databases and deploy apps in every workspace you can access.",
+      "consent": "I authorize these actions in all my accessible workspaces.",
+      "create": "Create 24-hour token",
+      "created": "CLI token created",
+      "once": "Copy this token now. Once you close this dialog, you can only revoke it from the list.",
+      "copy": "Copy CLI token",
+      "denied": "You do not have all the permissions required for this token.",
+      "failed": "Could not create the CLI token."
+    },
     "form": {
       "title": "New MCP token",
       "hint": "The token only works on the MCP endpoint and only for the chosen organization.",
