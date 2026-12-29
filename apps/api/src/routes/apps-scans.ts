@@ -8,6 +8,7 @@ import { BuildScanSummarySchema } from "@ploydok/shared"
 import type { BuildScanSummary } from "@ploydok/shared"
 import { env } from "../env"
 import type { AuthUser } from "../auth/middleware"
+import { requireScope } from "../auth/require-scope"
 
 function getUser(c: { get: (key: string) => unknown }): AuthUser {
   return c.get("user") as AuthUser
@@ -39,7 +40,7 @@ export function createAppsScansRouter(db: Db): Hono {
   // GET /:id/scans/latest — Most recent Trivy image scan for an app
   // -------------------------------------------------------------------------
 
-  router.get("/:id/scans/latest", async (c) => {
+  router.get("/:id/scans/latest", requireScope("apps:read"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")
 

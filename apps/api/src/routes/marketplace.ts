@@ -9,6 +9,7 @@ import {
   matchesQuery,
   UpstreamUnavailableError,
 } from "../marketplace/catalog"
+import { requireScope } from "../auth/require-scope"
 
 /** Surface the runtime restrictions while the user is still choosing a template. */
 export function blockedComposeFeature(compose: string) {
@@ -57,7 +58,7 @@ export function createMarketplaceRouter(): Hono<any, any, any> {
   const router = new Hono()
 
   // GET /marketplace/templates?q=&cursor=&limit=
-  router.get("/templates", async (c) => {
+  router.get("/templates", requireScope("services:read"), async (c) => {
     let catalog
     try {
       catalog = await getCatalog()
@@ -95,7 +96,7 @@ export function createMarketplaceRouter(): Hono<any, any, any> {
   })
 
   // GET /marketplace/templates/:id
-  router.get("/templates/:id", async (c) => {
+  router.get("/templates/:id", requireScope("services:read"), async (c) => {
     const id = c.req.param("id")
     if (!id || !isSafeTemplateId(id)) {
       return c.json(

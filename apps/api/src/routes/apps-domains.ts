@@ -22,6 +22,7 @@ import { domainVerifyQueue } from "../worker/queues"
 import { childLogger } from "../logger"
 import type { AuthUser } from "../auth/middleware"
 import { requireSecondFactor } from "../auth/middleware"
+import { requireScope } from "../auth/require-scope"
 import { encryptField, decryptField } from "../github/app-credentials"
 import { parseAndValidateCert } from "../domains/cert-parser"
 import {
@@ -187,7 +188,7 @@ export function createAppsDomainsRouter(db: Db): Hono {
   // GET /:id/domains — List custom domains for an app
   // -------------------------------------------------------------------------
 
-  router.get("/:id/domains", async (c) => {
+  router.get("/:id/domains", requireScope("apps:read"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")
 
@@ -208,7 +209,7 @@ export function createAppsDomainsRouter(db: Db): Hono {
   // POST /:id/domains — Add a custom domain
   // -------------------------------------------------------------------------
 
-  router.post("/:id/domains", sf, async (c) => {
+  router.post("/:id/domains", requireScope("apps:write"), sf, async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
 
@@ -314,7 +315,7 @@ export function createAppsDomainsRouter(db: Db): Hono {
   // DELETE /:id/domains/:domainId — Remove a custom domain
   // -------------------------------------------------------------------------
 
-  router.delete("/:id/domains/:domainId", sf, async (c) => {
+  router.delete("/:id/domains/:domainId", requireScope("apps:write"), sf, async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
     const domainId = c.req.param("domainId")!
@@ -347,7 +348,7 @@ export function createAppsDomainsRouter(db: Db): Hono {
   // POST /:id/domains/:domainId/recheck — Re-check TLS certificate status
   // -------------------------------------------------------------------------
 
-  router.post("/:id/domains/:domainId/recheck", sf, async (c) => {
+  router.post("/:id/domains/:domainId/recheck", requireScope("apps:write"), sf, async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
     const domainId = c.req.param("domainId")!
@@ -394,7 +395,7 @@ export function createAppsDomainsRouter(db: Db): Hono {
   // POST /:id/domains/:domainId/tls/mode — Switch TLS provisioning mode
   // -------------------------------------------------------------------------
 
-  router.post("/:id/domains/:domainId/tls/mode", sf, async (c) => {
+  router.post("/:id/domains/:domainId/tls/mode", requireScope("apps:write"), sf, async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
     const domainId = c.req.param("domainId")!
@@ -488,7 +489,7 @@ export function createAppsDomainsRouter(db: Db): Hono {
     key: z.string().min(10, "key is required"),
   })
 
-  router.post("/:id/domains/:domainHostname/tls/upload", sf, async (c) => {
+  router.post("/:id/domains/:domainHostname/tls/upload", requireScope("apps:write"), sf, async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
     const domainHostname = c.req.param("domainHostname")!
@@ -585,7 +586,7 @@ export function createAppsDomainsRouter(db: Db): Hono {
   // DELETE /:id/domains/:domain/tls/custom — remove manual cert, revert to ACME
   // -------------------------------------------------------------------------
 
-  router.delete("/:id/domains/:domainHostname/tls/custom", sf, async (c) => {
+  router.delete("/:id/domains/:domainHostname/tls/custom", requireScope("apps:write"), sf, async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
     const domainHostname = c.req.param("domainHostname")!

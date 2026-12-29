@@ -1,7 +1,41 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Context, Next } from "hono"
+import type { Context, Env, Input, Next } from "hono"
+import { matchedRoutes } from "hono/route"
+import type { RouterRoute } from "hono/types"
+import { findTargetHandler } from "hono/utils/handler"
 import { tokenHasScope } from "@ploydok/shared"
 import type { AuthUser } from "./middleware"
+
+// Generic so the next handler keeps its typed path params.
+type ScopeGuard = <E extends Env, P extends string, I extends Input>(
+  c: Context<E, P, I>,
+  next: Next
+) => Promise<Response | void>
+
+const scopeGuards = new WeakSet<object>()
+
+function scopeGuard(guard: ScopeGuard): ScopeGuard {
+  scopeGuards.add(guard)
+  return guard
+}
+
+/** Whether one of these route entries is a requireScope / requireAnyScope. */
+export function hasScopeGuard(
+  routes: ReadonlyArray<Pick<RouterRoute, "handler">>
+): boolean {
+  // A router with its own onError wraps its handlers when it is mounted.
+  return routes.some(({ handler }) =>
+    scopeGuards.has(findTargetHandler(handler))
+  )
+}
+
+/**
+ * Whether the requested route accepts API tokens. A route opts in by declaring
+ * the scope it needs; every other route is reserved to browser sessions.
+ */
+export function routeAcceptsApiTokens(c: Context): boolean {
+  return hasScopeGuard(matchedRoutes(c))
+}
 
 /**
  * Middleware factory : exige qu'un token PAT ait un scope donné.
@@ -11,8 +45,8 @@ import type { AuthUser } from "./middleware"
  * s'applique qu'aux PAT.
  */
 export function requireScope(required: string) {
-  return async (c: Context, next: Next): Promise<Response | void> => {
-    const user = c.get("user") as AuthUser | undefined
+  return scopeGuard(async (c, next) => {
+    const user = (c as Context).get("user") as AuthUser | undefined
 
     if (!user) {
       return c.json(
@@ -45,12 +79,12 @@ export function requireScope(required: string) {
     }
 
     await next()
-  }
+  })
 }
 
 export function requireAnyScope(requiredScopes: readonly string[]) {
-  return async (c: Context, next: Next): Promise<Response | void> => {
-    const user = c.get("user") as AuthUser | undefined
+  return scopeGuard(async (c, next) => {
+    const user = (c as Context).get("user") as AuthUser | undefined
 
     if (!user) {
       return c.json(
@@ -86,5 +120,5 @@ export function requireAnyScope(requiredScopes: readonly string[]) {
     }
 
     await next()
-  }
+  })
 }

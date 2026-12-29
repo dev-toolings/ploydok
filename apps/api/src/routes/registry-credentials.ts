@@ -9,6 +9,7 @@ import {
 import { nanoid } from "nanoid";
 import { z } from "zod";
 import type { AuthUser } from "../auth/middleware";
+import { requireScope } from "../auth/require-scope";
 import { decryptField, encryptField } from "../github/app-credentials";
 import { childLogger } from "../logger";
 import { env } from "../env";
@@ -27,7 +28,7 @@ const CreateBody = z.object({
   password: z.string().min(1).max(512),
 });
 
-registryCredentialsRouter.get("/", async (c) => {
+registryCredentialsRouter.get("/", requireScope("secrets:read"), async (c) => {
   const user = c.get("user");
   if (!user) return c.json({ error: "unauthenticated" }, 401);
 
@@ -43,7 +44,7 @@ registryCredentialsRouter.get("/", async (c) => {
   });
 });
 
-registryCredentialsRouter.post("/", async (c) => {
+registryCredentialsRouter.post("/", requireScope("secrets:write"), async (c) => {
   const user = c.get("user");
   if (!user) return c.json({ error: "unauthenticated" }, 401);
 
@@ -88,7 +89,7 @@ registryCredentialsRouter.post("/", async (c) => {
   return c.json({ id, label: input.label, registryHost: input.registryHost, username: input.username }, 201);
 });
 
-registryCredentialsRouter.delete("/:id", async (c) => {
+registryCredentialsRouter.delete("/:id", requireScope("secrets:write"), async (c) => {
   const user = c.get("user");
   if (!user) return c.json({ error: "unauthenticated" }, 401);
   const ok = await deleteRegistryCredential(db, user.id, c.req.param("id"));

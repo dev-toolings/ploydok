@@ -18,6 +18,7 @@ import { encryptSecret } from "../secrets/crypto"
 import { getAppForUser } from "@ploydok/db/queries"
 import { childLogger } from "../logger"
 import type { AuthUser } from "../auth/middleware"
+import { requireScope } from "../auth/require-scope"
 
 const log = childLogger("apps-databases-link.routes")
 export const DEFAULT_DATABASE_ENV_PREFIX = "DATABASE"
@@ -110,7 +111,7 @@ export function createAppsDatabasesLinkRouter(db: Db): Hono<any, any, any> {
   const router = new Hono<AppEnv>()
 
   // POST /apps/:id/databases/:dbId/link
-  router.post("/:id/databases/:dbId/link", async (c) => {
+  router.post("/:id/databases/:dbId/link", requireScope("apps:write"), requireScope("databases:read"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")
     const dbId = c.req.param("dbId")
@@ -272,7 +273,7 @@ export function createAppsDatabasesLinkRouter(db: Db): Hono<any, any, any> {
   })
 
   // DELETE /apps/:id/databases/:dbId/link
-  router.delete("/:id/databases/:dbId/link", async (c) => {
+  router.delete("/:id/databases/:dbId/link", requireScope("apps:write"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")
     const dbId = c.req.param("dbId")

@@ -9,6 +9,7 @@ import {
 import { resolveGitLabConnection } from "../gitlab/connection"
 import { env } from "../env"
 import type { AuthUser } from "../auth/middleware"
+import { requireScope } from "../auth/require-scope"
 
 type GitProvidersRouterEnv = { Variables: { user?: AuthUser } }
 
@@ -20,7 +21,7 @@ function apiOrigin(callbackUrl: string): string {
 export function createGitProvidersRouter(db: Db): Hono<GitProvidersRouterEnv> {
   const router = new Hono<GitProvidersRouterEnv>()
 
-  router.get("/status", async (c) => {
+  router.get("/status", requireScope("apps:read"), async (c) => {
     const user = c.get("user")
     if (!user) return c.json({ error: "unauthenticated" }, 401)
 

@@ -2,6 +2,7 @@
 import { describe, it, expect, mock } from "bun:test"
 import type { Db } from "@ploydok/db"
 import { createSSORouter } from "./sso"
+import { asUser } from "../test/as-user"
 
 const FREE_PLAN = {
   slug: "free",
@@ -50,7 +51,7 @@ const MUTATING: Array<{ method: string; path: string }> = [
 describe("SSO mutating routes", () => {
   for (const { method, path } of MUTATING) {
     it(`${method} ${path} returns 403 when sso is not on the plan`, async () => {
-      const router = createSSORouter(mockDb({}))
+      const router = asUser(createSSORouter(mockDb({})))
       const res = await router.request(path, {
         method,
         headers: { "content-type": "application/json" },
@@ -64,7 +65,7 @@ describe("SSO mutating routes", () => {
   }
 
   it("POST /orgs/:slug/sso-configs returns 404 for an unknown slug", async () => {
-    const router = createSSORouter(mockDb({ project: null }))
+    const router = asUser(createSSORouter(mockDb({ project: null })))
     const res = await router.request("/orgs/missing/sso-configs", {
       method: "POST",
       headers: { "content-type": "application/json" },

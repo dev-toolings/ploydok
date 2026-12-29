@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test"
 import { createMarketplaceRouter } from "./marketplace"
+import { asUser } from "../test/as-user"
 import {
   expireCatalogCacheForTests,
   resetCatalogCacheForTests,
@@ -30,7 +31,7 @@ function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
 }
 
 async function get(path: string): Promise<Response> {
-  const router = createMarketplaceRouter()
+  const router = asUser(createMarketplaceRouter())
   return await router.fetch(new Request(`http://localhost${path}`))
 }
 

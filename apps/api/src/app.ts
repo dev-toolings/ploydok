@@ -84,6 +84,8 @@ import {
   isStripeWebhookRequest,
 } from "./security/csrf-exemptions"
 import { getMcpPrincipal } from "./auth/mcp-principal"
+import { ALL_SCOPES } from "@ploydok/shared"
+import { requireAnyScope } from "./auth/require-scope"
 import {
   invitationOwnerRateLimit,
   invitationRegisterRateLimit,
@@ -649,7 +651,7 @@ app.route("/", createAdvisoriesRouter(db))
 app.route("/instance", auditPubkeyRouter)
 
 // /me — requires auth
-app.get("/me", requireAuth(db), async (c) => {
+app.get("/me", requireAuth(db), requireAnyScope(ALL_SCOPES), async (c) => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const user = (c as any).get("user") as AuthUser
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

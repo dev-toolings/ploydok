@@ -5,11 +5,12 @@ import {
   CreateOrganizationBodySchema,
   DeleteOrganizationBodySchema,
   UpdateOrganizationBodySchema,
+  ALL_SCOPES,
 } from "@ploydok/shared"
 import type { AuthUser } from "../auth/middleware"
 import { requireSecondFactor } from "../auth/middleware"
 import { requireRole } from "../auth/require-role"
-import { requireScope } from "../auth/require-scope"
+import { requireAnyScope, requireScope } from "../auth/require-scope"
 import {
   createOrganizationForUser,
   deleteOrganizationForUser,
@@ -27,7 +28,7 @@ function getUser(c: { get: (key: string) => unknown }): AuthUser {
 export function createOrganizationsRouter(db: Db): Hono {
   const router = new Hono()
 
-  router.post("/", async (c) => {
+  router.post("/", requireScope("apps:write"), async (c) => {
     const body = await c.req.json().catch(() => null)
     const parsed = CreateOrganizationBodySchema.safeParse(body)
     if (!parsed.success) {
@@ -52,7 +53,7 @@ export function createOrganizationsRouter(db: Db): Hono {
     return c.json({ organization }, 201)
   })
 
-  router.get("/", async (c) => {
+  router.get("/", requireAnyScope(ALL_SCOPES), async (c) => {
     const user = getUser(c)
     const organizations = await listOrganizationsForUser(
       db,
@@ -62,7 +63,7 @@ export function createOrganizationsRouter(db: Db): Hono {
     return c.json({ organizations })
   })
 
-  router.get("/default", async (c) => {
+  router.get("/default", requireAnyScope(ALL_SCOPES), async (c) => {
     const user = getUser(c)
     const organization = await getDefaultOrganizationForUser(
       db,
@@ -72,7 +73,7 @@ export function createOrganizationsRouter(db: Db): Hono {
     return c.json({ organization })
   })
 
-  router.get("/:slug", async (c) => {
+  router.get("/:slug", requireAnyScope(ALL_SCOPES), async (c) => {
     const user = getUser(c)
     const organization = await getOrganizationBySlugForUser(
       db,
@@ -88,7 +89,7 @@ export function createOrganizationsRouter(db: Db): Hono {
     return c.json({ organization })
   })
 
-  router.patch("/:slug", requireRole(db, ["owner"]), async (c) => {
+  router.patch("/:slug", requireScope("admin:*"), requireRole(db, ["owner"]), async (c) => {
     const body = await c.req.json().catch(() => null)
     const parsed = UpdateOrganizationBodySchema.safeParse(body)
     if (!parsed.success) {

@@ -7,6 +7,7 @@ import { countActive } from "./backup-codes"
 import type { Db } from "@ploydok/db"
 import { authenticatePat } from "./pat"
 import { getMcpPrincipal } from "./mcp-principal"
+import { routeAcceptsApiTokens } from "./require-scope"
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -101,6 +102,18 @@ export function requireAuth(db: Db) {
     }
 
     if (patResult.kind === "ok") {
+      // MCP tokens only reach /mcp, whose tools check their own scopes.
+      if (patResult.user.token_kind !== "mcp" && !routeAcceptsApiTokens(c)) {
+        return c.json(
+          {
+            error: {
+              code: "API_TOKEN_NOT_ALLOWED",
+              message: "API tokens cannot use this route: sign in instead",
+            },
+          },
+          403
+        )
+      }
       c.set("user", patResult.user)
       c.set("session_id", patResult.user.session_id)
       c.set("access_exp", 0)
