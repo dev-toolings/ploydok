@@ -46,6 +46,7 @@ const SESSION_ONLY = [
   // Provider setup that starts or ends in a browser.
   /^GET \/github\/app\//,
   /^\w+ \/gitlab\/(config|connect|callback)$/,
+  /^\w+ \/cloudflare\/oauth\//,
   // Interface state and payments.
   /^\w+ \/events(\/|$)/,
   /^\w+ \/orgs\/:orgSlug\/billing\//,

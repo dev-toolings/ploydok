@@ -235,7 +235,7 @@ export function createAppsDomainsRouter(
   // GET /:id/domains/access: How visitors reach each hostname (live DNS)
   // -------------------------------------------------------------------------
 
-  router.get("/:id/domains/access", async (c) => {
+  router.get("/:id/domains/access", requireScope("apps:read"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")
 
