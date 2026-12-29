@@ -23,6 +23,7 @@ import {
 import { env } from "../env"
 import {
   buildStartFrame,
+  closeShellSession,
   getRequestedExecMode,
   getUserIdFromRequest,
   hasFreshSecondFactorCookie,
@@ -30,6 +31,50 @@ import {
 import type { ExecFrame } from "@ploydok/agent-proto"
 
 const wsEnv = { server: { upgrade: () => false } }
+
+describe("closeShellSession", () => {
+  it("sends one terminal EOF before ending the read-only stream", () => {
+    const calls: (ExecFrame | string)[] = []
+    closeShellSession(
+      {
+        send: (frame) => calls.push(frame),
+        close: () => calls.push("closed"),
+      },
+      false
+    )
+    expect(calls).toEqual([{ stdin: Uint8Array.of(4) }, "closed"])
+  })
+
+  it("never adds input to a writable terminal with possible pending text", () => {
+    const calls: (ExecFrame | string)[] = []
+    closeShellSession(
+      {
+        send: (frame) => calls.push(frame),
+        close: () => calls.push("closed"),
+      },
+      true
+    )
+    expect(calls).toEqual(["closed"])
+  })
+
+  it("still ends the stream if sending EOF fails", () => {
+    let closed = false
+    expect(() =>
+      closeShellSession(
+        {
+          send() {
+            throw new Error("broken stream")
+          },
+          close() {
+            closed = true
+          },
+        },
+        false
+      )
+    ).toThrow("broken stream")
+    expect(closed).toBe(true)
+  })
+})
 
 // ---------------------------------------------------------------------------
 // buildStartFrame — pure unit tests

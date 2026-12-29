@@ -241,6 +241,19 @@ export function buildStartFrame(
   }
 }
 
+export function closeShellSession(
+  session: { send(frame: ExecFrame): void; close(): void },
+  writeEnabled: boolean
+) {
+  try {
+    // Ending gRPC alone leaves Docker's PTY open. Only a read-only shell
+    // has no pending user input that Ctrl+D could submit.
+    if (!writeEnabled) session.send({ stdin: Uint8Array.of(0x04) })
+  } finally {
+    session.close()
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Exec WS handler
 // ---------------------------------------------------------------------------
@@ -311,7 +324,9 @@ wsExecRouter.get(
 
       if (execSession) {
         try {
-          execSession.close()
+          if (exitCode === undefined)
+            closeShellSession(execSession, writeEnabled)
+          else execSession.close()
         } catch {
           /* ignore */
         }
@@ -460,6 +475,8 @@ wsExecRouter.get(
         }
 
         // 5. Open gRPC bidi stream
+        // The socket may have closed during authorization or audit logging.
+        if (closed) return
         const agent = getSharedAgent()
         execSession = agent.containerExec()
 
