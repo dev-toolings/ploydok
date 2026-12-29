@@ -15,7 +15,7 @@ import { useOrganizations } from "../../../lib/organizations"
 import { useApiTokens, useRevokeApiToken } from "../../../lib/api-tokens"
 import type { ApiToken } from "../../../lib/api-tokens"
 
-export const Route = createFileRoute("/_authed/settings/api-tokens")({
+export const Route = createFileRoute("/_authed/settings/access-tokens")({
   head: createPageHead("apiTokens"),
   component: ApiTokensPage,
 })

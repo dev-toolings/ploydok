@@ -16,7 +16,7 @@ A workspace owns the network. A project and environment group resources. Choose 
 ## Access
 
 1. Use the in-app browser by default. Keep the project visible. Reuse an existing installation only if the requested workspace has an active grant and the requested repository is actually listed. Follow [provider consent](references/providers.md) for missing access, SSO, a new installation or a different account.
-2. Use a short-lived personal REST token with the approved scope. The token can act across accessible workspaces. Use the one-day CLI button on API tokens when available. It is separate from the workspace-bound MCP token. Never print tokens, extract browser session cookies, put secrets in command arguments or write a credentials file. Accept the credential via a hidden prompt, a protected input descriptor, or an explicitly supplied process environment.
+2. Use a short-lived personal REST token with the approved scope. The token can act across accessible workspaces. Use the one-day CLI button on the Access tokens page when available. It is separate from the workspace-bound MCP token. Never print tokens, extract browser session cookies, put secrets in command arguments or write a credentials file. Accept the credential via a hidden prompt, a protected input descriptor, or an explicitly supplied process environment.
 3. Human consent, owner proof and MFA remain provider steps. Do not fabricate votes, fetch a private key, import a general GitHub token, or increase access to clear an error. Reuse explicit approvals within their scope. Stop on actual access denial and report the missing grant.
 
 ## One project file

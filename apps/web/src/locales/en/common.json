@@ -154,7 +154,7 @@
     "gitProviders": "Git providers",
     "registry": "Registry",
     "notifications": "Notification channels",
-    "apiTokens": "API tokens",
+    "apiTokens": "Access tokens",
     "guide": "Guide",
     "changelog": "Changelog",
     "settings": "Settings",

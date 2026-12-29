@@ -220,8 +220,8 @@
     "description": "Explore the OpenShip interface preview."
   },
   "apiTokens": {
-    "title": "MCP & API tokens",
-    "description": "Connect AI agents to Ploydok through MCP."
+    "title": "Access tokens",
+    "description": "Connect Ploydok CLI through the REST API or an AI agent through MCP."
   },
   "notificationHistory": {
     "title": "Notifications",

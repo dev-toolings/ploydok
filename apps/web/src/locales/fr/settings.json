@@ -624,7 +624,7 @@
     "sessionsWeak": "Vérifiez les autres appareils et révoquez tout ce qui est inconnu."
   },
   "apiTokens": {
-    "title": "Jetons MCP et API",
+    "title": "Jetons d’accès",
     "description": "Connectez Ploydok CLI via l’API REST ou un agent IA via MCP.",
     "new": "Nouveau jeton MCP",
     "empty": "Aucun jeton",
