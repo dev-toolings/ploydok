@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ploydok"
+  short_description: "Deploy selected GitHub and GitLab services to Ploydok"
+  default_prompt: "Use $ploydok to plan and deploy the selected GitHub or GitLab services to my isolated Ploydok workspace and verify the running commits."
