@@ -29,6 +29,7 @@ import {
 import { Switch } from "@workspace/ui/components/switch"
 import { cn } from "@workspace/ui/lib/utils"
 import {
+  AppRuntimeSettingsSchema,
   CommandSchema,
   HealthcheckPathSchema,
   HealthcheckPortSchema,
@@ -88,6 +89,9 @@ interface BuildRuntimePlaceholders {
 }
 
 const PHP_STACKS = new Set<Stack>(["laravel", "symfony", "php"])
+const replicasSchema = AppRuntimeSettingsSchema.shape.replicas.removeDefault()
+const graceSchema =
+  AppRuntimeSettingsSchema.shape.stopGracePeriodS.removeDefault()
 
 function getBuildRuntimePlaceholders(
   stack: Stack | undefined,
@@ -262,6 +266,15 @@ export function AppBuildRuntimeSettings({
   )
   const selectedBuildMethod = formData.buildMethod ?? app.buildMethod
   const isStatic = selectedBuildMethod === "static"
+  const showStopGrace =
+    !isStatic &&
+    selectedBuildMethod !== "compose" &&
+    formData.runtime?.runtimeMode === "swarm"
+  const invalidGrace =
+    showStopGrace &&
+    !graceSchema.safeParse(formData.runtime?.stopGracePeriodS).success
+  const invalidReplicas =
+    !isStatic && !replicasSchema.safeParse(formData.runtime?.replicas).success
   const fields = React.useMemo(
     () => buildFields(placeholders, isStatic, t),
     [isStatic, placeholders, t]
@@ -293,7 +306,13 @@ export function AppBuildRuntimeSettings({
       return
     }
     try {
-      await update.mutateAsync(formData)
+      const { stopGracePeriodS, ...runtime } = formData.runtime ?? {}
+      await update.mutateAsync({
+        ...formData,
+        runtime: isStatic
+          ? undefined
+          : { ...runtime, ...(showStopGrace && { stopGracePeriodS }) },
+      })
       setEditing(false)
     } catch (err) {
       setFormError(err instanceof Error ? err.message : t("build.saveFailed"))
@@ -373,7 +392,7 @@ export function AppBuildRuntimeSettings({
           />
         ) : (
           <>
-            <PortField
+            <NumberField
               inputId="setting-runtime-port"
               label={t("build.runtimePort")}
               placeholder={placeholders.runtimePort}
@@ -384,7 +403,7 @@ export function AppBuildRuntimeSettings({
               }
             />
 
-            <PortField
+            <NumberField
               inputId="setting-healthcheck-port"
               label={t("build.healthcheckPort")}
               hint={t("build.healthcheckPortHint")}
@@ -415,18 +434,20 @@ export function AppBuildRuntimeSettings({
               }
             />
 
-            <PortField
+            <NumberField
               inputId="setting-runtime-replicas"
               label={t("build.replicas")}
+              error={invalidReplicas ? t("build.replicasRange") : undefined}
+              schema={replicasSchema}
               placeholder="1"
-              value={formData.runtime?.replicas ?? 1}
+              value={formData.runtime?.replicas ?? null}
               editing={editing}
               onChange={(value) =>
                 setFormData((previous) => ({
                   ...previous,
                   runtime: {
                     ...previous.runtime,
-                    replicas: Math.max(1, value ?? 1),
+                    replicas: value ?? undefined,
                   },
                 }))
               }
@@ -451,6 +472,28 @@ export function AppBuildRuntimeSettings({
                 }))
               }
             />
+
+            {showStopGrace ? (
+              <NumberField
+                inputId="setting-stop-grace"
+                label={t("build.stopGracePeriod")}
+                hint={t("build.stopGraceHint")}
+                error={invalidGrace ? t("build.stopGraceRange") : undefined}
+                schema={graceSchema}
+                placeholder="10"
+                value={formData.runtime?.stopGracePeriodS ?? null}
+                editing={editing}
+                onChange={(value) =>
+                  setFormData((previous) => ({
+                    ...previous,
+                    runtime: {
+                      ...previous.runtime,
+                      stopGracePeriodS: value ?? undefined,
+                    },
+                  }))
+                }
+              />
+            ) : null}
           </>
         )}
 
@@ -475,6 +518,7 @@ export function AppBuildRuntimeSettings({
           <Button
             size="sm"
             onClick={() => void handleSave()}
+            disabled={invalidGrace || invalidReplicas}
             loading={update.isPending}
           >
             {update.isPending ? t("common:saving") : t("common:save")}
@@ -501,13 +545,8 @@ function formDataFromApp(app: AppDetail): AppSettingsPatch {
     runtimePort: app.runtimePort,
     runtime: {
       runtimeMode: app.runtime?.runtimeMode ?? "swarm",
-      swarmServiceName: app.runtime?.swarmServiceName ?? null,
       replicas: app.runtime?.replicas ?? 1,
       updateOrder: app.runtime?.updateOrder ?? "start-first",
-      updateParallelism: app.runtime?.updateParallelism ?? 1,
-      updateDelayS: app.runtime?.updateDelayS ?? 10,
-      updateMonitorS: app.runtime?.updateMonitorS ?? 30,
-      failureAction: app.runtime?.failureAction ?? "rollback",
       stopGracePeriodS: app.runtime?.stopGracePeriodS ?? 10,
     },
     healthcheckPath: app.healthcheckPath,
@@ -636,10 +675,12 @@ function getFieldDisplayValue(field: FieldDef, value: string): string {
   )
 }
 
-function PortField({
+function NumberField({
   inputId,
   label,
   hint,
+  error,
+  schema = RuntimePortSchema,
   placeholder,
   value,
   editing,
@@ -648,12 +689,15 @@ function PortField({
   inputId: string
   label: string
   hint?: string
+  error?: string
+  schema?: typeof RuntimePortSchema
   placeholder: string
   value: number | null
   editing: boolean
   onChange: (value: number | null) => void
 }): React.JSX.Element {
   const displayValue = value != null ? String(value) : ""
+  const isPort = schema === RuntimePortSchema
 
   const handleChange = (raw: string): void => {
     if (raw.trim() === "") {
@@ -662,7 +706,9 @@ function PortField({
     }
     if (!/^\d+$/.test(raw.trim())) return
     const parsed = Number(raw)
-    if (RuntimePortSchema.safeParse(parsed).success) {
+    if (
+      isPort ? schema.safeParse(parsed).success : Number.isSafeInteger(parsed)
+    ) {
       onChange(parsed)
     }
   }
@@ -674,17 +720,33 @@ function PortField({
         <Input
           id={inputId}
           type="number"
-          min={1}
-          max={65535}
+          min={schema.minValue ?? undefined}
+          max={schema.maxValue ?? undefined}
+          aria-invalid={Boolean(error)}
+          aria-describedby={hint || error ? `${inputId}-hint` : undefined}
           value={displayValue}
           placeholder={placeholder}
-          className="font-mono"
+          className={isPort ? "font-mono" : undefined}
           onChange={(event) => handleChange(event.target.value)}
         />
       ) : (
-        <ReadOnlyValue value={displayValue} placeholder={placeholder} mono />
+        <ReadOnlyValue
+          value={displayValue}
+          placeholder={placeholder}
+          mono={isPort}
+        />
       )}
-      {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
+      {hint || error ? (
+        <p
+          id={`${inputId}-hint`}
+          className={cn(
+            "text-xs",
+            error ? "text-destructive" : "text-muted-foreground"
+          )}
+        >
+          {error ?? hint}
+        </p>
+      ) : null}
     </div>
   )
 }
