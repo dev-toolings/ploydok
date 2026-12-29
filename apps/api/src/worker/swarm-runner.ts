@@ -616,6 +616,7 @@ export async function scaleSwarmApp(appId: string, replicas: number, db: Db) {
   if (!app?.service) throw new Error(`App ${appId} has no Swarm service`)
   const agent = createAgentClient()
   try {
+    await fenceDeploySideEffect()
     await grpcUnary(agent.serviceScale.bind(agent), {
       serviceName: app.service,
       replicas,
@@ -626,11 +627,17 @@ export async function scaleSwarmApp(appId: string, replicas: number, db: Db) {
       replicas,
       channel: `runtime:${appId}`,
       hasHealthcheck: app.runtime_has_healthcheck ?? app.build_method !== "compose",
+      repairBinding: true,
     })
-    await db
+    await fenceDeploySideEffect()
+    const updated = await db
       .update(apps)
       .set({ replicas, updated_at: new Date() })
-      .where(eq(apps.id, appId))
+      .where(and(eq(apps.id, appId), currentDeployLeaseCondition()))
+      .returning({ id: apps.id })
+    if (!updated[0]) {
+      throw new DeployLeaseLostError("lease changed before Swarm scale commit")
+    }
   } finally {
     agent.close()
   }

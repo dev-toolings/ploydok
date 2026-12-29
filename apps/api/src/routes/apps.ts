@@ -3102,7 +3102,17 @@ export function createAppsRouter(db: Db): Hono {
           .where(eq(apps.id, appId))
         return c.json({ ok: true, pendingDeploy: true })
       }
-      await scaleSwarmApp(appId, body.replicas, db)
+      const scaled = await withRoutingDeployLease({
+        db,
+        app,
+        task: async () => {
+          await scaleSwarmApp(appId, body.replicas, db)
+          return true
+        },
+      })
+      if (!scaled) {
+        throw new Error("Cannot scale while the running deployment is busy or unavailable")
+      }
       return c.json({ ok: true })
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)

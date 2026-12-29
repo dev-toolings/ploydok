@@ -2259,6 +2259,93 @@ describe.skipIf(skip)("GET /apps/:id/runtime-logs", () => {
   )
 })
 
+describe.skipIf(skip)("POST /apps/:id/scale", () => {
+  async function runningService() {
+    const db = await makeTestDb()
+    const { id: userId } = await createTestUser(db)
+    const { id: projectId } = await createTestProject(db, userId)
+    const { id } = await createTestApp(db, { userId, projectId })
+    const { id: buildId } = await createTestBuild(db, id, "succeeded")
+    const serviceName = "ploydok-app-" + id.toLowerCase()
+    await db.update(apps).set({
+      status: "running", swarm_service_name: serviceName, replicas: 1,
+    }).where(eq(apps.id, id))
+    await db.update(builds).set({ runtime_ref: serviceName }).where(eq(builds.id, buildId))
+    const client = buildTestApp(db, fakeUser(userId, "owner@example.test"))
+    const scale = () => client.request(`/apps/${id}/scale`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ replicas: 2 }),
+    })
+    return { db, id, buildId, serviceName, scale }
+  }
+
+  it("recovers an unpublished second task under the serving build lease", async () => {
+    const { db, id, buildId, serviceName, scale } = await runningService()
+    const agent = await import("../agent/client.js")
+    const { currentDeployLease } = await import("../worker/app-deploy-lock.js")
+    const stopped: string[] = []
+    let polls = 0
+    type Reply = (err: Error | null, data?: object) => void
+    const active = {
+      serviceName, running: true, healthStatus: "healthy",
+      matchesServiceSpec: true, desiredState: "running", serviceBinding: "ready",
+      status: "running", nodeId: "node-1", image: "app:test", error: "",
+    }
+    using _client = spyOn(agent, "createAgentClient").mockReturnValue({
+      serviceScale(_req: unknown, cb: Reply) { cb(null, {}) },
+      listServiceTasks(_req: unknown, cb: Reply) {
+        if (++polls > 2 && !stopped.length) return cb(new Error("task still unpublished"))
+        const second = stopped.length
+          ? { containerId: "replacement" }
+          : { containerId: "unpublished", serviceBinding: "missing" }
+        cb(null, {
+          updateState: "",
+          tasks: [
+            { ...active, slot: 1, id: "task-1", containerId: "original" },
+            { ...active, slot: 2, id: "task-" + second.containerId, ...second },
+          ] satisfies import("@ploydok/agent-proto").SwarmTaskSnapshot[],
+        })
+      },
+      containerStop(req: { containerId: string }, cb: Reply) {
+        expect(currentDeployLease()).toMatchObject({ appId: id, buildId })
+        stopped.push(req.containerId)
+        cb(null, {})
+      },
+      close() {},
+    } as unknown as ReturnType<typeof agent.createAgentClient>)
+
+    const res = await scale()
+    expect(res.status, await res.clone().text()).toBe(200)
+    expect(stopped).toEqual(["unpublished"])
+    expect(polls).toBe(3)
+    const [saved] = await db.select({ replicas: apps.replicas }).from(apps).where(eq(apps.id, id))
+    expect(saved?.replicas).toBe(2)
+    expect(await db.select().from(app_deploy_leases).where(eq(app_deploy_leases.app_id, id))).toEqual([])
+  }, 15_000)
+
+  it("does not touch Swarm while a deployment owns the app", async () => {
+    const { db, id, buildId, scale } = await runningService()
+    const agent = await import("../agent/client.js")
+    using create = spyOn(agent, "createAgentClient").mockImplementation(() => {
+      throw new Error("unexpected agent call")
+    })
+    const now = new Date()
+    await db.insert(app_deploy_leases).values({
+      app_id: id, build_id: buildId, lease_token: nanoid(), heartbeat_at: now,
+      lease_until: new Date(now.getTime() + 60_000), created_at: now,
+    })
+    try {
+      const res = await scale()
+      expect(res.ok).toBe(false)
+      expect(await res.json()).toMatchObject({ error: { code: "SCALE_FAILED" } })
+      expect(create).not.toHaveBeenCalled()
+    } finally {
+      await db.delete(app_deploy_leases).where(eq(app_deploy_leases.app_id, id))
+    }
+  })
+})
+
 describe.skipIf(skip)("POST /apps/:id/rollback", () => {
   let db: TestDb
   let userId: string
