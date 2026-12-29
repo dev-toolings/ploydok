@@ -87,7 +87,12 @@ describe("cleanupBuildCaches", () => {
     expect((await stat(cacheDir)).isDirectory()).toBe(true)
   })
 
-  it("prunes the dedicated BuildKit cache through its configured address", async () => {
+  it.each([
+    ["default", "10000"],
+    ["5g", "5000"],
+    ["64M", "64"],
+    ["512k", "0.512"],
+  ] as const)("passes %s to buildctl as decimal MB", async (keepStorage, mb) => {
     const spawn = mock(() => ({
       stdout: new Response("ID RECLAIMABLE SIZE\ncache-1 true 42B\n").body!,
       stderr: new Response("").body!,
@@ -96,7 +101,7 @@ describe("cleanupBuildCaches", () => {
 
     const result = await pruneBuildKitCache({
       keepDuration: "24h",
-      keepStorage: "5g",
+      ...(keepStorage === "default" ? {} : { keepStorage }),
       address: "tcp://buildkitd:1234",
       spawn,
     })
@@ -111,7 +116,7 @@ describe("cleanupBuildCaches", () => {
         "--keep-duration",
         "24h",
         "--keep-storage",
-        "5GB",
+        mb,
       ],
       { stdout: "pipe", stderr: "pipe" }
     )

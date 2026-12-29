@@ -154,6 +154,10 @@ export async function pruneBuildKitCache(opts?: {
     }
     const storageUnit = storageMatch[2]!.toUpperCase()
     const normalizedStorage = `${storageMatch[1]}${storageUnit}B`
+    // buildctl takes decimal MB, while buildx accepts a size with a suffix.
+    const amount = Number(storageMatch[1])
+    const storageMB =
+      storageUnit === "G" ? amount * 1000 : storageUnit === "K" ? amount / 1000 : amount
     const address = opts?.address ?? env.PLOYDOK_BUILDKIT_ADDR
     const spawn = opts?.spawn ?? Bun.spawn
     const builder = buildxBuilderName(address)
@@ -168,7 +172,6 @@ export async function pruneBuildKitCache(opts?: {
             "--force",
             "--filter",
             `until=${keepDuration}`,
-            // buildx renamed buildctl's --keep-storage (BuildKit keepBytes).
             "--reserved-space",
             normalizedStorage,
           ]
@@ -180,7 +183,7 @@ export async function pruneBuildKitCache(opts?: {
             "--keep-duration",
             keepDuration,
             "--keep-storage",
-            normalizedStorage,
+            String(storageMB),
           ],
       { stdout: "pipe", stderr: "pipe" }
     )
