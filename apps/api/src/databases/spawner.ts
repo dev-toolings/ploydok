@@ -1276,7 +1276,7 @@ export async function recreateDatabaseContainer(
 }
 
 export async function removeDatabasePublicProxy(
-  row: DatabaseRow
+  row: Pick<DatabaseRow, "id" | "public_enabled" | "exposure_mode">
 ): Promise<void> {
   if (!row.public_enabled || row.exposure_mode !== "public_proxy") return
   const caddy = getSharedCaddy()

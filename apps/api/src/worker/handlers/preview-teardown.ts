@@ -65,6 +65,22 @@ async function stopPreviewContainer(containerRef: string | null): Promise<void> 
   }
 }
 
+// Workspace teardown removes the same local resources without publishing
+// comments on a third-party repository.
+export async function removePreviewRuntime(
+  appId: string,
+  prNumber: number,
+  containerId: string | null
+): Promise<void> {
+  const resourceId = previewResourceId(appId, prNumber)
+  await getSharedCaddy().removeRoute(resourceId)
+  await stopPreviewContainer(containerId)
+  await rm(path.join(staticRoot(), resourceId), {
+    recursive: true,
+    force: true,
+  })
+}
+
 /**
  * Remove the live preview route, runtime container and any static preview
  * assets. This is intentionally idempotent so cleanup jobs and manual teardown
@@ -85,8 +101,6 @@ export async function handlePreviewTeardown(
 
   const { appId, prNumber } = parsed.data
   const previewId = `${appId}:pr-${prNumber}`
-  const resourceId = previewResourceId(appId, prNumber)
-
   try {
     log.info({ appId, prNumber }, "starting preview teardown")
 
@@ -95,12 +109,7 @@ export async function handlePreviewTeardown(
       status: "tearing_down",
     })
 
-    await getSharedCaddy().removeRoute(resourceId)
-    await stopPreviewContainer(preview?.container_id ?? null)
-    await rm(path.join(staticRoot(), resourceId), {
-      recursive: true,
-      force: true,
-    })
+    await removePreviewRuntime(appId, prNumber, preview?.container_id ?? null)
 
     await updatePreviewDeployment(db, previewId, {
       status: "torn_down",

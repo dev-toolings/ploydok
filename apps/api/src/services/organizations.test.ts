@@ -8,7 +8,8 @@ import {
   ensureFreeOrgSubscription,
 } from "./organizations"
 
-import { projects } from "@ploydok/db"
+import { memberships, projects } from "@ploydok/db"
+import { deletionPreview } from "./organization-deletion-preview"
 import { getTableName } from "drizzle-orm"
 import * as singletons from "../debug/singletons"
 import { resetCaddyIdCache } from "../caddy/attachment"
@@ -177,17 +178,24 @@ describe("deleteOrganizationForUser runtime cleanup", () => {
   function deletionDb(resources: string[] = []) {
     const project = {
       id: "org",
+      name: "Team",
+      slug: "org",
+      is_default: false,
+      created_at: new Date(),
       owner_id: "owner",
       network_name: "bridge",
       swarm_network_name: "ploydok-swarm-proj-org",
     }
     const events: string[] = []
     const db: any = {
+      execute: async () => resources.map(kind => ({kind,count:1,names:["Demo"],fingerprint:kind,busy:false})),
       select: () => ({
         from: (table: any) => {
           const rows =
             table === projects
               ? [project]
+              : table === memberships
+                ? [{role:"owner"}]
               : resources.includes(getTableName(table))
                 ? [{ id: "resource" }]
                 : []
@@ -197,19 +205,20 @@ describe("deleteOrganizationForUser runtime cleanup", () => {
         },
       }),
       update: () => ({ set: () => ({ where: async () => {} }) }),
-      delete: () => ({
+      delete: (table: unknown) => ({
         where: async () => {
-          events.push("delete-project")
+          if (table===projects) events.push("delete-project")
         },
       }),
       transaction: async (fn: any) => fn(db),
     }
-    return { db, events }
+    return { db, events,project }
   }
 
   it("removes the overlay and bridge before deleting an empty organization", async () => {
     resetCaddyIdCache()
-    const { db, events } = deletionDb()
+    const { db, events,project } = deletionDb()
+    const {revision} = await deletionPreview(db,{...project,created_at:project.created_at.toISOString()},"owner")
     const agent = spyOn(singletons, "getSharedAgent").mockReturnValue({
       ingressStatus: async () => ({
         overlayInventoryComplete: true,
@@ -229,7 +238,7 @@ describe("deleteOrganizationForUser runtime cleanup", () => {
       },
     } as any)
     try {
-      expect(await deleteOrganizationForUser(db, "owner", "org")).toEqual({
+      expect(await deleteOrganizationForUser(db, "owner", "org",{confirm:"Team",revision},async()=>true)).toEqual({
         ok: true,
       })
       expect(events).toEqual([
@@ -246,12 +255,12 @@ describe("deleteOrganizationForUser runtime cleanup", () => {
   })
 
   it.each(["apps", "databases", "services"])(
-    "refuses organization deletion while %s exist",
+    "refuses a stale confirmation when %s exist",
     async (table) => {
       const { db, events } = deletionDb([table])
-      expect(await deleteOrganizationForUser(db, "owner", "org")).toEqual({
+      expect(await deleteOrganizationForUser(db, "owner", "org",{confirm:"Team",revision:"0".repeat(64)},async()=>true)).toEqual({
         ok: false,
-        reason: "not_empty",
+        reason: "changed",
       })
       expect(events).toEqual([])
     }

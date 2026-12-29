@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { and, eq, inArray, ne } from "drizzle-orm"
+import { apps, databases, preview_deployments, services } from "@ploydok/db"
+import type { Db } from "@ploydok/db"
+import { isNotFound, toAgentError } from "../agent"
+import { removeDatabasePublicProxy } from "../databases/spawner"
+import { getSharedAgent } from "../debug/singletons"
+import {
+  removeAppRuntime,
+  failedDeleteSteps,
+} from "../worker/handlers/delete-app"
+import { removePreviewRuntime } from "../worker/handlers/preview-teardown"
+import { deleteService } from "./marketplace-orchestrator"
+
+// The caller holds the workspace and workload locks. Use the same teardown
+// primitives as individual deletes, with no detached jobs racing the FK cascade.
+export async function removeOrganizationRuntime(
+  db: Db,
+  projectId: string,
+  userId: string
+): Promise<void> {
+  const agent = getSharedAgent()
+  const appIds = db
+    .select({ id: apps.id })
+    .from(apps)
+    .where(eq(apps.project_id, projectId))
+  const previews = await db
+    .select({
+      appId: preview_deployments.app_id,
+      pr: preview_deployments.pr_number,
+      container: preview_deployments.container_id,
+    })
+    .from(preview_deployments)
+    .where(
+      and(
+        inArray(preview_deployments.app_id, appIds),
+        ne(preview_deployments.status, "torn_down")
+      )
+    )
+  for (const preview of previews) {
+    await removePreviewRuntime(preview.appId, preview.pr, preview.container)
+  }
+  for (const { id } of await appIds) {
+    const result = await removeAppRuntime(db, { appId: id }, true)
+    const failed = failedDeleteSteps(result)
+    if (failed.length)
+      throw new Error(`Application cleanup incomplete: ${failed.join(", ")}`)
+  }
+  const serviceIds = await db
+    .select({ id: services.id })
+    .from(services)
+    .where(eq(services.project_id, projectId))
+  for (const { id } of serviceIds) {
+    await deleteService({ db, agent }, userId, id, { strict: true })
+  }
+  const managed = await db
+    .select({
+      id: databases.id,
+      container_id: databases.container_id,
+      public_enabled: databases.public_enabled,
+      exposure_mode: databases.exposure_mode,
+    })
+    .from(databases)
+    .where(
+      and(
+        eq(databases.project_id, projectId),
+        eq(databases.management_mode, "managed")
+      )
+    )
+  for (const row of managed) {
+    await removeDatabasePublicProxy(row)
+    if (!row.container_id) continue
+    const containerId = row.container_id
+    try {
+      await agent.containerStop({ containerId, timeoutSeconds: 10 })
+    } catch (error) {
+      if (isNotFound(toAgentError(error))) continue
+      // Docker can reject stop for an already stopped container. A normal
+      // (non-forced) remove below must still succeed or the deletion fails.
+    }
+    try {
+      // As for DELETE /databases/:id, never recursively erase host bind mounts.
+      await agent.containerRemove({
+        containerId,
+        force: false,
+        removeVolumes: false,
+      })
+    } catch (error) {
+      if (!isNotFound(toAgentError(error))) throw error
+    }
+  }
+}

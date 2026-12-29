@@ -8,6 +8,8 @@ import { useSessionMe } from "./auth"
 import type { ApiError } from "./api"
 import type {
   CreateOrganizationBody,
+  DeleteOrganizationBody,
+  OrganizationDeletionPreview,
   OrganizationResponse,
   OrganizationSummary,
   OrganizationsResponse,
@@ -114,21 +116,44 @@ export function useRenameOrganization() {
   })
 }
 
+export function useOrganizationDeletionPreview(
+  org: OrganizationSummary,
+  open: boolean
+) {
+  return useQuery<OrganizationDeletionPreview, ApiError>({
+    queryKey: ["organization-deletion-preview", org.id, org.slug],
+    queryFn: () =>
+      apiFetch<OrganizationDeletionPreview>(
+        `/organizations/${encodeURIComponent(org.slug)}/deletion-preview`
+      ),
+    enabled: open,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
+}
+
 export function useDeleteOrganization() {
   const qc = useQueryClient()
 
-  return useMutation<void, ApiError, { slug: string }>({
-    mutationFn: async ({ slug }) => {
-      await apiFetch<void>(`/organizations/${slug}`, { method: "DELETE" })
-    },
-    onSuccess: async () => {
-      toast.success(i18n.t("workspace:deleted"))
-      await qc.invalidateQueries({ queryKey: ["organizations"] })
-    },
-    onError: (error) => {
-      toast.error(error.message)
-    },
-  })
+  return useMutation<void, ApiError, { slug: string } & DeleteOrganizationBody>(
+    {
+      mutationFn: async ({ slug, confirm, revision }) => {
+        await apiFetch<void>(`/organizations/${encodeURIComponent(slug)}`, {
+          method: "DELETE",
+          body: { confirm, revision },
+        })
+      },
+      onSuccess: async () => {
+        toast.success(i18n.t("workspace:deleted"))
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: ["organizations"] }),
+          qc.invalidateQueries({ queryKey: ["me"] }),
+        ])
+      },
+    }
+  )
 }
 
 export function useOrganizationBySlug(orgSlug: string) {
@@ -153,8 +178,7 @@ export function useCurrentOrganization(): OrganizationSummary | null {
     (match) => match.routeId === "/_authed/orgs/$orgSlug"
   )
   const loaderData = orgMatch?.loaderData as
-    | { organization?: OrganizationSummary }
-    | undefined
+    { organization?: OrganizationSummary } | undefined
   return loaderData?.organization ?? me?.default_organization ?? null
 }
 
@@ -165,6 +189,6 @@ export function useCurrentOrganizationSlug(): string | null {
   const orgMatch = matches.find(
     (match) => match.routeId === "/_authed/orgs/$orgSlug"
   )
-  const orgSlug = orgMatch?.params?.orgSlug
+  const orgSlug = orgMatch?.params.orgSlug
   return orgSlug ?? me?.default_organization?.slug ?? null
 }

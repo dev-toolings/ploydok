@@ -854,7 +854,8 @@ export async function stopService(
 export async function deleteService(
   deps: OrchestratorDeps,
   userId: string,
-  serviceId: string
+  serviceId: string,
+  { strict = false }: { strict?: boolean } = {}
 ): Promise<void> {
   const { agent, db } = deps
   const caddy = deps.caddy ?? getSharedCaddy()
@@ -867,8 +868,21 @@ export async function deleteService(
 
   if (serviceRuntimeMode(svc) === "swarm") {
     const swarmNames = svc.swarm_service_names ?? []
-    const swarm = deps.swarm ?? swarmAgentFromGrpc(createAgentClient())
-    await removeComposeSwarmServices(swarm, swarmNames)
+    const client = deps.swarm ? undefined : createAgentClient()
+    try {
+      const swarm = deps.swarm ?? swarmAgentFromGrpc(client!)
+      await removeComposeSwarmServices(swarm, swarmNames, strict)
+      if (strict && client && swarmNames.length > 0) {
+        // Swarm acknowledges removal before its tasks leave the overlay.
+        const { waitForAppContainersGone } = await import("../worker/swarm-runner.js")
+        const { gone } = await waitForAppContainersGone({
+          agent: client, appId: serviceId, serviceNames: swarmNames,
+        })
+        if (!gone) throw new Error("Service tasks still running")
+      }
+    } finally {
+      client?.close()
+    }
   }
 
   for (const containerId of serviceRuntimeMode(svc) === "docker" ? svc.container_ids ?? [] : []) {
@@ -884,13 +898,15 @@ export async function deleteService(
         removeVolumes: true,
       })
     } catch (err) {
+      if (strict && !isNotFound(toAgentError(err))) throw err
       log.warn({ err, containerId }, "container remove warning during delete")
     }
   }
 
-  await removeServiceRoute(caddy, serviceId).catch((err) =>
+  await removeServiceRoute(caddy, serviceId).catch((err) => {
+    if (strict) throw err
     log.warn({ err, serviceId }, "Caddy route removal failed during delete")
-  )
+  })
 
   await db.delete(services).where(eq(services.id, serviceId))
   log.info({ serviceId, name: svc.name }, "service deleted")

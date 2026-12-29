@@ -218,12 +218,8 @@
     "name": "Name",
     "slug": "Slug",
     "danger": "Danger zone",
-    "dangerHint": "Permanently delete this workspace and every app, database, env variable, domain and audit entry attached to it. There is no undo.",
+    "dangerHint": "Review the affected resources before permanently deleting this workspace.",
     "delete": "Delete workspace",
-    "deleteConfirm": "Delete this workspace?",
-    "deleteBody": "Every resource owned by {{name}} will be removed in cascade — apps, databases, domains, env vars, audit history. This cannot be undone.",
-    "typeToConfirm": "Type {{name}} to confirm",
-    "deleting": "Deleting…",
     "github": "GitHub"
   },
   "github": {

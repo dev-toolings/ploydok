@@ -598,9 +598,13 @@ export async function deployPlannedComposeStack(
 
 export async function removeComposeSwarmServices(
   agent: Pick<ComposeSwarmAgent, "serviceRemove">,
-  names: string[]
+  names: string[],
+  strict = false
 ): Promise<void> {
   for (const name of [...names].reverse()) {
-    await agent.serviceRemove({ serviceName: name }).catch(() => undefined)
+    await agent.serviceRemove({ serviceName: name }).catch((error) => {
+      // The agent already treats an absent Swarm service as success.
+      if (strict) throw error
+    })
   }
 }

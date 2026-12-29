@@ -113,6 +113,17 @@ describe("handleDeleteApp", () => {
     mock.restore()
   })
 
+  it("stops a workspace cascade before deleting storage if the runtime cannot stop", async () => {
+    const { removeAppRuntime } = await import("./delete-app")
+    const { db } = createMockDb()
+    stopSwarmAppMock.mockRejectedValueOnce(new Error("Swarm unavailable"))
+    const registry = spyOn(registryMod, "deleteRepository")
+    const volumes = spyOn(appVolumesMod, "purgeAppVolumeRoot")
+    await expect(removeAppRuntime(db, { appId: "test-strict-stop" }, true)).rejects.toThrow("Unable to stop")
+    expect(registry).not.toHaveBeenCalled()
+    expect(volumes).not.toHaveBeenCalled()
+  })
+
   it("wipes normal and preview repositories and local images before deleting the app and its build directory", async () => {
     const { handleDeleteApp } = await import("./delete-app")
     const { db, updateCalls } = createMockDb()
