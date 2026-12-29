@@ -201,7 +201,7 @@ export const LogLine = React.memo(function LogLineRow({
 
   const inlineMatch = TIMESTAMP_PREFIX_RE.exec(line.text)
   const bodyText = postgres
-    ? `${postgres.pid} ${line.text.slice(postgres.length)}`
+    ? `${postgres.pid} ${postgres.waiting ? postgres.waiting.trimEnd() + " " : ""}${line.text.slice(postgres.length)}`
     : inlineMatch
       ? line.text.slice(inlineMatch[0].length)
       : line.text
@@ -237,7 +237,7 @@ export const LogLine = React.memo(function LogLineRow({
       {showTimestamps && (
         <span
           className="w-[7.5rem] shrink-0 text-right text-white/55 tabular-nums select-none @max-[28rem]/runtime:w-[8ch] @max-[28rem]/runtime:overflow-hidden @max-[28rem]/runtime:text-left @max-[28rem]/runtime:whitespace-nowrap @min-[28rem]/runtime:w-[12ch]"
-          title={postgres ? line.text.slice(0, line.text.indexOf(" [")) : undefined}
+          title={postgres?.timestamp}
           aria-hidden="true"
         >
           {line.t !== undefined
