@@ -2860,12 +2860,14 @@ impl Agent for AgentService {
         self.validator
             .validate_service_scale(&req)
             .map_err(|e| *e)?;
+        // Writing Docker's inspection defaults back into the task template
+        // triggers a rolling update of existing replicas during a scale.
         let current = self
             .docker
             .inspect_service(
                 &req.service_name,
                 Some(InspectServiceOptions {
-                    insert_defaults: true,
+                    insert_defaults: false,
                 }),
             )
             .await
@@ -3864,6 +3866,31 @@ mod cold_image_tests {
             host_sampler: crate::host_stats::HostSampler::new(),
         };
         (service, server, dir)
+    }
+
+    #[tokio::test]
+    async fn scaling_preserves_the_stored_task_template_without_docker_defaults() {
+        let (service, server, _dir) = mock_docker(vec![
+            (
+                "/services/ploydok-app-scale?insertDefaults=false",
+                200,
+                r#"{"Version":{"Index":42},"Spec":{"Name":"ploydok-app-scale","Mode":{"Replicated":{"Replicas":1}},"TaskTemplate":{"ContainerSpec":{"Image":"app:1"}}}}"#,
+            ),
+            (
+                "/services/ploydok-app-scale/update?version=42",
+                200,
+                r#"{"Warnings":[]}"#,
+            ),
+        ])
+        .await;
+        let result = service
+            .service_scale(Request::new(ServiceScaleRequest {
+                service_name: "ploydok-app-scale".into(),
+                replicas: 2,
+            }))
+            .await;
+        server.await.expect("inspect and update");
+        result.expect("scale service");
     }
 
     #[tokio::test]
