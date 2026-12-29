@@ -43,8 +43,12 @@ if grep -Fq -- '--clobber' "$workflow"; then exit 1; fi
     while [[ "$1" != --notes ]]; do shift; done
     printf '%s\n' "$2" >"$tmp/notes"
   }
-  sed -n '/^      - name: Publish new signed release assets/,$p' "$workflow" |
-    sed -n '/^        run: |$/,$p' | sed '1d;s/^          //' >"$tmp/release.sh"
+  awk '
+    /^      - name: Publish new signed release assets/ { publish = 1 }
+    publish && /^        run: \|$/ { script = 1; next }
+    script && NF && !/^          / { exit }
+    script { sub(/^          /, ""); print }
+  ' "$workflow" >"$tmp/release.sh"
   source "$tmp/release.sh"
   sed -n '/^```bash$/,/^```$/p' "$tmp/notes" | sed '1d;$d' >"$tmp/cmd"
   curl() {
