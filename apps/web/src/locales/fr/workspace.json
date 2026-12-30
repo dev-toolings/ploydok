@@ -151,6 +151,8 @@
     "loadMore": "Charger plus",
     "empty": "Aucun événement",
     "emptyHint": "Les actions effectuées sur l'organisation apparaîtront ici.",
+    "loadError": "Impossible de charger le journal d'audit.",
+    "ownerOnly": "Seuls les propriétaires de l'organisation peuvent consulter le journal d'audit.",
     "byUser": "par {{userId}}"
   },
   "billing": {

@@ -7,7 +7,15 @@ import { join } from "node:path"
 import { createHash } from "node:crypto"
 import { createDb } from "../client"
 import { asc, isNotNull } from "drizzle-orm"
-import { audit_log, users } from "../schema"
+import {
+  apps,
+  audit_log,
+  databases,
+  projects,
+  services,
+  users,
+} from "../schema"
+import { listAuditEventsForOrg } from "./audit"
 import { insertAuditLog } from "./apps"
 import {
   insertAuditEntry,
@@ -98,6 +106,79 @@ describe.skipIf(skip)("audit-log queries", () => {
     expect(result!.key_id).toBe("key-test-1")
     expect(result!.hash).not.toBeNull()
     expect(result!.prev_hash).toBeNull() // First entry
+  })
+
+  it("lists events in the organization of their target when org_id is omitted", async () => {
+    const now = new Date()
+    const orgId = `audit-org-${Date.now()}`
+    const id = (kind: string) => `${orgId}-${kind}`
+    const owned = { project_id: orgId, created_at: now, updated_at: now }
+    await db.insert(projects).values({
+      id: orgId,
+      owner_id: userId,
+      name: "Audit org",
+      slug: orgId,
+      created_at: now,
+    })
+    await db
+      .insert(apps)
+      .values({ ...owned, id: id("app"), name: "App", slug: id("app") })
+    await db.insert(databases).values({
+      ...owned,
+      id: id("db"),
+      kind: "postgres",
+      name: "Db",
+      plan: "small",
+      volume_name: id("db"),
+    })
+    await db.insert(services).values({
+      ...owned,
+      id: id("svc"),
+      name: "Svc",
+      slug: id("svc"),
+      template_id: "test",
+      compose_raw: "",
+    })
+
+    const write = (target_type: string, target_id: string, org_id?: null) =>
+      insertAuditEntry(db, {
+        user_id: userId,
+        action: "orgtest",
+        target_type,
+        target_id,
+        created_at: now,
+        ...(org_id === null && { org_id }),
+      })
+    // Written in one burst, so they share a batch.
+    await Promise.all([
+      write("app", id("app")),
+      write("secret", id("app")),
+      write("database", id("db")),
+      write("service", id("svc")),
+      write("organization", orgId),
+      write("app", id("app"), null),
+      write("app", "no-such-app"),
+      write("user", userId),
+    ])
+    await db.transaction((tx) =>
+      insertAuditEntry(tx, {
+        user_id: userId,
+        action: "orgtest.tx",
+        target_type: "app",
+        target_id: id("app"),
+        created_at: now,
+      })
+    )
+
+    const { events } = await listAuditEventsForOrg(db, orgId)
+    expect(events.map((e) => `${e.action}:${e.target_type}`).sort()).toEqual([
+      "orgtest.tx:app",
+      "orgtest:app",
+      "orgtest:database",
+      "orgtest:organization",
+      "orgtest:secret",
+      "orgtest:service",
+    ])
   })
 
   it("insertAuditLogSigned with signFn that returns null (degraded mode)", async () => {

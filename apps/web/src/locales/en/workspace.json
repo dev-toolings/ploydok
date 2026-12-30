@@ -151,6 +151,8 @@
     "loadMore": "Load more",
     "empty": "No events",
     "emptyHint": "Actions taken on this organization will appear here.",
+    "loadError": "Could not load the audit log.",
+    "ownerOnly": "Only organization owners can view the audit log.",
     "byUser": "by {{userId}}"
   },
   "billing": {

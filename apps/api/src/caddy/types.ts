@@ -18,6 +18,7 @@ export interface CaddyConfig {
     layer4?: {
       servers?: Record<string, CaddyLayer4Server>
     }
+    cache?: { api?: { souin?: { enable?: boolean } } }
     tls?: {
       automation?: {
         policies?: CaddyTlsPolicy[]
@@ -52,6 +53,12 @@ export interface CaddyServer {
   }
   trusted_proxies?: { source: "static"; ranges: string[] }
   client_ip_headers?: string[]
+}
+
+export interface CaddyLiveRoute {
+  server: string
+  listen: string[]
+  route: CaddyRoute
 }
 
 export interface CaddyLayer4Server {

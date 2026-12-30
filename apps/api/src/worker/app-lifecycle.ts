@@ -8,7 +8,7 @@ import { app_deploy_leases, apps, builds, projects } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { getRegistryCredential } from "@ploydok/db/queries"
 import { appRouteMiddlewares } from "../caddy/app-middlewares.js"
-import { purgeCloudflareForApp } from "../cloudflare/purge.js"
+import { purgeAppCaches } from "../caddy/purge.js"
 import { getSharedCaddy } from "../debug/singletons.js"
 import { classifyAppDomainWithInstanceBase } from "../domains/app-domain.js"
 import {
@@ -334,7 +334,7 @@ async function applyStaticRelease(
       })
       if (route.routeApplied) {
         await fenceDeploySideEffect()
-        await purgeCloudflareForApp(db, app.id)
+        await purgeAppCaches(db, app.id, caddy)
       }
     }
     await fenceDeploySideEffect()

@@ -130,16 +130,19 @@ function CopyButton({
 /** The one-time registration, one step at a time. */
 export function OAuthClientForm({
   client,
+  credentialsOnly = false,
   onSaved,
   onCancel,
 }: {
   client: CloudflareOAuthClient
+  /** Starts on the last step: the client already exists at Cloudflare. */
+  credentialsOnly?: boolean
   onSaved: () => void
   onCancel?: () => void
 }) {
   const { t } = useTranslation(["cloudflare", "common"])
   const save = useSaveCloudflareOAuthClient()
-  const [step, setStep] = React.useState(1)
+  const [step, setStep] = React.useState(credentialsOnly ? STEPS.length : 1)
   const [id, setId] = React.useState(client.clientId ?? "")
   const [secret, setSecret] = React.useState("")
   const input = CloudflareOAuthClientSchema.safeParse({

@@ -96,6 +96,25 @@ git clone --depth 1 https://github.com/coollabsio/coolify.git /tmp/coolify
   this machine. `No user found` means an empty database: run `make db-seed`.
 - Nothing listening on `3335` or `5173`: ask the user to run `make dev`.
 
+## Cloudflare Tests (CLI `cf`)
+
+- Test and check tunnels, DNS and firewall rules with `cf` only: no
+  `pvecli cf`, dashboard steps or raw API calls.
+- Kevin signs in once, in a browser: `env -u CLOUDFLARE_API_TOKEN cf auth login`.
+  `CLOUDFLARE_API_TOKEN` takes priority over that login, so prefix every `cf`
+  command with `env -u CLOUDFLARE_API_TOKEN`. Never use another project's profile.
+- Set `CLOUDFLARE_ACCOUNT_ID` (several accounts are visible) and pass
+  `--zone <domain>` to zone commands. Find a command with
+  `cf cli search "<action>"`, without any domain, ID or name in the query.
+- Run each write with `--dry-run` first. `cf tunnels config update` replaces
+  the whole configuration: read it with `cf tunnels config get` and send back
+  every existing route, because `edge-01` also serves other projects.
+- `ploydok-hooks.opentoolkit.dev` (production) answers the home network, and
+  GitHub on `POST /github/webhook`. This machine is on the allowed network:
+  check an outside visitor with `cf request-tracers traces create`.
+- On a 403, name the missing right and stop.
+- Local development stays on `localhost`, without a public subdomain.
+
 ## Auth And SSR Invariants
 
 - Auth cookies:

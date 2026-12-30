@@ -284,6 +284,11 @@
     },
     "manage": "Ouvrir les réglages",
     "shared": "Partagée par tous les espaces.",
+    "refusedTitle": "Application OAuth refusée",
+    "refused": "Cloudflare n’accepte plus l’identifiant ou le secret de l’application OAuth. Saisissez ceux en vigueur pour retrouver le DNS, le cache et les tunnels. Ce qui est déjà publié reste en ligne.",
+    "refusedWait": "Cloudflare n’accepte plus l’application OAuth de cette instance. Un administrateur de l’instance doit mettre à jour ses identifiants. Ce qui est déjà publié reste en ligne.",
+    "repair": "Mettre à jour les identifiants",
+    "zonesUnavailable": "Les zones s’afficheront dès que l’application OAuth sera de nouveau acceptée.",
     "name": "Nom du client",
     "clientUrl": "URL du client",
     "leaveEmpty": "Laisser vide",
@@ -332,6 +337,10 @@
     "fixNamed": "Corriger le cache de {{name}}",
     "unknown": "Non détecté",
     "open": "Voir les applications"
+  },
+  "retrying": {
+    "title": "Vérification de la connexion…",
+    "hint": "Ploydok interroge de nouveau Cloudflare. Cela prend quelques secondes."
   },
   "callback": {
     "title": "Connexion à Cloudflare",

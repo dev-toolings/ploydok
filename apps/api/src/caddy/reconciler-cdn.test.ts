@@ -49,7 +49,7 @@ describe("applyCdnHandlers", () => {
     const config: CdnAppConfig = {
       cdn_mode: "internal",
       cdn_cache_ttl_s: 300,
-      cdn_cache_paths: [],
+      cdn_cache_paths: ["/assets/*"],
       cdn_compression: false,
       cdn_image_optim: false,
       cdn_headers: null,
@@ -60,7 +60,9 @@ describe("applyCdnHandlers", () => {
     const result = applyCdnHandlers(config, route)
 
     const handlers = result.handle as Array<Record<string, unknown>>
-    const cacheIndex = handlers.findIndex((h) => h.handler === "cache")
+    const cacheIndex = handlers.findIndex((h) =>
+      JSON.stringify(h).includes('"handler":"cache"')
+    )
     const reverseProxyIndex = handlers.findIndex(
       (h) => h.handler === "reverse_proxy"
     )
@@ -224,7 +226,7 @@ describe("applyCdnHandlers", () => {
     const config: CdnAppConfig = {
       cdn_mode: "internal",
       cdn_cache_ttl_s: 300,
-      cdn_cache_paths: [],
+      cdn_cache_paths: ["/assets/*"],
       cdn_compression: false,
       cdn_image_optim: false,
       cdn_headers: null,
@@ -236,8 +238,64 @@ describe("applyCdnHandlers", () => {
 
     const handlers = result.handle as Array<Record<string, unknown>>
     const rateLimitIndex = handlers.findIndex((h) => h.handler === "rate_limit")
-    const cacheIndex = handlers.findIndex((h) => h.handler === "cache")
+    const cacheIndex = handlers.findIndex((h) =>
+      JSON.stringify(h).includes('"handler":"cache"')
+    )
 
     expect(rateLimitIndex).toBeLessThan(cacheIndex)
+  })
+
+  const cached = (over: Partial<CdnAppConfig>) =>
+    JSON.stringify(
+      applyCdnHandlers(
+        {
+          cdn_mode: "internal",
+          cdn_cache_ttl_s: 300,
+          cdn_cache_paths: ["/*"],
+          cdn_compression: false,
+          cdn_image_optim: false,
+          cdn_headers: null,
+          cdn_external_provider: null,
+          ...over,
+        },
+        createTestRoute()
+      )
+    )
+
+  test("caches nothing without a path", () => {
+    expect(cached({ cdn_cache_paths: [] })).not.toContain('"cache"')
+    expect(cached({ cdn_cache_paths: null })).not.toContain('"cache"')
+  })
+
+  test("puts the ttl where the cache module reads it", () => {
+    expect(cached({ cdn_cache_ttl_s: 45 })).toContain(
+      '{"handler":"cache","Configuration":{"DefaultCache":{"ttl":"45s"}}}'
+    )
+  })
+
+  test("caches a request with a cookie only for a static file, never a Set-Cookie answer", () => {
+    const result = JSON.parse(cached({})) as {
+      handle: Array<{
+        routes?: Array<{
+          match: Array<{ path_regexp?: { pattern: string }; header?: unknown }>
+          handle: unknown[]
+        }>
+      }>
+    }
+    const route = result.handle.find((h) => h.routes)!.routes![0]!
+    expect(route.match[0]!.header).toEqual({ Cookie: null })
+    const pattern = new RegExp(
+      route.match[1]!.path_regexp!.pattern.replace("(?i)", ""),
+      "i"
+    )
+    expect(pattern.test("/assets/app.JS")).toBe(true)
+    expect(pattern.test("/dashboard")).toBe(false)
+    expect(pattern.test("/report.html")).toBe(false)
+    expect(route.handle[1]).toMatchObject({
+      response: {
+        require: { headers: { "Set-Cookie": ["*"] } },
+        set: { "Cache-Control": ["private, no-store"] },
+      },
+    })
   })
 })

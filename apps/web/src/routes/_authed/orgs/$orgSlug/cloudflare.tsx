@@ -2,7 +2,8 @@
 import * as React from "react"
 import { createFileRoute } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
-import { RiRefreshLine } from "@remixicon/react"
+import { RiLoader4Line, RiRefreshLine } from "@remixicon/react"
+import { toast } from "sonner"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import { Skeleton } from "@workspace/ui/components/skeleton"
@@ -17,11 +18,24 @@ import { ApplicationsPanel } from "../../../../components/cloudflare/Application
 import { Choice, Problem } from "../../../../components/cloudflare/Controls"
 import { ConnectWelcome } from "../../../../components/cloudflare/ConnectWelcome"
 import { ConnectionSheet } from "../../../../components/cloudflare/ConnectionSheet"
+import { OAuthClientDialog } from "../../../../components/cloudflare/OAuthClientDialog"
 import { DnsPanel } from "../../../../components/cloudflare/DnsPanel"
 import { TunnelPanel } from "../../../../components/cloudflare/TunnelPanel"
 import { createPageHead } from "../../../../lib/page-metadata"
 import { ApiError } from "../../../../lib/api"
-import { useCloudflareConnection, useZones } from "../../../../lib/cloudflare"
+import {
+  cloudflareMessage,
+  useCloudflareConnection,
+  useZones,
+} from "../../../../lib/cloudflare"
+import { runPendingAction } from "../../../../lib/hooks/use-pending-action"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "../../../../components/i18n/dialog"
 import { useMembers } from "../../../../lib/memberships"
 import type {
   CloudflareConnection,
@@ -110,12 +124,10 @@ function ZoneSelector({
 /** Says what is missing and opens the panel that fixes it. */
 function AccessNotice({
   message,
-  action,
-  onAction,
+  children,
 }: {
   message: string
-  action: string
-  onAction: () => void
+  children: React.ReactNode
 }) {
   return (
     <div
@@ -125,10 +137,44 @@ function AccessNotice({
       <p className="max-w-2xl min-w-0 flex-1 basis-72 text-sm leading-6">
         {message}
       </p>
-      <Button type="button" size="sm" onClick={onAction}>
-        {action}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">{children}</div>
     </div>
+  )
+}
+
+/** Covers the page while Cloudflare answers. Closing it only hides it. */
+function RetryDialog({
+  open,
+  onClose,
+  opener,
+}: {
+  open: boolean
+  onClose: () => void
+  /** Gets the focus back. */
+  opener: React.RefObject<HTMLElement | null>
+}) {
+  const { t } = useTranslation("cloudflare")
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent
+        aria-busy="true"
+        className="sm:max-w-sm"
+        onInteractOutside={(event) => event.preventDefault()}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault()
+          opener.current?.focus()
+        }}
+      >
+        <DialogHeader className="items-center py-4 text-center">
+          <RiLoader4Line
+            aria-hidden="true"
+            className="mb-2 size-6 animate-spin text-muted-foreground"
+          />
+          <DialogTitle>{t("retrying.title")}</DialogTitle>
+          <DialogDescription>{t("retrying.hint")}</DialogDescription>
+        </DialogHeader>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -186,14 +232,35 @@ function ConnectedPage({
   connection: CloudflareConnection
 }) {
   const search = Route.useSearch()
-  const { t } = useTranslation("cloudflare")
+  const { t } = useTranslation(["cloudflare", "common"])
   const navigate = Route.useNavigate()
   const { oauth } = connection
   const zones = useZones(orgSlug, oauth?.status !== "expired")
+  // A new request clears the query error. Keeping it until the answer leaves
+  // the notice in place behind the dialog.
+  const [retried, setRetried] = React.useState<unknown>(null)
+  const [retrying, setRetrying] = React.useState(false)
+  const retryButton = React.useRef<HTMLElement>(null)
+  const zonesError = zones.error ?? retried
+  const retry = async () => {
+    retryButton.current = document.activeElement as HTMLElement | null
+    setRetried(zones.error)
+    setRetrying(true)
+    const { error } = await runPendingAction(() => zones.refetch())
+    setRetried(null)
+    setRetrying(false)
+    if (error) toast.error(cloudflareMessage(error))
+    else toast.success(t("connected"))
+  }
   // Cloudflare can end the grant between two reads of the connection.
   const expired =
     oauth?.status === "expired" ||
-    (zones.error instanceof ApiError && zones.error.code === "CF_RECONNECT")
+    (zonesError instanceof ApiError && zonesError.code === "CF_RECONNECT")
+  // The credentials of the instance are wrong: retrying alone cannot help.
+  const refused =
+    !expired &&
+    zonesError instanceof ApiError &&
+    zonesError.code === "CF_OAUTH_CLIENT"
   const available = expired ? [] : (zones.data ?? [])
   const tab =
     search.tab && search.tab !== "connection" ? search.tab : "applications"
@@ -221,21 +288,21 @@ function ConnectedPage({
   // An API token does not tell its permissions: Cloudflare answers for it.
   const allowed = (feature: CloudflareFeature) =>
     !oauth || oauth.features.includes(feature)
-  const summary = expired
-    ? t("details.expired")
-    : available.length
-      ? t("summary", {
-          count: available.length,
-          account: accounts.map((a) => a.label).join(", "),
-        })
-      : zones.isLoading
-        ? (
-            <span
-              aria-busy="true"
-              className="inline-block h-4 w-56 max-w-full rounded-md align-middle skeleton-surface"
-            />
-          )
-        : undefined
+  const summary = expired ? (
+    t("details.expired")
+  ) : refused ? (
+    t("client.refusedTitle")
+  ) : available.length ? (
+    t("summary", {
+      count: available.length,
+      account: accounts.map((a) => a.label).join(", "),
+    })
+  ) : zones.isLoading ? (
+    <span
+      aria-busy="true"
+      className="inline-block h-4 w-56 max-w-full skeleton-surface rounded-md align-middle"
+    />
+  ) : undefined
   return (
     <ShellPage
       title={t("title")}
@@ -254,15 +321,40 @@ function ConnectedPage({
     >
       <Problem error={search.error} />
       {expired ? (
+        <AccessNotice message={t("oauth.expired")}>
+          <Button type="button" size="sm" onClick={() => manage(true)}>
+            {t("oauth.reconnect")}
+          </Button>
+        </AccessNotice>
+      ) : refused ? (
         <AccessNotice
-          message={t("oauth.expired")}
-          action={t("oauth.reconnect")}
-          onAction={() => manage(true)}
-        />
+          message={t(
+            connection.client.canManage
+              ? "client.refused"
+              : "client.refusedWait"
+          )}
+        >
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            loading={zones.isFetching}
+            onClick={() => void retry()}
+          >
+            {t("common:retry")}
+          </Button>
+          {connection.client.canManage && (
+            <OAuthClientDialog repair>
+              <Button type="button" size="sm">
+                {t("client.repair")}
+              </Button>
+            </OAuthClientDialog>
+          )}
+        </AccessNotice>
       ) : (
         <Problem
-          error={zones.error}
-          retry={() => void zones.refetch()}
+          error={zonesError}
+          retry={() => void retry()}
           busy={zones.isFetching}
         />
       )}
@@ -296,17 +388,17 @@ function ConnectedPage({
               />
               <DnsPanel key={zone.id} org={orgSlug} zone={zone} />
             </>
-          ) : expired ? (
+          ) : expired || refused ? (
             <p className="text-sm text-muted-foreground">
-              {t("oauth.unavailable")}
+              {t(expired ? "oauth.unavailable" : "client.zonesUnavailable")}
             </p>
           ) : (
-            !zones.error && (
-              <AccessNotice
-                message={t("noZones")}
-                action={t("manageTitle")}
-                onAction={() => manage(true)}
-              />
+            !zonesError && (
+              <AccessNotice message={t("noZones")}>
+                <Button type="button" size="sm" onClick={() => manage(true)}>
+                  {t("manageTitle")}
+                </Button>
+              </AccessNotice>
             )
           )}
         </TabsContent>
@@ -316,9 +408,11 @@ function ConnectedPage({
               message={t("oauth.missing", {
                 feature: t("feature.tunnels.title"),
               })}
-              action={t("oauth.add")}
-              onAction={() => manage(true)}
-            />
+            >
+              <Button type="button" size="sm" onClick={() => manage(true)}>
+                {t("oauth.add")}
+              </Button>
+            </AccessNotice>
           )}
           {accounts.length > 1 && allowed("tunnels") && (
             <div className="sm:max-w-sm">
@@ -338,6 +432,11 @@ function ConnectedPage({
           />
         </TabsContent>
       </Tabs>
+      <RetryDialog
+        open={retrying}
+        onClose={() => setRetrying(false)}
+        opener={retryButton}
+      />
       <ConnectionSheet
         org={orgSlug}
         connection={
@@ -345,6 +444,7 @@ function ConnectedPage({
             ? { ...connection, oauth: { ...oauth, status: "expired" } }
             : connection
         }
+        refused={refused}
         zones={available}
         open={managing}
         onOpenChange={manage}

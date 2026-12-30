@@ -971,9 +971,14 @@
     "originTarget": "Cible d'origine",
     "chooseHostname": "Choisir un nom d'hôte de cette app",
     "noHostname": "Aucun nom d'hôte de cette app n'appartient à une zone connectée. Ajoutez d'abord un domaine ou publiez l'app par un tunnel.",
+    "tunnelNotReady": "Le tunnel qui publie cette app n'est pas prêt. Attendez qu'il soit terminé, ou relancez-le ci-dessus, avant d'utiliser le CDN externe.",
+    "wildcardOnly": "Le CDN externe demande un nom d'hôte précis. Cette app n'a qu'un domaine générique (*) dans les zones connectées.",
+    "externalNeedsDomain": "Le CDN externe demande un vrai domaine : cette app n'a qu'une adresse de test locale. Ajoutez d'abord un domaine ou publiez l'app par un tunnel.",
+    "externalNeedsCloudflare": "Le CDN externe passe par Cloudflare : connectez-le à cet espace, puis utilisez un domaine d'une de ses zones.",
     "originTunnel": "Votre tunnel Cloudflare",
     "ttl": "TTL du cache en secondes",
     "cachePaths": "Chemins en cache",
+    "internalPathsHint": "Un chemin par ligne. Sans chemin, rien n'est mis en cache. Les pages demandées avec un cookie ne sont jamais mises en cache, seuls les fichiers statiques le sont.",
     "compressionDesc": "Activer Brotli, Zstandard et gzip sur les réponses éligibles.",
     "imageOptim": "Optimisation des images",
     "imageOptimDesc": "Servir des images statiques redimensionnées quand la requête inclut un paramètre width.",
@@ -1329,6 +1334,15 @@
     "medium": "Moyenne",
     "low": "Faible",
     "unknown": "Inconnue"
+  },
+  "caddyConfig": {
+    "copy": "Copier la configuration de {{host}}",
+    "open": "Voir la configuration Caddy",
+    "title": "Configuration Caddy en direct",
+    "description": "Ce que Caddy sert en ce moment pour cette application, lu sur le serveur. Les empreintes de mots de passe sont masquées.",
+    "failed": "Caddy n'a pas répondu. Actualisez pour réessayer.",
+    "empty": "Caddy ne sert encore aucune route pour cette application. Déployez-la ou démarrez-la d'abord.",
+    "listener": "Serveur {{server}}, à l'écoute sur {{ports}}"
   },
   "advanced": {
     "title": "Handlers Caddy supplémentaires",

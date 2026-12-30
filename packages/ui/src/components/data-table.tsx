@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as React from "react"
 import {
   flexRender,
   getCoreRowModel,
@@ -20,6 +21,15 @@ interface DataTableProps<TData> {
   paginate?: boolean
   /** Drops the rounded frame when a bordered table card already wraps it. */
   flush?: boolean
+  /** Stay on the current page when the rows change, e.g. after a row action. */
+  keepPage?: boolean
+  /** Translated pagination buttons; this package has no i18n of its own. */
+  paginationLabels?: PaginationLabels
+}
+
+interface PaginationLabels {
+  previous: string
+  next: string
 }
 
 function DataTable<TData>({
@@ -30,12 +40,15 @@ function DataTable<TData>({
   className,
   paginate = true,
   flush = false,
+  keepPage = false,
+  paginationLabels,
 }: DataTableProps<TData>) {
   const table = useReactTable({
     data: rows,
     columns,
     getCoreRowModel: getCoreRowModel(),
     ...(paginate ? { getPaginationRowModel: getPaginationRowModel() } : {}),
+    autoResetPageIndex: !keepPage,
     initialState: {
       pagination: {
         pageSize,
@@ -43,6 +56,13 @@ function DataTable<TData>({
       },
     },
   })
+
+  // The last page can disappear with its last row.
+  const { pageIndex } = table.getState().pagination
+  const lastPage = Math.max(0, table.getPageCount() - 1)
+  React.useEffect(() => {
+    if (keepPage && pageIndex > lastPage) table.setPageIndex(lastPage)
+  }, [keepPage, pageIndex, lastPage, table])
 
   return (
     <div className={cn("flex flex-col gap-3", className)}>
@@ -109,17 +129,21 @@ function DataTable<TData>({
           </tbody>
         </table>
       </div>
-      {paginate ? <DataTablePagination table={table} /> : null}
+      {paginate ? (
+        <DataTablePagination table={table} labels={paginationLabels} />
+      ) : null}
     </div>
   )
 }
 
 interface DataTablePaginationProps<TData> {
   table: ReactTable<TData>
+  labels?: PaginationLabels
 }
 
 function DataTablePagination<TData>({
   table,
+  labels = { previous: "Prev", next: "Next" },
 }: DataTablePaginationProps<TData>) {
   const currentPage = table.getState().pagination.pageIndex + 1
   const totalPages = table.getPageCount()
@@ -135,7 +159,7 @@ function DataTablePagination<TData>({
         onClick={() => table.previousPage()}
         disabled={!table.getCanPreviousPage()}
       >
-        Prev
+        {labels.previous}
       </Button>
       <Button
         variant="outline"
@@ -143,7 +167,7 @@ function DataTablePagination<TData>({
         onClick={() => table.nextPage()}
         disabled={!table.getCanNextPage()}
       >
-        Next
+        {labels.next}
       </Button>
     </div>
   )

@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from "node:crypto"
-import { desc, eq, is, isNotNull, sql } from "drizzle-orm"
+import { desc, eq, inArray, is, isNotNull, sql } from "drizzle-orm"
 import { PgTransaction } from "drizzle-orm/pg-core"
-import { audit_log, audit_anchors } from "../schema"
+import {
+  apps,
+  audit_anchors,
+  audit_log,
+  databases,
+  services,
+} from "../schema"
 import type { Db } from "../client"
 
 export type AuditLogSignedRow = typeof audit_log.$inferSelect
@@ -57,7 +63,47 @@ export interface AuditEntryInput {
   target_id: string
   metadata?: Record<string, unknown> | string
   created_at: Date
+  /**
+   * Organization the event belongs to. When omitted, it is looked up from the
+   * target. Pass null for an event that belongs to no organization.
+   */
   org_id?: string | null
+}
+
+/** Target types whose target_id is a row that belongs to an organization. */
+const TARGET_TABLES = {
+  app: apps,
+  // Secret events carry the id of the app that owns the secret.
+  secret: apps,
+  database: databases,
+  service: services,
+} as const
+
+/**
+ * The organization of each entry, in order. The audit page only lists rows that
+ * have one, so a writer that forgets org_id must not hide its events.
+ */
+async function resolveOrgIds(
+  tx: Pick<Db, "select">,
+  entries: AuditEntryInput[]
+): Promise<(string | null)[]> {
+  const orgByTarget = new Map<string, string>()
+  for (const [type, table] of Object.entries(TARGET_TABLES)) {
+    const ids = entries
+      .filter((e) => e.org_id === undefined && e.target_type === type)
+      .map((e) => e.target_id)
+    if (ids.length === 0) continue
+    const rows = await tx
+      .select({ id: table.id, org_id: table.project_id })
+      .from(table)
+      .where(inArray(table.id, [...new Set(ids)]))
+    for (const row of rows) orgByTarget.set(`${type}:${row.id}`, row.org_id)
+  }
+  return entries.map((e) => {
+    if (e.org_id !== undefined) return e.org_id || null
+    if (e.target_type === "organization") return e.target_id
+    return orgByTarget.get(`${e.target_type}:${e.target_id}`) ?? null
+  })
 }
 
 /** Appends entries in order, in one transaction and one lock acquisition. */
@@ -66,6 +112,9 @@ async function appendToChain(
   entries: AuditEntryInput[]
 ): Promise<AuditLogSignedRow[]> {
   return await db.transaction(async (tx) => {
+    // Before the lock, so the lookups do not hold up other writers.
+    const orgIds = await resolveOrgIds(tx, entries)
+
     // The lock must be its own statement: under READ COMMITTED the tail read
     // then takes a snapshot that includes the previous writer's commit.
     await tx.execute(
@@ -81,7 +130,7 @@ async function appendToChain(
       .limit(1)
 
     let prev_hash = tail?.hash ?? null
-    const values = entries.map((entry) => {
+    const values = entries.map((entry, index) => {
       const metadata =
         typeof entry.metadata === "string"
           ? entry.metadata
@@ -97,7 +146,7 @@ async function appendToChain(
         created_at: entry.created_at,
         prev_hash,
         hash,
-        org_id: entry.org_id || null,
+        org_id: orgIds[index] ?? null,
       }
       prev_hash = hash
       return row

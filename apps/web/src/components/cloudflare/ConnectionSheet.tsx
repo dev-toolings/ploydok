@@ -214,6 +214,7 @@ function DisconnectSection({
 export function ConnectionSheet({
   org,
   connection,
+  refused,
   zones,
   open,
   onOpenChange,
@@ -221,6 +222,8 @@ export function ConnectionSheet({
 }: {
   org: string
   connection: CloudflareConnection
+  /** Cloudflare refuses the OAuth application: no access can be requested. */
+  refused: boolean
   zones: Array<CloudflareZone>
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -244,7 +247,16 @@ export function ConnectionSheet({
           <SheetDescription>{t("manageHint")}</SheetDescription>
         </SheetHeader>
         <Summary connection={connection} zones={zones} />
-        {client.configured ? (
+        {refused ? (
+          <div className="rounded-2xl bg-panel p-4">
+            <Row
+              label={t("client.refusedTitle")}
+              hint={t(
+                client.canManage ? "client.refused" : "client.refusedWait"
+              )}
+            />
+          </div>
+        ) : client.configured ? (
           <Section
             title={t(
               active
@@ -292,9 +304,19 @@ export function ConnectionSheet({
         {client.canManage && (
           <div className="rounded-2xl bg-panel p-4">
             <Row label={t("client.instanceTitle")} hint={t("client.shared")}>
-              <OAuthClientDialog>
-                <Button type="button" size="sm" variant="outline">
-                  {t(client.configured ? "client.manage" : "welcome.prepare")}
+              <OAuthClientDialog repair={refused}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={refused ? "default" : "outline"}
+                >
+                  {t(
+                    refused
+                      ? "client.repair"
+                      : client.configured
+                        ? "client.manage"
+                        : "welcome.prepare"
+                  )}
                 </Button>
               </OAuthClientDialog>
             </Row>

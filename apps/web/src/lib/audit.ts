@@ -11,8 +11,6 @@ export interface UseAuditEventsOptions {
   targetType?: string
 }
 
-const EMPTY: AuditListResponse = { events: [], nextCursor: null }
-
 export function useAuditEvents(
   orgId: string | undefined,
   opts: UseAuditEventsOptions = {}
@@ -31,13 +29,9 @@ export function useAuditEvents(
       if (actionPrefix) params.append("actionPrefix", actionPrefix)
       if (targetType) params.append("targetType", targetType)
 
-      try {
-        const data = await apiFetch<unknown>(`/audit?${params}`)
-        const parsed = AuditListResponseSchema.safeParse(data)
-        return parsed.success ? parsed.data : EMPTY
-      } catch {
-        return EMPTY
-      }
+      return AuditListResponseSchema.parse(
+        await apiFetch<unknown>(`/audit?${params}`)
+      )
     },
     placeholderData: keepPreviousData,
     retry: false,

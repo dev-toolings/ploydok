@@ -14,6 +14,7 @@ import { useTranslation } from "react-i18next"
 import { createPageHead } from "../../../../lib/page-metadata"
 import { ShellPage, ShellPanel } from "../../../../components/layout/AppShell"
 import { useCurrentOrganization } from "../../../../lib/organizations"
+import { ApiError } from "../../../../lib/api"
 import { useAuditEvents } from "../../../../lib/audit"
 import i18n from "../../../../lib/i18n"
 import type { AuditEvent } from "@ploydok/shared"
@@ -93,6 +94,12 @@ function AuditPage(): React.JSX.Element {
       >
         {!organization || query.isLoading ? (
           <AuditTimelineSkeleton />
+        ) : query.isError ? (
+          <AuditLoadError
+            error={query.error}
+            retrying={query.isFetching}
+            onRetry={() => void query.refetch()}
+          />
         ) : query.data && query.data.events.length > 0 ? (
           <div className="space-y-3">
             <div className="space-y-2">
@@ -116,6 +123,41 @@ function AuditPage(): React.JSX.Element {
         )}
       </ShellPanel>
     </ShellPage>
+  )
+}
+
+function AuditLoadError({
+  error,
+  retrying,
+  onRetry,
+}: {
+  error: Error
+  retrying: boolean
+  onRetry: () => void
+}): React.JSX.Element {
+  const { t } = useTranslation("workspace")
+  // The API reserves the audit log to owners: retrying cannot help.
+  const forbidden = error instanceof ApiError && error.status === 403
+  return (
+    <div
+      role="alert"
+      className="rounded-xl border border-destructive/25 bg-destructive/5 px-4 py-5"
+    >
+      <p className="text-sm font-medium text-destructive">
+        {forbidden ? t("audit.ownerOnly") : t("audit.loadError")}
+      </p>
+      {forbidden ? null : (
+        <Button
+          variant="outline"
+          size="sm"
+          className="mt-3"
+          onClick={onRetry}
+          loading={retrying}
+        >
+          {t("common:retry")}
+        </Button>
+      )}
+    </div>
   )
 }
 

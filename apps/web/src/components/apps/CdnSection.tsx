@@ -31,6 +31,12 @@ import {
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { Switch } from "@workspace/ui/components/switch"
 import { Textarea } from "@workspace/ui/components/textarea"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@workspace/ui/components/tooltip"
 import { Link } from "@tanstack/react-router"
 import {
   cloudflareMinimumTtl,
@@ -53,6 +59,7 @@ import {
   useUpdateAppCdn,
   useUpdateAppCloudflareCdn,
 } from "../../lib/apps"
+import { CaddyConfigDialog } from "./CaddyConfigDialog"
 import type { CdnConfig, CdnMode, CloudflareManagedCdn } from "@ploydok/shared"
 
 const DEFAULT_CDN_CONFIG: CdnConfig = {
@@ -111,9 +118,12 @@ function parseHeaders(value: string): Record<string, string> {
 
 export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
   const { t } = useTranslation(["apps", "common"])
-  const { data, isLoading, error } = useAppCdn(appId)
-  const { data: cloudflare, isLoading: cloudflareLoading } =
-    useAppCloudflareCdn(appId)
+  const { data, isLoading, error, refetch: refetchCdn } = useAppCdn(appId)
+  const {
+    data: cloudflare,
+    isLoading: cloudflareLoading,
+    refetch: refetchCloudflare,
+  } = useAppCloudflareCdn(appId)
   const update = useUpdateAppCdn()
   const updateCloudflare = useUpdateAppCloudflareCdn()
   const config = data ?? DEFAULT_CDN_CONFIG
@@ -128,10 +138,15 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
     headersToText(config.headers)
   )
   const orgSlug = useCurrentOrganizationSlug() ?? ""
-  const connection = useCloudflareConnection(orgSlug, mode === "external")
+  const access = useDomainAccess(appId)
+  const connection = useCloudflareConnection(orgSlug)
+  // A .localhost test address can never belong to a Cloudflare zone.
+  const hasPublicHostname = !!access.data?.some(
+    (row) => !row.hostname.endsWith(".localhost")
+  )
   const zones = useZones(
     orgSlug,
-    mode === "external" && !!connection.data?.connected
+    (mode === "external" || hasPublicHostname) && !!connection.data?.connected
   )
   const preview = usePreviewCloudflareCdn(appId)
   const [review, setReview] = React.useState<CloudflareManagedCdn | null>(null)
@@ -142,7 +157,6 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
   const [cloudflareOrigin, setCloudflareOrigin] = React.useState("")
   const [formError, setFormError] = React.useState<string | null>(null)
   const [guideOpen, setGuideOpen] = React.useState(false)
-  const access = useDomainAccess(mode === "external" ? appId : "")
   const zone =
     zones.data?.find((z) => z.id === cloudflareZoneId) ??
     cloudflareZoneForHostname(zones.data ?? [], cloudflareHostname) ??
@@ -159,16 +173,49 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
         },
       ]
     : []
+  const inZone = loaded
+    ? access.data.filter((row) =>
+        cloudflareZoneForHostname(zones.data, row.hostname)
+      )
+    : []
   const hostnames = loaded
-    ? access.data
+    ? inZone
         .filter(
           (row) =>
             row.tunnel !== "pending" &&
             row.tunnel !== "failed" &&
-            cloudflareZoneForHostname(zones.data, row.hostname)
+            !row.hostname.startsWith("*.")
         )
         .map((row) => ({ hostname: row.hostname, tunnel: !!row.tunnel }))
     : saved
+  const noHostname = inZone.some(
+    (row) => row.tunnel && row.tunnel !== "configured"
+  )
+    ? t("cdn.tunnelNotReady")
+    : inZone.length
+      ? t("cdn.wildcardOnly")
+      : t("cdn.noHostname")
+  const externalError = access.error ?? connection.error ?? zones.error
+  // Queries keep their last data after an error or a disconnection, so the
+  // lists alone do not prove that Cloudflare is still usable. An app already
+  // on the external CDN must keep its settings reachable.
+  const externalAvailable =
+    config.mode === "external" ||
+    (!externalError &&
+      !!connection.data?.connected &&
+      !!loaded &&
+      hostnames.length > 0)
+  const externalHint = externalAvailable
+    ? null
+    : externalError
+      ? cloudflareMessage(externalError)
+      : access.data && !hasPublicHostname
+        ? t("cdn.externalNeedsDomain")
+        : access.data && connection.data && !connection.data.connected
+          ? t("cdn.externalNeedsCloudflare")
+          : loaded
+            ? noHostname
+            : null
   const viaTunnel = hostnames.some(
     (row) => row.hostname === cloudflareHostname && row.tunnel
   )
@@ -181,9 +228,16 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
       [403, 404].includes(update.error.status) &&
       update.error.code.startsWith("CF_")
   const pending =
-    update.isPending ||
-    updateCloudflare.isPending ||
-    preview.isPending
+    update.isPending || updateCloudflare.isPending || preview.isPending
+  // Domains, tunnels and the connection also change in other tabs, and none of
+  // these lists is polled: read them again when the user is about to choose.
+  const refreshAvailability = () => {
+    void refetchCdn()
+    void refetchCloudflare()
+    void access.refetch()
+    if (orgSlug) void connection.refetch()
+    if (connection.data?.connected && hasPublicHostname) void zones.refetch()
+  }
   const changeMode = (next: CdnMode) => {
     setMode(next)
     setFormError(null)
@@ -313,6 +367,9 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
             <Select
               value={mode}
               onValueChange={(value) => changeMode(value as CdnMode)}
+              onOpenChange={(open) => {
+                if (open) refreshAvailability()
+              }}
             >
               <SelectTrigger
                 id="cdn-mode"
@@ -324,14 +381,51 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
               <SelectContent>
                 <SelectItem value="off">{t("cdn.off")}</SelectItem>
                 <SelectItem value="internal">{t("cdn.internal")}</SelectItem>
-                <SelectItem value="external">{t("cdn.external")}</SelectItem>
+                <TooltipProvider>
+                  <Tooltip>
+                    {/* A disabled item gets no pointer events: hover its wrapper. */}
+                    <TooltipTrigger asChild>
+                      <div>
+                        <SelectItem
+                          value="external"
+                          disabled={!externalAvailable}
+                        >
+                          {t("cdn.external")}
+                        </SelectItem>
+                      </div>
+                    </TooltipTrigger>
+                    {externalHint && (
+                      <TooltipContent side="right" sideOffset={8}>
+                        {externalHint}
+                      </TooltipContent>
+                    )}
+                  </Tooltip>
+                </TooltipProvider>
               </SelectContent>
             </Select>
           </CardAction>
         </CardHeader>
 
-        {(mode !== "off" || data?.warning || formError) && (
+        {(mode !== "off" || data?.warning || formError || externalHint) && (
           <CardContent className="space-y-5">
+            {externalHint && (
+              <p className="text-xs leading-5 text-muted-foreground">
+                {externalHint}
+                {orgSlug && connection.data?.connected === false && (
+                  <>
+                    {" "}
+                    <Link
+                      className="font-medium text-foreground underline underline-offset-2"
+                      to="/orgs/$orgSlug/cloudflare"
+                      params={{ orgSlug }}
+                      search={{ tab: "connection" }}
+                    >
+                      {t("cloudflare:connect")}
+                    </Link>
+                  </>
+                )}
+              </p>
+            )}
             {data?.warning ? (
               <Alert>
                 <AlertDescription>
@@ -356,7 +450,7 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
                         ) : cloudflareLoading ? (
                           <span
                             aria-busy="true"
-                            className="inline-block h-4 w-24 rounded align-middle skeleton-surface"
+                            className="inline-block h-4 w-24 skeleton-surface rounded align-middle"
                           />
                         ) : (
                           t("cdn.notConfigured")
@@ -440,9 +534,9 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
                     retry={() => void access.refetch()}
                     busy={access.isFetching}
                   />
-                  {loaded && !hostnames.length && (
+                  {loaded && !hostnames.length && !externalHint && (
                     <p className="text-xs leading-5 text-muted-foreground">
-                      {t("cdn.noHostname")}
+                      {noHostname}
                     </p>
                   )}
                 </div>
@@ -551,6 +645,11 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
                       setFormError(null)
                     }}
                   />
+                  {mode === "internal" && (
+                    <p className="text-xs text-muted-foreground">
+                      {t("cdn.internalPathsHint")}
+                    </p>
+                  )}
                   {mode === "external" && (
                     <p className="text-xs text-muted-foreground">
                       {t("cloudflare:pathsHint")}
@@ -584,6 +683,7 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
 
         {(mode !== "off" || config.mode !== "off") && (
           <CardFooter className="flex flex-wrap justify-end gap-2">
+            <CaddyConfigDialog appId={appId} />
             {mode === "external" &&
               config.mode === "external" &&
               cloudflare?.status &&
@@ -615,7 +715,8 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
             <Button
               onClick={handleSave}
               disabled={
-                (mode === "external" && !connection.data?.connected) ||
+                (mode === "external" &&
+                  (!externalAvailable || !connection.data?.connected)) ||
                 (pending && !preview.isPending && !update.isPending)
               }
               loading={preview.isPending || (update.isPending && !disable)}
