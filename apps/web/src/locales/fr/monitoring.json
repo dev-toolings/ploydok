@@ -221,6 +221,8 @@
       "viewMeasurements": "Mesures enregistrées",
       "measuredAt": "Mesuré le",
       "topTitle": "Top 5 des consommateurs",
+      "viewAll": "Voir tous",
+      "allTitle": "Tous les consommateurs ({{total}})",
       "topHint": "Volumes, couches inscriptibles des conteneurs, couches exclusives des images et cache de build non partagé. Les tailles ne sont pas additionnées.",
       "measurementMissing": "Mesure non reçue",
       "measurementMissingHint": "La mesure détaillée n'a pas encore été reçue.",
@@ -247,7 +249,7 @@
   },
   "advisories": {
     "title": "Avis de sécurité",
-    "description": "Ploydok envoie les noms et versions des dépendances à OSV.dev pendant les scans. Le code source, les secrets et les identifiants utilisateurs ne sont pas envoyés.",
+    "description": "Ploydok envoie les noms et versions des dépendances à OSV.dev pendant les scans, et uniquement leurs noms à npm, crates.io, GitHub et endoflife.date pour trouver les dernières versions. Le code source, les secrets et les identifiants utilisateurs ne sont pas envoyés.",
     "disabled": "Le scan CVE est désactivé par `PLOYDOK_CVE_SCAN=off`.",
     "loadFailed": "Impossible de charger les avis.",
     "loading": "Chargement des avis",
@@ -258,6 +260,38 @@
     "scope": "Portée",
     "action": "Action",
     "platform": "Plateforme",
-    "acknowledge": "Acquitter"
+    "acknowledge": "Acquitter",
+    "fixedIn": "Corrigé en {{version}}",
+    "noFix": "Aucun correctif publié",
+    "tabs": {
+      "advisories": "Avis",
+      "stack": "Stack Ploydok"
+    },
+    "stack": {
+      "hint": "Versions utilisées par cette instance : moteurs et dépendances directes. Dernier contrôle : {{date}}.",
+      "filter": "Filtrer les composants",
+      "all": "Tous ({{total}})",
+      "attention": "À traiter ({{total}})",
+      "component": "Composant",
+      "current": "Version utilisée",
+      "latest": "Dernière version",
+      "status": "État",
+      "eol": "support jusqu'au {{date}}",
+      "unknown": "Inconnue",
+      "update": "Mise à jour disponible",
+      "upToDate": "À jour",
+      "upToDateAll": "Tous les composants sont à jour et sans avis connu.",
+      "advisories_one": "{{count}} faille connue",
+      "advisories_other": "{{count}} failles connues",
+      "notCovered": "Failles non couvertes par OSV.dev",
+      "empty": "La stack n'a pas encore été analysée. Lancez une actualisation.",
+      "scanning": "Analyse de la stack en cours.",
+      "kinds": {
+        "platform": "Plateforme",
+        "engine": "Moteur",
+        "npm": "npm",
+        "crates": "Rust (crates.io)"
+      }
+    }
   }
 }

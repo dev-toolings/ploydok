@@ -7,12 +7,13 @@ import type { Db } from "@ploydok/db"
 import { env } from "../env"
 import { getAppForUser } from "@ploydok/db/queries"
 import { encryptField, decryptField } from "../github/app-credentials"
+import { syncAppRoutes } from "../caddy/app-routes"
 import { CaddyClient } from "../caddy/client"
+import { purgeCloudflareForApp } from "../cloudflare/purge"
 import { childLogger } from "../logger"
 import { requireSecondFactor } from "../auth/middleware"
 import type { AuthUser } from "../auth/middleware"
 import { requireScope } from "../auth/require-scope"
-import { listDomainsForApp } from "@ploydok/db/queries"
 import { CaddyExtraHandlersSchema } from "@ploydok/shared"
 
 const log = childLogger("protection")
@@ -33,15 +34,6 @@ function isValidCidr(cidr: string): boolean {
     PLAIN_V4.test(cidr) ||
     PLAIN_V6.test(cidr)
   )
-}
-
-// ---------------------------------------------------------------------------
-// bcrypt hash for Caddy basic auth
-// ---------------------------------------------------------------------------
-
-async function hashPasswordForCaddy(pass: string): Promise<string> {
-  // Bun has native bcrypt support
-  return Bun.password.hash(pass, { algorithm: "bcrypt", cost: 10 })
 }
 
 // ---------------------------------------------------------------------------
@@ -68,92 +60,16 @@ const caddyClient = new CaddyClient(
   Bun.env["CADDY_ADMIN_URL"] ?? "http://127.0.0.1:2020"
 )
 
-async function syncProtectionToCaddy(
+async function syncProtection(
   db: Db,
   app: typeof apps.$inferSelect
 ): Promise<void> {
-  const upstream = await caddyClient.getUpstream(app.id)
-  if (!upstream || !app.domain) return
-
-  // Build middlewares from app columns
-  const middlewares: Parameters<
-    typeof caddyClient.upsertRoute
-  >[0]["middlewares"] = {}
-  middlewares.cdn = app
-
-  if (
-    app.protection_basic_auth_enabled &&
-    app.protection_basic_auth_user_enc &&
-    app.protection_basic_auth_user_nonce &&
-    app.protection_basic_auth_pass_enc &&
-    app.protection_basic_auth_pass_nonce
-  ) {
-    const user = await decryptField(
-      app.protection_basic_auth_user_enc,
-      app.protection_basic_auth_user_nonce
-    )
-    const pass = await decryptField(
-      app.protection_basic_auth_pass_enc,
-      app.protection_basic_auth_pass_nonce
-    )
-    const passHash = await hashPasswordForCaddy(pass)
-    middlewares.basicAuth = { user, pass_hash: passHash }
-  }
-
-  if (app.protection_ip_allowlist && app.protection_ip_allowlist.length > 0) {
-    middlewares.ipAllowlist = app.protection_ip_allowlist
-  }
-
-  if (app.protection_rate_limit_rps && app.protection_rate_limit_rps > 0) {
-    middlewares.rateLimit = { rps: app.protection_rate_limit_rps }
-  }
-
-  if (app.caddy_extra_handlers) {
-    try {
-      middlewares.extraHandlers = JSON.parse(app.caddy_extra_handlers)
-    } catch {
-      log.warn(
-        { appId: app.id },
-        "caddy: failed to parse caddy_extra_handlers JSON"
-      )
-    }
-  }
-
-  // Sync main app route
   try {
-    await caddyClient.upsertRoute({
-      host: app.domain,
-      upstream: `${upstream.host}:${upstream.port}`,
-      appId: app.id,
-      middlewares,
-    })
+    await syncAppRoutes(db, app, caddyClient)
+    // Pages cached before the change would stay public until their TTL ends.
+    await purgeCloudflareForApp(db, app.id)
   } catch (err) {
-    log.warn(
-      { err, appId: app.id },
-      "caddy: failed to sync protection to main route"
-    )
-  }
-
-  // Sync custom domain routes
-  try {
-    const domains = await listDomainsForApp(db, app.id)
-    for (const domain of domains) {
-      const domainUpstream = await caddyClient.getUpstream(
-        `domain-${domain.id}`
-      )
-      if (!domainUpstream) continue
-      await caddyClient.upsertRoute({
-        host: domain.hostname,
-        upstream: `${domainUpstream.host}:${domainUpstream.port}`,
-        appId: `domain-${domain.id}`,
-        middlewares,
-      })
-    }
-  } catch (err) {
-    log.warn(
-      { err, appId: app.id },
-      "caddy: failed to sync protection to custom domain routes"
-    )
+    log.warn({ err, appId: app.id }, "caddy: failed to sync protection")
   }
 }
 
@@ -304,7 +220,7 @@ export function createAppsProtectionRouter(db: Db): Hono {
     }
 
     // Best-effort Caddy sync
-    void syncProtectionToCaddy(db, updated)
+    void syncProtection(db, updated)
 
     return c.json({
       basicAuth: {
@@ -444,7 +360,7 @@ export function createAppsProtectionRouter(db: Db): Hono {
     }
 
     // Best-effort Caddy sync
-    void syncProtectionToCaddy(db, updated)
+    void syncProtection(db, updated)
 
     return c.json({ handlers: parsed })
   })

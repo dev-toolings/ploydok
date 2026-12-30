@@ -36,7 +36,6 @@ import {
   RiSearchLine,
   RiSendPlane2Line,
   RiSettings3Line,
-  RiShapesLine,
   RiShieldCheckLine,
   RiShieldKeyholeLine,
   RiSideBarFill,
@@ -99,7 +98,6 @@ import {
   useOrganizations,
 } from "../../lib/organizations"
 import { useTheme } from "../theme/ThemeToggle"
-import { CommandBar, detectMac } from "./CommandBar"
 import { CommandPaletteRoot } from "./CommandPalette"
 import { AppActivityIndicator } from "./AppActivityIndicator"
 import { BuildActivityIndicator } from "./BuildActivityIndicator"
@@ -119,7 +117,7 @@ interface AppShellProps {
 
 interface ShellPageProps {
   title: string
-  description?: string
+  description?: React.ReactNode
   eyebrow?: string
   actions?: React.ReactNode
   children: React.ReactNode
@@ -127,7 +125,7 @@ interface ShellPageProps {
 
 interface ShellPanelProps {
   title?: string
-  description?: string
+  description?: React.ReactNode
   action?: React.ReactNode
   className?: string
   children: React.ReactNode
@@ -142,7 +140,6 @@ interface NavItem {
   fallbackHref?: string
   comingSoon?: boolean
   tooltipKey?: string
-  adminOnly?: boolean
 }
 
 interface ResolvedNavItem {
@@ -152,7 +149,6 @@ interface ResolvedNavItem {
   to?: string
   comingSoon?: boolean
   tooltip?: string
-  loading?: boolean
 }
 
 const workspaceNav: Array<NavItem> = [
@@ -176,23 +172,17 @@ const workspaceNav: Array<NavItem> = [
   },
   { id: "deployments", icon: RiRocketLine, orgPathSuffix: "deployments" },
   { id: "services", icon: RiCodeBoxLine, orgPathSuffix: "services" },
-  { id: "marketplace", icon: RiShapesLine, orgPathSuffix: "marketplace" },
   {
     id: "templates",
     icon: RiStackLine,
     comingSoon: true,
     tooltipKey: "nav.templatesTooltip",
   },
+  { id: "crons", icon: RiTimerLine, orgPathSuffix: "crons" },
   { id: "monitoring", icon: RiPulseLine, orgPathSuffix: "monitoring" },
 ]
 
 const platformNav: Array<NavItem> = [
-  {
-    id: "disk",
-    icon: RiHardDriveLine,
-    orgPathSuffix: "disk",
-    adminOnly: true,
-  },
   { id: "storage", icon: RiHardDrive3Line, orgPathSuffix: "storage" },
   { id: "members", icon: RiTeamLine, orgPathSuffix: "members" },
   { id: "audit", icon: RiFileListLine, orgPathSuffix: "audit" },
@@ -201,12 +191,6 @@ const platformNav: Array<NavItem> = [
     icon: RiKeyLine,
     comingSoon: true,
     tooltipKey: "nav.sharedEnvTooltip",
-  },
-  {
-    id: "scheduledJobs",
-    icon: RiTimerLine,
-    comingSoon: true,
-    tooltipKey: "nav.scheduledJobsTooltip",
   },
   {
     id: "eventWebhooks",
@@ -243,6 +227,16 @@ const integrationsNav: Array<NavItem> = [
     id: "apiTokens",
     icon: RiKey2Line,
     rootSettingsPathSuffix: "access-tokens",
+  },
+]
+
+/** Pages about the whole host, across workspaces: instance admins only. */
+const instanceNav: Array<NavItem> = [
+  { id: "disk", icon: RiHardDriveLine, orgPathSuffix: "disk" },
+  {
+    id: "advisories",
+    icon: RiShieldCheckLine,
+    href: "/admin/security/advisories",
   },
 ]
 
@@ -318,7 +312,7 @@ function SidebarQuickSearch({
   const [isMac, setIsMac] = React.useState(false)
 
   React.useEffect(() => {
-    setIsMac(detectMac())
+    setIsMac(/Mac|iPhone|iPad|iPod/i.test(navigator.userAgent))
   }, [])
 
   return (
@@ -705,14 +699,7 @@ export function AppShell({
     {
       id: "platform",
       title: t("nav.platform"),
-      items: platformNav
-        .filter((item) => !item.adminOnly || me?.is_instance_admin || meLoading)
-        .map((item) => {
-          const resolved = resolveNavItem(item, currentOrgSlug, t)
-          return item.adminOnly && meLoading
-            ? { ...resolved, loading: true }
-            : resolved
-        }),
+      items: platformNav.map((item) => resolveNavItem(item, currentOrgSlug, t)),
     },
     {
       id: "integrations",
@@ -721,6 +708,17 @@ export function AppShell({
         resolveNavItem(item, currentOrgSlug, t)
       ),
     },
+    ...(me?.is_instance_admin
+      ? [
+          {
+            id: "instance",
+            title: t("nav.instance"),
+            items: instanceNav.map((item) =>
+              resolveNavItem(item, currentOrgSlug, t)
+            ),
+          },
+        ]
+      : []),
   ]
   const accountNavItems = accountNav.map((item) =>
     resolveNavItem(item, currentOrgSlug, t)
@@ -870,7 +868,12 @@ export function AppShell({
                                 placeholder={t(
                                   "nav.selectWorkspacePlaceholder"
                                 )}
-                              />
+                              >
+                                {/* Radix only copies the item label after
+                                    hydration: without this the name is blank
+                                    on refresh. */}
+                                {currentOrganization?.name}
+                              </SelectValue>
                             </span>
                             <RiExpandUpDownLine className="size-4 shrink-0 text-neutral-400" />
                           </span>
@@ -979,24 +982,6 @@ export function AppShell({
                       >
                         {group.items.map((item) => {
                           const Icon = item.icon
-                          if (item.loading) {
-                            return (
-                              <li key={item.id} aria-hidden="true">
-                                <div
-                                  aria-busy="true"
-                                  className={cx(
-                                    "flex h-8 items-center gap-2 overflow-hidden rounded-[10px] p-2",
-                                    expanded ? "w-full" : "w-9 justify-center"
-                                  )}
-                                >
-                                  <Skeleton className="size-5 shrink-0" />
-                                  {expanded ? (
-                                    <Skeleton className="h-3 w-16" />
-                                  ) : null}
-                                </div>
-                              </li>
-                            )
-                          }
                           if (item.comingSoon || !item.to) {
                             return (
                               <li key={item.id}>
@@ -1319,10 +1304,7 @@ export function AppShell({
             <div className="flex min-w-0 flex-1 items-center">
               <TopbarBreadcrumb />
             </div>
-            <div className="hidden w-full max-w-md shrink-0 md:flex md:basis-[28rem]">
-              <CommandBar />
-            </div>
-            <div className="flex shrink-0 items-center gap-1 md:min-w-0 md:flex-1 md:justify-end">
+            <div className="flex shrink-0 items-center gap-1">
               <MobileSearchButton />
               {me?.is_instance_admin && <ServerUpdates />}
               <BuildActivityIndicator />

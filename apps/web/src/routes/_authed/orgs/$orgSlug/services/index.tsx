@@ -7,11 +7,13 @@ import {
   RiShapesLine,
 } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
+import { Button } from "@workspace/ui/components/button"
 import { createPageHead } from "../../../../../lib/page-metadata"
 import {
   ShellPage,
   ShellPanel,
 } from "../../../../../components/layout/AppShell"
+import { MarketplaceDialog } from "../../../../../components/services/MarketplaceDialog"
 import { ServiceStatusBadge } from "../../../../../components/services/ServiceStatusBadge"
 import { useServices } from "../../../../../lib/services"
 import {
@@ -20,14 +22,41 @@ import {
 } from "../../../../../lib/organizations"
 import type { ServiceSummary } from "../../../../../lib/services"
 
+interface ServicesSearch {
+  /** Opens the marketplace dialog. */
+  marketplace?: true
+  /** Project and environment preselected in the install step. */
+  applicationProjectId?: string
+  applicationEnvironmentId?: string
+}
+
 export const Route = createFileRoute("/_authed/orgs/$orgSlug/services/")({
   head: createPageHead("services"),
   component: ServicesPage,
+  validateSearch: (search: Record<string, unknown>): ServicesSearch => {
+    if (search.marketplace !== true) return {}
+    if (
+      typeof search.applicationProjectId !== "string" ||
+      !search.applicationProjectId
+    ) {
+      return { marketplace: true }
+    }
+    return {
+      marketplace: true,
+      applicationProjectId: search.applicationProjectId,
+      applicationEnvironmentId:
+        typeof search.applicationEnvironmentId === "string"
+          ? search.applicationEnvironmentId
+          : undefined,
+    }
+  },
 })
 
 function ServicesPage(): React.JSX.Element {
   const { t } = useTranslation("services")
   const organization = useCurrentOrganization()
+  const search = Route.useSearch()
+  const navigate = Route.useNavigate()
   const { data: services = [], isLoading, error } = useServices()
 
   return (
@@ -39,6 +68,14 @@ function ServicesPage(): React.JSX.Element {
       <ShellPanel
         title={t("installed")}
         description={t("installedHint")}
+        action={
+          <Button asChild size="sm" className="self-start">
+            <MarketplaceLink>
+              <RiShapesLine />
+              {t("marketplaceLink")}
+            </MarketplaceLink>
+          </Button>
+        }
       >
         {isLoading ? (
           <ServicesGridSkeleton />
@@ -50,7 +87,7 @@ function ServicesPage(): React.JSX.Element {
             {t("listFailed")}
           </p>
         ) : services.length === 0 ? (
-          <EmptyState orgSlug={organization?.slug ?? ""} />
+          <EmptyState />
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {services.map((svc: ServiceSummary) => (
@@ -59,7 +96,31 @@ function ServicesPage(): React.JSX.Element {
           </div>
         )}
       </ShellPanel>
+
+      <MarketplaceDialog
+        open={search.marketplace === true}
+        onClose={() =>
+          void navigate({ search: {}, replace: true, resetScroll: false })
+        }
+        applicationProjectId={search.applicationProjectId}
+        applicationEnvironmentId={search.applicationEnvironmentId}
+      />
     </ShellPage>
+  )
+}
+
+function MarketplaceLink(
+  props: Pick<React.ComponentProps<"a">, "className" | "children">
+): React.JSX.Element {
+  const { orgSlug } = Route.useParams()
+  return (
+    <Link
+      {...props}
+      to="/orgs/$orgSlug/services"
+      params={{ orgSlug }}
+      search={{ marketplace: true }}
+      resetScroll={false}
+    />
   )
 }
 
@@ -115,9 +176,8 @@ function ServiceCard({
   )
 }
 
-function EmptyState({ orgSlug }: { orgSlug: string }): React.JSX.Element {
+function EmptyState(): React.JSX.Element {
   const { t } = useTranslation("services")
-  const marketplacePath = organizationPath(orgSlug, "marketplace")
   return (
     <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-panel-border bg-panel-inset px-6 py-12 text-center">
       <RiShapesLine className="size-6 text-muted-foreground" />
@@ -127,12 +187,9 @@ function EmptyState({ orgSlug }: { orgSlug: string }): React.JSX.Element {
         </p>
         <p className="mt-1 text-sm text-muted-foreground">
           {t("emptyHint")}{" "}
-          <Link
-            to={marketplacePath as never}
-            className="text-primary underline underline-offset-2"
-          >
+          <MarketplaceLink className="text-primary underline underline-offset-2">
             {t("marketplaceLink")}
-          </Link>
+          </MarketplaceLink>
           .
         </p>
       </div>

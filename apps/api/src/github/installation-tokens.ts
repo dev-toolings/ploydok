@@ -156,7 +156,7 @@ export interface AppInstallation {
   avatarUrl: string;
 }
 
-async function appJwt(config: GitHubAppRow): Promise<string> {
+export async function signGitHubAppJwt(config: GitHubAppRow): Promise<string> {
   const pem = await decryptAppPrivateKey(config);
   return signAppJwt(pem, config.app_id);
 }
@@ -175,7 +175,7 @@ export async function fillMissingGitHubAppOwners(
         const res = await fetch(`${githubUrls(config.base_url).api}/app`, {
           headers: {
             Accept: "application/vnd.github+json",
-            Authorization: `Bearer ${await appJwt(config)}`,
+            Authorization: `Bearer ${await signGitHubAppJwt(config)}`,
             "User-Agent": "ploydok",
             "X-GitHub-Api-Version": "2022-11-28",
           },
@@ -219,7 +219,7 @@ export async function listAppInstallations(
 async function listInstallationsForApp(
   config: GitHubAppRow,
 ): Promise<AppInstallation[]> {
-  const jwt = await appJwt(config);
+  const jwt = await signGitHubAppJwt(config);
   const api = githubUrls(config.base_url).api;
 
   type RawInstallation = {
@@ -277,7 +277,7 @@ export async function revokeAppInstallation(
     throw new Error("No GitHub App owns this installation");
   }
 
-  const jwt = await appJwt(owner);
+  const jwt = await signGitHubAppJwt(owner);
 
   const res = await fetch(`${githubUrls(owner.base_url).api}/app/installations/${installationId}`, {
     method: "DELETE",

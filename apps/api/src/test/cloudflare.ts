@@ -76,6 +76,12 @@ export function cloudflareFixture() {
       if (type === "rulesets") {
         if (method === "GET")
           return rules.length ? success({ id: "set", rules }) : reject(404)
+        if (method === "DELETE") {
+          const index = rules.findIndex((r) => r.id === subId)
+          if (index < 0) return reject(404)
+          rules.splice(index, 1)
+          return success({ id: "set", rules })
+        }
         if (behavior.rejectCache) return reject(403)
         if (data.position?.index === 0) return reject(400)
         const rule = item ? data : data.rules[0]

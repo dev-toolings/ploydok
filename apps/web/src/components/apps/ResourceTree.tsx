@@ -47,6 +47,7 @@ interface Props {
   databases: Array<Database>
   services: Array<ServiceSummary>
   containers: Array<ContainerSnapshot>
+  healthLoading?: boolean
   selected: Set<string>
   setSelected: (next: Set<string>) => void
   onOpen: (dialog: ProjectDialog) => void
@@ -67,7 +68,13 @@ function keyOf(row: ResourceRef) {
   return `${row.type}:${row.id}`
 }
 
-function rowsFor({ apps, databases, services, containers }: Props): Array<Row> {
+function rowsFor({
+  apps,
+  databases,
+  services,
+  containers,
+  healthLoading,
+}: Props): Array<Row> {
   const rows: Array<Row> = []
   for (const app of apps) {
     const { status, health } = resolveDisplayedAppState(app, containers)
@@ -79,7 +86,13 @@ function rowsFor({ apps, databases, services, containers }: Props): Array<Row> {
       detail: [app.repoFullName ?? app.imageRef, app.branch, app.domain]
         .filter(Boolean)
         .join(" · "),
-      badge: <AppStatusBadge status={status ?? app.status} health={health} />,
+      badge: (
+        <AppStatusBadge
+          status={status ?? app.status}
+          health={health}
+          healthLoading={healthLoading}
+        />
+      ),
       icon: <AppIcon name={app.name} src={app.iconUrl} className="size-8" />,
       incident: status === "failed" || health === "unhealthy",
       deleting: app.status === "deleting",

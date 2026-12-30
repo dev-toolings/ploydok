@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { AsyncLocalStorage } from "node:async_hooks"
-import { sql } from "drizzle-orm"
+import { and, eq, gt, sql } from "drizzle-orm"
 import type { Db } from "@ploydok/db"
-import { createRedis } from "@ploydok/db"
+import { app_deploy_leases, apps, createRedis } from "@ploydok/db"
 import { env } from "../env"
 import { acquireGate, type GateRedis } from "./build-cleanup-gate"
 
@@ -39,6 +39,7 @@ type LeaseContext = {
   token: string
   leaseMs: number
   signal: AbortSignal
+  purpose: DeployLeaseOptions["purpose"]
 }
 
 const leaseContext = new AsyncLocalStorage<LeaseContext>()
@@ -47,6 +48,7 @@ function rowsOf<T>(result: unknown): T[] {
   return result as T[]
 }
 
+/** The transaction may have waited for a lock: its now() would be in the past. */
 async function acquire(
   db: Db,
   appId: string,
@@ -59,14 +61,14 @@ async function acquire(
       INSERT INTO app_deploy_leases
         (app_id, build_id, lease_token, heartbeat_at, lease_until)
       VALUES
-        (${appId}, ${buildId}, ${token}, now(), now() + (${leaseMs} * interval '1 millisecond'))
+        (${appId}, ${buildId}, ${token}, clock_timestamp(), clock_timestamp() + (${leaseMs} * interval '1 millisecond'))
       ON CONFLICT (app_id) DO UPDATE SET
         build_id = EXCLUDED.build_id,
         lease_token = EXCLUDED.lease_token,
-        heartbeat_at = now(),
+        heartbeat_at = clock_timestamp(),
         lease_until = EXCLUDED.lease_until,
-        created_at = now()
-      WHERE app_deploy_leases.lease_until <= now()
+        created_at = clock_timestamp()
+      WHERE app_deploy_leases.lease_until <= clock_timestamp()
       RETURNING lease_token
     `)
   )
@@ -102,7 +104,9 @@ export async function fenceDeploySideEffect(): Promise<void> {
   )
   const row = rows[0]
   if (!row) throw new DeployLeaseLostError()
-  if (row.cancelled) throw new DeployCancelledError()
+  // A build cancelled after it went online still serves the app, and routing
+  // operations on it are not the deployment that was cancelled.
+  if (row.cancelled && ctx.purpose === "deploy") throw new DeployCancelledError()
 }
 
 export function currentDeployAbortSignal(): AbortSignal | undefined {
@@ -115,6 +119,41 @@ export function currentDeployLease():
   return ctx
     ? { appId: ctx.appId, buildId: ctx.buildId, token: ctx.token }
     : undefined
+}
+
+/** Wait for a lease being taken on the app, then keep new ones out until `tx` ends. */
+export async function lockAppLeases(tx: Db, appId: string): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${appId}, 0))`)
+}
+
+/**
+ * Shut every operation out of an app before its data is erased. Returns false
+ * while one still holds the lease. Every new lease reads the app row, so locking
+ * that row is enough. The lease lock is not taken here: workspace deletion
+ * already holds the rows of its apps, and waiting for it would deadlock.
+ */
+export async function claimAppForDeletion(db: Db, appId: string): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    await tx.select({ id: apps.id }).from(apps).where(eq(apps.id, appId)).for("update")
+    const [lease] = await tx
+      .select({ app_id: app_deploy_leases.app_id })
+      .from(app_deploy_leases)
+      .where(
+        and(
+          eq(app_deploy_leases.app_id, appId),
+          // now() is frozen at the start of a workspace deletion.
+          gt(app_deploy_leases.lease_until, sql`clock_timestamp()`)
+        )
+      )
+      .limit(1)
+    if (lease) return false
+    // A deployment that was running may have replaced the status.
+    await tx
+      .update(apps)
+      .set({ status: "deleting", updated_at: new Date() })
+      .where(eq(apps.id, appId))
+    return true
+  })
 }
 
 /** SQL ownership predicate for app/build writes that must be stale-safe. */
@@ -177,7 +216,7 @@ export type DeployLeaseOptions = {
  * Fence a routing operation on the build that already serves the app.
  * Returns null when the lease cannot be taken right now: another deployment
  * owns the app, cleanup holds the gate, the lease was lost mid-task, or the
- * build is no longer successful. Callers map null to their conflict path.
+ * build neither succeeded nor is the one recorded as online. Callers map null to their conflict path.
  */
 export async function withRoutingDeployLease<T>(
   db: Db,
@@ -216,14 +255,28 @@ export async function withAppDeployLease<T>(
     const entry = await db.transaction(async (tx) => {
       // Serialize selection and lease acquisition across API processes. A newer
       // request can supersede only builds that have not entered the lifecycle.
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${appId}, 0))`)
+      await lockAppLeases(tx as unknown as Db, appId)
+      // Waits for a deletion that holds the row, then sees its outcome.
+      const [app] = rowsOf<{ status: string }>(
+        await tx.execute(sql`SELECT status FROM apps WHERE id = ${appId} FOR KEY SHARE`)
+      )
+      if (app?.status === "deleting") {
+        const reason = "The app is being deleted"
+        await tx.execute(sql`UPDATE builds SET status = 'cancelled', finished_at = now(),
+          error_message = ${reason} WHERE id = ${buildId} AND status = 'pending'`)
+        return { kind: "cancelled", reason }
+      }
       const [current] = rowsOf<{ status: string; error_message: string | null }>(
         await tx.execute(sql`SELECT status, error_message FROM builds
           WHERE id = ${buildId} AND app_id = ${appId}`)
       )
       // Routing operations lock an already deployed build without changing the queue.
       if (opts.purpose === "routing") {
-        if (!current || !["succeeded", "succeeded_with_warning"].includes(current.status)) {
+        const [live] = rowsOf<{ id: string }>(
+          await tx.execute(sql`SELECT id FROM apps
+            WHERE id = ${appId} AND current_build_id = ${buildId}`)
+        )
+        if (!current || (!live && !["succeeded", "succeeded_with_warning"].includes(current.status))) {
           return { kind: "cancelled", reason: "The deployed build is no longer successful" }
         }
         const acquired = gate && await acquire(tx as unknown as Db, appId, buildId, token, leaseMs)
@@ -303,6 +356,7 @@ export async function withAppDeployLease<T>(
     token,
     leaseMs,
     signal: controller.signal,
+    purpose: opts.purpose,
   }
   let heartbeatRunning = false
   const heartbeat = setInterval(() => {

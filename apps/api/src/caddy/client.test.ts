@@ -399,7 +399,7 @@ describe("CaddyClient", () => {
       root: "/var/lib/ploydok/static/app1/current",
       appId: "app1",
       spaFallback: false,
-      cdn: {
+      middlewares: { cdn: {
         cdn_mode: "internal",
         cdn_cache_ttl_s: 900,
         cdn_cache_paths: ["/assets/*"],
@@ -407,7 +407,7 @@ describe("CaddyClient", () => {
         cdn_image_optim: true,
         cdn_headers: '{"Cache-Control":"public, max-age=900"}',
         cdn_external_provider: null,
-      },
+      } },
     })
 
     const put = calls.find((c) => c.method === "PATCH")
@@ -528,9 +528,72 @@ describe("CaddyClient", () => {
 
     await client.removeRoute("myapp")
 
-    expect(calls).toHaveLength(1)
-    expect(calls[0]?.method).toBe("DELETE")
-    expect(calls[0]?.path).toBe("/id/ploydok-myapp")
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "DELETE /id/ploydok-myapp",
+      "GET /id/ploydok-myapp-tunnels",
+    ])
+  })
+
+  test("a tunnel follows its app route on an internal listener", async () => {
+    // Just enough of Caddy: named servers, and routes addressed by @id.
+    const servers: Record<string, CaddyServer> = {
+      srv0: { listen: [":443"], routes: [] },
+    }
+    const base = "/config/apps/http/servers/"
+    handler = ({ method, path, body }) => {
+      const id = path.match(/^\/id\/(.+)$/)?.[1]
+      if (id) {
+        for (const server of Object.values(servers)) {
+          const at = server.routes!.findIndex((r) => r["@id"] === id)
+          if (at < 0) continue
+          const found = server.routes![at]
+          if (method === "DELETE") server.routes!.splice(at, 1)
+          if (method === "PATCH") server.routes![at] = body as never
+          return { status: 200, body: method === "GET" ? found : null }
+        }
+        return { status: 404, body: null }
+      }
+      const [name = "", part] = path.startsWith(base)
+        ? path.slice(base.length).split("/")
+        : []
+      if (method === "GET")
+        return {
+          status: 200,
+          body: part ? servers[name]!.routes : { apps: { http: { servers } } },
+        }
+      if (method === "PUT") servers[name] = structuredClone(body) as CaddyServer
+      if (method === "PATCH") servers[name]!.routes = body as never
+      if (method === "POST") servers[name]!.routes!.push(body as never)
+      return { status: 200, body: null }
+    }
+    const tunnel = () => servers["ploydok_tunnels"]!
+    const mirrored = () => tunnel().routes![0]!
+    const main = () => servers["srv0"]!.routes![0]!
+
+    await client.setUpstream("a", "a.localhost", { host: "blue", port: 80 }, {})
+    await client.setTunnelHosts("a", ["www.example.test"])
+    expect(tunnel().listen).toEqual([":8088"])
+    // A certificate request would fail forever behind Cloudflare.
+    expect(tunnel().automatic_https).toEqual({ disable: true })
+    expect(mirrored().match).toEqual([{ host: ["www.example.test"] }])
+    expect(mirrored().handle).toEqual(main().handle!)
+    expect(await client.getTunnelHosts("a")).toEqual(["www.example.test"])
+
+    await client.upsertRoute({
+      appId: "a",
+      host: "a.localhost",
+      upstream: "green:80",
+      middlewares: { basicAuth: { user: "u", pass_hash: "h" } },
+    })
+    expect(JSON.stringify(mirrored().handle)).toContain("green:80")
+    expect(mirrored().handle).toEqual(main().handle!)
+
+    await client.removeRoute("a")
+    expect(mirrored().handle).toEqual([
+      { handler: "static_response", status_code: 503 },
+    ])
+    await client.pruneTunnelRoutes([])
+    expect(tunnel().routes).toEqual([])
   })
 
   test("removeRoute is idempotent: 404 is treated as success", async () => {
@@ -697,7 +760,18 @@ describe("CaddyClient", () => {
       ipAllowlist: ["10.0.0.0/8"],
     })
     expect(handlers).toHaveLength(2)
-    expect(handlers[0]).toMatchObject({ handler: "subroute" })
+    // The 403 must carry the matcher itself: Caddy runs every matching route
+    // of a subroute, so an unconditional 403 also blocks the listed addresses.
+    expect(handlers[0]).toEqual({
+      handler: "subroute",
+      routes: [
+        {
+          match: [{ not: [{ client_ip: { ranges: ["10.0.0.0/8"] } }] }],
+          handle: [{ handler: "static_response", status_code: 403 }],
+          terminal: true,
+        },
+      ],
+    })
     expect(handlers[1]).toMatchObject({ handler: "reverse_proxy" })
   })
 

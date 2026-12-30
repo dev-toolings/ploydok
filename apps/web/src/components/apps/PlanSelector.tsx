@@ -174,6 +174,8 @@ function NumberField({
   value,
   onChange,
 }: NumberFieldProps): React.JSX.Element {
+  // Keeps "0." on screen while a decimal is being typed.
+  const [draft, setDraft] = React.useState("")
   return (
     <div className="space-y-1.5">
       <label htmlFor={id} className="block text-xs font-medium">
@@ -181,13 +183,14 @@ function NumberField({
       </label>
       <Input
         id={id}
-        type="number"
+        numeric={step === "1" ? true : "decimal"}
         step={step}
         min={min}
         placeholder={placeholder}
-        value={value ?? ""}
+        value={draft !== "" && Number(draft) === value ? draft : (value ?? "")}
         onChange={(e) => {
           const raw = e.target.value
+          setDraft(raw)
           if (raw.trim() === "") {
             onChange(undefined)
             return

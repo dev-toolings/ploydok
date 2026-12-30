@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { apiFetch } from "./api"
 import i18n from "./i18n"
@@ -125,19 +125,23 @@ export const databaseKeys = {
 
 // ── Hooks ─────────────────────────────────────────────────────────────────────
 
-export function useDatabases(
-  projectId?: string,
-  options: { enabled?: boolean } = {}
-) {
-  const enabled = options.enabled ?? true
-
-  return useQuery({
+export function databasesQuery(projectId?: string) {
+  return queryOptions({
     queryKey: databaseKeys.list(projectId),
     queryFn: async () => {
       const url = projectId ? `/databases?projectId=${projectId}` : "/databases"
       return apiFetch<Array<Database>>(url)
     },
-    enabled,
+  })
+}
+
+export function useDatabases(
+  projectId?: string,
+  options: { enabled?: boolean } = {}
+) {
+  return useQuery({
+    ...databasesQuery(projectId),
+    enabled: options.enabled ?? true,
     refetchInterval: (query) =>
       getDatabaseListRefreshInterval(query.state.data),
   })

@@ -385,10 +385,10 @@ function RootDocument({
               <BackendUnavailableGate>{children}</BackendUnavailableGate>
               <NavigationProgress />
               <Toaster
-                position="top-right"
+                position="top-center"
                 theme="system"
                 visibleToasts={1}
-                offset={{ top: "4rem", right: "1rem" }}
+                offset={{ top: "1rem" }}
                 mobileOffset={{ top: "calc(4rem + env(safe-area-inset-top))" }}
               />
             </AuthSyncProvider>

@@ -72,6 +72,9 @@ interface CfRuleset {
   rules?: Array<CfRulesetRule>
 }
 
+/** Comment of the DNS records created for a custom domain, before its id. */
+export const DOMAIN_RECORD_MARK = "Ploydok domain "
+
 export interface ProxyRecordInput {
   zoneId: string
   hostname: string
@@ -139,6 +142,9 @@ function buildCacheRule(input: UpsertCloudflareCdnInput): CfRulesetRule {
           edge_ttl: {
             mode: "override_origin",
             default: ttl,
+            // Without this the TTL also applies to errors: a file missing for
+            // one second during a deployment would stay a 404 until it ends.
+            status_code_ttl: [{ status_code_range: { from: 400 }, value: -1 }],
           },
           browser_ttl: {
             mode: "respect_origin",
@@ -260,7 +266,17 @@ export class CloudflareClient {
     return records
       .filter((r) => !name || r.name.toLowerCase() === name.toLowerCase())
       .map(
-        ({ id, type, content, name, ttl, proxied, modified_on, priority }) => ({
+        ({
+          id,
+          type,
+          content,
+          name,
+          ttl,
+          proxied,
+          modified_on,
+          priority,
+          comment,
+        }) => ({
           id,
           type,
           name,
@@ -269,11 +285,16 @@ export class CloudflareClient {
           proxied: !!proxied,
           modified_on,
           ...(priority == null ? {} : { priority }),
+          ...(comment ? { comment } : {}),
         })
       )
   }
 
-  async writeRecord(zoneId: string, data: CloudflareDnsInput, id?: string) {
+  async writeRecord(
+    zoneId: string,
+    data: CloudflareDnsInput & { comment?: string },
+    id?: string
+  ) {
     const { result } = await this.request<CloudflareDnsRecord>(
       `/zones/${zoneId}/dns_records${id ? "/" + id : ""}`,
       { method: id ? "PATCH" : "POST", body: JSON.stringify(data) }
@@ -300,10 +321,14 @@ export class CloudflareClient {
     if (conflicts || candidates.length > 1)
       throw new CloudflareError("CF_DNS_CONFLICT", 409)
     const record = candidates[0]
-    const unchanged =
-      record?.content.toLowerCase() === input.origin.toLowerCase() &&
-      record.proxied
-    if (record && !unchanged && record.id !== input.ownedId) {
+    const sameOrigin =
+      record?.content.toLowerCase() === input.origin.toLowerCase()
+    const unchanged = sameOrigin && record.proxied
+    // Our own record for this domain only needs the proxy switched on.
+    const ours =
+      record?.id === input.ownedId ||
+      (sameOrigin && record.comment?.startsWith(DOMAIN_RECORD_MARK))
+    if (record && !unchanged && !ours) {
       throw new CloudflareError("CF_DNS_CONFLICT", 409)
     }
     const action = !record ? "create" : unchanged ? "keep" : "update"
@@ -391,11 +416,43 @@ export class CloudflareClient {
     }
   }
 
-  async purgeHostname(zoneId: string, hostname: string): Promise<void> {
-    await this.request<{ id: string }>(`/zones/${zoneId}/purge_cache`, {
-      method: "POST",
-      body: JSON.stringify({ hosts: [hostname] }),
-    })
+  async removeCacheRule(zoneId: string, appId: string) {
+    const set = await this.cacheRules(zoneId)
+    const rule = set?.rules?.find((r) => r.ref === `ploydok-app-${appId}`)
+    if (set && rule?.id)
+      await this.request(
+        `/zones/${zoneId}/rulesets/${set.id}/rules/${rule.id}`,
+        { method: "DELETE" }
+      )
+  }
+
+  async purgeHostname(
+    zoneId: string,
+    hostname: string,
+    paths?: string[]
+  ): Promise<void> {
+    const send = (body: object) =>
+      this.request<{ id: string }>(`/zones/${zoneId}/purge_cache`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      })
+    if (!paths) {
+      await send({ hosts: [hostname] })
+      return
+    }
+    const prefixes = paths
+      .filter((path) => path.endsWith("*"))
+      .map((path) => hostname + path.slice(0, -1))
+    const files = paths
+      .filter((path) => !path.endsWith("*"))
+      // Cloudflare caches both schemes apart. The other scopes cover both.
+      .flatMap((path) =>
+        ["https", "http"].map((scheme) => `${scheme}://${hostname}${path}`)
+      )
+    if (prefixes.length) await send({ prefixes })
+    // 30 files per call is accepted on every plan.
+    for (let i = 0; i < files.length; i += 30)
+      await send({ files: files.slice(i, i + 30) })
   }
 
 }

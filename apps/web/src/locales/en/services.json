@@ -1,6 +1,6 @@
 {
   "title": "Services",
-  "description": "Services installed from the Marketplace — Docker containers managed on your host.",
+  "description": "Services installed from the Marketplace: Docker containers managed on your host.",
   "installed": "Installed services",
   "installedHint": "Every active service in your workspace.",
   "loading": "Loading service",
@@ -47,7 +47,7 @@
     "searchTemplate": "Search a template",
     "empty": "No template found",
     "description": "Deploy any Docker service (databases, tools, open-source apps) from the community catalog.",
-    "catalogHint": "Dokploy catalog — ready-to-use services with docker-compose and pre-generated variables.",
+    "catalogHint": "Dokploy catalog: ready-to-use services with docker-compose and pre-generated variables.",
     "unreachable": "The template registry is unreachable. Showing the last cached catalog.",
     "loadFailed": "Could not load the catalog ({{message}}).",
     "noMatch": "Nothing matches “{{query}}”.",
@@ -56,7 +56,9 @@
     "filesFailed": "Could not load template files ({{message}}).",
     "emptyCatalog": "The catalog is empty for now.",
     "loadingCount": "Loading… ({{count}} of {{total}})",
-    "loadMore": "Load more ({{count}} of {{total}})"
+    "loadMore": "Load more ({{count}} of {{total}})",
+    "total_one": "{{count}} template",
+    "total_other": "{{count}} templates"
   },
   "install": {
     "title": "Install {{name}}",

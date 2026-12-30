@@ -171,6 +171,9 @@ function GitHubOrganizationSettingsPage(): React.JSX.Element {
                 <CardDescription>{t("github.description")}</CardDescription>
               </div>
             </div>
+            {membersQuery.isLoading && (
+              <Skeleton className="h-8 w-36 shrink-0" />
+            )}
             {isOwner && installTargets.length > 1 && (
               <div className="flex flex-col gap-2 self-start sm:shrink-0 sm:flex-row sm:flex-wrap sm:justify-end">
                 {installTargets.map((target) => (
@@ -206,6 +209,9 @@ function GitHubOrganizationSettingsPage(): React.JSX.Element {
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
+          {(installationsQuery.isLoading || membersQuery.isLoading) && (
+            <Skeleton className="h-12 w-full rounded-lg" />
+          )}
           {installationsQuery.data && !membersQuery.isLoading && (
             <GitHubSetupHelp
               topic={

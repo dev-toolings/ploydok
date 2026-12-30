@@ -30,7 +30,7 @@ import * as gitMod from "../git"
 import * as detectMod from "../detect"
 import * as repositoryTargetsMod from "../repository-targets"
 import * as nixpacksMod from "../nixpacks"
-import * as runnerMod from "../runner"
+import * as swarmRunnerMod from "../swarm-runner"
 import * as eventBusMod from "../event-bus"
 import * as queueClaimMod from "../queue-claim"
 import * as queueAuditMod from "../queue-audit"
@@ -141,15 +141,36 @@ const fakeDb = {} as import("@ploydok/db").Db
 // ---------------------------------------------------------------------------
 
 describe("pinImageReference", () => {
-  it("replaces tags without mistaking a registry port for a tag", async () => {
+  it("keeps the readable tag and replaces an earlier digest", async () => {
     const { pinImageReference } = await import("./deploy")
     expect(
       pinImageReference(
         "registry.example.com:5000/org/app:latest",
         "sha256:abc"
       )
-    ).toBe("registry.example.com:5000/org/app@sha256:abc")
-    expect(pinImageReference("nginx", "sha256:def")).toBe("nginx@sha256:def")
+    ).toBe("registry.example.com:5000/org/app:latest@sha256:abc")
+    expect(pinImageReference("nginx@sha256:abc", "sha256:def")).toBe(
+      "nginx@sha256:def"
+    )
+  })
+})
+
+describe("resolveImageReference", () => {
+  it("deploys the tag and says so when the registry cannot answer", async () => {
+    const { resolveImageReference } = await import("./deploy")
+    const logs: string[] = []
+    const imageRef = await resolveImageReference({
+      agent: {
+        registryImageDigest: async () => {
+          throw new Error("unauthorized")
+        },
+      },
+      imageRef: "nginx:latest",
+      registryAuth: null,
+      onLog: (line) => logs.push(line),
+    })
+    expect(imageRef).toBe("nginx:latest")
+    expect(logs.join()).toContain("unauthorized")
   })
 })
 
@@ -451,7 +472,7 @@ describe.skipIf(skipIntegration)("handleDeploy — log archiving", () => {
       github_installation_id: "42",
       repo_full_name: "owner/repo",
       branch: "main",
-      runtime_mode: "docker",
+      runtime_mode: "swarm",
     })
     await db.insert(builds).values({
       id: buildId,
@@ -492,7 +513,6 @@ describe.skipIf(skipIntegration)("handleDeploy — log archiving", () => {
         }
       }
     )
-    spyOn(registryMod, "gcKeepLast").mockResolvedValue([])
     spyOn(Bun, "spawn").mockImplementation(
       () =>
         ({
@@ -501,10 +521,11 @@ describe.skipIf(skipIntegration)("handleDeploy — log archiving", () => {
           exited: Promise.resolve(0),
         }) as unknown as ReturnType<typeof Bun.spawn>
     )
-    // Mock runBlueGreen so the log archiving test doesn't need a running agent.
-    spyOn(runnerMod, "runBlueGreen").mockResolvedValue({
-      containerId: "cont-log-1",
-      color: "blue",
+    // The log archiving test doesn't need a running agent.
+    spyOn(swarmRunnerMod, "runSwarmDeploy").mockResolvedValue({
+      serviceName: "svc-log-1",
+      runtimeRef: "svc-log-1",
+      routeApplied: true,
     })
 
     const { handleDeploy } = await import("./deploy")
@@ -572,7 +593,7 @@ describe.skipIf(skipIntegration)("handleDeploy — log archiving", () => {
       github_installation_id: "42",
       repo_full_name: "owner/repo",
       branch: "main",
-      runtime_mode: "docker",
+      runtime_mode: "swarm",
     })
     await db.insert(builds).values({
       id: buildId,
@@ -617,7 +638,7 @@ describe.skipIf(skipIntegration)("handleDeploy — log archiving", () => {
 })
 
 // ---------------------------------------------------------------------------
-// Blue-green integration tests — assert step 4 orchestration
+// Runtime integration tests: assert step 4 orchestration
 // ---------------------------------------------------------------------------
 
 const LOG_TEST_APP_IDS_BG: string[] = []
@@ -629,7 +650,7 @@ afterAll(() => {
   }
 })
 
-describe.skipIf(skipIntegration)("handleDeploy — blue-green", () => {
+describe.skipIf(skipIntegration)("handleDeploy: runtime", () => {
   let db: Db
   let bgAppId: string
   let bgBuildId: string
@@ -670,7 +691,7 @@ describe.skipIf(skipIntegration)("handleDeploy — blue-green", () => {
       github_installation_id: "42",
       repo_full_name: "owner/repo",
       branch: "main",
-      runtime_mode: "docker",
+      runtime_mode: "swarm",
     })
     await db.insert(builds).values({
       id: bgBuildId,
@@ -704,7 +725,6 @@ describe.skipIf(skipIntegration)("handleDeploy — blue-green", () => {
         "generated-nixpacks-bg/.nixpacks/Dockerfile"
       ),
     })
-    spyOn(registryMod, "gcKeepLast").mockResolvedValue([])
     spyOn(Bun, "spawn").mockImplementation(
       () =>
         ({
@@ -715,11 +735,11 @@ describe.skipIf(skipIntegration)("handleDeploy — blue-green", () => {
     )
   })
 
-  it("calls runBlueGreen after push, updates build containerId, publishes Runtime live event", async () => {
-    // Mock runBlueGreen to return a fake container.
-    const runBlueGreenSpy = spyOn(runnerMod, "runBlueGreen").mockResolvedValue({
-      containerId: "cont-123",
-      color: "blue",
+  it("starts the runtime after push, records it on the build, publishes Runtime live event", async () => {
+    const runSwarmSpy = spyOn(swarmRunnerMod, "runSwarmDeploy").mockResolvedValue({
+      serviceName: "svc-123",
+      runtimeRef: "svc-123",
+      routeApplied: true,
     })
 
     // Capture eventBus.publish calls.
@@ -740,18 +760,18 @@ describe.skipIf(skipIntegration)("handleDeploy — blue-green", () => {
       handleDeploy(db, job), { purpose: "deploy" }
     )
 
-    // runBlueGreen must have been called.
-    expect(runBlueGreenSpy).toHaveBeenCalledTimes(1)
-    const bgOpts = runBlueGreenSpy.mock
-      .calls[0]![0] as import("../runner").RunBlueGreenOptions
-    expect(bgOpts.appId).toBe(bgAppId)
-    expect(bgOpts.imageRef).toContain(imageRepoForApp(bgAppId))
+    expect(runSwarmSpy).toHaveBeenCalledTimes(1)
+    const swarmOpts = runSwarmSpy.mock.calls[0]![0]
+    expect(swarmOpts.appId).toBe(bgAppId)
+    expect(swarmOpts.imageRef).toContain(imageRepoForApp(bgAppId))
+    expect(swarmOpts.imageRef).toEndWith(`-${bgBuildId}`)
 
-    // Build record must have containerId and status succeeded.
+    // The build records what is online in the same write as its success.
     const buildRows = await listBuildsByApp(db, bgAppId)
     const build = buildRows.find((row) => row.id === bgBuildId)
     expect(build?.status).toBe("succeeded")
-    expect(build?.container_id).toBe("cont-123")
+    expect(build?.runtime_ref).toBe("svc-123")
+    expect(build?.release).toMatchObject({ runtimePort: 3000 })
 
     // Build record must have a non-null build_method (fix for build_method null bug).
     expect(build?.build_method).not.toBeNull()
@@ -768,14 +788,12 @@ describe.skipIf(skipIntegration)("handleDeploy — blue-green", () => {
     )
     expect(liveEvent).toBeDefined()
     expect(
-      (liveEvent!.event as { data?: { containerId?: string } }).data
-        ?.containerId
-    ).toBe("cont-123")
+      (liveEvent!.event as { data?: { runtimeRef?: string } }).data?.runtimeRef
+    ).toBe("svc-123")
   })
 
-  it("marks build failed and does NOT set app status to running when runBlueGreen throws", async () => {
-    // Mock runBlueGreen to throw.
-    spyOn(runnerMod, "runBlueGreen").mockRejectedValue(
+  it("marks build failed and does NOT set app status to running when the runtime fails", async () => {
+    spyOn(swarmRunnerMod, "runSwarmDeploy").mockRejectedValue(
       new Error("healthcheck failed after 6 retries")
     )
 
@@ -798,9 +816,12 @@ describe.skipIf(skipIntegration)("handleDeploy — blue-green", () => {
     const buildRows = await listBuildsByApp(db, bgAppId)
     const build = buildRows.find((row) => row.id === bgBuildId)
     expect(build?.status).toBe("failed")
-    expect(build?.container_id).toBeNull()
+    expect(build?.runtime_ref).toBeNull()
+    // Recorded before the switch, but only a live build is read back.
+    const [failedApp] = await db.select().from(apps).where(eq(apps.id, bgAppId))
+    expect(failedApp?.current_build_id).toBeNull()
 
-    // App row must NOT have status running (runBlueGreen threw before updating it).
+    // App row must NOT have status running (the runtime failed before updating it).
     const appRows = await db
       .select()
       .from(apps)

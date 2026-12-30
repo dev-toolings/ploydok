@@ -466,8 +466,11 @@ function responseError(
       fields?: Record<string, string>
       req_id?: string
     }
+    // The TOTP guard answers { code, message } without the error wrapper.
+    code?: string
+    message?: string
   } | null
-  const code = payload?.error?.code ?? "UNKNOWN"
+  const code = payload?.error?.code ?? payload?.code ?? "UNKNOWN"
   const request = {
     method,
     url: `${apiBaseUrl()}${path}`,
@@ -479,7 +482,7 @@ function responseError(
   const message = apiErrorMessage(
     response.status,
     code,
-    payload?.error?.message ?? response.statusText,
+    payload?.error?.message ?? payload?.message ?? response.statusText,
     request
   )
   if (

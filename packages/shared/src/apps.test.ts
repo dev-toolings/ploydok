@@ -104,7 +104,7 @@ describe("HealthcheckConfigSchema", () => {
     expect(result.intervalS).toBe(5)
     expect(result.timeoutS).toBe(3)
     expect(result.retries).toBe(6)
-    expect(result.startPeriodS).toBe(0)
+    expect(result.startPeriodS).toBe(30)
     expect(result.port).toBeUndefined()
   })
 

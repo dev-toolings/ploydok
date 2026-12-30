@@ -37,6 +37,8 @@ const TONE_BY_TYPE: Partial<Record<NotificationType, Tone>> = {
   "app.delete.failed": "failure",
   "app.stop.failed": "failure",
   "backup.failed": "failure",
+  "cron.failed": "failure",
+  "cron.recovered": "success",
   "app.autoheal_failed": "failure",
   "backup.stale": "warning",
   "cve.detected": "warning",

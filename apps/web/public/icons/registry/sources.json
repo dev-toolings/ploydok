@@ -1,0 +1,19 @@
+{
+  "retrieved_on": "2026-12-29",
+  "assets": [
+    {
+      "file": "docker.svg",
+      "label": "Docker",
+      "download_url": "https://raw.githubusercontent.com/gilbarbara/logos/main/logos/docker-icon.svg",
+      "reference_url": "https://www.docker.com/company/newsroom/media-resources/",
+      "sha256": "332708f20112aa5ca8872e46d1f39b4943953f8c86c5f5532b40b66da14cca29"
+    },
+    {
+      "file": "quay.svg",
+      "label": "Quay",
+      "download_url": "https://raw.githubusercontent.com/gilbarbara/logos/main/logos/quay.svg",
+      "reference_url": "https://quay.io/",
+      "sha256": "328dcc88fe72c2842e1612c3080186ef0ae03029401712f1ea1603491e4ff62f"
+    }
+  ]
+}

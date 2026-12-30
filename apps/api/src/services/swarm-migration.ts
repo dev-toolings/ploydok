@@ -1,66 +1,46 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { and, desc, eq, isNotNull } from "drizzle-orm"
-import { apps, builds, type Db } from "@ploydok/db"
-import { runSwarmDeploy, loadRuntimeEnv } from "../worker/swarm-runner.js"
-import { stopContainer } from "../worker/runner.js"
-import { createAgentClient } from "../agent/client.js"
+import { and, eq, inArray } from "drizzle-orm"
+import { apps, type Db } from "@ploydok/db"
+import { LifecycleError, restartRelease } from "../worker/app-lifecycle.js"
 import { childLogger } from "../logger.js"
+import { recordOnlineReleases } from "./runtime-build.js"
 
 const log = childLogger("swarm-migration")
 
+/**
+ * Record what apps of older versions run, before a setting saved for later can
+ * be mistaken for a live one. Then move apps of the removed standalone Docker runtime to Swarm. Restarting one
+ * applies its release as a service, then removes the old container once the
+ * route points to the service.
+ */
 export async function migrateDockerAppsToSwarmOnBoot(db: Db): Promise<{
   attempted: number
   migrated: number
   skipped: number
   failed: number
 }> {
+  const unrecorded = await recordOnlineReleases(db)
   const rows = await db
-    .select({
-      id: apps.id,
-      container_id: apps.container_id,
-      runtime_port: apps.runtime_port,
-    })
+    .select({ id: apps.id })
     .from(apps)
     .where(
       and(
         eq(apps.runtime_mode, "docker"),
-        eq(apps.status, "running"),
-        isNotNull(apps.container_id)
+        inArray(apps.status, ["running", "restarting"])
       )
     )
 
-  const result = { attempted: rows.length, migrated: 0, skipped: 0, failed: 0 }
+  const result = { attempted: rows.length, migrated: 0, skipped: 0, failed: unrecorded }
   for (const app of rows) {
-    const latest = await db
-      .select({ image_tag: builds.image_tag })
-      .from(builds)
-      .where(and(eq(builds.app_id, app.id), eq(builds.status, "succeeded")))
-      .orderBy(desc(builds.created_at))
-      .limit(1)
-    const imageRef = latest[0]?.image_tag
-    if (!imageRef) {
-      result.skipped++
-      continue
-    }
     try {
-      const runtimeEnv = await loadRuntimeEnv(db, app.id)
-      const deployed = await runSwarmDeploy({
-        appId: app.id,
-        imageRef,
-        env: runtimeEnv,
-        db,
-        ...(app.runtime_port ? { runtimePort: app.runtime_port } : {}),
-      })
-      if (app.container_id && deployed.routeApplied) {
-        const agent = createAgentClient()
-        try {
-          await stopContainer(agent, app.container_id)
-        } finally {
-          agent.close()
-        }
-      }
+      await restartRelease(db, app.id)
       result.migrated++
     } catch (err) {
+      // Nothing to apply until the next deployment: a retry cannot help.
+      if (err instanceof LifecycleError && err.code !== "APP_BUSY") {
+        result.skipped++
+        continue
+      }
       result.failed++
       log.warn({ err, appId: app.id }, "docker to swarm migration failed")
     }

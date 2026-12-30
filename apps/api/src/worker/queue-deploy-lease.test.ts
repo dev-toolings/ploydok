@@ -24,6 +24,7 @@ function harness() {
       return value
     }
     if (text.includes("pg_advisory_xact_lock")) return []
+    if (text.includes("SELECT status FROM apps")) return [{ status: "running" }]
     if (text.includes("SELECT status, error_message")) {
       const row = builds.get(param(0))
       return row ? [{ status: row.status, error_message: row.reason }] : []

@@ -134,6 +134,9 @@ mock.module("../../env", () => ({
   },
 }))
 
+/** Rows updated when the preview is recorded as running. */
+const recordLive = mock(async () => [{ id: "app-1:pr-42" }])
+
 function makeDb(appOverrides: Record<string, unknown> = {}) {
   const appRow = {
     id: "app-1",
@@ -158,10 +161,10 @@ function makeDb(appOverrides: Record<string, unknown> = {}) {
     preview_enabled: true,
     healthcheck_path: "/health",
     healthcheck_port: 8080,
-    healthcheck_interval_s: 0,
+    healthcheck_interval_s: 1,
     healthcheck_timeout_s: 1,
     healthcheck_retries: 1,
-    healthcheck_start_period_s: 0,
+    healthcheck_start_period_s: 1,
     plan: "custom",
     cpu_limit: null,
     mem_limit_bytes: null,
@@ -171,6 +174,7 @@ function makeDb(appOverrides: Record<string, unknown> = {}) {
   }
 
   return {
+    update: () => ({ set: () => ({ where: () => ({ returning: recordLive }) }) }),
     select: () => ({
       from: () => ({
         innerJoin: () => ({
@@ -186,10 +190,16 @@ function makeDb(appOverrides: Record<string, unknown> = {}) {
 describe("handlePreviewDeploy", () => {
   it("surfaces the impossible healthcheck cause and keeps the previous preview route", async () => {
     const cause = "healthcheck impossible: /bin/sh exists but no supported HTTP client is installed"
-    agentInstance.inspectContainerHealth.mockImplementationOnce(async () => ({
+    const failing = async () => ({
       status: 2, containerMissing: false, failingStreak: 0, lastProbeOutput: cause,
-    }))
+    })
+    // One probe during the start period, then the configured retry.
+    agentInstance.inspectContainerHealth
+      .mockImplementationOnce(failing)
+      .mockImplementationOnce(failing)
     const originalSpawn = Bun.spawn
+    const originalSleep = Bun.sleep
+    Bun.sleep = (async () => {}) as typeof Bun.sleep
     Bun.spawn = ((args: string[]) => ({
       stdout: args.includes("rev-parse")
         ? new Blob(["abcdef1234567890abcdef1234567890abcdef12"]).stream()
@@ -205,6 +215,7 @@ describe("handlePreviewDeploy", () => {
       expect(caddyInstance.upsertRoute).not.toHaveBeenCalled()
       expect(agentInstance.containerRemove).toHaveBeenCalled()
     } finally {
+      Bun.sleep = originalSleep
       Bun.spawn = originalSpawn
     }
   })
@@ -410,9 +421,38 @@ describe("handlePreviewDeploy", () => {
     }
   })
 
+  it("takes back a route published while a teardown was running", async () => {
+    // The teardown removed the previous preview; nothing else will come back.
+    recordLive.mockImplementationOnce(async () => [])
+    const originalSpawn = Bun.spawn
+    Bun.spawn = ((args: string[]) => ({
+      stdout: args.includes("rev-parse")
+        ? new Blob(["abcdef1234567890abcdef1234567890abcdef12"]).stream()
+        : new ReadableStream(),
+      stderr: new ReadableStream(),
+      exited: Promise.resolve(0),
+    })) as typeof Bun.spawn
+    caddyInstance.removeRoute.mockClear()
+    try {
+      const { handlePreviewDeploy } = await import("./preview-deploy")
+      await handlePreviewDeploy(makeDb() as never, {
+        appId: "app-1",
+        prNumber: 42,
+        headSha: "abcdef1234567890abcdef1234567890abcdef12",
+      })
+      expect(caddyInstance.upsertRoute).toHaveBeenCalledTimes(1)
+      expect(caddyInstance.removeRoute).toHaveBeenCalledWith("preview-app-1-app-1-pr-42")
+      expect(agentInstance.containerRemove).toHaveBeenCalledWith(
+        expect.objectContaining({ containerId: expect.stringContaining("abcdef123456") })
+      )
+      expect(queryMocks.updatePreviewDeploymentStatus).not.toHaveBeenCalled()
+    } finally {
+      Bun.spawn = originalSpawn
+    }
+  })
+
   it("rolls back the caddy route and removes the new container if DB persistence fails after switch", async () => {
-    queryMocks.updatePreviewDeployment.mockImplementationOnce(async () => {})
-    queryMocks.updatePreviewDeployment.mockImplementationOnce(async () => {
+    recordLive.mockImplementationOnce(async () => {
       throw new Error("db write failed")
     })
 

@@ -115,10 +115,6 @@
     "title": "Déploiements",
     "description": "Consultez l’historique et la progression des déploiements."
   },
-  "marketplace": {
-    "title": "Marketplace",
-    "description": "Parcourez les modèles pour déployer des services."
-  },
   "services": {
     "title": "Services",
     "description": "Consultez et gérez vos services Compose."
@@ -151,9 +147,13 @@
     "title": "Stockage",
     "description": "Gérez les destinations de sauvegarde réutilisables."
   },
-  "scheduledJobs": {
-    "title": "Tâches planifiées",
-    "description": "Gérez les tâches planifiées de vos ressources."
+  "crons": {
+    "title": "Crons",
+    "description": "Planifiez des commandes, suivez leurs exécutions et soyez alerté quand l’une échoue ou ne démarre pas."
+  },
+  "cron": {
+    "title": "Cron",
+    "description": "Planifiez des commandes, suivez leurs exécutions et soyez alerté quand l’une échoue ou ne démarre pas."
   },
   "billing": {
     "title": "Facturation",
@@ -226,9 +226,5 @@
   "notificationHistory": {
     "title": "Notifications",
     "description": "Historique des événements de vos applications et bases de données."
-  },
-  "cloudflareSettings": {
-    "title": "Réglages Cloudflare",
-    "description": "Préparez l’application OAuth Cloudflare de cette instance."
   }
 }

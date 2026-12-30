@@ -1,6 +1,6 @@
 {
   "title": "Services",
-  "description": "Services installés depuis la Marketplace — conteneurs Docker gérés sur votre hôte.",
+  "description": "Services installés depuis la Marketplace: conteneurs Docker gérés sur votre hôte.",
   "installed": "Services installés",
   "installedHint": "Tous les services actifs de votre espace.",
   "loading": "Chargement du service",
@@ -47,7 +47,7 @@
     "searchTemplate": "Rechercher un modèle",
     "empty": "Aucun modèle trouvé",
     "description": "Déployez n'importe quel service Docker (bases, outils, apps open-source) à partir du catalogue communautaire.",
-    "catalogHint": "Catalogue Dokploy — services prêts à l'emploi avec docker-compose et variables prégénérées.",
+    "catalogHint": "Catalogue Dokploy: services prêts à l'emploi avec docker-compose et variables prégénérées.",
     "unreachable": "Le registre de modèles est injoignable. Affichage de la dernière version en cache.",
     "loadFailed": "Impossible de charger le catalogue ({{message}}).",
     "noMatch": "Rien ne correspond à « {{query}} ».",
@@ -56,7 +56,9 @@
     "filesFailed": "Impossible de charger les fichiers du modèle ({{message}}).",
     "emptyCatalog": "Le catalogue est vide pour le moment.",
     "loadingCount": "Chargement… ({{count}} sur {{total}})",
-    "loadMore": "Charger plus ({{count}} sur {{total}})"
+    "loadMore": "Charger plus ({{count}} sur {{total}})",
+    "total_one": "{{count}} modèle",
+    "total_other": "{{count}} modèles"
   },
   "install": {
     "title": "Installer {{name}}",

@@ -209,6 +209,7 @@ export interface CloudflareDnsRecord {
   proxied: boolean
   ttl: number
   priority?: number
+  comment?: string
   modified_on: string
 }
 
@@ -276,6 +277,19 @@ export const CloudflareTunnelRouteSchema = z
 export type CloudflareTunnelRouteInput = z.infer<
   typeof CloudflareTunnelRouteSchema
 >
+/** Publish an app in one step. Access keeps its current state when omitted. */
+export const CloudflarePublicationSchema = z
+  .object({
+    hostname: CloudflareHostnameSchema,
+    appId: z.string().min(1).max(128),
+    requireAccess: z.boolean().optional(),
+    /** Confirms that the CDN of a direct domain goes away with the move. */
+    removeCdn: z.boolean().optional(),
+  })
+  .strict()
+export type CloudflarePublicationInput = z.infer<
+  typeof CloudflarePublicationSchema
+>
 export interface CloudflareTunnelRoute {
   hostname: string
   appId: string | null
@@ -283,6 +297,8 @@ export interface CloudflareTunnelRoute {
   requireAccess: boolean
   dnsRecordId: string | null
   zoneId: string
+  /** A CDN uses this hostname and is removed with it. */
+  cdn: boolean
   status: "pending" | "configured" | "failed" | "drift"
   originStatus: "ready" | "unavailable" | "unknown"
 }

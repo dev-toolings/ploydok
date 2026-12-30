@@ -83,7 +83,6 @@ export interface AppDetail extends AppListItem {
   previewEnabled?: boolean
   previewWildcard?: string | null
   previewTtlDays?: number
-  webhookSecret?: boolean
   // Deploy hooks (Wave 5)
   hooksPreDeploy?: string | null
   hooksPostDeploy?: string | null
@@ -154,6 +153,10 @@ type AppSettingsPatchValues = Omit<
     | "restartPolicy"
     | "healthcheckPath"
     | "healthcheckPort"
+    | "healthcheckIntervalS"
+    | "healthcheckTimeoutS"
+    | "healthcheckRetries"
+    | "healthcheckStartPeriodS"
     | "autoDeployEnabled"
     | "postCommitStatus"
     | "coalescePushes"
@@ -170,6 +173,8 @@ type AppSettingsPatchValues = Omit<
 >
 
 export type AppSettingsPatch = Partial<AppSettingsPatchValues> & {
+  repoFullName?: string
+  installationId?: string
   installCommand?: string | null
   buildCommand?: string | null
   startCommand?: string | null

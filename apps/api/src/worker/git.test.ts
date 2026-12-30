@@ -10,6 +10,7 @@ import os from "node:os";
 
 // Import after mocking to avoid stale references.
 import { cloneRepo, cleanupWorkspace } from "./git";
+import { FatalDeployError } from "./errors";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -167,6 +168,80 @@ describe("cloneRepo", () => {
 
     // The process was killed
     expect(killed).toBe(true);
+  });
+});
+
+describe("cloneRepo at a requested commit", () => {
+  let tmpDir: string;
+  let remote: string;
+
+  const git = async (...args: string[]): Promise<string> => {
+    const proc = Bun.spawn(
+      ["git", "-C", remote, "-c", "user.name=t", "-c", "user.email=t@t", ...args],
+      { stdout: "pipe", stderr: "ignore" }
+    );
+    const output = await new Response(proc.stdout).text();
+    expect(await proc.exited).toBe(0);
+    return output.trim();
+  };
+  const commit = async (content: string): Promise<string> => {
+    await writeFile(path.join(remote, "version.txt"), content);
+    await git("add", ".");
+    await git("commit", "-m", content);
+    return git("rev-parse", "HEAD");
+  };
+  const clone = (sha: string) =>
+    cloneRepo({
+      repoCloneUrl: `file://${remote}`,
+      buildDir: path.join(tmpDir, "builds"),
+      appId: "app",
+      buildId: "build",
+      branch: "main",
+      sha,
+    });
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), "ploydok-git-sha-"));
+    remote = path.join(tmpDir, "remote");
+    await mkdir(remote);
+    await git("init", "--quiet", "-b", "main");
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it("builds the requested commit after the branch moved", async () => {
+    const requested = await commit("one");
+    await commit("two");
+
+    // A retry finds the files of the attempt that failed.
+    const leftover = path.join(tmpDir, "builds", "app", "build");
+    await mkdir(leftover, { recursive: true });
+    await writeFile(path.join(leftover, "stale.txt"), "stale");
+
+    const { workspacePath, headSha } = await clone(requested);
+    expect(headSha).toBe(requested);
+    expect(await Bun.file(path.join(workspacePath, "version.txt")).text()).toBe("one");
+    expect(await Bun.file(path.join(workspacePath, "stale.txt")).exists()).toBe(false);
+  });
+
+  it("resolves an annotated tag outside the branch to its commit", async () => {
+    await commit("main");
+    await git("checkout", "--quiet", "-b", "release");
+    const tagged = await commit("tagged");
+    await git("tag", "-a", "v1", "-m", "v1");
+    const tagObject = await git("rev-parse", "v1");
+
+    expect(tagObject).not.toBe(tagged);
+    expect((await clone(tagObject)).headSha).toBe(tagged);
+  });
+
+  it("fails without retry when the remote no longer has the commit", async () => {
+    await commit("one");
+    const error = await clone("a".repeat(40)).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(FatalDeployError);
+    expect((error as Error).message).toContain("no longer exists");
   });
 });
 

@@ -51,7 +51,9 @@ function Inventory({
   const databases = useDatabases(organizationId)
   const canManage = projects.data?.canManage === true
   const services = useServices(organizationId, canManage)
-  const { data: monitoring } = useMonitoring({ enabled: !!apps.data?.length })
+  const { data: monitoring, isLoading: healthLoading } = useMonitoring({
+    enabled: !!apps.data?.length,
+  })
   const queries = [projects, apps, databases, ...(canManage ? [services] : [])]
   // The dashboard already knows the apps. Show them in their real projects
   // without waiting for databases or the owner-only service query.
@@ -68,7 +70,7 @@ function Inventory({
     !databases.data?.length &&
     !(canManage && services.data?.length) &&
     !projects.data?.projects.length
-  const { data: appConfig } = useGitHubAppConfig({
+  const { data: appConfig, isLoading: appConfigLoading } = useGitHubAppConfig({
     enabled: empty && canManage,
   })
 
@@ -99,7 +101,7 @@ function Inventory({
             </Button>
           </div>
         )}
-        {loading ? (
+        {loading || appConfigLoading ? (
           <AppsTreeSkeleton />
         ) : empty && canManage ? (
           <EmptyState
@@ -111,6 +113,7 @@ function Inventory({
             orgSlug={orgSlug}
             inventory={projects.data}
             loadingExtras={loadingExtras}
+            healthLoading={healthLoading}
             apps={apps.data ?? []}
             containers={monitoring?.containers ?? []}
             databases={databases.data ?? []}

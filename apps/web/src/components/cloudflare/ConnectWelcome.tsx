@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
-import { Link } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -12,6 +11,7 @@ import {
 } from "../i18n/dialog"
 import { AccessForm } from "./AccessForm"
 import { ApiTokenForm } from "./ApiTokenForm"
+import { OAuthClientDialog } from "./OAuthClientDialog"
 import { Row, Section } from "./Section"
 import { TunnelDialog } from "./TunnelPanel"
 import type { CloudflareConnection } from "@ploydok/shared"
@@ -64,11 +64,9 @@ export function ConnectWelcome({
               </Button>
             )}
             {next === "prepare" && (
-              <Button asChild>
-                <Link to="/settings/cloudflare" search={{ org }}>
-                  {t("welcome.prepare")}
-                </Link>
-              </Button>
+              <OAuthClientDialog>
+                <Button type="button">{t("welcome.prepare")}</Button>
+              </OAuthClientDialog>
             )}
           </div>
         </div>

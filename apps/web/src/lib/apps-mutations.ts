@@ -579,16 +579,29 @@ export function useUpdateAppSettings(appId: string) {
     { toastId: string }
   >({
     mutationFn: async (body) => {
-      const { healthcheckPath, healthcheckPort, restartPolicy, ...rest } = body
+      const {
+        healthcheckPath,
+        healthcheckPort,
+        healthcheckIntervalS,
+        healthcheckTimeoutS,
+        healthcheckRetries,
+        healthcheckStartPeriodS,
+        restartPolicy,
+        ...rest
+      } = body
       const payload: Record<string, unknown> = { ...rest }
       if (restartPolicy !== undefined) payload.restartPolicy = restartPolicy
-      if (healthcheckPath !== undefined || healthcheckPort !== undefined) {
-        const healthcheck: Record<string, unknown> = {}
-        if (healthcheckPath !== undefined) healthcheck.path = healthcheckPath
-        if (healthcheckPort !== undefined)
-          healthcheck.port = healthcheckPort
-        payload.healthcheck = healthcheck
-      }
+      const healthcheck = Object.fromEntries(
+        Object.entries({
+          path: healthcheckPath,
+          port: healthcheckPort,
+          intervalS: healthcheckIntervalS,
+          timeoutS: healthcheckTimeoutS,
+          retries: healthcheckRetries,
+          startPeriodS: healthcheckStartPeriodS,
+        }).filter(([, value]) => value !== undefined)
+      )
+      if (Object.keys(healthcheck).length > 0) payload.healthcheck = healthcheck
       const { app, restartTriggered } = await apiFetch<{
         app: RawAppDetail
         restartTriggered?: boolean

@@ -622,6 +622,7 @@ message ImageDfResponse {
   repeated DiskUsageCategory categories = 1;
   // Total on-disk size of all image layers.
   int64 layers_size_bytes = 2;
+  // Every measured consumer, largest first. Older agents send only five.
   repeated DiskUsageConsumer top_consumers = 3;
   // Conservative estimate: unused exclusive image layers and non-shared
   // build cache. Volumes are excluded from automatic cleanup.

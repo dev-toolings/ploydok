@@ -3,11 +3,13 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test"
 import { eq } from "drizzle-orm"
 import { nanoid } from "nanoid"
 import { ContainerSnapshot } from "@ploydok/agent-proto"
-import { apps, builds, projects, users } from "@ploydok/db"
+import { app_deploy_leases, apps, builds, projects, users } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { imageRepoForApp } from "../services/runtime-containers"
 import { makeTestDb, TEST_PG_URL } from "../test/db-helpers"
+import { recordCurrentBuild } from "../services/runtime-build"
 import { runRegistryGc } from "../worker/handlers/gc-registry"
+import { reapStuckBuilds } from "../worker/jobs/reap-stuck-builds"
 import { fetchRunningAppsForCaddy } from "./reconciler"
 
 const skip = !TEST_PG_URL
@@ -183,6 +185,57 @@ describe.skipIf(skip)("fetchRunningAppsForCaddy (Postgres)", () => {
       deleted.length = 0
       await runRegistryGc({ ...options, agent: agent() })
       expect(deleted).toEqual([])
+    })
+
+    it("trusts the recorded build over the images, whatever its status", async () => {
+      const release = { runtimePort: 4321 } as never
+      await db.update(apps).set({ runtime_port: 9999 }).where(eq(apps.id, id))
+      try {
+        for (const status of ["succeeded", "cancelled"] as const) {
+          await db
+            .update(builds)
+            .set({ status, release })
+            .where(eq(builds.id, `${id}-a`))
+          await recordCurrentBuild(db, id, `${id}-a`)
+          const rows = await fetchRunningAppsForCaddy(db, agent(task("b")))
+          expect(rows.find((app) => app.id === id)).toMatchObject({
+            current_build_id: `${id}-a`,
+            runtime_port: 4321,
+          })
+        }
+      } finally {
+        await db
+          .update(builds)
+          .set({ status: "succeeded", release: null })
+          .where(eq(builds.id, `${id}-a`))
+        await db
+          .update(apps)
+          .set({ current_build_id: null })
+          .where(eq(apps.id, id))
+      }
+    })
+
+    it("reaps a long build only once its deploy lease is gone", async () => {
+      const long = `${id}-long`
+      await db.insert(builds).values({
+        id: long,
+        app_id: id,
+        status: "running",
+        started_at: new Date(Date.now() - 60 * 60_000),
+      })
+      await db.insert(app_deploy_leases).values({
+        app_id: id,
+        build_id: long,
+        lease_token: "live",
+        heartbeat_at: new Date(),
+        lease_until: new Date(Date.now() + 60_000),
+      })
+      expect((await reapStuckBuilds(db)).reaped).not.toContain(long)
+      await db
+        .update(app_deploy_leases)
+        .set({ lease_until: new Date(0) })
+        .where(eq(app_deploy_leases.app_id, id))
+      expect((await reapStuckBuilds(db)).reaped).toContain(long)
     })
   })
 })

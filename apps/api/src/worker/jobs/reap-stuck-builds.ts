@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { and, eq, lt, or } from "drizzle-orm"
-import { apps, builds } from "@ploydok/db"
+import { and, eq, gt, lt, notExists, or } from "drizzle-orm"
+import { app_deploy_leases, apps, builds } from "@ploydok/db"
 import { updateBuildStatus } from "@ploydok/db/queries"
 import type { Db } from "@ploydok/db"
 import { childLogger } from "../../logger"
+import { settledAppStatus } from "../../services/runtime-build"
 
 const log = childLogger("reap.stuck-builds")
 
@@ -28,6 +29,7 @@ async function repairAppStatusAfterReap(db: Db, appId: string): Promise<void> {
 
   const appRows = await db
     .select({
+      id: apps.id,
       status: apps.status,
       container_id: apps.container_id,
       swarm_service_name: apps.swarm_service_name,
@@ -41,7 +43,7 @@ async function repairAppStatusAfterReap(db: Db, appId: string): Promise<void> {
   await db
     .update(apps)
     .set({
-      status: app.container_id || app.swarm_service_name ? "running" : "failed",
+      status: await settledAppStatus(db, app),
       updated_at: new Date(),
     })
     .where(eq(apps.id, appId))
@@ -51,7 +53,8 @@ async function repairAppStatusAfterReap(db: Db, appId: string): Promise<void> {
  * Finds running builds whose started_at is older than STUCK_THRESHOLD_MS
  * and marks them cancelled. Pending builds are owned by the queue-aware
  * reconciliation in queue-deploy-reconciliation.ts, so delayed deployments
- * are never cancelled just because they have waited a long time. Covers the
+ * are never cancelled just because they have waited a long time. A long build
+ * whose worker still renews its deploy lease is alive, not stuck. Covers the
  * edge case where a deploy worker crashed / was restarted mid-flight and
  * left a build row stuck in "running" with no process driving it anywhere.
  * Without this, the UI shows a perpetually spinning deployment and the
@@ -62,7 +65,23 @@ export async function reapStuckBuilds(db: Db): Promise<{ reaped: string[] }> {
   const candidates = await db
     .select({ id: builds.id, app_id: builds.app_id, status: builds.status })
     .from(builds)
-    .where(and(lt(builds.started_at, threshold), eq(builds.status, "running")))
+    .where(
+      and(
+        lt(builds.started_at, threshold),
+        eq(builds.status, "running"),
+        notExists(
+          db
+            .select({ app_id: app_deploy_leases.app_id })
+            .from(app_deploy_leases)
+            .where(
+              and(
+                eq(app_deploy_leases.build_id, builds.id),
+                gt(app_deploy_leases.lease_until, new Date())
+              )
+            )
+        )
+      )
+    )
 
   const reaped: string[] = []
   for (const row of candidates) {

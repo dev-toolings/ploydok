@@ -147,7 +147,7 @@ export function frameworkPresetCreateFields(
     ),
     healthcheck_start_period_s: valueOrDefault(
       healthcheck.startPeriodS,
-      healthcheckDefaults?.startPeriodS ?? 0
+      healthcheckDefaults?.startPeriodS ?? 30
     ),
   }
 }
@@ -393,6 +393,6 @@ export function resolveFrameworkPresetConfig(
     healthcheck_start_period_s:
       current.healthcheck_start_period_s ??
       defaults?.healthcheck.startPeriodS ??
-      0,
+      30,
   }
 }

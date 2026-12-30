@@ -12,7 +12,7 @@ function createTestRoute(): CaddyRoute {
         handler: "rate_limit",
         rate_limits: {
           default: {
-            key: "{http.request.remote_ip}",
+            key: "{http.vars.client_ip}",
             window: "1s",
             max_events: 10,
           },
@@ -160,6 +160,7 @@ describe("applyCdnHandlers", () => {
     const headersHandler = handlers.find((h) => h.handler === "headers")
     expect(headersHandler).toBeDefined()
     expect(headersHandler?.response).toEqual({
+      deferred: true,
       set: { "X-Custom": ["value"], "Cache-Control": ["public"] },
     })
   })

@@ -42,13 +42,14 @@ export const CloudflareManagedCdnSchema = z
     zone_id: CloudflareIdSchema,
     zone_name: z.string().min(1).max(255).nullable().optional(),
     hostname: CloudflareHostnameSchema,
-    origin: CloudflareOriginSchema,
+    /** Not needed for a hostname published through a tunnel. */
+    origin: CloudflareOriginSchema.optional(),
     cache_ttl_s: z.number().int().min(0).max(86_400).default(7200),
     cache_paths: z.array(CachePathSchema).max(32).default(["/assets/*"]),
     cache_all: z.boolean().optional(),
     headers: z.record(HeaderNameSchema, z.string().max(1024)).default({}),
   })
-  .refine((row) => row.origin.toLowerCase() !== row.hostname, {
+  .refine((row) => row.origin?.toLowerCase() !== row.hostname, {
     message: "The origin must differ from the proxied host",
     path: ["origin"],
   })
@@ -63,6 +64,12 @@ export const CloudflareManagedCdnSchema = z
     }
   )
 export type CloudflareManagedCdn = z.infer<typeof CloudflareManagedCdnSchema>
+
+/** No paths: everything cached for the hostname. A trailing * is a prefix. */
+export const CloudflarePurgeSchema = z.object({
+  paths: z.array(CachePathSchema).min(1).max(30).optional(),
+})
+export type CloudflarePurge = z.infer<typeof CloudflarePurgeSchema>
 
 export interface CloudflareManagedCdnStatus {
   configured: boolean

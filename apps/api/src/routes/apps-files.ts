@@ -107,6 +107,11 @@ appsFilesRouter.get("/apps/:id/files", requireScope("secrets:read"), async (c) =
       )
     })
 
+    // The agent reports an unreadable directory here, not as a gRPC error.
+    if (res.error) {
+      return c.json({ error: { code: "LIST_FAILED", message: res.error } }, 404)
+    }
+
     return c.json({
       path: res.path,
       entries: res.entries.map((e) => ({

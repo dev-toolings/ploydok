@@ -7,6 +7,8 @@ import type { Db } from "@ploydok/db"
 import { requestBuildCancellation } from "@ploydok/db/queries"
 import { makeTestDb, TEST_PG_URL } from "../test/db-helpers"
 import {
+  lockAppLeases,
+  claimAppForDeletion,
   DeployCancelledError,
   DeployLeaseLostError,
   DeployDeferredError,
@@ -101,6 +103,27 @@ describe.skipIf(skip)("durable deploy leases (Postgres)", () => {
     expect(executed?.error_message).toBeNull()
   })
 
+  it("grants a full lease after waiting longer than the lease for the app lock", async () => {
+    const id = nanoid()
+    await db.insert(builds).values({ id, app_id: appId, status: "succeeded" })
+    let holding!: () => void
+    const held = new Promise<void>((resolve) => { holding = resolve })
+    const cleanupPass = db.transaction(async (tx) => {
+      await lockAppLeases(tx as unknown as Db, appId)
+      holding()
+      await Bun.sleep(700)
+    })
+    await held
+    let called = false
+    await withAppDeployLease(db, appId, id, async () => {
+      await fenceDeploySideEffect()
+      called = true
+    }, { purpose: "routing", leaseMs: 500 })
+    expect(called).toBe(true)
+    await cleanupPass
+    await db.delete(builds).where(eq(builds.id, id))
+  })
+
   it("locks a successful routing build without redeploying it or coalescing queued builds", async () => {
     const deployedId = nanoid()
     const pendingIds = [nanoid(), nanoid()]
@@ -165,6 +188,81 @@ describe.skipIf(skip)("durable deploy leases (Postgres)", () => {
       for (const id of [deployedId, queuedId]) {
         await db.delete(builds).where(eq(builds.id, id))
       }
+    }
+  })
+
+  it("lets routing act on a cancelled build only while it is recorded as online", async () => {
+    const id = nanoid()
+    await db.insert(builds).values({ id, app_id: appId, status: "cancelled", cancel_requested_at: new Date() })
+    const route = () => withRoutingDeployLease(db, appId, id, async () => {
+      await fenceDeploySideEffect()
+      return "routed"
+    })
+    try {
+      expect(await route()).toBeNull()
+      await db.update(apps).set({ current_build_id: id }).where(eq(apps.id, appId))
+      expect(await route()).toBe("routed")
+    } finally {
+      await db.update(apps).set({ current_build_id: null }).where(eq(apps.id, appId))
+      await db.delete(builds).where(eq(builds.id, id))
+    }
+  })
+
+  it("keeps every operation out of an app claimed for deletion", async () => {
+    const liveId = nanoid()
+    const queuedId = nanoid()
+    await db.insert(builds).values([
+      { id: liveId, app_id: appId, status: "succeeded" },
+      { id: queuedId, app_id: appId, status: "pending" },
+    ])
+    try {
+      await withRoutingDeployLease(db, appId, liveId, async () => {
+        await db.update(apps).set({ status: "building" }).where(eq(apps.id, appId))
+        expect(await claimAppForDeletion(db, appId)).toBe(false)
+      })
+      expect(await claimAppForDeletion(db, appId)).toBe(true)
+      const [app] = await db.select().from(apps).where(eq(apps.id, appId))
+      expect(app?.status).toBe("deleting")
+
+      let ran = false
+      const task = async () => { ran = true }
+      expect(await withRoutingDeployLease(db, appId, liveId, task)).toBeNull()
+      await expect(
+        withAppDeployLease(db, appId, queuedId, task, { purpose: "deploy" })
+      ).rejects.toBeInstanceOf(DeployCancelledError)
+      expect(ran).toBe(false)
+      const [queued] = await db.select().from(builds).where(eq(builds.id, queuedId))
+      expect(queued).toMatchObject({ status: "cancelled", error_message: "The app is being deleted" })
+    } finally {
+      await db.update(apps).set({ status: "created" }).where(eq(apps.id, appId))
+      for (const id of [liveId, queuedId]) await db.delete(builds).where(eq(builds.id, id))
+    }
+  })
+
+  it("makes an operation wait for a workspace deletion, even over an expired lease", async () => {
+    const liveId = nanoid()
+    await db.insert(builds).values({ id: liveId, app_id: appId, status: "succeeded" })
+    await db.insert(app_deploy_leases).values({
+      app_id: appId, build_id: liveId, lease_token: "crashed",
+      heartbeat_at: new Date(0), lease_until: new Date(0),
+    })
+    let ran = false
+    let restart: Promise<unknown> | undefined
+    try {
+      await db.transaction(async (tx) => {
+        expect(await claimAppForDeletion(tx as unknown as Db, appId)).toBe(true)
+        restart = withRoutingDeployLease(db, appId, liveId, async () => { ran = true })
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        expect(ran).toBe(false)
+        // The operation waits on the row with the lease lock held: no deadlock.
+        expect(await claimAppForDeletion(tx as unknown as Db, appId)).toBe(true)
+      })
+      expect(await restart).toBeNull()
+      expect(ran).toBe(false)
+    } finally {
+      await restart
+      await db.update(apps).set({ status: "created" }).where(eq(apps.id, appId))
+      await db.delete(builds).where(eq(builds.id, liveId))
     }
   })
 

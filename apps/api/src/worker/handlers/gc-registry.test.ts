@@ -25,6 +25,7 @@ import type { GcOptions, RegistryClient } from "./gc-registry"
 import * as queueAuditMod from "../queue-audit"
 import * as queueClaimMod from "../queue-claim"
 import * as registryMod from "./gc-registry"
+import * as singletonsMod from "../../debug/singletons"
 import { handleGcRegistryJob } from "../index"
 
 // ---------------------------------------------------------------------------
@@ -46,7 +47,9 @@ function mockClient(overrides: Partial<RegistryClient> = {}): RegistryClient {
 /** Minimal Drizzle-like mock that returns fixed rows. */
 function mockDb(opts: {
   apps?: Array<{ id: string }>
-  builds?: Array<{ image_tag: string | null; created_at: Date | null }>
+  /** Build recorded as online. */
+  current?: { image_tag: string }
+  builds?: Array<{ id?: string; image_tag: string | null; created_at: Date | null }>
 }) {
   const appsRows = opts.apps ?? []
   const buildsRows = opts.builds ?? []
@@ -58,6 +61,7 @@ function mockDb(opts: {
   function makeSelectChain(rows: unknown[]) {
     const chain = {
       from: () => chain,
+      innerJoin: () => makeSelectChain(opts.current ? [opts.current] : []),
       where: () => chain,
       limit: () => Promise.resolve(rows),
       orderBy: () => chain,
@@ -71,8 +75,8 @@ function mockDb(opts: {
     return chain
   }
 
-  return {
-    select: (_fields?: unknown) => ({
+  const db = {
+    select: (fields?: Record<string, unknown>) => ({
       from: (table: unknown) => {
         // Distinguish which table we're querying by reference.
         // apps table rows vs builds table rows.
@@ -80,17 +84,21 @@ function mockDb(opts: {
           table !== null &&
           typeof table === "object" &&
           "image_tag" in (table as object)
-        const rows = isBuildsQuery ? buildsRows : appsRows
+        // Only the builds in progress are read by id, without a date.
+        const inProgress = fields && "id" in fields && !("created_at" in fields)
+        const rows = isBuildsQuery
+          ? buildsRows.filter((row) => !inProgress || row.id)
+          : appsRows
         return makeSelectChain(rows)
       },
     }),
-    transaction: async (fn: (tx: any) => Promise<any>) =>
-      fn({
-        insert: () => ({
-          values: () => ({ returning: () => Promise.resolve([]) }),
-        }),
-      }),
+    execute: async () => [],
+    insert: () => ({
+      values: () => ({ returning: () => Promise.resolve([]) }),
+    }),
+    transaction: async (fn: (tx: any) => Promise<any>): Promise<any> => fn(db),
   }
+  return db
 }
 
 /** Create a minimal mock BullMQ Queue. */
@@ -256,6 +264,43 @@ describe("gc.registry worker", () => {
 })
 
 describe("runRegistryGc", () => {
+  let containers: Array<{ appId: string; image: string; status: string }> = []
+  beforeEach(() => {
+    containers = []
+    spyOn(singletonsMod, "getSharedAgent").mockReturnValue({
+      listContainers: async () => ({ containers }),
+    } as any)
+  })
+
+  it("keeps the images containers run and builds pinned by digest, whatever is recorded", async () => {
+    const digest = (char: string) => `sha256:${char.repeat(64)}`
+    const image = "127.0.0.1:5000/app-app-6"
+    containers = [
+      { appId: "app-6", image: `${image}:unrecorded@${digest("a")}`, status: "running" },
+      { appId: "app-6", image: `${image}:exited`, status: "stopped" },
+      { appId: "app-7", image: `${image}:foreign`, status: "running" },
+    ]
+    const digests: Record<string, string> = {
+      // The tag moved on: the container still runs the first digest.
+      unrecorded: digest("b"), moved: digest("a"), exited: digest("c"), foreign: digest("d"), latest: digest("e"),
+    }
+    const deleted: string[] = []
+    await runRegistryGc({
+      db: mockDb({
+        apps: [{ id: "app-6" }],
+        // Pinned to another digest than its tag: only the tag can protect it.
+        builds: [{ image_tag: `${image}:latest@${digest("f")}`, created_at: new Date() }],
+      }) as unknown as GcOptions["db"],
+      registryClient: mockClient({
+        listTags: async () => Object.keys(digests),
+        getManifest: async (_repo, tag) => ({ digest: digests[tag]! }),
+        deleteDigest: async (_repo, value) => { deleted.push(value) },
+      }),
+      keepPerRepo: 0,
+    })
+    expect(deleted.sort()).toEqual([digest("c"), digest("d")])
+  })
+
   it("reclaims orphan blobs on the global sweep even when all apps are deleted", async () => {
     const db = mockDb({ apps: [] })
     const garbageCollect = mock(async () => ({ ok: true, output: "reclaimed" }))
@@ -405,6 +450,71 @@ describe("runRegistryGc", () => {
     // SHARED_DIGEST should only appear once
     const sharedCount = deleted.filter((d) => d === SHARED_DIGEST).length
     expect(sharedCount).toBeLessThanOrEqual(1)
+  })
+
+  it("counts images rather than tags and keeps a digest a kept tag still uses", async () => {
+    const image = (tag: string, day: number) => ({
+      image_tag: `127.0.0.1:5000/app-app-3:${tag}`,
+      created_at: new Date(2024, 0, day),
+    })
+    const deleted: string[] = []
+    await runRegistryGc({
+      db: mockDb({
+        apps: [{ id: "app-3" }],
+        builds: [image("c2-b4", 4), image("c1-b3", 3), image("c1-b1", 2), image("c0-b0", 1)],
+      }) as unknown as GcOptions["db"],
+      registryClient: mockClient({
+        listTags: async () => ["c2-b4", "v2", "c1-b3", "c1-b1", "c0-b0"],
+        getManifest: async (_repo, tag) => ({
+          digest: { "c2-b4": "two", v2: "two", "c1-b3": "one", "c1-b1": "one" }[tag] ?? "zero",
+        }),
+        deleteDigest: async (_repo, digest) => {
+          deleted.push(digest)
+        },
+      }),
+      keepPerRepo: 2,
+    })
+    expect(deleted).toEqual(["zero"])
+  })
+
+  it("keeps the image recorded as online after a rollback", async () => {
+    const deleted: string[] = []
+    await runRegistryGc({
+      db: mockDb({
+        apps: [{ id: "app-5" }],
+        current: { image_tag: "127.0.0.1:5000/app-app-5:c1-b1" },
+        builds: [],
+      }) as unknown as GcOptions["db"],
+      registryClient: mockClient({
+        listTags: async () => ["c2-b2", "c1-b1"],
+        getManifest: async (_repo, tag) => ({ digest: tag }),
+        deleteDigest: async (_repo, digest) => {
+          deleted.push(digest)
+        },
+      }),
+      keepPerRepo: 0,
+    })
+    expect(deleted).toEqual(["c2-b2"])
+  })
+
+  it("keeps the image of a deployment in progress even with zero retention", async () => {
+    const deleted: string[] = []
+    await runRegistryGc({
+      // Every builds query of this mock answers the same rows.
+      db: mockDb({
+        apps: [{ id: "app-4" }],
+        builds: [{ id: "active", image_tag: null, created_at: null }],
+      }) as unknown as GcOptions["db"],
+      registryClient: mockClient({
+        listTags: async () => ["c1-active", "c1-older"],
+        getManifest: async (_repo, tag) => ({ digest: tag }),
+        deleteDigest: async (_repo, digest) => {
+          deleted.push(digest)
+        },
+      }),
+      keepPerRepo: 0,
+    })
+    expect(deleted).toEqual(["c1-older"])
   })
 
   it("appFilter restricts GC to a single app", async () => {

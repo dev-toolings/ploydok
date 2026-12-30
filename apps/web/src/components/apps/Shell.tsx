@@ -2,9 +2,9 @@
 import * as React from "react"
 import { useTranslation } from "react-i18next"
 import { apiWebSocketBaseUrl } from "../../lib/api/base"
-import { apiFetch } from "../../lib/api/client"
 import i18n from "../../lib/i18n"
 import { FileBrowser } from "./FileBrowser"
+import { ShellWriteDialog } from "./ShellWriteDialog"
 
 // ---------------------------------------------------------------------------
 // Shell — xterm.js terminal wired to a WebSocket exec session.
@@ -23,6 +23,10 @@ interface ShellProps {
 }
 
 type ShellMode = "ro" | "rw"
+
+// The API skips the second factor when it runs in dev (getExecWriteProof).
+const SKIP_WRITE_PROOF = import.meta.env.DEV
+const WRITE_PROOF_REQUIRED = 4003
 
 function closeReason(code: number): string {
   switch (code) {
@@ -44,6 +48,10 @@ function closeReason(code: number): string {
 export function Shell({ appId }: ShellProps): React.JSX.Element {
   const { t } = useTranslation("apps")
   const [mode, setMode] = React.useState<ShellMode>("ro")
+  // Each reconnection bumps the session, which opens a new terminal.
+  const [session, setSession] = React.useState(0)
+  const [endCode, setEndCode] = React.useState<number | null>(null)
+  const [writeDialogOpen, setWriteDialogOpen] = React.useState(false)
   const containerRef = React.useRef<HTMLDivElement>(null)
   const termRef = React.useRef<unknown>(null)
   const wsRef = React.useRef<WebSocket | null>(null)
@@ -53,11 +61,24 @@ export function Shell({ appId }: ShellProps): React.JSX.Element {
     null
   )
 
+  const requestWrite = React.useCallback(() => {
+    if (SKIP_WRITE_PROOF) setMode("rw")
+    else setWriteDialogOpen(true)
+  }, [])
+
+  const reconnect = React.useCallback((code: number | null) => {
+    // The second-factor proof expired: ask for a new code first.
+    if (code === WRITE_PROOF_REQUIRED) setWriteDialogOpen(true)
+    else setSession((current) => current + 1)
+  }, [])
+
   React.useEffect(() => {
     if (typeof window === "undefined") return
     if (!containerRef.current) return
 
     let disposed = false
+    let closedWith: number | null = null
+    setEndCode(null)
 
     async function init(): Promise<void> {
       const { Terminal } = await import("@xterm/xterm")
@@ -143,6 +164,7 @@ export function Shell({ appId }: ShellProps): React.JSX.Element {
             }
             if (msg.type === "ready") {
               term.reset()
+              if (mode === "rw" || session > 0) term.focus()
             } else if (msg.type === "exit") {
               term.write(
                 `\r\n\x1b[2m${t("shell.processExited", { code: msg.code ?? 0 })}\x1b[0m\r\n`
@@ -165,6 +187,9 @@ export function Shell({ appId }: ShellProps): React.JSX.Element {
         if (evt.code !== 1000) {
           term.write(`\r\n\x1b[33m[${closeReason(evt.code)}]\x1b[0m\r\n`)
         }
+        closedWith = evt.code
+        setEndCode(evt.code)
+        term.write(`\x1b[2m${t("shell.reconnectHint")}\x1b[0m\r\n`)
       })
 
       ws.addEventListener("error", () => {
@@ -176,6 +201,22 @@ export function Shell({ appId }: ShellProps): React.JSX.Element {
         if (mode === "rw" && ws.readyState === WebSocket.OPEN) {
           ws.send(new TextEncoder().encode(data))
         }
+      })
+
+      // Typing in a read-only session asks for write access instead of
+      // dropping the keys silently.
+      term.onKey(({ domEvent: e }) => {
+        if (closedWith !== null) {
+          if (e.key === "Enter") {
+            e.preventDefault()
+            reconnect(closedWith)
+          }
+          return
+        }
+        if (mode === "rw" || e.ctrlKey || e.metaKey || e.altKey) return
+        if (e.key.length !== 1 && e.key !== "Enter") return
+        e.preventDefault()
+        requestWrite()
       })
 
       term.onResize(({ cols: c, rows: r }: { cols: number; rows: number }) => {
@@ -222,40 +263,35 @@ export function Shell({ appId }: ShellProps): React.JSX.Element {
         termRef.current = null
       }
     }
-  }, [appId, mode, t])
-
-  async function toggleWriteMode(): Promise<void> {
-    if (mode === "rw") {
-      setMode("ro")
-      return
-    }
-
-    const confirmed = window.confirm(t("shell.enableWriteConfirm"))
-    if (!confirmed) return
-
-    const code = window.prompt(t("shell.totpCode"))
-    if (!code) return
-
-    await apiFetch("/auth/second-factor/verify", {
-      method: "POST",
-      headers: { "X-TOTP-Code": code },
-    })
-    setMode("rw")
-  }
+  }, [appId, mode, reconnect, requestWrite, session, t])
 
   return (
     <div className="flex h-full w-full">
       <div className="flex min-w-0 flex-1 flex-col bg-[#09090b]">
         <div className="flex h-9 shrink-0 items-center justify-between border-b border-zinc-800 px-3">
           <span className="font-sans text-[12px] tracking-normal text-zinc-400">
-            {mode === "rw" ? t("shell.write") : t("shell.readOnly")}
+            {endCode !== null
+              ? t("shell.disconnected")
+              : mode === "rw"
+                ? t("shell.write")
+                : t("shell.readOnly")}
           </span>
           <button
             type="button"
-            onClick={() => void toggleWriteMode()}
+            onClick={() =>
+              endCode !== null
+                ? reconnect(endCode)
+                : mode === "rw"
+                  ? setMode("ro")
+                  : requestWrite()
+            }
             className="rounded-md border border-zinc-700 px-2.5 py-1 text-[12px] font-medium text-zinc-200 transition-colors hover:border-zinc-500 hover:bg-zinc-800"
           >
-            {mode === "rw" ? t("shell.disableWrite") : t("shell.enableWrite")}
+            {endCode !== null
+              ? t("shell.reconnect")
+              : mode === "rw"
+                ? t("shell.disableWrite")
+                : t("shell.enableWrite")}
           </button>
         </div>
         <div
@@ -265,6 +301,15 @@ export function Shell({ appId }: ShellProps): React.JSX.Element {
         />
       </div>
       <FileBrowser appId={appId} />
+      <ShellWriteDialog
+        open={writeDialogOpen}
+        onOpenChange={setWriteDialogOpen}
+        onVerified={() => {
+          setWriteDialogOpen(false)
+          setMode("rw")
+          setSession((current) => current + 1)
+        }}
+      />
     </div>
   )
 }

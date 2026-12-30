@@ -1,16 +1,36 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { and, eq, isNotNull } from "drizzle-orm"
-import { services, projects, memberships } from "../schema"
+import { and, eq, isNotNull, notExists } from "drizzle-orm"
+import {
+  cloudflare_tunnels,
+  memberships,
+  projects,
+  services,
+} from "../schema"
 import type { Db } from "../client"
 
 export type ServiceRow = typeof services.$inferSelect
 export type ServiceInsert = typeof services.$inferInsert
 
+/**
+ * The connector of a tunnel that Ploydok manages belongs to the Cloudflare page.
+ * A connector installed by hand has no tunnel row, so it stays in the lists.
+ */
+const notTunnelConnector = (db: Db) =>
+  notExists(
+    db
+      .select({ id: cloudflare_tunnels.id })
+      .from(cloudflare_tunnels)
+      .where(eq(cloudflare_tunnels.service_id, services.id))
+  )
+
 export async function listServicesForProject(
   db: Db,
   projectId: string
 ): Promise<ServiceRow[]> {
-  return db.select().from(services).where(eq(services.project_id, projectId))
+  return db
+    .select()
+    .from(services)
+    .where(and(eq(services.project_id, projectId), notTunnelConnector(db)))
 }
 
 export async function getServiceById(
@@ -87,6 +107,7 @@ export async function listServicesForOwner(
         isNotNull(memberships.accepted_at)
       )
     )
+    .where(notTunnelConnector(db))
   return rows.map((r) => r.service)
 }
 

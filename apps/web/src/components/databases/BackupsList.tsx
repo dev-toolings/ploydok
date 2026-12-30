@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
 import { useTranslation } from "react-i18next"
+import { TableFrame } from "@workspace/ui/components/table-frame"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import { Skeleton } from "@workspace/ui/components/skeleton"
@@ -164,9 +165,9 @@ export function BackupsList({
     <>
       <div className="mb-2 flex justify-end">{refreshButton}</div>
       {inventoryErrorMessage}
-      <div className="overflow-x-auto rounded-md border">
+      <TableFrame>
         <table className="w-full text-sm">
-          <thead className="bg-muted/50">
+          <thead>
             <tr>
               <th className="px-3 py-2 text-left font-medium text-muted-foreground">
                 {t("backupsList.date")}
@@ -318,7 +319,7 @@ export function BackupsList({
             })}
           </tbody>
         </table>
-      </div>
+      </TableFrame>
       {toVerify && (
         <Dialog
           open

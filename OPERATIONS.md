@@ -577,15 +577,20 @@ The final URL follows the instance public scheme and port.
 Workers apply routing only after the new runtime passes its health gate.
 Failure to apply the primary Caddy route aborts the switch and compensates the
 new runtime. DNS, certificate and alias problems leave the healthy application
-running with a separate `action_required` routing state. A blocked Docker
-switch retains the previous container until routing can be rechecked.
-Periodic ingress reconciliation retries the healthy pending runtime under the
-application deployment lease. After applying its route, it removes inactive
-Docker slots only when both their names and app labels match this app. Failed
-removals are retried on later passes. Manual rollbacks use the same deployment lease to avoid racing reconciliation.
-A later deployment chooses its replacement
-slot from Caddy's live upstream, preserving the retained runtime until the switch.
-If Caddy cannot be inspected, the deployment stops before replacing a slot.
+running with a separate `action_required` routing state. Periodic ingress
+reconciliation retries the healthy pending runtime under the application
+deployment lease. Restart, rollback, scale and stop take the same lease, so they
+answer 409 while a deployment runs.
+
+Route repair publishes the port recorded with the online build
+(`apps.current_build_id`, `builds.release`), never a port saved for the next
+deployment. Earlier versions could leave a standalone `-blue` or `-green`
+container next to the Swarm service after a restart. The next deployment,
+restart or stop removes it when its name and app label match.
+
+Deleting an app first stops its workloads. When Docker does not confirm that
+they are gone, nothing is erased, the app returns to `failed` and the deletion
+can be requested again.
 
 New custom primary hosts require matching DNS or the application's verified TXT
 ownership proof before route registration and certificate provisioning. A host

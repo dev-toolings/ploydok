@@ -296,7 +296,7 @@ function GeneratedEnvPanel({
 
   // The page only receives masked values: ask for the real ones on demand.
   const load = async (action: string, key: string): Promise<string | null> => {
-    if (key in secrets) return secrets[key]!
+    if (key in secrets) return secrets[key]
     setPending(action)
     try {
       const values = await reveal.mutateAsync()
@@ -342,7 +342,7 @@ function GeneratedEnvPanel({
           {keys.map((key) => {
             const visible = shown.has(key)
             // "master_key:base64:32" is a variable followed by its generator.
-            const variable = key.split(":")[0]!
+            const variable = key.split(":")[0]
             const name =
               keys.filter((other) => other.split(":")[0] === variable).length > 1
                 ? key

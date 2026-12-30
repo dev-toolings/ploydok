@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { expect, mock, spyOn, test } from "bun:test"
+import { beforeEach, expect, mock, spyOn, test } from "bun:test"
 import {
   AgentService,
   type ListServiceTasksRequest,
   type SwarmEnsureSingleNodeRequest,
+  type SwarmServiceSpec,
 } from "@ploydok/agent-proto"
 import type { Db } from "@ploydok/db"
 import { singleNodeSwarmRequest } from "../agent/swarm-init"
@@ -12,10 +13,29 @@ const events: string[] = []
 let attachFails = false
 let existingService = false
 let updateState = ""
+let failureAction = "rollback"
+let restartPolicy = "always"
+let createError: object | null = null
+let updateError: object | null = null
+let volumes: Array<{ hostPath: string; mountPath: string; readOnly: boolean }> = []
+let containers: Array<{ id: string; name: string; appId: string; status?: string }> = []
+let removeFails = false
+let composeNames: string[] | null = null
+let sent: SwarmServiceSpec | undefined
 const rpc = (event: string, response: object = {}) =>
   (_req: unknown, callback: (error: null, response: object) => void) => {
     events.push(event)
     callback(null, response)
+    return {}
+  }
+/** Records the spec that reaches the agent, or fails like the agent does. */
+const apply = (event: string, error: () => object | null) =>
+  (req: { spec: SwarmServiceSpec }, callback: (error: object | null, response?: object) => void) => {
+    events.push(event)
+    sent = req.spec
+    const failure = error()
+    if (failure) callback(failure)
+    else callback(null, {})
     return {}
   }
 const agent = {
@@ -28,10 +48,28 @@ const agent = {
     expect(decoded).toEqual(singleNodeSwarmRequest())
     return rpc("swarm")(req, callback)
   },
-  serviceCreate: rpc("create"),
-  serviceRemove: rpc("remove"),
-  listContainers: rpc("drain", { containers: [] }),
-  serviceUpdateImage: rpc("update"),
+  serviceCreate: apply("create", () => createError),
+  // Compose helpers also pass metadata and a deadline before the callback.
+  serviceRemove(req: { serviceName: string }, ...rest: unknown[]) {
+    events.push(composeNames ? `remove ${req.serviceName}` : "remove")
+    ;(rest.at(-1) as (error: null, response: object) => void)(null, {})
+    return {}
+  },
+  listContainers(req: unknown, callback: (error: null, response: object) => void) {
+    return rpc("list", { containers: [...containers] })(req, callback)
+  },
+  containerStop: rpc("stop"),
+  containerStart: rpc("start"),
+  containerRemove(req: { containerId: string }, callback: (error: object | null, response?: object) => void) {
+    events.push(`rm ${req.containerId}`)
+    if (removeFails) callback({ code: 13, details: "device busy" })
+    else {
+      containers = containers.filter((c) => c.name !== req.containerId)
+      callback(null, {})
+    }
+    return {}
+  },
+  serviceUpdateImage: apply("update", () => updateError),
   serviceRollback: rpc("rollback"),
   listServiceTasks(_req: unknown, callback: (error: null, response: object) => void) {
     return rpc("healthy", {
@@ -54,7 +92,7 @@ mock.module("../services/projects.js", () => ({
   networksForApp: () => [],
 }))
 mock.module("../services/app-volumes.js", () => ({
-  listRuntimeAppVolumeMounts: async () => [],
+  listRuntimeAppVolumeMounts: async () => volumes,
 }))
 mock.module("../caddy/attachment.js", () => ({
   ensureCaddyOnProjectNetwork: async () => {
@@ -67,6 +105,7 @@ mock.module("../caddy/attachment.js", () => ({
 mock.module("../caddy/client.js", () => ({
   CaddyClient: class {
     async removeUpstream() { events.push("unroute") }
+    async removeRoute() { events.push("unroute") }
   },
 }))
 mock.module("./log-bus.js", () => ({ logBus: { publish() {} } }))
@@ -75,26 +114,51 @@ mock.module("./app-deploy-lock.js", () => ({
   currentDeployLease: () => undefined,
   currentDeployLeaseCondition: () => undefined,
   DeployLeaseLostError: class extends Error {},
+  DeployCancelledError: class extends Error {},
   fenceDeploySideEffect: async () => {},
   runOwnedDeployReconciliation: async (action: () => Promise<void>) => action(),
 }))
 
-const { listSwarmTasks, runSwarmDeploy, stopSwarmApp } = await import("./swarm-runner")
+const { listSwarmTasks, runSwarmDeploy, runtimeServiceName, scaleSwarmApp, stopSwarmApp } = await import("./swarm-runner")
 const db = {
   select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({
     limit: async () => [{
       id: "app-1", slug: "first", project_id: "first", owner_id: "owner-1",
       domain: null, replicas: 1, runtime_port: 8080, plan: "custom",
       swarm_service_name: existingService ? "ploydok-app-first" : null,
+      swarm_service_names: composeNames,
+      failure_action: failureAction, restart_policy: restartPolicy,
+      runtime_mode: "swarm", container_id: null,
+      healthcheck_path: "/pending", healthcheck_start_period_s: 0,
     }],
   }) }) }) }),
-  update: () => ({ set: () => ({ where: () => ({
-    returning: async () => {
-      events.push("commit")
-      return [{ id: "app-1" }]
-    },
-  }) }) }),
+  update: () => ({ set: (values: { swarm_service_names?: null }) => ({ where: () => {
+    if (values.swarm_service_names === null) events.push("forget names")
+    return {
+      returning: async () => {
+        events.push("commit")
+        return [{ id: "app-1" }]
+      },
+    }
+  } }) }),
 } as unknown as Db
+
+beforeEach(() => {
+  events.length = 0
+  attachFails = false
+  existingService = false
+  updateState = ""
+  failureAction = "rollback"
+  restartPolicy = "always"
+  createError = null
+  updateError = null
+  volumes = []
+  containers = []
+  removeFails = false
+  composeNames = null
+})
+const deploy = (extra: object = {}) =>
+  runSwarmDeploy({ appId: "app-1", imageRef: "app:sha", env: {}, db, ...extra })
 
 test("single-node Swarm uses loopback on macOS and Docker discovery on Linux", () => {
   const method = AgentService.swarmEnsureSingleNode
@@ -104,47 +168,192 @@ test("single-node Swarm uses loopback on macOS and Docker discovery on Linux", (
   }
 })
 
+/** Reads one app row, whatever the table, and records the stopped status. */
+const stopDb = {
+  select: () => ({ from: () => ({ where: () => Object.assign(
+    Promise.resolve([]),
+    { limit: async () => [{
+      id: "app-1", slug: "first", service: "web", runtime_mode: "swarm", container_id: null,
+    }] }
+  ) }) }),
+  update: () => ({ set: (values: object) => ({ where: async () => {
+    expect(values).toMatchObject({
+      status: "stopped",
+      swarm_service_name: null,
+      swarm_service_names: null,
+      container_id: null,
+    })
+    events.push("stopped")
+  } }) }),
+} as unknown as Db
+
 test("a requested stop clears the runtime before old Swarm tasks drain", async () => {
-  events.length = 0
-  const stopDb = {
-    select: () => ({ from: () => ({ where: () => ({
-      limit: async () => [{ service: "web" }],
-    }) }) }),
-    update: () => ({ set: (values: object) => ({ where: async () => {
-      expect(values).toMatchObject({
-        status: "stopped",
-        swarm_service_name: null,
-        swarm_service_names: null,
-        container_id: null,
-      })
-      events.push("stopped")
-    } }) }),
-  } as unknown as Db
   await stopSwarmApp("app-1", stopDb)
-  expect(events).toEqual(["remove", "unroute", "stopped", "drain"])
+  expect(events).toEqual(["remove", "list", "unroute", "stopped", "list"])
+})
+
+const leftover = { id: "c1", name: "ploydok-app-first-app-1-blue", appId: "app-1" }
+
+test("stop also removes a standalone container left outside the service", async () => {
+  containers = [leftover, { id: "c2", name: "ploydok-app-other-app-2-blue", appId: "app-2" }]
+  await stopSwarmApp("app-1", stopDb)
+  expect(events).toEqual([
+    "remove", "list", "stop", `rm ${leftover.name}`, "unroute", "stopped", "list",
+  ])
+})
+
+test("stop does not report stopped while a standalone container remains", async () => {
+  containers = [leftover]
+  removeFails = true
+  await expect(stopSwarmApp("app-1", stopDb)).rejects.toMatchObject({ details: "device busy" })
+  expect(events).not.toContain("stopped")
 })
 
 test.each([true, false])("stopApp reports a container that cannot be removed only when strict (%s)", async (strict) => {
   const { stopApp } = await import("./runner")
-  events.length = 0
-  const stopDb = {
-    select: () => ({ from: () => ({ where: () => ({
-      limit: async () => [{ id: "app-1", slug: "first" }],
-    }) }) }),
+  removeFails = true
+  const dockerDb = {
+    select: () => ({ from: () => ({ where: () => Object.assign(
+      Promise.resolve([]),
+      { limit: async () => [{ id: "app-1", slug: "first" }] }
+    ) }) }),
     update: () => ({ set: () => ({ where: async () => { events.push("stopped") } }) }),
   } as unknown as Db
-  // No agent listens there, so every stop and removal fails.
-  const run = stopApp("app-1", stopDb, { strict, agentSocketPath: "/nonexistent/agent.sock" })
-  if (strict) await expect(run).rejects.toThrow("UNAVAILABLE")
+  const run = stopApp("app-1", dockerDb, { strict })
+  if (strict) await expect(run).rejects.toMatchObject({ details: "device busy" })
   else await run
-  expect(events).toEqual(strict ? [] : ["unroute", "stopped"])
+  expect(events.filter((event) => event === "unroute" || event === "stopped")).toEqual(
+    strict ? [] : ["unroute", "stopped"]
+  )
 })
 
 test("first Swarm deploy materializes its overlay before attaching ingress", async () => {
   events.length = 0
   attachFails = false
   await runSwarmDeploy({ appId: "app-1", imageRef: "app:sha", env: {}, db })
-  expect(events).toEqual(["swarm", "network", "create", "healthy", "attach", "commit"])
+  expect(events).toEqual(["swarm", "network", "create", "healthy", "attach", "commit", "list"])
+})
+
+test("a deployment adopts the service that an interrupted first deployment created", async () => {
+  createError = { code: 6, details: "name conflicts with an existing object" }
+  updateState = "completed"
+  await expect(deploy()).resolves.toMatchObject({ serviceName: "ploydok-app-first-app-1" })
+  expect(events).toEqual(["swarm", "network", "create", "update", "healthy", "attach", "commit", "list"])
+})
+
+test("a healthy deployment removes the standalone container left outside the service", async () => {
+  containers = [leftover]
+  await deploy()
+  expect(events.slice(-4)).toEqual(["commit", "list", "stop", `rm ${leftover.name}`])
+})
+
+test("an app that left Compose keeps only the service it deploys", async () => {
+  existingService = true
+  updateState = "completed"
+  composeNames = ["ploydok-app-first", "ploydok-app-first-db"]
+  await deploy()
+  expect(events.slice(events.indexOf("commit"))).toEqual([
+    "commit", "remove ploydok-app-first-db", "forget names", "list",
+  ])
+})
+
+test("applies the settings of the release, not those saved for the next deployment", async () => {
+  await deploy({ release: {
+    runtimePort: 4000, healthcheckPath: "/live", healthcheckPort: null,
+    healthcheckIntervalS: 7, healthcheckTimeoutS: 3, healthcheckRetries: 4,
+    healthcheckStartPeriodS: 60,
+  } })
+  expect(sent?.runtimePort).toBe(4000)
+  expect(sent?.env.PORT).toBe("4000")
+  expect(sent?.healthcheck).toMatchObject({
+    intervalSeconds: 7, retries: 4, startPeriodSeconds: 60,
+  })
+  expect(JSON.stringify(sent?.healthcheck?.test)).toContain("/live")
+  await deploy()
+  expect(sent?.runtimePort).toBe(8080)
+  // A stored 0 means "not set".
+  expect(sent?.healthcheck?.startPeriodSeconds).toBe(30)
+})
+
+test("passes the restart policy to the service", async () => {
+  restartPolicy = "no"
+  await deploy()
+  expect(sent?.restartCondition).toBe("none")
+})
+
+test.each(["rollback", "pause", "continue"])(
+  "failure action %s still undoes a healthy rollout that ingress cannot reach",
+  async (action) => {
+    existingService = true
+    attachFails = true
+    updateState = "completed"
+    failureAction = action
+    await expect(deploy()).rejects.toThrow("attachment failed")
+    expect(events).toContain("rollback")
+  }
+)
+
+test.each([[{}, false], [{ requireImage: true }, true]] as const)(
+  "failure action pause keeps a rollout that failed on its own, except for a rollback (%o)",
+  async (extra, undone) => {
+    existingService = true
+    updateState = "paused"
+    failureAction = "pause"
+    await expect(deploy(extra)).rejects.toThrow("update paused")
+    expect(events.includes("rollback")).toBe(undone)
+  }
+)
+
+test("a writable volume stops the old version before the new one starts", async () => {
+  await deploy()
+  expect(sent?.updateOrder).toBe("start-first")
+  volumes = [{ hostPath: "/data", mountPath: "/data", readOnly: true }]
+  await deploy()
+  expect(sent?.updateOrder).toBe("start-first")
+  volumes = [{ hostPath: "/data", mountPath: "/data", readOnly: false }]
+  await deploy()
+  expect(sent?.updateOrder).toBe("stop-first")
+})
+
+test.each([
+  [false, "running"],
+  [true, "running"],
+  [true, "unhealthy"],
+] as const)("a container of the former engine never writes next to the service (failure: %s, %s)", async (fails, status) => {
+  volumes = [{ hostPath: "/data", mountPath: "/data", readOnly: false }]
+  containers = [{ ...leftover, status }]
+  attachFails = fails
+  const run = deploy()
+  if (fails) await expect(run).rejects.toThrow("attachment failed")
+  else await run
+  expect(events.indexOf("stop")).toBeLessThan(events.indexOf("create"))
+  // It serves again only once the failed service is gone.
+  expect(events.slice(events.indexOf("attach") + 1)).toEqual(
+    fails ? ["remove", "list", "start"] : ["commit", "list", "stop", `rm ${leftover.name}`]
+  )
+})
+
+test("a service name never ends with a hyphen, which Docker refuses", () => {
+  expect(runtimeServiceName({ id: "abcdefgh--xyz", slug: "shop" })).toBe(
+    "ploydok-app-shop-abcdefgh"
+  )
+})
+
+test("a missing image fails without a native rollback to some other version", async () => {
+  existingService = true
+  updateError = { code: 5, details: "manifest unknown" }
+  await expect(deploy({ requireImage: true })).rejects.toThrow(
+    "Image app:sha is no longer available, so nothing was changed"
+  )
+  expect(events).toEqual(["swarm", "network", "update"])
+})
+
+test("a writable volume refuses a second replica before the agent is asked", async () => {
+  volumes = [{ hostPath: "/data", mountPath: "/data", readOnly: false }]
+  await expect(scaleSwarmApp("app-1", 2, stopDb)).rejects.toMatchObject({
+    code: "VOLUME_SINGLE_REPLICA",
+  })
+  expect(events).toEqual([])
 })
 
 test("an ingress attachment failure still removes the newly created service", async () => {

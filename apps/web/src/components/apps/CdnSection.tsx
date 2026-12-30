@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 import {
   RiCloseLine,
   RiCloudLine,
+  RiDeleteBin6Line,
   RiExternalLinkLine,
   RiQuestionLine,
 } from "@remixicon/react"
@@ -36,6 +37,7 @@ import {
   cloudflareZoneForHostname,
 } from "@ploydok/shared"
 import i18n from "../../lib/i18n"
+import { useDomainAccess } from "../../lib/domains"
 import { useCurrentOrganizationSlug } from "../../lib/organizations"
 import {
   cloudflareMessage,
@@ -43,11 +45,11 @@ import {
   useZones,
 } from "../../lib/cloudflare"
 import { Choice, Confirmation, Problem } from "../cloudflare/Controls"
+import { PurgeDialog } from "../cloudflare/PurgeDialog"
 import {
   useAppCdn,
   useAppCloudflareCdn,
   usePreviewCloudflareCdn,
-  usePurgeAppCloudflareCdn,
   useUpdateAppCdn,
   useUpdateAppCloudflareCdn,
 } from "../../lib/apps"
@@ -110,10 +112,10 @@ function parseHeaders(value: string): Record<string, string> {
 export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
   const { t } = useTranslation(["apps", "common"])
   const { data, isLoading, error } = useAppCdn(appId)
-  const { data: cloudflare } = useAppCloudflareCdn(appId)
+  const { data: cloudflare, isLoading: cloudflareLoading } =
+    useAppCloudflareCdn(appId)
   const update = useUpdateAppCdn()
   const updateCloudflare = useUpdateAppCloudflareCdn()
-  const purgeCloudflare = usePurgeAppCloudflareCdn(appId)
   const config = data ?? DEFAULT_CDN_CONFIG
   const [mode, setMode] = React.useState<CdnMode>(config.mode)
   const [ttl, setTtl] = React.useState(String(config.cache_ttl_s))
@@ -140,10 +142,36 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
   const [cloudflareOrigin, setCloudflareOrigin] = React.useState("")
   const [formError, setFormError] = React.useState<string | null>(null)
   const [guideOpen, setGuideOpen] = React.useState(false)
+  const access = useDomainAccess(mode === "external" ? appId : "")
   const zone =
     zones.data?.find((z) => z.id === cloudflareZoneId) ??
     cloudflareZoneForHostname(zones.data ?? [], cloudflareHostname) ??
     (zones.data?.length === 1 ? zones.data[0] : undefined)
+  // Only a hostname this app answers can be cached. A tunnel sets its origin.
+  // Until both lists arrive, the saved settings stand in: the fields must not
+  // show one value and then another on every page load.
+  const loaded = access.data && zones.data
+  const saved = cloudflare?.hostname
+    ? [
+        {
+          hostname: cloudflare.hostname,
+          tunnel: !!cloudflare.origin?.endsWith(".cfargotunnel.com"),
+        },
+      ]
+    : []
+  const hostnames = loaded
+    ? access.data
+        .filter(
+          (row) =>
+            row.tunnel !== "pending" &&
+            row.tunnel !== "failed" &&
+            cloudflareZoneForHostname(zones.data, row.hostname)
+        )
+        .map((row) => ({ hostname: row.hostname, tunnel: !!row.tunnel }))
+    : saved
+  const viaTunnel = hostnames.some(
+    (row) => row.hostname === cloudflareHostname && row.tunnel
+  )
   const minimum = cloudflareMinimumTtl(zone?.plan)
   // Cloudflare refuses access to the zone: only a local disable can succeed.
   // A running retry clears the error, so read the choice from its variables.
@@ -155,8 +183,7 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
   const pending =
     update.isPending ||
     updateCloudflare.isPending ||
-    preview.isPending ||
-    purgeCloudflare.isPending
+    preview.isPending
   const changeMode = (next: CdnMode) => {
     setMode(next)
     setFormError(null)
@@ -221,7 +248,7 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
         setFormError(t("cdn.hostnameRequired"))
         return
       }
-      if (!cloudflareOrigin.trim()) {
+      if (!viaTunnel && !cloudflareOrigin.trim()) {
         setFormError(t("cdn.originRequired"))
         return
       }
@@ -233,7 +260,7 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
         zone_id: zone.id,
         zone_name: zone.name,
         hostname: cloudflareHostname.trim().toLowerCase(),
-        origin: cloudflareOrigin.trim(),
+        ...(viaTunnel ? {} : { origin: cloudflareOrigin.trim() }),
         cache_ttl_s: ttlSeconds,
         cache_paths: cachePaths,
         cache_all: !cachePaths.length || cachePaths.includes("/*"),
@@ -324,9 +351,16 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
                         {t("cdn.syncStatus")}
                       </span>{" "}
                       <span className="font-medium">
-                        {cloudflare?.status
-                          ? t("cloudflare:syncState." + cloudflare.status)
-                          : t("cdn.notConfigured")}
+                        {cloudflare?.status ? (
+                          t("cloudflare:syncState." + cloudflare.status)
+                        ) : cloudflareLoading ? (
+                          <span
+                            aria-busy="true"
+                            className="inline-block h-4 w-24 rounded align-middle skeleton-surface"
+                          />
+                        ) : (
+                          t("cdn.notConfigured")
+                        )}
                       </span>
                     </p>
                     <div className="flex items-center gap-3">
@@ -364,15 +398,21 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
                     }
                     busy={connection.isFetching || zones.isFetching}
                   />
-                  {zones.isLoading && (
-                    <Skeleton aria-busy="true" className="h-10" />
+                  {(connection.isLoading || zones.isLoading) && (
+                    <div className="space-y-2">
+                      <Label>{t("cloudflare:zone")}</Label>
+                      <Skeleton aria-busy="true" className="h-8" />
+                    </div>
                   )}
                   {zones.data && (
                     <Choice
                       label={t("cloudflare:zone")}
                       value={zone?.id ?? ""}
                       placeholder={t("cloudflare:chooseZone")}
-                      onChange={setCloudflareZoneId}
+                      onChange={(id) => {
+                        setCloudflareZoneId(id)
+                        setCloudflareHostname("")
+                      }}
                       options={zones.data.map((z) => ({
                         value: z.id,
                         label: z.name + (z.plan ? " · " + z.plan : ""),
@@ -381,25 +421,30 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
                   )}
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="cloudflare-hostname">
-                    {t("cdn.proxiedHostname")}
-                  </Label>
-                  <Input
-                    id="cloudflare-hostname"
+                  <Choice
+                    label={t("cdn.proxiedHostname")}
                     value={cloudflareHostname}
-                    placeholder="app.example.com"
-                    onChange={(event) => {
-                      setCloudflareHostname(event.target.value)
+                    placeholder={t("cdn.chooseHostname")}
+                    onChange={(hostname) => {
+                      setCloudflareHostname(hostname)
+                      setCloudflareZoneId("")
                       setFormError(null)
-                      if (
-                        cloudflareZoneForHostname(
-                          zones.data ?? [],
-                          event.target.value
-                        )
-                      )
-                        setCloudflareZoneId("")
                     }}
+                    options={hostnames.map((row) => ({
+                      value: row.hostname,
+                      label: row.hostname,
+                    }))}
                   />
+                  <Problem
+                    error={access.error}
+                    retry={() => void access.refetch()}
+                    busy={access.isFetching}
+                  />
+                  {loaded && !hostnames.length && (
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      {t("cdn.noHostname")}
+                    </p>
+                  )}
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="cloudflare-origin">
@@ -407,7 +452,8 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
                   </Label>
                   <Input
                     id="cloudflare-origin"
-                    value={cloudflareOrigin}
+                    value={viaTunnel ? t("cdn.originTunnel") : cloudflareOrigin}
+                    disabled={viaTunnel}
                     placeholder={t("cdn.originPlaceholder")}
                     onChange={(event) => {
                       setCloudflareOrigin(event.target.value)
@@ -476,7 +522,7 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
                   <Label htmlFor="cdn-ttl">{t("cdn.ttl")}</Label>
                   <Input
                     id="cdn-ttl"
-                    type="number"
+                    numeric
                     min={0}
                     max={86400}
                     value={ttl}
@@ -517,7 +563,7 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
                   <Textarea
                     id="cdn-headers"
                     value={headersText}
-                    placeholder={`{\n  "Cache-Control": "public, max-age=300",\n  "X-Content-Type-Options": "nosniff"\n}`}
+                    placeholder={`{\n  "X-Content-Type-Options": "nosniff"\n}`}
                     className="min-h-28 font-mono text-sm"
                     onChange={(event) => {
                       setHeadersText(event.target.value)
@@ -558,15 +604,12 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
             {mode === "external" && cloudflare?.configured ? (
               <Button
                 variant="outline"
-                onClick={() => {
-                  purgeCloudflare.reset()
-                  setPurge(true)
-                }}
+                className="border-transparent bg-cloudflare text-neutral-950 hover:border-transparent hover:bg-cloudflare/85 dark:border-transparent dark:bg-cloudflare dark:hover:bg-cloudflare/85"
+                onClick={() => setPurge(true)}
                 disabled={pending}
               >
-                {purgeCloudflare.isPending
-                  ? t("cdn.purging")
-                  : t("cdn.purgeCloudflare")}
+                <RiDeleteBin6Line className="size-4" aria-hidden="true" />
+                {t("cloudflare:apps.purge")}
               </Button>
             ) : null}
             <Button
@@ -592,7 +635,7 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
           description={t("cloudflare:review." + preview.data.action, {
             type: preview.data.type,
             host: review.hostname,
-            origin: review.origin,
+            origin: preview.data.origin,
           })}
           pending={updateCloudflare.isPending}
           error={updateCloudflare.error}
@@ -635,20 +678,11 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
           }
         />
       )}
-      {purge && (
-        <Confirmation
-          title={t("cdn.purgeCloudflare")}
-          description={t("cloudflare:purgeHint", {
-            host: cloudflare?.hostname,
-          })}
-          pending={purgeCloudflare.isPending}
-          error={purgeCloudflare.error}
+      {purge && cloudflare?.hostname && (
+        <PurgeDialog
+          appId={appId}
+          host={cloudflare.hostname}
           onClose={() => setPurge(false)}
-          onConfirm={() =>
-            purgeCloudflare.mutate(undefined, {
-              onSuccess: () => setPurge(false),
-            })
-          }
         />
       )}
       <CloudflareGuideAside open={guideOpen} onOpenChange={setGuideOpen} />

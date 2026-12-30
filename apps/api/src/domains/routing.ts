@@ -16,6 +16,7 @@ import {
 import { isCloudflareProxyAddress } from "./cdn-addresses"
 import { verifyDomain } from "./verifier"
 import { getCaddyTlsOptionsForDomain } from "./caddy-tls"
+import { appRouteMiddlewares } from "../caddy/app-middlewares"
 import type { CaddyMiddlewares, CaddyTlsOptions } from "../caddy/types"
 
 export type DnsStatus = "valid" | "missing" | "mismatch" | "error" | "unknown"
@@ -477,14 +478,15 @@ interface AliasRouteInput {
   appId: string
   upstream?: { host: string; port: number }
   static?: { root: string; spaFallback: boolean }
-  cdn?: CaddyMiddlewares["cdn"]
+  /** Read from the app when absent. */
+  middlewares?: CaddyMiddlewares
   caddy: {
     upsertRoute: (route: {
       host: string
       upstream: string
       appId: string
       tls?: CaddyTlsOptions
-      middlewares?: { cdn: NonNullable<CaddyMiddlewares["cdn"]> }
+      middlewares?: CaddyMiddlewares
     }) => Promise<void>
     upsertStaticRoute?: (route: {
       host: string
@@ -492,7 +494,7 @@ interface AliasRouteInput {
       appId: string
       spaFallback?: boolean
       tls?: CaddyTlsOptions
-      cdn?: CaddyMiddlewares["cdn"]
+      middlewares?: CaddyMiddlewares
     }) => Promise<void>
   }
   beforeSideEffect?: () => Promise<void>
@@ -513,6 +515,8 @@ export async function publishDomainAlias(
     host: alias.hostname,
     appId: `domain-${alias.id}`,
     tls,
+    middlewares:
+      input.middlewares ?? (await appRouteMiddlewares(input.db, input.appId)),
   }
   if (input.static) {
     if (!input.caddy.upsertStaticRoute) {
@@ -521,7 +525,6 @@ export async function publishDomainAlias(
     await input.caddy.upsertStaticRoute({
       ...route,
       ...input.static,
-      ...(input.cdn ? { cdn: input.cdn } : {}),
     })
     return
   }
@@ -533,7 +536,6 @@ export async function publishDomainAlias(
   await input.caddy.upsertRoute({
     ...route,
     upstream: `${input.upstream.host}:${input.upstream.port}`,
-    ...(input.cdn ? { middlewares: { cdn: input.cdn } } : {}),
   })
 }
 
@@ -548,31 +550,8 @@ export async function syncAppDomainAliases(
   if (!input.upstream && !input.static) {
     throw new Error("Alias routing requires a runtime upstream or static root")
   }
-  const appRows = await input.db
-    .select({
-      cdn_mode: apps.cdn_mode,
-      cdn_cache_ttl_s: apps.cdn_cache_ttl_s,
-      cdn_cache_paths: apps.cdn_cache_paths,
-      cdn_compression: apps.cdn_compression,
-      cdn_image_optim: apps.cdn_image_optim,
-      cdn_headers: apps.cdn_headers,
-      cdn_external_provider: apps.cdn_external_provider,
-    })
-    .from(apps)
-    .where(eq(apps.id, input.appId))
-    .limit(1)
-  const appCdn = appRows[0]
-    ? {
-        cdn_mode: appRows[0].cdn_mode,
-        cdn_cache_ttl_s: appRows[0].cdn_cache_ttl_s,
-        cdn_cache_paths: appRows[0].cdn_cache_paths,
-        cdn_compression: appRows[0].cdn_compression,
-        cdn_image_optim: appRows[0].cdn_image_optim,
-        cdn_headers: appRows[0].cdn_headers,
-        cdn_external_provider: appRows[0].cdn_external_provider,
-      }
-    : undefined
-  const cdn = input.cdn ?? appCdn
+  const middlewares =
+    input.middlewares ?? (await appRouteMiddlewares(input.db, input.appId))
   const aliases = await input.db
     .select()
     .from(domains)
@@ -583,7 +562,7 @@ export async function syncAppDomainAliases(
     if (alias.tls_status !== "issued" && alias.tls_status !== "not_required") continue
     if (input.beforeSideEffect) await input.beforeSideEffect()
     try {
-      await publishDomainAlias({ ...input, cdn }, alias)
+      await publishDomainAlias({ ...input, middlewares }, alias)
       updated++
     } catch (error) {
       if (isDeployControlError(error)) throw error
@@ -591,6 +570,20 @@ export async function syncAppDomainAliases(
     }
   }
   return { updated, errors }
+}
+
+/** Takes an app offline: its own hostname and every alias it serves. */
+export async function removeAppRoutes(
+  db: Db,
+  appId: string,
+  caddy: { removeRoute: (routeId: string) => Promise<void> }
+): Promise<void> {
+  const aliases = await db
+    .select({ id: domains.id })
+    .from(domains)
+    .where(eq(domains.app_id, appId))
+  await caddy.removeRoute(appId)
+  for (const { id } of aliases) await caddy.removeRoute(`domain-${id}`)
 }
 
 const ACTIVE_ROUTING_STATUSES = ["running", "restarting", "serving"] as const

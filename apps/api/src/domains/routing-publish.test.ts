@@ -136,6 +136,18 @@ function makeDbWithRoutingSnapshots(opts: {
   } as never
 }
 
+it("takes an app offline with its aliases", async () => {
+  const { removeAppRoutes } = await import("./routing")
+  const db = {
+    select: () => ({ from: () => ({ where: async () => [{ id: "d1" }, { id: "d2" }] }) }),
+  } as unknown as Parameters<typeof removeAppRoutes>[0]
+  const removed: string[] = []
+  await removeAppRoutes(db, "app1", {
+    removeRoute: async (id) => void removed.push(id),
+  })
+  expect(removed).toEqual(["app1", "domain-d1", "domain-d2"])
+})
+
 describe("publishHealthyAppRoute", () => {
   it("keeps a healthy deployment separate from missing DNS, then becomes ready when DNS and TLS recover", async () => {
     const { publishHealthyAppRoute } = await import("./routing")

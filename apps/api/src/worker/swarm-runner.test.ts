@@ -2,7 +2,7 @@
 import { describe, expect, it } from "bun:test"
 import { EventEmitter } from "node:events"
 import type { AgentClient, ListContainersResponse, ListServiceTasksResponse, SwarmTaskSnapshot } from "@ploydok/agent-proto"
-import { describeTasks, taskForLogs, taskIsHealthy, waitForAppContainersGone, waitForServiceHealthy } from "./swarm-runner"
+import { describeTasks, rolloutTimeoutMs, swarmRestartCondition, taskForLogs, taskIsHealthy, waitForAppContainersGone, waitForServiceHealthy } from "./swarm-runner"
 
 function task(
   overrides: Partial<SwarmTaskSnapshot> = {}
@@ -272,16 +272,29 @@ describe("Swarm rollout convergence", () => {
     expect(fixture.polls()).toBe(3)
   })
 
-  it("waits for explicit native rollback completion instead of treating it as deploy failure", async () => {
-    const snapshot = { updateState: "rollback_completed", tasks: [healthy()] }
-    const fixture = agentFor([{ updateState: "rollback_started", tasks: [healthy()] }, snapshot])
-    expect(await wait(fixture.agent, { nativeRollback: true })).toBe(snapshot)
-    expect(fixture.polls()).toBe(2)
-  })
-
   it("fails closed when the agent cannot report rollout status", async () => {
     const { agent } = agentFor([{ tasks: [healthy()] }])
     await expect(wait(agent)).rejects.toThrow("upgrade the agent")
+  })
+})
+
+describe("service settings", () => {
+  it("waits as long as the slowest rollout the user can configure", () => {
+    const base = {
+      replicas: 1, parallelism: 1, delayS: 10, monitorS: 30,
+      stopGraceS: 10, startPeriodS: 30, intervalS: 5, retries: 6,
+    }
+    expect(rolloutTimeoutMs(base)).toBe(180_000)
+    // Two batches of 370 s (30 + 5 * 6 + 10 + 300), then the monitor window.
+    expect(
+      rolloutTimeoutMs({ ...base, replicas: 3, parallelism: 2, delayS: 300 })
+    ).toBe(770_000)
+  })
+
+  it("maps the stored restart policy to its Swarm condition", () => {
+    expect(
+      ["no", "on-failure", "always", "unless-stopped"].map(swarmRestartCondition)
+    ).toEqual(["none", "on-failure", "any", "any"])
   })
 })
 

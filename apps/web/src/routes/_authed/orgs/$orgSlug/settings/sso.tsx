@@ -12,6 +12,7 @@ import {
 } from "@workspace/ui/components/card"
 import { Input } from "@workspace/ui/components/input"
 import { Label } from "@workspace/ui/components/label"
+import { Skeleton } from "@workspace/ui/components/skeleton"
 import { Textarea } from "@workspace/ui/components/textarea"
 import { createPageHead } from "../../../../../lib/page-metadata"
 import {
@@ -36,6 +37,7 @@ function SSOSettingsPage() {
   const { orgSlug } = Route.useParams()
 
   const [config, setConfig] = useState<SSOConfigSummary | null>(null)
+  const [configLoading, setConfigLoading] = useState(true)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
@@ -53,6 +55,7 @@ function SSOSettingsPage() {
 
   useEffect(() => {
     const loadConfig = async () => {
+      setConfigLoading(true)
       try {
         const result = await getSSOConfig(orgSlug)
         if (result?.config) {
@@ -67,6 +70,8 @@ function SSOSettingsPage() {
         }
       } catch (err) {
         setError("Failed to load SSO configuration")
+      } finally {
+        setConfigLoading(false)
       }
     }
 
@@ -199,6 +204,16 @@ function SSOSettingsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
+          {configLoading ? (
+            <div className="space-y-6" aria-busy="true">
+              {[0, 1, 2, 3, 4].map((field) => (
+                <div key={field} className="space-y-2">
+                  <Skeleton className="h-3.5 w-24" />
+                  <Skeleton className="h-9 w-full" />
+                </div>
+              ))}
+            </div>
+          ) : (
           <form onSubmit={handleCreateOrUpdate} className="space-y-6">
             <div>
               <Label htmlFor="issuer">Issuer URL</Label>
@@ -302,6 +317,7 @@ function SSOSettingsPage() {
               )}
             </div>
           </form>
+          )}
         </CardContent>
       </Card>
 

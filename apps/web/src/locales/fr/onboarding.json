@@ -162,7 +162,7 @@
       },
       "signature": {
         "title": "GitHub reçoit une erreur 401",
-        "body": "Vérifiez que le secret de signature est identique dans la GitHub App et dans Ploydok. Le secret d’une application déployée est distinct. Si vous utilisez un relais, vérifiez qu’il transmet le corps de la requête et l’en-tête X-Hub-Signature-256 sans modification."
+        "body": "Vérifiez que le secret de signature est identique dans la GitHub App et dans Ploydok. Si vous utilisez un relais, vérifiez qu’il transmet le corps de la requête et l’en-tête X-Hub-Signature-256 sans modification."
       },
       "unconfigured": {
         "title": "GitHub reçoit une erreur 503",

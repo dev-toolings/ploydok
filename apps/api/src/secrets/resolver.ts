@@ -10,7 +10,29 @@ import {
 import { getProjectEnv } from "@ploydok/db/queries"
 import type { Db } from "@ploydok/db"
 import { decryptSecret } from "./crypto"
+import { FatalDeployError } from "../worker/errors"
 import { normalizeLinkedDatabaseConnectionString } from "../databases/connection-strings"
+
+/**
+ * Decrypts one variable of a deployment. A value written with another master
+ * key never becomes readable: name it and stop, instead of retrying the build
+ * on an anonymous crypto error. A missing or invalid key still throws as is.
+ */
+async function decryptVariable(
+  key: string,
+  enc: Buffer,
+  nonce: Buffer
+): Promise<string> {
+  try {
+    return await decryptSecret(enc, nonce)
+  } catch (err) {
+    if (!(err instanceof Error) || err.name !== "OperationError") throw err
+    throw new FatalDeployError(
+      `Environment variable ${key} cannot be decrypted: it was saved with another MASTER_KEY. Enter its value again, or restore the previous key.`,
+      err
+    )
+  }
+}
 
 /**
  * Read user-provided env vars from the legacy `env_vars` table.
@@ -98,7 +120,7 @@ async function fetchApplicationDefaults(
   await Promise.all(
     rows.map(async (row) => {
       const target = row.scope === "project" ? project : environment
-      target[row.key] = await decryptSecret(row.enc, row.nonce)
+      target[row.key] = await decryptVariable(row.key, row.enc, row.nonce)
     })
   )
   return { ...project, ...environment }
@@ -198,7 +220,8 @@ async function mergeScoped(
 
   await Promise.all(
     rows.map(async (row) => {
-      const decrypted = await decryptSecret(
+      const decrypted = await decryptVariable(
+        row.key,
         row.value_ciphertext as Buffer,
         row.nonce as Buffer
       )

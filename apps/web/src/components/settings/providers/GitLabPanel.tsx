@@ -7,6 +7,7 @@ import {
   RiLoopRightLine,
 } from "@remixicon/react"
 import { Button } from "@workspace/ui/components/button"
+import { Skeleton } from "@workspace/ui/components/skeleton"
 import { cn } from "@workspace/ui/lib/utils"
 import { useTranslation } from "react-i18next"
 import {
@@ -19,7 +20,7 @@ import {
   useSaveGitLabConfig,
   useSyncGitLabInstallations,
 } from "../../../lib/gitlab"
-import { useMe } from "../../../lib/auth"
+import { useSessionMe } from "../../../lib/auth"
 import { useGitProviderStatus } from "../../../lib/git-providers"
 import { CachedReposPanel } from "./CachedReposPanel"
 import { GitLabConfigForm, GitLabSetupHelp } from "./GitLabConfigForm"
@@ -28,7 +29,7 @@ import { useSyncWithProgress } from "./useSyncWithProgress"
 
 export function GitLabPanel(): React.JSX.Element {
   const { t } = useTranslation("settings")
-  const { data: me } = useMe()
+  const me = useSessionMe()
   const providerStatus = useGitProviderStatus()
   const { data: config, isLoading } = useGitLabConfig()
   const save = useSaveGitLabConfig()
@@ -70,9 +71,16 @@ export function GitLabPanel(): React.JSX.Element {
         </div>
       ) : null}
 
-      {isLoading ? (
-        <div className="rounded-2xl bg-panel p-5 text-xs text-muted-foreground">
-          {t("common:loading")}
+      {isLoading || providerStatus.isLoading ? (
+        <div
+          role="status"
+          aria-busy="true"
+          aria-label={t("common:loading")}
+          className="space-y-3 rounded-2xl bg-panel p-5"
+        >
+          <Skeleton className="h-5 w-40" />
+          <Skeleton className="h-3 w-64 max-w-full" />
+          <Skeleton className="h-16 w-full" />
         </div>
       ) : configured ? (
         <ConfiguredState

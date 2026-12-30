@@ -115,10 +115,6 @@
     "title": "Deployments",
     "description": "View deployment history and progress."
   },
-  "marketplace": {
-    "title": "Marketplace",
-    "description": "Browse templates for deploying services."
-  },
   "services": {
     "title": "Services",
     "description": "View and manage your Compose services."
@@ -151,9 +147,13 @@
     "title": "Storage",
     "description": "Manage reusable backup destinations."
   },
-  "scheduledJobs": {
-    "title": "Scheduled jobs",
-    "description": "Manage scheduled tasks for your resources."
+  "crons": {
+    "title": "Crons",
+    "description": "Schedule commands, follow their runs and get alerted when one fails or does not start."
+  },
+  "cron": {
+    "title": "Cron",
+    "description": "Schedule commands, follow their runs and get alerted when one fails or does not start."
   },
   "billing": {
     "title": "Billing",
@@ -226,9 +226,5 @@
   "notificationHistory": {
     "title": "Notifications",
     "description": "History of the events on your apps and databases."
-  },
-  "cloudflareSettings": {
-    "title": "Cloudflare settings",
-    "description": "Prepare the Cloudflare OAuth application of this instance."
   }
 }

@@ -4,22 +4,25 @@ import { createFileRoute } from "@tanstack/react-router"
 import {
   RiAddLine,
   RiDeleteBinLine,
-  RiLockLine,
-  RiShip2Line,
+  RiPencilLine,
+  RiPlugLine,
 } from "@remixicon/react"
 import { Button } from "@workspace/ui/components/button"
-import { Input } from "@workspace/ui/components/input"
 import { cn } from "@workspace/ui/lib/utils"
 import { useTranslation } from "react-i18next"
 import { createPageHead } from "../../../lib/page-metadata"
 import { ShellPage } from "../../../components/layout/AppShell"
+import { RegistryCredentialDialog } from "../../../components/registry/RegistryCredentialDialog"
+import { RegistryMark } from "../../../components/registry/RegistryMark"
+import { RegistryProviderPicker } from "../../../components/registry/RegistryProviderPicker"
 import {
-
-  useCreateRegistryCredential,
   useDeleteRegistryCredential,
-  useRegistryCredentials
+  useRegistryCredentials,
+  useTestRegistryCredential,
 } from "../../../lib/registry-credentials"
+import { registryProviderForHost } from "../../../lib/registry-providers"
 import type { RegistryCredential } from "../../../lib/registry-credentials"
+import type { RegistryProviderId } from "../../../lib/registry-providers"
 
 export const Route = createFileRoute("/_authed/settings/registry")({
   head: createPageHead("registry"),
@@ -27,193 +30,69 @@ export const Route = createFileRoute("/_authed/settings/registry")({
 })
 
 function RegistryPage(): React.JSX.Element {
-  const { t } = useTranslation("settings")
-  const { data: credentials, isLoading } = useRegistryCredentials()
-  const [showForm, setShowForm] = React.useState(false)
+  const { t } = useTranslation(["settings", "common"])
+  const {
+    data: credentials,
+    isError,
+    isFetching,
+    refetch,
+  } = useRegistryCredentials()
+  const [dialogOpen, setDialogOpen] = React.useState(false)
+  const [provider, setProvider] = React.useState<RegistryProviderId | null>(
+    null
+  )
+
+  const openDialog = (id: RegistryProviderId | null): void => {
+    setProvider(id)
+    setDialogOpen(true)
+  }
 
   return (
     <ShellPage
       title={t("registry.title")}
       description={t("registry.description")}
       actions={
-        !showForm ? (
-          <Button size="sm" onClick={() => setShowForm(true)}>
+        credentials?.length ? (
+          <Button size="sm" onClick={() => openDialog(null)}>
             <RiAddLine className="size-4" />
             {t("registry.new")}
           </Button>
         ) : null
       }
     >
-      <div className="space-y-6">
-        {showForm ? (
-          <CreateCredentialForm onClose={() => setShowForm(false)} />
-        ) : null}
-
-        <section aria-label="Credentials">
-          {isLoading ? (
-            <CredentialListSkeleton />
-          ) : !credentials || credentials.length === 0 ? (
-            <EmptyState onCreate={() => setShowForm(true)} />
+      <section aria-label={t("registry.credentials")}>
+        {credentials ? (
+          credentials.length === 0 ? (
+            <EmptyState onChoose={openDialog} />
           ) : (
             <CredentialList credentials={credentials} />
-          )}
-        </section>
-      </div>
-    </ShellPage>
-  )
-}
+          )
+        ) : isError ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-panel p-4 text-sm"
+          >
+            <p>{t("registry.errors.load")}</p>
+            <Button
+              variant="outline"
+              size="sm"
+              loading={isFetching}
+              onClick={() => void refetch()}
+            >
+              {t("common:retry")}
+            </Button>
+          </div>
+        ) : (
+          <CredentialListSkeleton />
+        )}
+      </section>
 
-// ---------------------------------------------------------------------------
-// Create form
-// ---------------------------------------------------------------------------
-
-function CreateCredentialForm({
-  onClose,
-}: {
-  onClose: () => void
-}): React.JSX.Element {
-  const { t } = useTranslation("settings")
-  const [label, setLabel] = React.useState("")
-  const [registryHost, setRegistryHost] = React.useState("")
-  const [username, setUsername] = React.useState("")
-  const [password, setPassword] = React.useState("")
-  const [error, setError] = React.useState<string | null>(null)
-
-  const create = useCreateRegistryCredential()
-
-  const handleSubmit = async (e: React.FormEvent): Promise<void> => {
-    e.preventDefault()
-    setError(null)
-    if (
-      !label.trim() ||
-      !registryHost.trim() ||
-      !username.trim() ||
-      !password
-    ) {
-      setError("All fields are required")
-      return
-    }
-    try {
-      await create.mutateAsync({
-        label: label.trim(),
-        registryHost: registryHost.trim(),
-        username: username.trim(),
-        password,
-      })
-      onClose()
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to create credential"
-      )
-    }
-  }
-
-  return (
-    <form
-      onSubmit={handleSubmit}
-      className="space-y-3 rounded-2xl bg-panel p-5"
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-sm font-medium">{t("registry.new")}</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {t("registry.passwordHint")}
-          </p>
-        </div>
-        <RiLockLine className="size-4 shrink-0 text-muted-foreground" />
-      </div>
-
-      <div className="grid gap-3 md:grid-cols-2">
-        <Field
-          id="reg-label"
-          label="Label"
-          placeholder="Docker Hub perso"
-          value={label}
-          onChange={setLabel}
-          autoFocus
-        />
-        <Field
-          id="reg-host"
-          label="Registry host"
-          placeholder="registry.hub.docker.com"
-          value={registryHost}
-          onChange={setRegistryHost}
-        />
-        <Field
-          id="reg-user"
-          label="Username"
-          placeholder="alice"
-          value={username}
-          onChange={setUsername}
-        />
-        <Field
-          id="reg-pass"
-          label="Password / token"
-          placeholder="••••••••"
-          value={password}
-          onChange={setPassword}
-          type="password"
-        />
-      </div>
-
-      {error ? (
-        <p className="text-xs text-destructive" role="alert">
-          {error}
-        </p>
-      ) : null}
-
-      <div className="flex items-center justify-end gap-2 pt-1">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={onClose}
-          disabled={create.isPending}
-        >
-          Cancel
-        </Button>
-        <Button type="submit" size="sm" loading={create.isPending}>
-          {create.isPending ? "Saving…" : "Save credential"}
-        </Button>
-      </div>
-    </form>
-  )
-}
-
-interface FieldProps {
-  id: string
-  label: string
-  placeholder: string
-  value: string
-  onChange: (v: string) => void
-  type?: "text" | "password"
-  autoFocus?: boolean
-}
-
-function Field({
-  id,
-  label,
-  placeholder,
-  value,
-  onChange,
-  type = "text",
-  autoFocus,
-}: FieldProps): React.JSX.Element {
-  return (
-    <div className="space-y-1.5">
-      <label htmlFor={id} className="block text-xs font-medium">
-        {label}
-      </label>
-      <Input
-        id={id}
-        type={type}
-        placeholder={placeholder}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        autoFocus={autoFocus}
-        className="h-9 text-sm"
+      <RegistryCredentialDialog
+        open={dialogOpen}
+        onOpenChange={setDialogOpen}
+        initialProvider={provider}
       />
-    </div>
+    </ShellPage>
   )
 }
 
@@ -240,8 +119,12 @@ function CredentialRow({
 }: {
   credential: RegistryCredential
 }): React.JSX.Element {
+  const { t } = useTranslation(["settings", "common"])
   const del = useDeleteRegistryCredential()
+  const test = useTestRegistryCredential()
   const [confirming, setConfirming] = React.useState(false)
+  const [editing, setEditing] = React.useState(false)
+  const result = test.data?.result
 
   const handleDelete = (): void => {
     if (!confirming) {
@@ -252,53 +135,104 @@ function CredentialRow({
   }
 
   return (
-    <li className="flex items-center gap-3 px-4 py-3">
-      <div className="flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-background">
-        <RiShip2Line className="size-4 text-muted-foreground" />
-      </div>
-      <div className="min-w-0 flex-1">
+    <li className="flex flex-wrap items-center gap-3 px-4 py-3">
+      <RegistryMark
+        provider={registryProviderForHost(credential.registryHost)}
+      />
+      <div className="min-w-0 flex-[1_1_12rem]">
         <p className="truncate text-sm font-medium">{credential.label}</p>
         <p className="truncate font-mono text-[11px] text-muted-foreground">
           {credential.username}@{credential.registryHost}
         </p>
+        <p role="status" className="text-xs">
+          {result && !test.isPending ? (
+            <span
+              className={
+                result === "accepted"
+                  ? "text-pos-700 dark:text-[#9ae600]"
+                  : result === "rejected"
+                    ? "text-destructive"
+                    : "text-muted-foreground"
+              }
+            >
+              {t(`registry.testResult.${result}`)}
+            </span>
+          ) : null}
+        </p>
       </div>
-      <Button
-        type="button"
-        variant="outline"
-        size="xs"
-        onClick={handleDelete}
-        loading={del.isPending}
-        className={cn(
-          "h-8 gap-1.5 px-2.5",
-          confirming
-            ? "border-destructive/40 bg-neg-100 dark:bg-[#4d0218]/60 text-neg-700 dark:text-[#ff637e] hover:bg-destructive/15"
-            : "text-muted-foreground hover:text-foreground"
-        )}
-      >
-        <RiDeleteBinLine className="size-3.5" />
-        {confirming ? "Confirm" : "Delete"}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          className="h-8 gap-1.5 px-2.5"
+          loading={test.isPending}
+          onClick={() => test.mutate(credential.id)}
+          aria-label={t("registry.testNamed", { name: credential.label })}
+        >
+          <RiPlugLine className="size-3.5" />
+          {t("registry.test")}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          className="h-8 gap-1.5 px-2.5"
+          onClick={() => setEditing(true)}
+          aria-label={t("registry.editNamed", { name: credential.label })}
+        >
+          <RiPencilLine className="size-3.5" />
+          {t("common:edit")}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          onClick={handleDelete}
+          loading={del.isPending}
+          aria-label={t(
+            confirming ? "registry.confirmDeleteNamed" : "registry.deleteNamed",
+            { name: credential.label }
+          )}
+          className={cn(
+            "h-8 gap-1.5 px-2.5",
+            confirming
+              ? "border-destructive/40 bg-neg-100 dark:bg-[#4d0218]/60 text-neg-700 dark:text-[#ff637e] hover:bg-destructive/15"
+              : "text-muted-foreground hover:text-foreground"
+          )}
+        >
+          <RiDeleteBinLine className="size-3.5" />
+          {t(confirming ? "common:confirm" : "common:delete")}
+        </Button>
+      </div>
+      <RegistryCredentialDialog
+        open={editing}
+        onOpenChange={(next) => {
+          setEditing(next)
+          // The last result may describe the login that was just replaced.
+          if (!next) test.reset()
+        }}
+        credential={credential}
+      />
     </li>
   )
 }
 
-function EmptyState({ onCreate }: { onCreate: () => void }): React.JSX.Element {
+function EmptyState({
+  onChoose,
+}: {
+  onChoose: (id: RegistryProviderId) => void
+}): React.JSX.Element {
   const { t } = useTranslation("settings")
   return (
-    <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-panel-border bg-panel-inset px-6 py-12 text-center">
-      <div className="flex size-12 items-center justify-center rounded-full bg-muted">
-        <RiShip2Line className="size-6 text-muted-foreground" />
-      </div>
+    <div className="space-y-5 rounded-xl border border-dashed border-panel-border bg-panel-inset p-5 sm:p-6">
       <div className="space-y-1">
-        <p className="text-sm font-medium">{t("registry.empty")}</p>
-        <p className="max-w-sm text-xs text-muted-foreground">
+        <h2 className="text-sm font-medium">{t("registry.empty")}</h2>
+        <p className="max-w-prose text-sm text-muted-foreground">
           {t("registry.emptyHint")}
         </p>
       </div>
-      <Button size="sm" onClick={onCreate}>
-        <RiAddLine className="size-4" />
-        New credential
-      </Button>
+      <RegistryProviderPicker onChoose={onChoose} className="lg:grid-cols-3" />
     </div>
   )
 }

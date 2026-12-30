@@ -18,11 +18,11 @@ import {
   cloudflareMessage,
   useCloudflareApplications,
 } from "../../lib/cloudflare"
-import { usePurgeAppCloudflareCdn } from "../../lib/apps/hooks"
 import { useDomainAccess } from "../../lib/domains"
 import { useDateFormat } from "../../lib/time-zone"
 import { AccessBadge } from "../domains/DomainCard"
-import { Confirmation, Problem } from "./Controls"
+import { Problem } from "./Controls"
+import { PurgeDialog } from "./PurgeDialog"
 import type { ColumnDef } from "@workspace/ui/components/data-table"
 import type { CloudflareApplication, CloudflareZone } from "@ploydok/shared"
 
@@ -126,7 +126,6 @@ function RowActions({
   onPurged: () => void
 }) {
   const { t } = useTranslation("cloudflare")
-  const purge = usePurgeAppCloudflareCdn(app.id)
   const [confirm, setConfirm] = React.useState(false)
   const cdn = activeCdn(app)
   const settings = {
@@ -165,10 +164,7 @@ function RowActions({
           </DropdownMenuItem>
           {cdn?.status === "configured" && (
             <DropdownMenuItem
-              onSelect={() => {
-                purge.reset()
-                setConfirm(true)
-              }}
+              onSelect={() => setConfirm(true)}
             >
               {t("apps.purge")}
             </DropdownMenuItem>
@@ -176,21 +172,11 @@ function RowActions({
         </DropdownMenuContent>
       </DropdownMenu>
       {confirm && cdn && (
-        <Confirmation
-          title={t("apps.purge")}
-          description={t("purgeHint", { host: cdn.hostname })}
-          confirm={t("apps.purge")}
-          pending={purge.isPending}
-          error={purge.error}
+        <PurgeDialog
+          appId={app.id}
+          host={cdn.hostname}
           onClose={() => setConfirm(false)}
-          onConfirm={() =>
-            purge.mutate(undefined, {
-              onSuccess: () => {
-                setConfirm(false)
-                onPurged()
-              },
-            })
-          }
+          onPurged={onPurged}
         />
       )}
     </div>

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
+import { useParams } from "@tanstack/react-router"
+import { RiArrowRightUpLine, RiRestartLine } from "@remixicon/react"
+import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import { Button } from "@workspace/ui/components/button"
-import { Input } from "@workspace/ui/components/input"
 import {
   Field,
   FieldContent,
@@ -11,6 +13,16 @@ import {
   FieldGroup,
   FieldLabel,
 } from "@workspace/ui/components/field"
+import { Input } from "@workspace/ui/components/input"
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@workspace/ui/components/tabs"
+import { appDeploymentPath } from "../../lib/organizations"
+import { replayDelivery } from "../../lib/webhooks"
+import { JsonCode } from "../code/JsonCode"
 import {
   Dialog,
   DialogContent,
@@ -19,54 +31,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../i18n/dialog"
-import { DECISION_LABELS, replayDelivery } from "../../lib/webhooks"
-import type { WebhookDelivery } from "../../lib/webhooks"
+import { TILE } from "../monitoring/surface"
+import { CommitMessage } from "./CommitMessage"
+import { DecisionBadge } from "./DecisionBadge"
 import type { ApiError } from "../../lib/api"
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-function safeIsoString(value: string | null | undefined): string {
-  if (!value) return "—"
-  const d = new Date(value)
-  return Number.isNaN(d.getTime()) ? "—" : d.toISOString()
-}
-
-// ---------------------------------------------------------------------------
-// Sub-components
-// ---------------------------------------------------------------------------
-
-interface TabButtonProps {
-  active: boolean
-  onClick: () => void
-  children: React.ReactNode
-}
-
-function TabButton({
-  active,
-  onClick,
-  children,
-}: TabButtonProps): React.JSX.Element {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={[
-        "-mb-px inline-flex items-center border-b-2 px-3 py-2 text-xs font-medium transition-colors",
-        active
-          ? "border-primary text-foreground"
-          : "border-transparent text-muted-foreground hover:text-foreground",
-      ].join(" ")}
-    >
-      {children}
-    </button>
-  )
-}
-
-// ---------------------------------------------------------------------------
-// DeliveryDetailsDialog
-// ---------------------------------------------------------------------------
+import type { WebhookDelivery } from "../../lib/webhooks"
 
 interface DeliveryDetailsDialogProps {
   delivery: WebhookDelivery | null
@@ -89,6 +58,7 @@ function ReplayTotpDialog({
   deliveryId: string
   onReplayed: (newDeliveryId: string) => void
 }): React.JSX.Element {
+  const { t } = useTranslation(["workspace", "common"])
   const [totpCode, setTotpCode] = React.useState("")
   const [pending, setPending] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -102,7 +72,7 @@ function ReplayTotpDialog({
 
   const handleReplay = async (): Promise<void> => {
     if (totpCode.length !== 6) {
-      setError("Please enter a 6-digit TOTP code.")
+      setError(t("deliveries.totpRequired"))
       return
     }
     setError(null)
@@ -111,15 +81,15 @@ function ReplayTotpDialog({
       const result = await replayDelivery(appId, deliveryId, totpCode)
       onOpenChange(false)
       onReplayed(result.delivery_id)
-      toast.success("Delivery replayed successfully")
+      toast.success(t("deliveries.replayed"))
     } catch (err) {
       const apiErr = err as ApiError
       if (apiErr.code === "replay_limit_reached") {
-        setError("Replay limit reached (max 10 per delivery).")
+        setError(t("deliveries.replayLimit"))
       } else if (apiErr.code === "replay_payload_missing") {
-        setError("Original payload has expired and cannot be replayed.")
+        setError(t("deliveries.payloadExpired"))
       } else {
-        setError(apiErr.message ?? "Replay failed. Check your TOTP code.")
+        setError(apiErr.message || t("deliveries.replayFailed"))
       }
     } finally {
       setPending(false)
@@ -130,10 +100,9 @@ function ReplayTotpDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Confirm redeliver</DialogTitle>
+          <DialogTitle>{t("deliveries.confirmRedeliver")}</DialogTitle>
           <DialogDescription className="leading-6">
-            Re-run this delivery through the push handler. Filters and
-            auto-deploy rules still apply.
+            {t("deliveries.confirmRedeliverHint")}
           </DialogDescription>
         </DialogHeader>
 
@@ -141,11 +110,9 @@ function ReplayTotpDialog({
           <Field data-invalid={Boolean(error)}>
             <FieldContent className="gap-1">
               <FieldLabel htmlFor="replay-totp-code">
-                TOTP confirmation code
+                {t("deliveries.totpLabel")}
               </FieldLabel>
-              <FieldDescription>
-                Enter the 6-digit code from your authenticator app.
-              </FieldDescription>
+              <FieldDescription>{t("deliveries.totpHint")}</FieldDescription>
             </FieldContent>
             <Input
               id="replay-totp-code"
@@ -172,7 +139,7 @@ function ReplayTotpDialog({
             onClick={() => onOpenChange(false)}
             disabled={pending}
           >
-            Cancel
+            {t("common:cancel")}
           </Button>
           <Button
             size="sm"
@@ -180,7 +147,7 @@ function ReplayTotpDialog({
             loading={pending}
             disabled={totpCode.length !== 6}
           >
-            {pending ? "Replaying…" : "Redeliver"}
+            {pending ? t("deliveries.replaying") : t("deliveries.redeliver")}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -195,162 +162,163 @@ export function DeliveryDetailsDialog({
   onOpenChange,
   onDeliveryReplayed,
 }: DeliveryDetailsDialogProps): React.JSX.Element {
-  const [activeTab, setActiveTab] = React.useState<
-    "payload" | "decision" | "build"
-  >("payload")
+  const { t, i18n } = useTranslation(["workspace", "common"])
+  const { orgSlug } = useParams({ strict: false })
   const [replayDialogOpen, setReplayDialogOpen] = React.useState(false)
-
-  React.useEffect(() => {
-    if (open) setActiveTab("payload")
-  }, [open])
 
   if (!delivery) return <></>
 
-  const hasPayload = delivery.payloadSample != null
-  const hasBuild = Boolean(delivery.buildId)
+  // A missed push found by polling: no payload was received, so none can be
+  // replayed.
+  const catchUp = delivery.deliveryExternalId?.startsWith("catch-up:") ?? false
+  const date = (value: string) =>
+    new Date(value).toLocaleString(i18n.resolvedLanguage, {
+      dateStyle: "medium",
+      timeStyle: "medium",
+    })
+  const payload = delivery.payloadSample
+  const elapsedMs = delivery.processedAt
+    ? Date.parse(delivery.processedAt) - Date.parse(delivery.receivedAt)
+    : null
+  const facts: Array<[label: string, value: React.ReactNode]> = [
+    [
+      t("deliveries.reason"),
+      delivery.decision === "enqueued"
+        ? t("deliveries.reasonEnqueued")
+        : delivery.decisionReason,
+    ],
+    [
+      t("deliveries.source"),
+      t(`deliveries.sources.${catchUp ? "catchUp" : delivery.source}`),
+    ],
+    [t("deliveries.receivedAt"), date(delivery.receivedAt)],
+    [
+      t("deliveries.processingTime"),
+      elapsedMs === null
+        ? null
+        : elapsedMs < 1000
+          ? t("deliveries.underOneSecond")
+          : `${Math.round(elapsedMs / 1000)} s`,
+    ],
+    [
+      t("deliveries.signatureValid"),
+      catchUp
+        ? null
+        : t(delivery.signatureValid ? "deliveries.yes" : "deliveries.no"),
+    ],
+    [t("deliveries.retryCount"), delivery.retryCount || null],
+    [
+      t("deliveries.build"),
+      delivery.buildId && orgSlug ? (
+        <a
+          href={appDeploymentPath(orgSlug, appId, delivery.buildId)}
+          className="inline-flex items-center gap-1 text-primary hover:underline"
+        >
+          {t("deliveries.viewLogs")}
+          <RiArrowRightUpLine className="size-4" aria-hidden="true" />
+        </a>
+      ) : null,
+    ],
+  ]
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl">
-        <DialogHeader>
-          <DialogTitle className="text-sm font-medium">
-            Delivery details
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-2xl">
+        <DialogHeader className="pr-8">
+          <DialogTitle className="flex flex-wrap items-center gap-2">
+            {t("deliveries.details")}
+            <DecisionBadge
+              decision={delivery.decision}
+              reason={delivery.decisionReason}
+            />
           </DialogTitle>
+          <DialogDescription className="font-mono text-xs break-all">
+            {[
+              delivery.event,
+              delivery.ref?.replace(/^refs\/(heads|tags)\//, ""),
+              delivery.commitSha?.slice(0, 7),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </DialogDescription>
         </DialogHeader>
 
-        {/* Tabs */}
-        <nav
-          aria-label="Delivery sections"
-          className="flex border-b border-border"
+        <Tabs
+          key={delivery.id}
+          defaultValue="payload"
+          className="flex min-h-0 flex-1 flex-col gap-3"
         >
-          <TabButton
-            active={activeTab === "payload"}
-            onClick={() => setActiveTab("payload")}
+          <TabsList aria-label={t("deliveries.sections")}>
+            <TabsTrigger value="payload" className="px-2.5">
+              {t("deliveries.payload")}
+            </TabsTrigger>
+            <TabsTrigger value="details" className="px-2.5">
+              {t("deliveries.overview")}
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="payload" className="flex min-h-0 flex-col">
+            {payload == null ? (
+              <p className="rounded-xl bg-panel p-4 text-sm text-muted-foreground">
+                {t("deliveries.payloadMissing")}
+              </p>
+            ) : (
+              <JsonCode value={payload} label={t("deliveries.payload")} />
+            )}
+          </TabsContent>
+          <TabsContent
+            value="details"
+            className="scrollbar-thin min-h-0 overflow-y-auto"
           >
-            Payload
-          </TabButton>
-          <TabButton
-            active={activeTab === "decision"}
-            onClick={() => setActiveTab("decision")}
-          >
-            Decision
-          </TabButton>
-          <TabButton
-            active={activeTab === "build"}
-            onClick={() => setActiveTab("build")}
-          >
-            Build
-          </TabButton>
-        </nav>
-
-        {/* Tab content */}
-        <div className="min-h-[200px]">
-          {activeTab === "payload" && (
-            <div className="max-h-80 overflow-auto rounded-md bg-muted/50 p-3">
-              {hasPayload ? (
-                <pre className="font-mono text-xs break-words whitespace-pre-wrap">
-                  {JSON.stringify(delivery.payloadSample, null, 2)}
-                </pre>
-              ) : (
-                <p className="text-xs text-muted-foreground italic">
-                  Payload not available (expired or not stored).
-                </p>
-              )}
-            </div>
-          )}
-
-          {activeTab === "decision" && (
-            <div className="space-y-3 text-xs">
-              <div className="grid grid-cols-[1fr_2fr] gap-2">
-                <span className="text-muted-foreground">Decision</span>
-                <span className="font-medium">
-                  {DECISION_LABELS[delivery.decision]}
-                </span>
-              </div>
-              {delivery.decisionReason && (
-                <div className="grid grid-cols-[1fr_2fr] gap-2">
-                  <span className="text-muted-foreground">Reason</span>
-                  <span>{delivery.decisionReason}</span>
-                </div>
-              )}
-              <div className="grid grid-cols-[1fr_2fr] gap-2">
-                <span className="text-muted-foreground">Signature valid</span>
-                <span>{delivery.signatureValid ? "Yes" : "No"}</span>
-              </div>
-              <div className="grid grid-cols-[1fr_2fr] gap-2">
-                <span className="text-muted-foreground">Received at</span>
-                <span className="font-mono">
-                  {safeIsoString(delivery.receivedAt)}
-                </span>
-              </div>
-              {delivery.processedAt && (
-                <div className="grid grid-cols-[1fr_2fr] gap-2">
-                  <span className="text-muted-foreground">Processed at</span>
-                  <span className="font-mono">
-                    {safeIsoString(delivery.processedAt)}
-                  </span>
-                </div>
-              )}
-              <div className="grid grid-cols-[1fr_2fr] gap-2">
-                <span className="text-muted-foreground">Source</span>
-                <span>{delivery.source}</span>
-              </div>
-              {delivery.retryCount > 0 && (
-                <div className="grid grid-cols-[1fr_2fr] gap-2">
-                  <span className="text-muted-foreground">Retry count</span>
-                  <span>{delivery.retryCount}</span>
-                </div>
-              )}
-            </div>
-          )}
-
-          {activeTab === "build" && (
-            <div className="text-xs">
-              {hasBuild ? (
-                <div className="space-y-2">
-                  <p className="text-muted-foreground">
-                    This delivery triggered a build.
+            <div className="space-y-2 rounded-2xl bg-panel p-2">
+              <dl className="grid gap-2 sm:grid-cols-2">
+                {facts.map(([label, value]) =>
+                  value === null || value === undefined ? null : (
+                    <div key={label} className={TILE}>
+                      <dt className="text-xs text-muted-foreground">{label}</dt>
+                      <dd className="mt-1 min-w-0 font-medium break-words text-foreground">
+                        {value}
+                      </dd>
+                    </div>
+                  )
+                )}
+              </dl>
+              {delivery.commitMessage ? (
+                <section className={TILE} aria-label={t("deliveries.commit")}>
+                  <p className="mb-2 flex items-center justify-between gap-3 text-xs text-muted-foreground">
+                    {t("deliveries.commit")}
+                    <span className="font-mono">
+                      {delivery.commitSha?.slice(0, 7)}
+                    </span>
                   </p>
-                  <a
-                    href={`/apps/${appId}/builds/${delivery.buildId}/logs`}
-                    className="inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline"
-                  >
-                    View build logs →
-                  </a>
-                </div>
-              ) : (
-                <p className="text-muted-foreground italic">
-                  No build was triggered by this delivery.
-                </p>
-              )}
+                  <CommitMessage message={delivery.commitMessage} />
+                </section>
+              ) : null}
             </div>
-          )}
-        </div>
+          </TabsContent>
+        </Tabs>
 
-        {/* Footer — Redeliver */}
-        <div className="flex justify-end border-t border-border pt-3">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setReplayDialogOpen(true)}
-            aria-label="Redeliver this webhook"
-          >
-            ⟲ Redeliver
-          </Button>
-        </div>
+        {catchUp ? null : (
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setReplayDialogOpen(true)}
+              aria-label={t("deliveries.redeliverThis")}
+            >
+              <RiRestartLine aria-hidden="true" />
+              {t("deliveries.redeliver")}
+            </Button>
+          </DialogFooter>
+        )}
       </DialogContent>
 
-      {delivery && (
-        <ReplayTotpDialog
-          open={replayDialogOpen}
-          onOpenChange={setReplayDialogOpen}
-          appId={appId}
-          deliveryId={delivery.id}
-          onReplayed={(newId) => {
-            onDeliveryReplayed?.(newId)
-          }}
-        />
-      )}
+      <ReplayTotpDialog
+        open={replayDialogOpen}
+        onOpenChange={setReplayDialogOpen}
+        appId={appId}
+        deliveryId={delivery.id}
+        onReplayed={(newId) => onDeliveryReplayed?.(newId)}
+      />
     </Dialog>
   )
 }

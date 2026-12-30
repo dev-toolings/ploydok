@@ -13,10 +13,19 @@ import {
   cloudflare_tunnel_routes,
   domains,
   secrets,
+  services,
   type Db,
+  totp_secrets,
 } from "@ploydok/db"
+import { listServicesForProject } from "@ploydok/db/queries"
+import { removeAppFromCloudflare } from "../cloudflare/cleanup"
+import { createDomainRecords } from "../cloudflare/domain-records"
+import { tunnelPublisher } from "../cloudflare/publications"
+import type { TunnelRuntime } from "../cloudflare/runtime"
+import { publishTunnelHosts } from "../cloudflare/tunnel-hosts"
 import { createCloudflareRouter, type CloudflareEnv } from "./cloudflare"
 import { createCdnRouter } from "./apps-cdn"
+import { createAppsDomainsRouter } from "./apps-domains"
 import { purgeCloudflareForApp } from "../cloudflare/purge"
 import {
   getCaddyTlsOptionsForDomain,
@@ -42,6 +51,10 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
   let token: string
   let installCalls: number
   let routeHost: string
+  // What Caddy serves to tunnels, by app.
+  let served: Record<string, string[]>
+  let dropped: string[]
+  let runConnector: boolean
   // Overrides one Cloudflare answer; null falls through to the fixture.
   let intercept: (
     path: string,
@@ -137,8 +150,19 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
       created_at: now,
       updated_at: now,
     })
+    await db.insert(domains).values({
+      id: "site-" + org,
+      app_id: appId,
+      hostname: "app.example.test",
+      verify_token: "proof",
+      created_at: now,
+      updated_at: now,
+    })
     installCalls = 0
     routeHost = "app.localhost"
+    served = {}
+    dropped = []
+    runConnector = false
     intercept = () => null
     router = new Hono<CloudflareEnv>()
     router.use("*", async (c, next) => {
@@ -151,10 +175,37 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
         fetchFn,
         runtime: {
           routeHost: async () => routeHost,
-          origin: async () => "http://caddy:8181",
-          install: async () => {
+          origin: async () => "http://caddy:8088",
+          tunnelHosts: async (id) => served[id] ?? [],
+          publish: (id) =>
+            publishTunnelHosts(
+              db,
+              { setTunnelHosts: async (app, hosts) => void (served[app] = hosts) },
+              id
+            ),
+          dropDomain: async (id) => void dropped.push(id),
+          waitForDns: async (hostname) => {
+            // The name must exist at Cloudflare before anybody hears about it.
+            const known = [...cf.records.values()].some(
+              (r) => r.name === hostname
+            )
+            for (const tunnel of cf.tunnels.values()) tunnel.status = "healthy"
+            return known
+          },
+          install: async (project, _user, name) => {
             installCalls++
-            throw new Error("offline")
+            if (!runConnector) throw new Error("offline")
+            const id = "svc-" + crypto.randomUUID()
+            await db.insert(services).values({
+              id,
+              project_id: project,
+              name,
+              slug: id,
+              status: "running",
+              template_id: "cloudflared",
+              compose_raw: "",
+            })
+            return id
           },
           action: async () => {
             throw new Error("unexpected connector action")
@@ -163,6 +214,7 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
       })
     )
     router.route("/apps", createCdnRouter(db, { cloudflareFetch: fetchFn }))
+    router.route("/apps", createAppsDomainsRouter(db, fetchFn))
   })
 
   afterEach(async () => {
@@ -265,8 +317,19 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
       await listDomainAccess(db, appId, ["a.test"], async () => "cloudflare")
     ).toEqual([
       { hostname: "a.test", access: "cloudflare" },
-      { hostname, access: "tunnel" },
+      { hostname, access: "tunnel", tunnel: "configured" },
     ])
+    // A lookup during the publication would poison the resolver's cache.
+    await db
+      .update(cloudflare_tunnel_routes)
+      .set({ status: "pending" })
+      .where(eq(cloudflare_tunnel_routes.hostname, hostname))
+    const asked: string[] = []
+    await listDomainAccess(db, appId, ["a.test"], async (name) => {
+      asked.push(name)
+      return "unknown"
+    })
+    expect(asked).toEqual(["a.test"])
   })
 
   it("scopes record edits to the selected zone and checks the version on deletion", async () => {
@@ -331,6 +394,139 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
     expect((await send("GET", cdn)).data.mode).toBe("off")
   })
 
+  it("refuses a hostname the app does not answer and finds the tunnel origin itself", async () => {
+    await connect()
+    const put = (body: object) =>
+      send("PUT", cdn + "/cloudflare", { zone_id: cf.zone.id, ...body })
+    const stray = await put({ hostname: "typo.example.test", origin: "192.0.2.10" })
+    expect(stray.data.error.code).toBe("CF_HOST_NOT_ATTACHED")
+    expect(
+      (await put({ hostname: "app.example.test" })).data.error.code
+    ).toBe("CF_ORIGIN_REQUIRED")
+    expect(cf.rules).toHaveLength(0)
+
+    await db
+      .update(apps)
+      .set({ status: "running", domain: routeHost })
+      .where(eq(apps.id, appId))
+    runConnector = true
+    const hostname = org + ".example.test"
+    expect(
+      (await send("POST", base + "/publications", { hostname, appId })).status
+    ).toBe(200)
+    const before = [...cf.records.values()]
+    const cached = await put({ hostname })
+    expect(cached.data.cloudflare.origin).toEndWith(".cfargotunnel.com")
+    expect(cf.rules).toHaveLength(1)
+    // The tunnel keeps its record: the CDN neither rewrites nor claims it.
+    expect([...cf.records.values()]).toEqual(before)
+    expect(cached.data.cloudflare.dns_record_id).toBeNull()
+  })
+
+  it("removes the CDN with the tunnel hostname, only once confirmed", async () => {
+    await connect()
+    runConnector = true
+    await db
+      .update(apps)
+      .set({ status: "running", domain: routeHost })
+      .where(eq(apps.id, appId))
+    const hostname = org + ".example.test"
+    await send("POST", base + "/publications", { hostname, appId })
+    await send("PUT", cdn + "/cloudflare", {
+      zone_id: cf.zone.id,
+      hostname,
+      headers: { "X-Demo": "1" },
+    })
+    expect(cf.rules).toHaveLength(1)
+    expect(await listDomainAccess(db, appId, [])).toContainEqual({
+      hostname,
+      access: "tunnel",
+      tunnel: "configured",
+      cdn: true,
+    })
+
+    const url = base + "/publications/" + hostname
+    const refused = await send("DELETE", url)
+    expect(refused.status).toBe(409)
+    expect(refused.data.error.code).toBe("CF_CDN_ATTACHED")
+    expect(cf.rules).toHaveLength(1)
+    expect(served[appId]).toEqual([hostname])
+
+    // Cloudflare refuses the rule: the address must survive for a retry.
+    intercept = (path, method) =>
+      method === "DELETE" && path.includes("/rules/") ? refuse() : null
+    expect((await send("DELETE", url + "?remove_cdn=true")).status).toBe(403)
+    expect(served[appId]).toEqual([hostname])
+    expect((await send("GET", cdn + "/cloudflare")).data).toMatchObject({
+      status: "failed",
+      last_sync_error: "CF_PERMISSION",
+    })
+
+    intercept = () => null
+    expect((await send("DELETE", url + "?remove_cdn=true")).status).toBe(200)
+    expect(cf.rules).toHaveLength(0)
+    expect(served[appId]).toEqual([])
+    expect([...cf.records.values()].some((r) => r.name === hostname)).toBeFalse()
+    expect((await send("GET", cdn + "/cloudflare")).data.status).toBeNull()
+    expect((await send("GET", cdn)).data).toMatchObject({
+      mode: "off",
+      cache_paths: [],
+      headers: {},
+    })
+  })
+
+  it("asks before a direct domain takes its CDN away", async () => {
+    await connect()
+    runConnector = true
+    await db
+      .update(apps)
+      .set({ status: "running", domain: routeHost })
+      .where(eq(apps.id, appId))
+    await db.insert(totp_secrets).values({
+      id: "totp-" + org,
+      user_id: owner.id,
+      secret_encrypted: "x",
+      verified_at: new Date(),
+    })
+    const { hostname } = input()
+    const url = "/apps/" + appId + "/domains/site-" + org
+    const enable = async () =>
+      expect(
+        (await send("PUT", cdn + "/cloudflare", input())).data.ready
+      ).toBeTrue()
+
+    // Moving it to a tunnel.
+    await enable()
+    const move = (removeCdn?: boolean) =>
+      send("POST", base + "/publications", { hostname, appId, removeCdn })
+    expect((await move()).data.error.code).toBe("CF_CDN_ATTACHED")
+    expect(cf.records.size).toBe(1)
+    expect((await move(true)).status).toBe(200)
+    expect(cf.rules).toHaveLength(0)
+    expect([...cf.records.values()].map((r) => r.type)).toEqual(["CNAME"])
+
+    // Deleting it.
+    await send("DELETE", base + "/publications/" + hostname)
+    const now = new Date()
+    await db.insert(domains).values({
+      id: "site-" + org,
+      app_id: appId,
+      hostname,
+      verify_token: "proof",
+      created_at: now,
+      updated_at: now,
+    })
+    await enable()
+    expect((await send("DELETE", url)).data.error.code).toBe("CF_CDN_ATTACHED")
+    expect(cf.rules).toHaveLength(1)
+    const gone = await router.request(url + "?remove_cdn=true", {
+      method: "DELETE",
+    })
+    expect(gone.status).toBe(204)
+    expect(cf.rules).toHaveLength(0)
+    expect(cf.records.size).toBe(0)
+  })
+
   it("reconciles an existing ruleset, stores the rule ID and stops both purge paths when disabled", async () => {
     await connect()
     const foreign = {
@@ -357,6 +553,10 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
     expect(
       (await send("GET", cdn + "/cloudflare")).data.last_purged_at
     ).toBeTruthy()
+    expect(
+      (await send("POST", cdn + "/cloudflare/purge", { paths: ["no-slash"] }))
+        .status
+    ).toBe(400)
     expect((await send("PUT", cdn, { mode: "off" })).status).toBe(200)
     expect(cf.rules[0]).toEqual(foreign)
     expect(cf.rules[1]!.enabled).toBeFalse()
@@ -562,7 +762,7 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
     expect(cf.rules[0]!.enabled).toBeTrue()
   })
 
-  it("recovers a tunnel route after a lost response without taking a foreign route", async () => {
+  it("publishes the public hostname, switches apps and recovers a lost response", async () => {
     await connect()
     const id = (
       await send("POST", base + "/tunnels", {
@@ -572,57 +772,311 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
     ).data.id as string
     const path = base + "/tunnels/" + id + "/routes"
     const hostname = org + ".example.test"
-    const rename = async (domain: string) => {
-      routeHost = domain
-      await db
-        .update(apps)
-        .set({ status: "running", domain })
-        .where(eq(apps.id, appId))
-    }
-    const save = (previousOrigin?: string) =>
-      send("PUT", path, {
-        zoneId: cf.zone.id,
-        hostname,
-        appId,
-        requireAccess: false,
-        ...(previousOrigin && { previousOrigin }),
-      })
-    const remove = () =>
-      send("DELETE", path + "/" + hostname, { confirm: hostname })
-    const loseResponse = async (previousOrigin: string) => {
-      intercept = (url, method, forward) =>
-        method === "PUT" && url.endsWith("/configurations")
-          ? forward().then(() => Promise.reject(new Error("lost")))
-          : null
-      expect((await save(previousOrigin)).status).toBe(502)
-      intercept = () => null
-    }
-    const header = () => cf.configs.get(id)!.ingress[0]!.originRequest!
     const first = org + "-1.localhost"
     const second = org + "-2.localhost"
-    const third = org + "-3.localhost"
-    await rename(first)
-    expect((await save()).status).toBe(200)
-
-    await rename(second)
-    await loseResponse(first)
-    expect(header().httpHostHeader).toBe(second)
-    expect((await save(first)).status).toBe(200)
-
-    await rename(third)
-    await loseResponse(second)
-    // The state left when the API dies right after Cloudflare applied it.
+    const other = "other-" + org
+    const now = new Date()
     await db
-      .update(cloudflare_tunnel_routes)
-      .set({ status: "pending" })
-      .where(eq(cloudflare_tunnel_routes.hostname, hostname))
-    header().httpHostHeader = "foreign.localhost"
-    expect((await save(second)).status).toBe(409)
+      .update(apps)
+      .set({ status: "running", domain: first })
+      .where(eq(apps.id, appId))
+    await db.insert(apps).values({
+      id: other,
+      project_id: org,
+      name: other,
+      slug: other,
+      status: "running",
+      domain: second,
+      created_at: now,
+      updated_at: now,
+    })
+    const save = (app: string, previousOrigin?: string, requireAccess = false) => {
+      routeHost = app === appId ? first : second
+      return send("PUT", path, {
+        zoneId: cf.zone.id,
+        hostname,
+        appId: app,
+        requireAccess,
+        ...(previousOrigin && { previousOrigin }),
+      })
+    }
+    const remove = () =>
+      send("DELETE", path + "/" + hostname, { confirm: hostname })
+    const rule = () => cf.configs.get(id)!.ingress[0]!
+    const saved = async () =>
+      (
+        await db
+          .select()
+          .from(cloudflare_tunnel_routes)
+          .where(eq(cloudflare_tunnel_routes.hostname, hostname))
+      )[0]!
+
+    expect((await save(appId)).status).toBe(200)
+    // The app must see the address visitors use, not its internal name.
+    expect(rule()).toMatchObject({
+      hostname,
+      service: "http://caddy:8088",
+      originRequest: { httpHostHeader: hostname },
+    })
+    expect(served).toEqual({ [appId]: [hostname] })
+
+    // Access was requested but is not set up: the new app must stay private.
+    expect((await save(other, first, true)).status).toBe(409)
+    expect(served).toEqual({ [appId]: [hostname] })
+
+    // Cloudflare applied the change but its answer was lost.
+    intercept = (url, method, forward) =>
+      method === "PUT" && url.endsWith("/configurations")
+        ? forward().then(() => Promise.reject(new Error("lost")))
+        : null
+    expect((await save(other, first)).status).toBe(502)
+    intercept = () => null
+    expect(await saved()).toMatchObject({ app_id: other, status: "failed" })
+    expect(served).toEqual({ [appId]: [], [other]: [hostname] })
+    expect((await save(other, first)).status).toBe(409)
+    expect((await save(other, second)).status).toBe(200)
+    expect((await saved()).status).toBe("configured")
+
+    // A rule somebody else wrote for this hostname is never overwritten.
+    rule().originRequest!.httpHostHeader = "foreign.localhost"
+    expect((await save(other, second)).status).toBe(409)
     expect((await remove()).status).toBe(409)
-    header().httpHostHeader = third
+    rule().originRequest!.httpHostHeader = hostname
     expect((await remove()).status).toBe(200)
     expect(cf.configs.get(id)!.ingress).toEqual([
       { service: "http_status:404" },
     ])
+    expect(served[other]).toEqual([])
+  })
+  it("creates the DNS of a custom domain without touching existing records", async () => {
+    const options = { fetchFn, publicHost: "203.0.114.7" }
+    const domain = {
+      id: "dom-" + org,
+      hostname: "shop.example.test",
+      verify_token: "proof",
+    }
+    const create = (over: object = {}, host = options.publicHost) =>
+      createDomainRecords(
+        db,
+        org,
+        { ...domain, ...over },
+        { ...options, publicHost: host }
+      )
+    const names = () =>
+      [...cf.records.values()].map((r) => `${r.type} ${r.name} ${r.content}`)
+    expect(await create()).toBe("skipped")
+    await connect()
+    // Nobody could reach these from the Internet.
+    for (const host of ["localhost", "192.168.1.20"])
+      expect(await create({}, host)).toBe("skipped")
+    expect(await create({ hostname: "shop.other.test" })).toBe("skipped")
+    expect(cf.records.size).toBe(0)
+
+    expect(await create()).toBe("created")
+    expect(names().sort()).toEqual([
+      "A shop.example.test 203.0.114.7",
+      "TXT _ploydok-verify.shop.example.test proof",
+    ])
+    expect([...cf.records.values()].some((r) => r.proxied)).toBeFalse()
+    expect(await create()).toBe("exists")
+    expect(cf.records.size).toBe(2)
+
+    // The managed CDN may switch the proxy on for our own record.
+    await db.insert(domains).values({
+      id: "shop-" + org,
+      app_id: appId,
+      hostname: domain.hostname,
+      verify_token: "proof",
+      created_at: new Date(),
+      updated_at: new Date(),
+    })
+    const proxied = { ...input(), hostname: domain.hostname, origin: "203.0.114.7" }
+    expect((await send("PUT", cdn + "/cloudflare", proxied)).data.ready).toBeTrue()
+    expect(cf.records.size).toBe(2)
+
+    cf.records.set("mine", {
+      id: "mine",
+      type: "A",
+      name: "taken.example.test",
+      content: "198.51.100.9",
+      proxied: false,
+      ttl: 1,
+      modified_on: "",
+    })
+    expect(await create({ hostname: "taken.example.test" })).toBe("conflict")
+    expect(cf.records.size).toBe(3)
+    cf.behavior.rejectDns = true
+    expect(await create({ hostname: "late.example.test" })).toBe("failed")
+  })
+
+  it("removes only its own Cloudflare objects when an app is deleted", async () => {
+    await connect()
+    const now = new Date()
+    const hostname = org + ".example.test"
+    const domain = {
+      id: "dom-" + org,
+      app_id: appId,
+      hostname: "shop-" + hostname,
+      verify_token: "proof",
+      created_at: now,
+      updated_at: now,
+    }
+    await db.insert(domains).values(domain)
+    await createDomainRecords(db, org, domain, {
+      fetchFn,
+      publicHost: "203.0.114.7",
+    })
+    expect(
+      (await send("PUT", cdn + "/cloudflare", input())).data.ready
+    ).toBeTrue()
+    const id = (
+      await send("POST", base + "/tunnels", {
+        name: "demo",
+        accountId: cf.accountId,
+      })
+    ).data.id as string
+    await db
+      .update(apps)
+      .set({ status: "running", domain: routeHost })
+      .where(eq(apps.id, appId))
+    expect(
+      (
+        await send("PUT", base + "/tunnels/" + id + "/routes", {
+          zoneId: cf.zone.id,
+          hostname,
+          appId,
+          requireAccess: false,
+        })
+      ).status
+    ).toBe(200)
+    const foreign = {
+      id: "mine",
+      type: "TXT",
+      name: domain.hostname,
+      content: "keep me",
+      proxied: false,
+      ttl: 1,
+      modified_on: "",
+    }
+    cf.records.set("mine", foreign)
+    expect(cf.records.size).toBe(5)
+
+    // Cloudflare is down: say what is left instead of failing.
+    intercept = () => Promise.reject(new Error("offline"))
+    const leftovers = await removeAppFromCloudflare(db, appId, fetchFn)
+    expect(leftovers).toHaveLength(4)
+    expect(leftovers.join()).toContain(hostname)
+
+    intercept = () => null
+    expect(await removeAppFromCloudflare(db, appId, fetchFn)).toEqual([])
+    expect([...cf.records.values()]).toEqual([foreign])
+    expect(cf.rules).toEqual([])
+    expect(cf.configs.get(id)!.ingress).toEqual([
+      { service: "http_status:404" },
+    ])
+  })
+  it("publishes an app in one step and shares one tunnel", async () => {
+    await connect()
+    await db
+      .update(apps)
+      .set({ status: "running", domain: routeHost })
+      .where(eq(apps.id, appId))
+    const publish = (hostname: string, app = appId) =>
+      send("POST", base + "/publications", { hostname, appId: app })
+    const one = org + ".example.test"
+    const two = "two-" + one
+
+    expect((await publish("app.other.test")).data.error.code).toBe("CF_ZONE")
+    cf.records.set("mine", {
+      id: "mine",
+      type: "A",
+      name: "taken.example.test",
+      content: "198.51.100.9",
+      proxied: false,
+      ttl: 1,
+      modified_on: "",
+    })
+    expect((await publish("taken.example.test")).data.error.code).toBe(
+      "CF_DNS_CONFLICT"
+    )
+    // Neither refusal may leave a tunnel behind.
+    expect(cf.tunnels.size).toBe(0)
+
+    expect((await publish(one)).data.error.code).toBe("CF_INSTALL")
+    runConnector = true
+    expect((await publish(one)).data).toEqual({ live: true })
+    expect((await publish(two)).status).toBe(200)
+    expect(cf.tunnels.size).toBe(1)
+    expect(installCalls).toBe(2)
+    expect([...cf.tunnels.values()][0]!.name).toBe("ploydok-" + org)
+    expect(served[appId]!.sort()).toEqual([one, two].sort())
+    expect(await listServicesForProject(db, org)).toEqual([])
+    expect(
+      await listDomainAccess(db, appId, [], async () => "unknown")
+    ).toContainEqual({ hostname: one, access: "tunnel", tunnel: "configured" })
+
+    expect((await publish(one, "someone-else")).status).toBe(409)
+    expect((await send("DELETE", base + "/publications/" + one)).status).toBe(
+      200
+    )
+    expect((await send("DELETE", base + "/publications/" + one)).status).toBe(
+      404
+    )
+    expect(served[appId]).toEqual([two])
+    expect([...cf.records.values()].map((r) => r.name).sort()).toEqual(
+      ["taken.example.test", two].sort()
+    )
+  })
+
+  it("moves a hostname between direct access and the tunnel", async () => {
+    await connect()
+    runConnector = true
+    const publicHost = "203.0.114.7"
+    const hostname = org + ".example.test"
+    const now = new Date()
+    const direct = {
+      id: "dom-" + org,
+      app_id: appId,
+      hostname,
+      verify_token: "proof",
+      created_at: now,
+      updated_at: now,
+    }
+    await db
+      .update(apps)
+      .set({ status: "running", domain: routeHost })
+      .where(eq(apps.id, appId))
+    await db.insert(domains).values(direct)
+    expect(
+      await createDomainRecords(db, org, direct, { fetchFn, publicHost })
+    ).toBe("created")
+    const types = () => [...cf.records.values()].map((r) => r.type).sort()
+
+    expect(
+      (await send("POST", base + "/publications", { hostname, appId })).status
+    ).toBe(200)
+    expect(types()).toEqual(["CNAME"])
+    expect(dropped).toEqual([direct.id])
+    expect(
+      await db.select().from(domains).where(eq(domains.id, direct.id))
+    ).toEqual([])
+
+    const back = { ...direct, id: "back-" + org }
+    await db.insert(domains).values(back)
+    const publisher = tunnelPublisher(
+      db,
+      { publish: async (id: string) => void (served[id] = []) } as TunnelRuntime,
+      fetchFn
+    )
+    // Without a public address the tunnel is the only way in: keep it.
+    expect(
+      await publisher.serveDirectly(org, appId, back, "localhost")
+    ).toBe("skipped")
+    expect(types()).toEqual(["CNAME"])
+    expect(await publisher.serveDirectly(org, appId, back, publicHost)).toBe(
+      "created"
+    )
+    expect(types()).toEqual(["A", "TXT"])
+    expect(served[appId]).toEqual([])
   })
 })

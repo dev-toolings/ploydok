@@ -106,8 +106,16 @@ export function resolveTopbarBreadcrumb(
     return [workspace, navItem("monitoring")]
   }
 
-  if (normalized === "/marketplace") {
-    return [workspace, navItem("marketplace")]
+  if (normalized === "/crons") {
+    return [workspace, navItem("crons")]
+  }
+
+  if (normalized.startsWith("/crons/")) {
+    return [
+      workspace,
+      navItem("crons", ws("/crons")),
+      { label: i18n.t("crons:detail.breadcrumb") },
+    ]
   }
 
   if (normalized === "/deployments") {
@@ -213,15 +221,15 @@ export function resolveTopbarBreadcrumb(
   }
 
   if (normalized === "/disk") {
-    return [platform, navItem("disk")]
+    return [navItem("instance"), navItem("disk")]
+  }
+
+  if (normalized === "/admin/security/advisories") {
+    return [navItem("instance"), navItem("advisories")]
   }
 
   if (normalized === "/shared-env") {
     return [platform, navItem("sharedEnv")]
-  }
-
-  if (normalized === "/scheduled-jobs") {
-    return [platform, navItem("scheduledJobs")]
   }
 
   if (normalized === "/event-webhooks") {

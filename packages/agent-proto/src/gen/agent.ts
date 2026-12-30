@@ -694,6 +694,7 @@ export interface ImageDfResponse {
   categories: DiskUsageCategory[];
   /** Total on-disk size of all image layers. */
   layersSizeBytes: number;
+  /** Every measured consumer, largest first. Older agents send only five. */
   topConsumers: DiskUsageConsumer[];
   /**
    * Conservative estimate: unused exclusive image layers and non-shared

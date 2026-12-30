@@ -67,7 +67,7 @@ if grep -Fq -- '--clobber' "$workflow"; then exit 1; fi
 mkdir -p "$tmp"/{scripts/release-server,installer/templates,bin,out}
 cp "$root/scripts/release-server/package.sh" "$tmp/scripts/release-server/"
 cd "$tmp"
-for file in install.sh server-release get-ploydok.sh quickstart.sh server-updates ploydok-cli ploydok-dr migrate-stack-descriptor \
+for file in install.sh server-release get-ploydok.sh quickstart.sh docker-engine server-updates ploydok-cli ploydok-dr migrate-stack-descriptor \
   ingress-handoff verify-restored-platform verify-release-images templates/docker-stack.yml; do
   echo fixture >"installer/$file"
 done

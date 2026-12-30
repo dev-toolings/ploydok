@@ -17,6 +17,8 @@ const EVENT_COLORS: Record<NotificationEvent, number> = {
   "backup.succeeded": 0x57f287,
   "backup.failed": 0xed4245,
   "backup.stale": 0xf0a500,
+  "cron.failed": 0xed4245,
+  "cron.recovered": 0x57f287,
   "cve.detected": 0xed4245,
   "app.autohealed": 0xf0a500,
   "app.autoheal_failed": 0xed4245,

@@ -32,7 +32,7 @@ import {
   selectAppSnapshot,
 } from "../../../../lib/app-runtime"
 import { useApps } from "../../../../lib/apps"
-import { useMe } from "../../../../lib/auth"
+import { useSessionMe } from "../../../../lib/auth"
 import { useGitHubAppConfig } from "../../../../lib/github"
 import { useOrgMonitoring } from "../../../../lib/org-monitoring"
 import {
@@ -132,7 +132,7 @@ function DashboardPage(): React.JSX.Element {
   const [modalOpen, setModalOpen] = React.useState(create !== undefined)
   const organization = useCurrentOrganization()
   const orgSlug = organization?.slug ?? ""
-  const { data: me } = useMe()
+  const me = useSessionMe()
   const {
     data: apps = [],
     isLoading: appsLoading,

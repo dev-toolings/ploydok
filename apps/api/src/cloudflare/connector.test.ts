@@ -40,7 +40,6 @@ describe("Native connector", () => {
     const service = stack.services[0]!
     expect(service.image).toBe("cloudflare/cloudflared:" + CLOUDFLARED_VERSION)
     expect(service.command).toEqual([
-      "cloudflared",
       "tunnel",
       "--no-autoupdate",
       "run",
@@ -91,18 +90,18 @@ describe("Native connector", () => {
     const managed = {
       hostname: "api.example.test",
       service: "https://gateway",
-      originRequest: { httpHostHeader: "app.localhost" },
+      originRequest: { httpHostHeader: "api.example.test" },
     }
-    const result = changeIngress(config, managed.hostname, null, managed)
+    const result = changeIngress(config, managed.hostname, false, managed)
     expect(result.ingress).toEqual([managed, external, fallback])
     expect(
-      changeIngress(result, managed.hostname, "app.localhost", null)
+      changeIngress(result, managed.hostname, true, null)
     ).toEqual(config)
     expect(() =>
-      changeIngress(config, external.hostname, null, managed)
+      changeIngress(config, external.hostname, false, managed)
     ).toThrow("CF_ROUTE_CONFLICT")
     expect(() =>
-      changeIngress({ ingress: [] }, managed.hostname, null, managed)
+      changeIngress({ ingress: [] }, managed.hostname, false, managed)
     ).toThrow("CF_TUNNEL_CONFIG")
   })
 

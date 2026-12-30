@@ -1,7 +1,36 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { index, integer, pgTable, text, timestamp } from "drizzle-orm/pg-core"
+import {
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+} from "drizzle-orm/pg-core"
 import { apps } from "./apps"
 import { users } from "./users"
+
+/**
+ * What a successful build actually put online, frozen at deploy time. App
+ * settings describe the next deployment; this describes the running one.
+ * Holds no readable secret: environment values are read when a release is
+ * applied, and the Compose file, which can contain some, is encrypted.
+ */
+export type BuildRelease = {
+  runtimePort: number | null
+  healthcheckPath: string | null
+  healthcheckPort: number | null
+  healthcheckIntervalS: number | null
+  healthcheckTimeoutS: number | null
+  healthcheckRetries: number | null
+  healthcheckStartPeriodS: number | null
+  /** Encrypted repository Compose file, see sealComposeSource. */
+  composeSource?: string
+  /** Compose service name to the image, pinned by digest, it was deployed with. */
+  composeImages?: Record<string, string>
+  /** Directory name under the app's static root. */
+  staticRelease?: string
+}
 
 export const builds = pgTable(
   "builds",
@@ -40,6 +69,8 @@ export const builds = pgTable(
     }),
     container_id: text("container_id"),
     runtime_ref: text("runtime_ref"),
+    // Null for builds that predate release records.
+    release: jsonb("release").$type<BuildRelease>(),
     commit_sha: text("commit_sha"),
     commit_message: text("commit_message"),
     log_path: text("log_path"),

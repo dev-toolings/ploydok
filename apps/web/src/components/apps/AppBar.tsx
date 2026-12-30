@@ -3,7 +3,7 @@ import * as React from "react"
 import { Link } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 import { Button } from "@workspace/ui/components/button"
-import { RiExternalLinkLine, RiTerminalBoxLine } from "@remixicon/react"
+import { RiExternalLinkLine } from "@remixicon/react"
 import { tabsListVariants } from "@workspace/ui/components/tabs"
 import { useTabShortcuts } from "../../lib/hooks/use-tab-shortcuts"
 import { resolveDisplayedAppState } from "../../lib/app-runtime"
@@ -13,10 +13,9 @@ import {
   useCurrentOrganizationSlug,
 } from "../../lib/organizations"
 import { useRecheckAppRouting } from "../../lib/apps"
-import { AppHeaderActions } from "./AppHeaderActions"
+import { AppActionsMenu } from "./AppActionsMenu"
 import { AppIcon } from "./AppIcon"
 import { AppStatusBadge } from "./AppStatusBadge"
-import { DeleteAppButton } from "./DeleteAppButton"
 import type { AppDetail } from "../../lib/apps"
 import type { AppHealth } from "../../lib/app-runtime"
 
@@ -47,7 +46,7 @@ export function AppBar({ app }: { app: AppDetail }): React.JSX.Element {
   const { t } = useTranslation("apps")
   const currentOrgSlug = useCurrentOrganizationSlug()
   useTabShortcuts(app.id, currentOrgSlug)
-  const { data: monitoring } = useMonitoring()
+  const { data: monitoring, isLoading: monitoringLoading } = useMonitoring()
   const displayedState = resolveDisplayedAppState(app, monitoring?.containers)
   const displayedApp = React.useMemo(
     () => ({ ...app, status: displayedState.status ?? app.status }),
@@ -67,44 +66,16 @@ export function AppBar({ app }: { app: AppDetail }): React.JSX.Element {
     [app.id, currentOrgSlug, displayedApp.status]
   )
 
-  const shellHref = currentOrgSlug
-    ? organizationPath(currentOrgSlug, `apps/${app.id}/shell`)
-    : `/apps/${app.id}/shell`
-  const shellDisabled = displayedApp.status !== "running"
   const routingActionRequired = app.routing?.status === "action_required"
   const routingCheck = useRecheckAppRouting(app.id)
 
   return (
     <div className="flex w-full shrink-0 flex-col gap-4 px-4 py-4 md:px-8">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-        <AppIdentity app={displayedApp} health={displayedState.health} />
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <AppHeaderActions app={displayedApp} />
-          {shellDisabled ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled
-              className="gap-1.5"
-              title={t("nav.availableWhenRunning", {
-                status: displayedApp.status,
-              })}
-            >
-              <RiTerminalBoxLine className="size-4" aria-hidden="true" />
-              {t("nav.shell")}
-            </Button>
-          ) : (
-            <Button size="sm" variant="ghost" asChild className="gap-1.5">
-              <Link to={shellHref as never}>
-                <RiTerminalBoxLine className="size-4" aria-hidden="true" />
-                {t("nav.shell")}
-              </Link>
-            </Button>
-          )}
-          <DeleteAppButton app={app} />
-        </div>
-      </div>
+      <AppIdentity
+        app={displayedApp}
+        health={displayedState.health}
+        healthLoading={monitoringLoading}
+      />
 
       {routingActionRequired ? (
         <RoutingActionBanner
@@ -139,6 +110,7 @@ export function AppBar({ app }: { app: AppDetail }): React.JSX.Element {
           )
         )}
       </nav>
+      <AppActionsMenu app={displayedApp} />
     </div>
   )
 }
@@ -206,9 +178,11 @@ function RoutingActionBanner({
 function AppIdentity({
   app,
   health,
+  healthLoading,
 }: {
   app: AppDetail
   health: AppHealth | null
+  healthLoading: boolean
 }): React.JSX.Element {
   const { t } = useTranslation("apps")
   return (
@@ -222,7 +196,11 @@ function AppIdentity({
           >
             {app.name}
           </h1>
-          <AppStatusBadge status={app.status} health={health} />
+          <AppStatusBadge
+            status={app.status}
+            health={health}
+            healthLoading={healthLoading}
+          />
         </div>
         {app.domain ? (
           <a

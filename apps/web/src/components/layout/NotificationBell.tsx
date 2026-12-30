@@ -7,6 +7,7 @@ import {
 } from "@remixicon/react"
 import { Link } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
+import { Skeleton } from "@workspace/ui/components/skeleton"
 import { resolveNotificationHref } from "../../lib/notification-destinations"
 import { useNotifications } from "../../lib/notifications"
 import { useCurrentOrganizationSlug } from "../../lib/organizations"
@@ -18,7 +19,8 @@ function cx(...values: Array<string | false | null | undefined>): string {
 
 export function NotificationBell(): React.JSX.Element {
   const { t } = useTranslation("settings")
-  const { state, markAllRead, markReadFailed } = useNotifications()
+  const { state, markAllRead, markReadFailed, historyLoading } =
+    useNotifications()
   const orgSlug = useCurrentOrganizationSlug()
   const [open, setOpen] = React.useState(false)
   const containerRef = React.useRef<HTMLDivElement>(null)
@@ -131,7 +133,16 @@ export function NotificationBell(): React.JSX.Element {
           {/* The 20 latest events. Read ones stay, dimmed: closing the bell
               marks everything read and must not make the list vanish. */}
           <div className="max-h-[60vh] overflow-y-auto sm:max-h-96">
-            {state.items.length === 0 ? (
+            {state.items.length === 0 && historyLoading ? (
+              <div className="space-y-4 px-3 py-3" aria-busy="true">
+                {[0, 1, 2].map((row) => (
+                  <div key={row} className="space-y-1.5">
+                    <Skeleton className="h-3 w-3/4" />
+                    <Skeleton className="h-2.5 w-24" />
+                  </div>
+                ))}
+              </div>
+            ) : state.items.length === 0 ? (
               <p className="px-3 py-6 text-center text-[13px] text-muted-foreground">
                 {t("notifications.inApp.empty")}
               </p>

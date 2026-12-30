@@ -5,6 +5,7 @@ import {
   deleteRegistryCredential,
   insertRegistryCredential,
   listRegistryCredentials,
+  updateRegistryCredential,
 } from "@ploydok/db/queries";
 import { nanoid } from "nanoid";
 import { z } from "zod";
@@ -13,6 +14,7 @@ import { requireScope } from "../auth/require-scope";
 import { decryptField, encryptField } from "../github/app-credentials";
 import { childLogger } from "../logger";
 import { env } from "../env";
+import { normalizeRegistryHost, verifyRegistryLogin } from "../services/registry-login";
 
 const log = childLogger("registry.routes");
 
@@ -27,6 +29,20 @@ const CreateBody = z.object({
   username: z.string().min(1).max(128),
   password: z.string().min(1).max(512),
 });
+const UpdateBody = CreateBody.partial();
+
+const HOST_INVALID = {
+  error: { code: "REGISTRY_HOST_INVALID", message: "Invalid registry host" },
+};
+const LOGIN_REJECTED = {
+  error: {
+    code: "REGISTRY_LOGIN_REJECTED",
+    message: "The registry rejected this username or token",
+  },
+};
+const NOT_FOUND = {
+  error: { code: "NOT_FOUND", message: "Registry credential not found" },
+};
 
 registryCredentialsRouter.get("/", requireScope("secrets:read"), async (c) => {
   const user = c.get("user");
@@ -51,27 +67,25 @@ registryCredentialsRouter.post("/", requireScope("secrets:write"), async (c) => 
   const body = await c.req.json().catch(() => null);
   const parsed = CreateBody.safeParse(body);
   if (!parsed.success) {
-    return c.json({ error: "invalid_body", details: parsed.error.flatten() }, 400);
+    return c.json(
+      { error: { code: "VALIDATION_ERROR", message: parsed.error.message } },
+      400,
+    );
   }
   const input = parsed.data;
+  const registryHost = normalizeRegistryHost(input.registryHost);
+  if (!registryHost) {
+    return c.json(HOST_INVALID, 400);
+  }
 
-  // Optional dry-run: GET {host}/v2/ with basic auth to confirm credentials work.
-  const baseUrl = input.registryHost.startsWith("http")
-    ? input.registryHost
-    : `https://${input.registryHost}`;
-  try {
-    const basic = Buffer.from(`${input.username}:${input.password}`).toString("base64");
-    const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/v2/`, {
-      headers: { Authorization: `Basic ${basic}` },
-    });
-    if (res.status === 401 || res.status === 403) {
-      return c.json({ error: "invalid_credentials", status: res.status }, 400);
-    }
-    // 200 (anonymous-allowed) or 200 with auth — both acceptable.
-  } catch (err) {
-    log.warn({ err, host: input.registryHost }, "registry probe failed");
-    // Don't hard-fail on network errors — user may be registering for a private
-    // network registry unreachable from the API host. Record a warning only.
+  const login = await verifyRegistryLogin({ ...input, registryHost });
+  if (login === "rejected") {
+    return c.json(LOGIN_REJECTED, 400);
+  }
+  // Saved anyway: the registry may live on a network only the agent reaches.
+  // The response says so, and the UI warns the user.
+  if (login !== "accepted") {
+    log.warn({ host: registryHost, login }, "registry login not verified");
   }
 
   const enc = await encryptField(input.password);
@@ -80,13 +94,100 @@ registryCredentialsRouter.post("/", requireScope("secrets:write"), async (c) => 
     id,
     user_id: user.id,
     label: input.label,
-    registry_host: input.registryHost,
+    registry_host: registryHost,
     username: input.username,
     password_enc: enc.enc,
     password_nonce: enc.nonce,
   });
 
-  return c.json({ id, label: input.label, registryHost: input.registryHost, username: input.username }, 201);
+  return c.json(
+    {
+      id,
+      label: input.label,
+      registryHost,
+      username: input.username,
+      verified: login === "accepted",
+    },
+    201,
+  );
+});
+
+registryCredentialsRouter.patch("/:id", requireScope("secrets:write"), async (c) => {
+  const user = c.get("user");
+  if (!user) return c.json({ error: "unauthenticated" }, 401);
+
+  const parsed = UpdateBody.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json(
+      { error: { code: "VALIDATION_ERROR", message: parsed.error.message } },
+      400,
+    );
+  }
+  const input = parsed.data;
+  const id = c.req.param("id");
+  const current = await getRegistryAuthForCredential(db, user.id, id);
+  if (!current) return c.json(NOT_FOUND, 404);
+
+  const currentHost = normalizeRegistryHost(current.host) ?? current.host;
+  const registryHost =
+    input.registryHost === undefined
+      ? currentHost
+      : normalizeRegistryHost(input.registryHost);
+  if (!registryHost) return c.json(HOST_INVALID, 400);
+  // The stored token was given for one registry: never send it to another.
+  if (registryHost !== currentHost && !input.password) {
+    return c.json(
+      {
+        error: {
+          code: "REGISTRY_PASSWORD_REQUIRED",
+          message: "Enter the password again to change the registry host",
+        },
+      },
+      400,
+    );
+  }
+
+  const username = input.username ?? current.username;
+  // A rename must work even when the stored token has expired.
+  const loginChanged =
+    registryHost !== currentHost ||
+    username !== current.username ||
+    input.password !== undefined;
+  const login = loginChanged
+    ? await verifyRegistryLogin({
+        registryHost,
+        username,
+        password: input.password ?? current.password,
+      })
+    : null;
+  if (login === "rejected") return c.json(LOGIN_REJECTED, 400);
+
+  const enc = input.password ? await encryptField(input.password) : null;
+  const ok = await updateRegistryCredential(db, user.id, id, {
+    registry_host: registryHost,
+    username,
+    ...(input.label !== undefined ? { label: input.label } : {}),
+    ...(enc ? { password_enc: enc.enc, password_nonce: enc.nonce } : {}),
+  });
+  if (!ok) return c.json(NOT_FOUND, 404);
+  return c.json({ id, verified: login === null ? null : login === "accepted" });
+});
+
+registryCredentialsRouter.post("/:id/test", requireScope("secrets:write"), async (c) => {
+  const user = c.get("user");
+  if (!user) return c.json({ error: "unauthenticated" }, 401);
+
+  const current = await getRegistryAuthForCredential(db, user.id, c.req.param("id"));
+  if (!current) return c.json(NOT_FOUND, 404);
+  const registryHost = normalizeRegistryHost(current.host);
+  if (!registryHost) return c.json(HOST_INVALID, 400);
+  return c.json({
+    result: await verifyRegistryLogin({
+      registryHost,
+      username: current.username,
+      password: current.password,
+    }),
+  });
 });
 
 registryCredentialsRouter.delete("/:id", requireScope("secrets:write"), async (c) => {

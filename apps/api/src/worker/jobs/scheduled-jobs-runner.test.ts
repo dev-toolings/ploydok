@@ -21,6 +21,15 @@ mock.module("@ploydok/db/queries", () => ({
   createScheduledJobRun: mockCreateScheduledJobRun,
   getScheduledJob: mockGetScheduledJob,
   listDueJobs: mockListDueJobs,
+  // The locked row is the job itself; no incident opens or closes here.
+  lockScheduledJob: async (...args: unknown[]) => ({
+    failure_threshold: 100,
+    recovery_threshold: 100,
+    failure_streak: 0,
+    success_streak: 0,
+    incident_open: false,
+    ...((await mockGetScheduledJob(...args)) as object),
+  }),
   updateScheduledJob: mockUpdateScheduledJob,
   updateScheduledJobRun: mockUpdateScheduledJobRun,
 }))
@@ -74,6 +83,7 @@ describe("runScheduledJobNow", () => {
       org_id: "org-1",
       name: "Run app command",
       schedule_cron: "0 * * * *",
+      timezone: "UTC",
       kind: "app_exec" as const,
       app_id: "app-1",
       image: null,
@@ -153,7 +163,7 @@ describe("runScheduledJobNow", () => {
     const job = {
       id: "job-app", org_id: "org-1", app_id: "app-1",
       kind: "container_run", image: null, command: ["printf", "%s", 'a b; $(echo unsafe)'],
-      env: {}, timeout_seconds: 5, enabled: true, schedule_cron: "* * * * *",
+      env: {}, timeout_seconds: 5, enabled: true, schedule_cron: "* * * * *", timezone: "UTC",
       next_run_at: null,
     }
     mockGetScheduledJob.mockResolvedValue(job)
@@ -204,6 +214,7 @@ describe("runScheduledJobNow", () => {
       org_id: "org-1",
       name: "Timeout job",
       schedule_cron: "* * * * *",
+      timezone: "UTC",
       kind: "container_run" as const,
       app_id: null,
       image: "alpine:3.20",

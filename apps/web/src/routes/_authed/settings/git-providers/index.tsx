@@ -8,6 +8,7 @@ import {
   RiGithubFill,
   RiGitlabFill,
 } from "@remixicon/react"
+import { Skeleton } from "@workspace/ui/components/skeleton"
 import { cn } from "@workspace/ui/lib/utils"
 import { useTranslation } from "react-i18next"
 import { createPageHead } from "../../../../lib/page-metadata"
@@ -134,11 +135,7 @@ function StatusBadge({
   status: "configured" | "not_configured" | "loading"
 }): React.JSX.Element {
   if (status === "loading") {
-    return (
-      <span className="font-sans text-xs text-muted-foreground">
-        …
-      </span>
-    )
+    return <Skeleton className="h-4 w-20" />
   }
   if (status === "configured") {
     return (

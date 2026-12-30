@@ -18,10 +18,10 @@ import { createInAppStore } from "./notify/in-app-store"
 import { createDb, type Db } from "@ploydok/db"
 import { reconcileIngressOnce } from "./services/ingress-reconcile.js"
 import { bootstrapSetupToken } from "./auth/setup-token"
-import { reconcileRuntimeAppsOnBoot } from "./services/app-runtime-reconciler.js"
 import { reconcileSwarmProjectNetworks } from "./services/projects.js"
 import { reconcileResourceCreations } from "./services/resource-creation-reconciler.js"
 import { migrateDockerAppsToSwarmOnBoot } from "./services/swarm-migration.js"
+import { settleInterruptedRestarts } from "./worker/app-lifecycle.js"
 import {
   assertNoCaseInsensitiveAppDomainDuplicates,
   backfillStorageDestinations,
@@ -141,10 +141,17 @@ async function bootInfra(db: Db): Promise<void> {
   }
 
   try {
-    const result = await reconcileRuntimeAppsOnBoot(db, agent)
-    log.info(result, "runtime app reconcile complete")
+    const remaining = await settleInterruptedRestarts(db)
+    if (remaining > 0) {
+      // The lease of the previous process outlives it by at most 30 seconds.
+      setTimeout(() => {
+        settleInterruptedRestarts(db).catch((err) =>
+          log.warn({ err }, "interrupted restart settlement failed (non-fatal)")
+        )
+      }, 45_000)
+    }
   } catch (err) {
-    log.warn({ err }, "runtime app reconcile failed (non-fatal)")
+    log.warn({ err }, "interrupted restart settlement failed (non-fatal)")
   }
 
   try {

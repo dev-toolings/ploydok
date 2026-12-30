@@ -1,18 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
 import { cn } from "@workspace/ui/lib/utils"
+import { CodeTokens } from "../code/CodeTokens"
 import { TILE } from "../monitoring/surface"
-
-const COLORS = {
-  key: "text-blue-700 dark:text-sky-300",
-  string: "text-emerald-700 dark:text-emerald-300",
-  literal: "text-orange-700 dark:text-orange-300",
-  variable: "text-purple-700 dark:text-purple-300",
-  punctuation: "text-neutral-500 dark:text-neutral-400",
-  comment: "text-neutral-500 italic dark:text-neutral-400",
-}
-
-type Token = { text: string; kind?: keyof typeof COLORS }
+import type { Token } from "../code/CodeTokens"
 
 const KEY =
   /^(\s*)((?:- +)*)("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#"'[\]{},&*!|>][^#]*?)(\s*:)(?=\s|$)/
@@ -57,11 +48,11 @@ function yamlTokens(source: string): Array<Token> {
     const dashes = key ? null : /^(\s*)((?:- +)*-(?: +|$))/.exec(line)
     const head = key ?? dashes
     if (head) {
-      tokens.push({ text: head[1]! }, { text: head[2]!, kind: "punctuation" })
+      tokens.push({ text: head[1] }, { text: head[2], kind: "punctuation" })
       if (key)
         tokens.push(
-          { text: key[3]!, kind: "key" },
-          { text: key[4]!, kind: "punctuation" }
+          { text: key[3], kind: "key" },
+          { text: key[4], kind: "punctuation" }
         )
     }
     const value = line.slice(head?.[0].length ?? 0)
@@ -91,17 +82,7 @@ export function ComposeCode({
         className
       )}
     >
-      <code>
-        {tokens.map(({ text, kind }, index) =>
-          kind && text ? (
-            <span key={index} className={COLORS[kind]}>
-              {text}
-            </span>
-          ) : (
-            text
-          )
-        )}
-      </code>
+      <CodeTokens tokens={tokens} />
     </pre>
   )
 }

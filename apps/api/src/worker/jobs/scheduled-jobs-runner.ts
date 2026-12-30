@@ -3,25 +3,36 @@
  * Scheduled cron: run user-defined scheduled jobs according to their schedule_cron.
  *
  * Ticker runs every 30 seconds. Each tick:
- * 1. SELECT due jobs (next_run_at <= now, enabled=true)
- * 2. Claim the job locally by marking it running and creating a run row
- * 3. Dispatch based on kind:
+ * 1. Close runs left "running" by a stopped process
+ * 2. SELECT due jobs (next_run_at <= now, enabled=true)
+ * 3. Later than the grace period: record a missed run and wait for the next one
+ * 4. Otherwise claim the job by marking it running and creating a run row
+ * 5. Dispatch based on kind:
  *    - app_exec: call agent.containerExec on the app's runtime container
  *    - container_run: start an ephemeral container, exec the command, clean up
- * 4. Update the run record with status/output/error
- * 5. Persist last_run_* and next_run_at on the job row
+ * 6. Update the run record, the incident state and last_run_* on the job row,
+ *    and notify the owner when an incident opens or closes
  */
-import { and, eq, lt } from "drizzle-orm"
-import { CronExpressionParser } from "cron-parser"
-import { apps, projects, scheduled_job_runs, type Db } from "@ploydok/db"
+import { and, eq } from "drizzle-orm"
+import { apps, createRedis, projects, type Db } from "@ploydok/db"
 import {
   createScheduledJobRun,
   getScheduledJob,
   listDueJobs,
+  listStaleJobRuns,
+  lockScheduledJob,
+  purgeScheduledJobRuns,
   updateScheduledJob,
   updateScheduledJobRun,
 } from "@ploydok/db/queries"
+import { env } from "../../env"
 import { childLogger } from "../../logger"
+import { dispatch } from "../../notify/index"
+import {
+  latestOccurrence,
+  nextIncidentState,
+  nextOccurrences,
+} from "../../services/cron-schedule"
 import type { Agent as WrappedAgent } from "../../agent/wrapper"
 import { ensureProjectNetwork } from "../../services/projects"
 import { ephemeralContainerName, resolveRuntimeContainer } from "../../services/runtime-containers"
@@ -32,6 +43,10 @@ let _interval: ReturnType<typeof setInterval> | null = null
 let _isRunning = false
 const _activeJobs = new Set<string>()
 const MAX_CAPTURED_LOG_BYTES = 32 * 1024
+const RUN_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+const MAX_RUNS_PER_JOB = 1000
+const PURGE_INTERVAL_MS = 60 * 60 * 1000
+let _lastPurgeAt = 0
 
 type RunnableJob = NonNullable<Awaited<ReturnType<typeof getScheduledJob>>>
 
@@ -59,10 +74,7 @@ function computeNextRunAt(
   }
 
   try {
-    const interval = CronExpressionParser.parse(job.schedule_cron, {
-      currentDate: now,
-    })
-    return interval.next().toDate()
+    return nextOccurrences(job.schedule_cron, job.timezone, now, 1)[0] ?? null
   } catch (err) {
     log.warn(
       { err, jobId: job.id, cron: job.schedule_cron },
@@ -336,24 +348,6 @@ async function claimScheduledJobRun(
         throw new Error("scheduled job is disabled")
       }
 
-      const staleBefore = new Date(
-        startedAt.getTime() - ((job.timeout_seconds || 300) + 60) * 1000
-      )
-      await tx
-        .update(scheduled_job_runs)
-        .set({
-          status: "timeout",
-          finished_at: startedAt,
-          error: "Previous runner stopped before recording completion",
-        })
-        .where(
-          and(
-            eq(scheduled_job_runs.job_id, job.id),
-            eq(scheduled_job_runs.status, "running"),
-            lt(scheduled_job_runs.started_at, staleBefore)
-          )
-        )
-
       const nextRunAt = computeNextRunAt(job, startedAt, opts.source)
       const run = await createScheduledJobRun(txDb, {
         job_id: job.id,
@@ -363,6 +357,11 @@ async function claimScheduledJobRun(
         exit_code: null,
         output: null,
         error: null,
+        source: opts.source,
+        scheduled_for:
+          opts.source === "tick"
+            ? latestOccurrence(job.schedule_cron, job.timezone, startedAt)
+            : null,
       })
 
       await updateScheduledJob(txDb, job.id, {
@@ -371,7 +370,7 @@ async function claimScheduledJobRun(
         next_run_at: nextRunAt,
       })
 
-      return { job, run, nextRunAt }
+      return { job, run }
     })
   } catch (err) {
     if (isConcurrentRunConstraint(err)) {
@@ -381,67 +380,236 @@ async function claimScheduledJobRun(
   }
 }
 
+type Outcome = {
+  runId: string
+  status: "succeeded" | "failed" | "timeout" | "missed"
+  detail: string | null
+}
+
+/** Updates the streaks and tells the owner when an incident opens or closes. */
+async function recordOutcome(
+  tx: Db,
+  jobId: string,
+  outcome: Outcome,
+  patch: Partial<RunnableJob>
+): Promise<((db: Db) => Promise<void>) | null> {
+  const job = await lockScheduledJob(tx, jobId)
+  // Deleted while it ran: nothing left to update or report.
+  if (!job) return null
+
+  // A paused job keeps its history but no longer opens or closes incidents.
+  const incident = job.enabled
+    ? nextIncidentState(job, outcome.status !== "succeeded")
+    : null
+  await updateScheduledJob(tx, jobId, { ...patch, ...incident })
+  if (!incident || incident.incident_open === job.incident_open) return null
+
+  return (db) =>
+    notifyIncident(
+      db,
+      job,
+      incident.incident_open ? "cron.failed" : "cron.recovered",
+      outcome
+    )
+}
+
+async function notifyIncident(
+  db: Db,
+  job: RunnableJob,
+  event: "cron.failed" | "cron.recovered",
+  outcome: Outcome
+): Promise<void> {
+  const [project] = await db
+    .select({ owner_id: projects.owner_id })
+    .from(projects)
+    .where(eq(projects.id, job.org_id))
+    .limit(1)
+  if (!project) return
+
+  const redis = createRedis(env.REDIS_URL)
+  try {
+    await dispatch(
+      db,
+      redis,
+      event,
+      {
+        // The web app links this notification to the cron page.
+        appId: job.id,
+        appName: job.name,
+        // Notifications are deduplicated on this field: one per run.
+        commitSha: outcome.runId,
+        ...(event === "cron.failed" && outcome.detail
+          ? { errorMessage: outcome.detail }
+          : {}),
+      },
+      { userId: project.owner_id, projectId: job.org_id }
+    )
+  } finally {
+    redis.disconnect()
+  }
+}
+
+/** The run is already stored: a failed notification must not change it. */
+async function sendAfterCommit(
+  db: Db,
+  jobId: string,
+  notify: ((db: Db) => Promise<void>) | null
+): Promise<void> {
+  try {
+    await notify?.(db)
+  } catch (err) {
+    log.warn({ err, jobId }, "cron notification dispatch failed")
+  }
+}
+
+async function finishRun(
+  db: Db,
+  jobId: string,
+  outcome: Outcome,
+  runPatch: Parameters<typeof updateScheduledJobRun>[2]
+) {
+  const finishedAt = new Date()
+  let notify: ((db: Db) => Promise<void>) | null = null
+  const updatedRun = await db.transaction(async (tx) => {
+    const txDb = tx as unknown as Db
+    const updated = await updateScheduledJobRun(txDb, outcome.runId, {
+      ...runPatch,
+      status: outcome.status,
+      finished_at: finishedAt,
+    })
+    notify = await recordOutcome(txDb, jobId, outcome, {
+      last_run_at: finishedAt,
+      last_run_status: outcome.status,
+    })
+    return updated
+  })
+  await sendAfterCommit(db, jobId, notify)
+  return updatedRun
+}
+
+/** Claims the job, then runs it. `completion` settles when the run is stored. */
+export async function startScheduledJobRun(
+  db: Db,
+  agent: WrappedAgent,
+  jobId: string,
+  opts: { allowDisabled?: boolean; source: "tick" | "manual" }
+) {
+  const { job, run } = await claimScheduledJobRun(db, jobId, opts)
+  _activeJobs.add(jobId)
+  const completion = executeClaimedRun(db, agent, job, run.id).finally(() =>
+    _activeJobs.delete(jobId)
+  )
+  return { run, completion }
+}
+
 export async function runScheduledJobNow(
   db: Db,
   agent: WrappedAgent,
   jobId: string,
   opts: { allowDisabled?: boolean; source: "tick" | "manual" }
 ) {
-  const claimed = await claimScheduledJobRun(db, jobId, opts)
-  _activeJobs.add(jobId)
+  const { completion } = await startScheduledJobRun(db, agent, jobId, opts)
+  return completion
+}
+
+async function executeClaimedRun(
+  db: Db,
+  agent: WrappedAgent,
+  job: RunnableJob,
+  runId: string
+) {
+  const timeoutMs = (job.timeout_seconds || 300) * 1000
+  let status: "succeeded" | "failed" | "timeout" = "failed"
+  let exitCode: number | null = null
+  let stdout = ""
+  let stderr = ""
+  let detail: string | null = null
 
   try {
-    const { job, run, nextRunAt } = claimed
-    const timeoutMs = (job.timeout_seconds || 300) * 1000
-    let status: "succeeded" | "failed" | "timeout" = "failed"
-    let exitCode: number | null = null
-    let stdout = ""
-    let stderr = ""
-
-    try {
-      const result =
-        job.kind === "app_exec"
-          ? await executeAppCommand(db, agent, job, timeoutMs)
-          : await executeContainerCommand(db, agent, job, timeoutMs)
-      exitCode = result.exitCode
-      stdout = result.stdout
-      stderr = result.stderr
-      status = result.exitCode === 0 ? "succeeded" : "failed"
-    } catch (err) {
-      status = err instanceof ScheduledJobTimeoutError ? "timeout" : "failed"
-      stderr = [stderr, err instanceof Error ? err.message : String(err)]
-        .filter(Boolean)
-        .join("\n")
-    }
-
-    const finishedAt = new Date()
-
-    return db.transaction(async (tx) => {
-      const txDb = tx as unknown as Db
-      const updatedRun = await updateScheduledJobRun(txDb, run.id, {
-        status,
-        exit_code: exitCode,
-        output: truncateLog(stdout),
-        error: truncateLog(stderr),
-        finished_at: finishedAt,
-      })
-
-      await updateScheduledJob(txDb, job.id, {
-        last_run_at: finishedAt,
-        last_run_status: status,
-        next_run_at: nextRunAt,
-      })
-
-      return updatedRun
-    })
-  } finally {
-    _activeJobs.delete(jobId)
+    const result =
+      job.kind === "app_exec"
+        ? await executeAppCommand(db, agent, job, timeoutMs)
+        : await executeContainerCommand(db, agent, job, timeoutMs)
+    exitCode = result.exitCode
+    stdout = result.stdout
+    stderr = result.stderr
+    status = result.exitCode === 0 ? "succeeded" : "failed"
+    // Captured logs can hold secrets: only the exit code leaves the run page.
+    if (status === "failed") detail = `Exit code ${result.exitCode}`
+  } catch (err) {
+    status = err instanceof ScheduledJobTimeoutError ? "timeout" : "failed"
+    stderr = err instanceof Error ? err.message : String(err)
+    detail = stderr
   }
+
+  return finishRun(
+    db,
+    job.id,
+    { runId, status, detail },
+    {
+      exit_code: exitCode,
+      output: truncateLog(stdout),
+      error: truncateLog(stderr),
+    }
+  )
+}
+
+/** Runs still "running" after their timeout belong to a stopped process. */
+async function closeStaleRuns(db: Db, now: Date): Promise<void> {
+  for (const run of await listStaleJobRuns(db, now)) {
+    if (_activeJobs.has(run.job_id)) continue
+    const error = "Previous runner stopped before recording completion"
+    await finishRun(
+      db,
+      run.job_id,
+      { runId: run.id, status: "timeout", detail: error },
+      { error }
+    )
+  }
+}
+
+/** Stores a missed run and moves the job to its next planned time. */
+async function recordMissedRun(
+  db: Db,
+  jobId: string,
+  now: Date
+): Promise<void> {
+  const overlapping = _activeJobs.has(jobId)
+  const detail = overlapping
+    ? "The previous run was still in progress"
+    : "Ploydok could not start this run on time"
+  let notify: ((db: Db) => Promise<void>) | null = null
+  await db.transaction(async (tx) => {
+    const txDb = tx as unknown as Db
+    const job = await lockScheduledJob(txDb, jobId)
+    // Edited, paused or already handled since the tick read it.
+    if (!job?.enabled || !job.next_run_at || job.next_run_at > now) return
+    const run = await createScheduledJobRun(txDb, {
+      job_id: job.id,
+      started_at: now,
+      finished_at: now,
+      status: "missed",
+      error: detail,
+      source: "tick",
+      scheduled_for: job.next_run_at,
+    })
+    notify = await recordOutcome(
+      txDb,
+      job.id,
+      { runId: run.id, status: "missed", detail },
+      {
+        next_run_at: computeNextRunAt(job, now, "tick"),
+        ...(overlapping ? {} : { last_run_status: "missed" as const }),
+      }
+    )
+  })
+  await sendAfterCommit(db, jobId, notify)
 }
 
 export async function runScheduledJobsTick(
   db: Db,
-  agent: WrappedAgent
+  agent: WrappedAgent,
+  now = new Date()
 ): Promise<{ queued: number; skipped: number }> {
   if (_isRunning) {
     log.debug("tick already running, skipping")
@@ -451,10 +619,25 @@ export async function runScheduledJobsTick(
   _isRunning = true
 
   try {
+    await closeStaleRuns(db, now)
+
     let queued = 0
+    let skipped = 0
     const dueJobs = await listDueJobs(db)
 
     for (const job of dueJobs) {
+      try {
+        const due = latestOccurrence(job.schedule_cron, job.timezone, now)
+        if (now.getTime() - due.getTime() > job.grace_seconds * 1000) {
+          skipped++
+          await recordMissedRun(db, job.id, now)
+          continue
+        }
+      } catch (err) {
+        log.error({ err, jobId: job.id }, "scheduled job could not be planned")
+        continue
+      }
+
       log.info(
         { jobId: job.id, name: job.name, cron: job.schedule_cron },
         "job due — running"
@@ -475,7 +658,16 @@ export async function runScheduledJobsTick(
       })
     }
 
-    return { queued, skipped: 0 }
+    if (now.getTime() - _lastPurgeAt > PURGE_INTERVAL_MS) {
+      _lastPurgeAt = now.getTime()
+      await purgeScheduledJobRuns(
+        db,
+        new Date(now.getTime() - RUN_RETENTION_MS),
+        MAX_RUNS_PER_JOB
+      )
+    }
+
+    return { queued, skipped }
   } finally {
     _isRunning = false
   }

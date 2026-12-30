@@ -21,6 +21,7 @@ import {
   RiStopCircleLine,
   RiTeamLine,
   RiTerminalBoxLine,
+  RiTimerLine,
 } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 import {
@@ -57,6 +58,7 @@ const PALETTE_NAV_KEYS = {
   "nav-services": "services",
   "nav-deployments": "deployments",
   "nav-marketplace": "marketplace",
+  "nav-crons": "crons",
   "nav-monitoring": "monitoring",
   "nav-members": "members",
   "nav-audit": "audit",
@@ -77,6 +79,7 @@ interface NavEntry {
   to: string
   orgPathSuffix?: string
   params?: Record<string, string>
+  search?: Record<string, unknown>
   adminOnly?: boolean
 }
 
@@ -157,7 +160,15 @@ const NAV_ITEMS: Array<NavEntry> = [
     section: "Navigation",
     icon: RiShapesLine,
     to: "/dashboard",
-    orgPathSuffix: "marketplace",
+    orgPathSuffix: "services",
+    search: { marketplace: true },
+  },
+  {
+    id: "nav-crons",
+    section: "Navigation",
+    icon: RiTimerLine,
+    to: "/dashboard",
+    orgPathSuffix: "crons",
   },
   {
     id: "nav-monitoring",
@@ -325,8 +336,12 @@ function CommandPaletteContent({
     : undefined
 
   const handleNavSelect = React.useCallback(
-    (to: string, params?: Record<string, string>) => {
-      void router.navigate({ to, params } as Parameters<
+    (
+      to: string,
+      params?: Record<string, string>,
+      search?: Record<string, unknown>
+    ) => {
+      void router.navigate({ to, params, search } as Parameters<
         typeof router.navigate
       >[0])
       onClose()
@@ -402,7 +417,9 @@ function CommandPaletteContent({
                 <CommandItem
                   key={item.id}
                   value={`nav ${section} ${label} ${hint}`}
-                  onSelect={() => handleNavSelect(target, item.params)}
+                  onSelect={() =>
+                    handleNavSelect(target, item.params, item.search)
+                  }
                 >
                   <Icon className="size-4" />
                   <span className="flex-1 truncate">{label}</span>
@@ -476,7 +493,7 @@ export function CommandPalette({
 
 // ---------------------------------------------------------------------------
 // CommandPaletteRoot — consumes the shared context from CommandPaletteProvider
-// so the header CommandBar and the palette share one open/close state.
+// so the search buttons and the palette share one open/close state.
 // ---------------------------------------------------------------------------
 
 export function CommandPaletteRoot(): React.JSX.Element {

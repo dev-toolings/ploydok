@@ -103,15 +103,16 @@ export function NewResourceMenu({
         </DropdownMenuItem>
         <DropdownMenuItem asChild>
           <Link
-            to="/orgs/$orgSlug/marketplace"
+            to="/orgs/$orgSlug/services"
             params={{ orgSlug }}
             search={
               project
                 ? {
+                    marketplace: true,
                     applicationProjectId: project.id,
                     applicationEnvironmentId: environmentId,
                   }
-                : {}
+                : { marketplace: true }
             }
           >
             <RiShapesLine />

@@ -29,6 +29,7 @@ function fakeDb(results: unknown[][]) {
     execute: async (query: SQL) => {
       const text = new PgDialect().sqlToQuery(query).sql
       if (text.includes("pg_advisory_xact_lock")) return []
+      if (text.includes("FROM apps")) return [{ status: "running" }]
       if (text.includes("SELECT status, error_message")) return [{ status: "pending" }]
       // No other waiting request competes in these ownership/fencing tests.
       if (text.includes("SELECT waiting.id")) return []

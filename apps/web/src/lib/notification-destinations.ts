@@ -58,6 +58,11 @@ export function resolveNotificationHref(
     return `/orgs/${orgSlug}/databases/${item.appId}`
   }
 
+  // Same here: `appId` carries the cron id.
+  if (item.type === "cron.failed" || item.type === "cron.recovered") {
+    return `/orgs/${orgSlug}/crons/${item.appId}`
+  }
+
   if (ACTIVE_APP_NOTIFICATION_TYPES.has(item.type)) {
     return `/orgs/${orgSlug}/apps/${item.appId}/settings`
   }

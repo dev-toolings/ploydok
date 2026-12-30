@@ -16,6 +16,8 @@ RUN apt-get update \
 
 # Swarm can override USER bun with a host UID. Ignore owner-only checkout modes.
 COPY --chmod=0644 package.json bun.lock ./
+# Read by the platform dependency scan.
+COPY --chmod=0644 agent/Cargo.lock ./agent/Cargo.lock
 COPY apps/api ./apps/api
 COPY apps/web/package.json ./apps/web/package.json
 COPY packages ./packages

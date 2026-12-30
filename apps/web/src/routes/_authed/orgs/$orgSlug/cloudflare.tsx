@@ -228,7 +228,14 @@ function ConnectedPage({
           count: available.length,
           account: accounts.map((a) => a.label).join(", "),
         })
-      : undefined
+      : zones.isLoading
+        ? (
+            <span
+              aria-busy="true"
+              className="inline-block h-4 w-56 max-w-full rounded-md align-middle skeleton-surface"
+            />
+          )
+        : undefined
   return (
     <ShellPage
       title={t("title")}

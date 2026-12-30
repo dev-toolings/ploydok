@@ -66,24 +66,23 @@ use ploydok_proto::agent::{
     ContainerStartRequest, ContainerStartResponse, ContainerStatsRequest, ContainerStopRequest,
     ContainerStopResponse, DiskUsageCategory, DiskUsageConsumer, DockerCleanupRequest,
     DockerCleanupResponse, DockerCleanupSelectedRequest, DockerCleanupSelectedResponse, DumpChunk,
-    DumpRequest, ExecFrame, FileEntry, GetAuditPubkeyRequest, GetAuditPubkeyResponse,
-    HostStatsRequest, HostStatsResponse, ImageBuildRequest, ImageDfRequest, ImageDfResponse,
-    ImagePruneRequest, ImagePruneResponse, ImagePullRequest, ImagePushRequest, ImagePushResponse,
-    ImageRemoveRequest, ImageRemoveResponse, InspectContainerHealthRequest,
-    InspectContainerHealthResponse, ListContainerFilesRequest, ListContainerFilesResponse,
-    ListContainersRequest, ListContainersResponse, ListServiceTasksRequest,
-    ListServiceTasksResponse, LogLine, NetworkConnectRequest, NetworkConnectResponse,
-    NetworkCreateRequest, NetworkCreateResponse, NetworkDisconnectRequest,
-    NetworkDisconnectResponse, NetworkRemoveRequest, NetworkRemoveResponse, PingContainerRequest,
-    PingContainerResponse, PullProgress, ReadContainerFileRequest, ReadContainerFileResponse,
-    RegistryGarbageCollectRequest, RegistryGarbageCollectResponse, RegistryImageDigestRequest,
-    RegistryImageDigestResponse, RestoreChunk, RestoreResult, ServiceCreateRequest,
-    ServiceCreateResponse, ServicePurgeRequest, ServicePurgeResponse, ServiceRemoveRequest,
-    ServiceRemoveResponse, ServiceRollbackRequest, ServiceRollbackResponse, ServiceScaleRequest,
-    ServiceScaleResponse, ServiceUpdateImageRequest, ServiceUpdateImageResponse,
-    SignAuditEntryRequest, SignAuditEntryResponse, StatsFrame, SwarmEnsureSingleNodeRequest,
-    SwarmEnsureSingleNodeResponse, SwarmInfoRequest, SwarmInfoResponse, SwarmServiceSpec,
-    SwarmTaskSnapshot,
+    DumpRequest, ExecFrame, GetAuditPubkeyRequest, GetAuditPubkeyResponse, HostStatsRequest,
+    HostStatsResponse, ImageBuildRequest, ImageDfRequest, ImageDfResponse, ImagePruneRequest,
+    ImagePruneResponse, ImagePullRequest, ImagePushRequest, ImagePushResponse, ImageRemoveRequest,
+    ImageRemoveResponse, InspectContainerHealthRequest, InspectContainerHealthResponse,
+    ListContainerFilesRequest, ListContainerFilesResponse, ListContainersRequest,
+    ListContainersResponse, ListServiceTasksRequest, ListServiceTasksResponse, LogLine,
+    NetworkConnectRequest, NetworkConnectResponse, NetworkCreateRequest, NetworkCreateResponse,
+    NetworkDisconnectRequest, NetworkDisconnectResponse, NetworkRemoveRequest,
+    NetworkRemoveResponse, PingContainerRequest, PingContainerResponse, PullProgress,
+    ReadContainerFileRequest, ReadContainerFileResponse, RegistryGarbageCollectRequest,
+    RegistryGarbageCollectResponse, RegistryImageDigestRequest, RegistryImageDigestResponse,
+    RestoreChunk, RestoreResult, ServiceCreateRequest, ServiceCreateResponse, ServicePurgeRequest,
+    ServicePurgeResponse, ServiceRemoveRequest, ServiceRemoveResponse, ServiceRollbackRequest,
+    ServiceRollbackResponse, ServiceScaleRequest, ServiceScaleResponse, ServiceUpdateImageRequest,
+    ServiceUpdateImageResponse, SignAuditEntryRequest, SignAuditEntryResponse, StatsFrame,
+    SwarmEnsureSingleNodeRequest, SwarmEnsureSingleNodeResponse, SwarmInfoRequest,
+    SwarmInfoResponse, SwarmServiceSpec, SwarmTaskSnapshot,
 };
 
 use crate::audit::{audit, audit_with_client, client_identity_from_request};
@@ -102,6 +101,7 @@ use monitor::Monitor;
 pub mod caddy_runtime;
 mod cleanup;
 mod compose_runtime;
+mod container_files;
 mod db_transfer;
 mod hook_entrypoint;
 pub mod http_probe;
@@ -1693,7 +1693,6 @@ impl Agent for AgentService {
 
         top_consumers.retain(|consumer| consumer.size_bytes > 0);
         top_consumers.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then(a.name.cmp(&b.name)));
-        top_consumers.truncate(5);
 
         Ok(Response::new(ImageDfResponse {
             categories,
@@ -2190,7 +2189,10 @@ impl Agent for AgentService {
                 .await
                 .map_err(|e| bollard_err("list_service_containers", e))?
         } else {
-            self.monitor.list(&req).await
+            self.monitor
+                .list(&req)
+                .await
+                .map_err(|e| bollard_err("list_containers", e))?
         };
         Ok(Response::new(resp))
     }
@@ -2462,9 +2464,8 @@ impl Agent for AgentService {
 
     // ── ListContainerFiles ──────────────────────────────────────────────────
     //
-    // Lists the immediate children of `path` inside the container by exec'ing
-    // GNU `find` with a tab-separated `-printf` template. No shell is invoked,
-    // so the path cannot be interpreted as a script.
+    // Lists the immediate children of `path` inside the container.
+    // See `container_files` for the command and its parser.
 
     async fn list_container_files(
         &self,
@@ -2497,79 +2498,20 @@ impl Agent for AgentService {
             }));
         }
 
-        // `-P` is explicit even though it's `find`'s default — pinning the
-        // behaviour against future changes. With `-P`, symlinks encountered
-        // during traversal are reported but not followed.
-        let cmd = vec![
-            "find",
-            "-P",
-            path.as_str(),
-            "-mindepth",
-            "1",
-            "-maxdepth",
-            "1",
-            "-printf",
-            "%y\t%m\t%s\t%T@\t%U:%G\t%f\n",
-        ];
-
+        let cmd = container_files::list_command(&path);
         let (stdout, exit_code) = exec_capture(&self.docker, &req.container_id, cmd, None).await?;
+        let mut entries = container_files::parse_entries(&path, &stdout);
 
-        if exit_code != 0 {
-            // find returns 1 on missing path / not a dir; surface a soft error
-            // instead of a gRPC error so the client can render an empty list.
+        // An entry that vanishes during the listing (/proc) also fails the
+        // command, so report an error only when nothing could be read.
+        if exit_code != 0 && entries.is_empty() {
             return Ok(Response::new(ListContainerFilesResponse {
                 path,
-                entries: Vec::new(),
+                entries,
                 error: format!("find exited {exit_code}"),
             }));
         }
-
-        let text = String::from_utf8_lossy(&stdout);
-        let mut entries = Vec::new();
-        for line in text.lines() {
-            if line.is_empty() {
-                continue;
-            }
-            let mut parts = line.splitn(6, '\t');
-            let kind = parts.next().unwrap_or("");
-            let mode = parts.next().unwrap_or("");
-            let size_s = parts.next().unwrap_or("0");
-            let mtime_s = parts.next().unwrap_or("0");
-            let owner = parts.next().unwrap_or("");
-            let name = parts.next().unwrap_or("");
-
-            if name.is_empty() {
-                continue;
-            }
-            if !req.show_hidden && name.starts_with('.') {
-                continue;
-            }
-
-            let size: u64 = size_s.parse().unwrap_or(0);
-            // %T@ is a float "1234567890.0000000000" — truncate to seconds.
-            let mtime: i64 = mtime_s
-                .split('.')
-                .next()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-
-            let entry_path = if path == "/" {
-                format!("/{name}")
-            } else {
-                format!("{}/{name}", path.trim_end_matches('/'))
-            };
-
-            entries.push(FileEntry {
-                name: name.to_string(),
-                path: entry_path,
-                is_dir: kind == "d",
-                is_symlink: kind == "l",
-                size,
-                mode: mode.to_string(),
-                mtime,
-                owner: owner.to_string(),
-            });
-        }
+        entries.retain(|entry| req.show_hidden || !entry.name.starts_with('.'));
 
         // Sort: directories first, then alphabetic.
         entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
@@ -3776,6 +3718,36 @@ mod cold_image_tests {
             .await;
         server.await.expect("inspect and update");
         result.expect("scale service");
+    }
+
+    #[tokio::test]
+    async fn listing_right_after_start_asks_docker_instead_of_answering_empty() {
+        let apps = || {
+            Request::new(ListContainersRequest {
+                kind_filter: "app".into(),
+            })
+        };
+        let (service, server, _dir) = mock_docker(vec![
+            ("/containers/json?", 500, r#"{"message":"docker is starting"}"#),
+            ("/containers/json?", 200, r#"[{"Id":"abc","Names":["/ploydok-app-demo.1.x"],"Labels":{"ploydok.kind":"app","ploydok.app_id":"demo"},"State":"running","Status":"Up 2 seconds"}]"#),
+            ("/containers/abc/json", 404, r#"{"message":"gone"}"#),
+            ("/containers/abc/stats", 404, r#"{"message":"gone"}"#),
+        ])
+        .await;
+        service
+            .list_containers(apps())
+            .await
+            .expect_err("an unknown inventory is not an empty one");
+        let listed = service
+            .list_containers(apps())
+            .await
+            .expect("first scan")
+            .into_inner();
+        assert_eq!(listed.containers[0].app_id, "demo");
+        // Served by the cache: the mock has no reply left.
+        let cached = service.list_containers(apps()).await.expect("cache");
+        assert_eq!(cached.into_inner().containers.len(), 1);
+        server.await.expect("scripted requests");
     }
 
     #[tokio::test]

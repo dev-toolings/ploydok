@@ -70,7 +70,14 @@ export function ProjectDeployments({
               active: data.summary.pending + data.summary.running,
               failed: data.summary.failed,
             })
-          : undefined
+          : result.isLoading
+            ? (
+                <span
+                  aria-busy="true"
+                  className="inline-block h-4 w-56 max-w-full rounded align-middle skeleton-surface"
+                />
+              )
+            : undefined
       }
       action={
         compact ? (

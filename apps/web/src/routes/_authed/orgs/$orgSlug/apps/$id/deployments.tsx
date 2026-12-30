@@ -6,9 +6,14 @@ import {
   RiCloseCircleLine,
   RiLoader4Line,
 } from "@remixicon/react"
-import { createFileRoute, useNavigate } from "@tanstack/react-router"
-import { Separator } from "@workspace/ui/components/separator"
+import { createFileRoute } from "@tanstack/react-router"
 import { Skeleton } from "@workspace/ui/components/skeleton"
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@workspace/ui/components/tabs"
 import { createPageHead } from "../../../../../../lib/page-metadata"
 import { DeploymentsTable } from "../../../../../../components/apps/DeploymentsTable"
 import { DeploymentTriggers } from "../../../../../../components/apps/DeploymentTriggers"
@@ -27,6 +32,10 @@ import i18n from "../../../../../../lib/i18n"
 import { appDeploymentPath } from "../../../../../../lib/organizations"
 import type { Build } from "@ploydok/shared"
 import type { BuildStatusEventPayload } from "../../../../../../lib/apps"
+
+const SETTINGS_TABS = ["build", "triggers", "webhooks"] as const
+type SettingsTab = (typeof SETTINGS_TABS)[number]
+const TABS = ["history", ...SETTINGS_TABS] as const
 
 type DeploymentLiveEventType =
   | "build.started"
@@ -130,8 +139,8 @@ function DeploymentLiveBanner({ appId }: { appId: string }): React.JSX.Element {
         aria-busy="true"
         aria-label={label}
       >
-        <span className="size-2 shrink-0 rounded-full skeleton-surface" />
-        <span className="h-2.5 w-24 rounded skeleton-surface" />
+        <span className="size-2 shrink-0 skeleton-surface rounded-full" />
+        <span className="h-2.5 w-24 skeleton-surface rounded" />
       </div>
     )
   }
@@ -169,7 +178,8 @@ function DeploymentLiveBanner({ appId }: { appId: string }): React.JSX.Element {
 function AppDeploymentsTab(): React.JSX.Element {
   const { t } = useTranslation("apps")
   const { orgSlug, id: appId } = Route.useParams()
-  const navigate = useNavigate()
+  const { tab = "history" } = Route.useSearch()
+  const navigate = Route.useNavigate()
 
   const { data: builds, isPending: buildsPending, error } = useBuilds(appId)
   const { data: app, isPending: appPending } = useApp(appId)
@@ -197,65 +207,71 @@ function AppDeploymentsTab(): React.JSX.Element {
     [cancelBuild]
   )
 
-  if (error) {
-    return (
-      <div className="w-full space-y-4 px-4 py-6 md:px-8 md:py-8">
-        <p className="text-sm text-destructive" role="alert">
-          {t("deployments.loadFailed", { message: error.message })}
-        </p>
-      </div>
-    )
-  }
-
   return (
-    <div className="w-full space-y-4 px-4 py-6 md:px-8 md:py-8">
-      <DeploymentLiveBanner appId={appId} />
+    <div className="w-full px-4 py-6 md:px-8 md:py-8">
+      <Tabs
+        value={tab}
+        onValueChange={(value) =>
+          void navigate({
+            search: value === "history" ? {} : { tab: value as SettingsTab },
+          })
+        }
+        className="flex min-w-0 flex-col gap-4"
+      >
+        <TabsList
+          aria-label={t("deployments.tabs.label")}
+          className="max-w-full flex-nowrap justify-start overflow-x-auto overflow-y-hidden"
+        >
+          {TABS.map((value) => (
+            <TabsTrigger key={value} value={value} className="flex-none px-2.5">
+              {t(`deployments.tabs.${value}`)}
+            </TabsTrigger>
+          ))}
+        </TabsList>
 
-      <DeploymentsTable
-        builds={builds ?? []}
-        isLoading={buildsPending}
-        onSelectBuild={handleSelectBuild}
-        onRollback={handleRollback}
-        onCancel={handleCancel}
-      />
+        <TabsContent value="history" className="min-w-0 space-y-4">
+          {error ? (
+            <p className="text-sm text-destructive" role="alert">
+              {t("deployments.loadFailed", { message: error.message })}
+            </p>
+          ) : (
+            <>
+              <DeploymentLiveBanner appId={appId} />
+              <DeploymentsTable
+                builds={builds ?? []}
+                isLoading={buildsPending}
+                onSelectBuild={handleSelectBuild}
+                onRollback={handleRollback}
+                onCancel={handleCancel}
+              />
+            </>
+          )}
+        </TabsContent>
 
-      <Separator />
+        {/* Both tabs hold edit forms: they stay mounted to keep a draft. */}
+        <TabsContent
+          value="build"
+          forceMount
+          className="min-w-0 data-[state=inactive]:hidden"
+        >
+          {app ? (
+            <AppBuildRuntimeSettings app={app} />
+          ) : appPending ? (
+            <Skeleton className="h-64 rounded-lg" />
+          ) : null}
+        </TabsContent>
+        <TabsContent
+          value="triggers"
+          forceMount
+          className="min-w-0 data-[state=inactive]:hidden"
+        >
+          <DeploymentTriggers appId={appId} />
+        </TabsContent>
 
-      {app ? (
-        <>
-          <AppBuildRuntimeSettings app={app} />
-
-          <Separator />
-        </>
-      ) : appPending ? (
-        <>
-          <Skeleton className="h-64 rounded-lg" />
-
-          <Separator />
-        </>
-      ) : null}
-
-      <section className="flex flex-col gap-3">
-        <header>
-          <h2 className="text-sm font-medium">{t("deployments.triggersTitle")}</h2>
-          <p className="text-xs leading-5 text-muted-foreground">
-            {t("deployments.triggersHint")}
-          </p>
-        </header>
-        <DeploymentTriggers appId={appId} />
-      </section>
-
-      <Separator />
-
-      <section className="flex flex-col gap-3">
-        <header>
-          <h2 className="text-sm font-medium">{t("deployments.webhooksTitle")}</h2>
-          <p className="text-xs leading-5 text-muted-foreground">
-            {t("deployments.webhooksHint")}
-          </p>
-        </header>
-        <WebhooksPanel appId={appId} />
-      </section>
+        <TabsContent value="webhooks" className="min-w-0">
+          <WebhooksPanel appId={appId} />
+        </TabsContent>
+      </Tabs>
     </div>
   )
 }
@@ -263,6 +279,10 @@ function AppDeploymentsTab(): React.JSX.Element {
 export const Route = createFileRoute(
   "/_authed/orgs/$orgSlug/apps/$id/deployments"
 )({
+  validateSearch: (search: Record<string, unknown>): { tab?: SettingsTab } => {
+    const tab = SETTINGS_TABS.find((value) => value === search.tab)
+    return tab ? { tab } : {}
+  },
   head: createPageHead("deployments"),
   component: AppDeploymentsTab,
 })

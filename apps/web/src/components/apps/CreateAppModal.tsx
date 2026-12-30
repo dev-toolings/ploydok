@@ -13,6 +13,7 @@ import {
   RiGitlabFill,
   RiInformationLine,
 } from "@remixicon/react"
+import { TableFrame } from "@workspace/ui/components/table-frame"
 import { Button } from "@workspace/ui/components/button"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { Input } from "@workspace/ui/components/input"
@@ -51,6 +52,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../i18n/dialog"
+import { RegistryCredentialDialog } from "../registry/RegistryCredentialDialog"
 import { useCreateApp } from "../../lib/apps"
 import { ApiError, apiFetch } from "../../lib/api"
 import {
@@ -881,7 +883,9 @@ export function CreateAppModal({
   React.useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === "Escape" && !branchDialogOpen) requestClose()
+      // A nested dialog or menu that closes on Escape prevents the default.
+      if (e.key === "Escape" && !e.defaultPrevented && !branchDialogOpen)
+        requestClose()
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
@@ -2205,6 +2209,7 @@ function ImageSection({
 }: ImageSectionProps): React.JSX.Element {
   const { t } = useTranslation("apps")
   const { data: credentials, isLoading } = useRegistryCredentials()
+  const [credentialDialogOpen, setCredentialDialogOpen] = React.useState(false)
 
   return (
     <div className="space-y-4">
@@ -2254,12 +2259,21 @@ function ImageSection({
           </SelectContent>
         </Select>
         <p className="text-xs text-muted-foreground">
-          {t("create.manageCredentials")}{" "}
-          <a className="underline underline-offset-2" href="/settings/registry">
-            {t("create.settingsRegistry")}
-          </a>
-          .
+          {t("create.privateImageHint")}
         </p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => setCredentialDialogOpen(true)}
+        >
+          {t("create.addRegistryCredential")}
+        </Button>
+        <RegistryCredentialDialog
+          open={credentialDialogOpen}
+          onOpenChange={setCredentialDialogOpen}
+          onCreated={onRegistryCredentialIdChange}
+        />
       </div>
 
       <fieldset className="space-y-2">
@@ -2585,9 +2599,9 @@ function DnsRecords({ records }: { records: Array<DomainDnsRecord> }): React.JSX
       {records.length === 0 ? (
         <p className="text-xs text-muted-foreground">{t("create.noDnsRecords")}</p>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-border">
+        <TableFrame>
           <table className="w-full min-w-[28rem] text-left text-xs">
-            <thead className="bg-muted/40 text-muted-foreground">
+            <thead className="text-muted-foreground">
               <tr>
                 <th className="px-3 py-2 font-medium">{t("create.dnsType")}</th>
                 <th className="px-3 py-2 font-medium">{t("create.dnsName")}</th>
@@ -2604,7 +2618,7 @@ function DnsRecords({ records }: { records: Array<DomainDnsRecord> }): React.JSX
               ))}
             </tbody>
           </table>
-        </div>
+        </TableFrame>
       )}
     </div>
   )
@@ -3077,7 +3091,7 @@ function BuildStep({
                   </label>
                   <Input
                     id="healthcheck-port"
-                    type="number"
+                    numeric
                     min={1}
                     max={65535}
                     placeholder="3000"

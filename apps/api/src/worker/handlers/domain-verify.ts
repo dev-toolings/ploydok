@@ -154,7 +154,6 @@ export async function handleDomainVerify(
         db,
         appId: claimed.app_id,
         caddy: caddyClient,
-        cdn: parentApp,
         ...target,
       },
       claimed

@@ -22,8 +22,10 @@ import { createPageHead } from "../../../../../../lib/page-metadata"
 import {
   useCreateDomain,
   useDeleteDomain,
+  useDirectAccess,
   useDomainAccess,
   useDomains,
+  usePublishTunnel,
   useRetryVerification,
   useSwitchTlsMode,
 } from "../../../../../../lib/domains"
@@ -32,10 +34,12 @@ import {
   DomainCard,
 } from "../../../../../../components/domains/DomainCard"
 import { AddDomainDialog } from "../../../../../../components/domains/AddDomainDialog"
+import { TunnelHostRow } from "../../../../../../components/domains/TunnelHostRow"
 import { TlsModeSwitcher } from "../../../../../../components/domains/TlsModeSwitcher"
 import { CdnSection } from "../../../../../../components/apps/CdnSection"
 import { ProtectionSection } from "../../../../../../components/apps/ProtectionSection"
 import { useApp } from "../../../../../../lib/apps"
+import { useCloudflareConnection } from "../../../../../../lib/cloudflare"
 import { useMe } from "../../../../../../lib/auth"
 import type { Domain } from "../../../../../../lib/domains"
 
@@ -43,8 +47,9 @@ const DOCS_BASE_URL = import.meta.env.VITE_DOCS_URL ?? "http://localhost:4321"
 
 function AppDomainsTab(): React.JSX.Element {
   const { t } = useTranslation(["apps", "common"])
-  const { id: routeAppId } = useParams({ strict: false })
+  const { id: routeAppId, orgSlug } = useParams({ strict: false })
   const appId = routeAppId!
+  const org = orgSlug!
 
   const { data: app } = useApp(appId, { subscribeToEvents: false })
   const {
@@ -61,13 +66,17 @@ function AppDomainsTab(): React.JSX.Element {
     useSwitchTlsMode(appId)
   const verification = useRetryVerification(appId)
   const { data: me } = useMe()
-  const { data: accessRows } = useDomainAccess(appId)
+  const { data: accessRows, isLoading: accessLoading } = useDomainAccess(appId)
+  const { data: directAccess = true } = useDirectAccess(appId)
+  // Readable by owners only, like everything that changes Cloudflare.
+  const canTunnel = !!useCloudflareConnection(org).data?.connected
+  const tunnel = usePublishTunnel(org, appId)
   const access = new Map(
-    accessRows?.map((row) => [row.hostname, row.access] as const)
+    accessRows?.map((row) => [row.hostname, row] as const)
   )
-  // Hostnames managed on the Cloudflare page: tunnels and managed CDN.
-  const cloudflareHostnames = [...access.keys()].filter(
-    (hostname) =>
+  // Hostnames without a direct custom domain: tunnels and managed CDN.
+  const cloudflareRows = (accessRows ?? []).filter(
+    ({ hostname }) =>
       hostname !== app?.domain &&
       domains?.every((domain) => domain.hostname !== hostname)
   )
@@ -101,6 +110,9 @@ function AppDomainsTab(): React.JSX.Element {
               </a>
             </Button>
             <AddDomainDialog
+              org={org}
+              appId={appId}
+              directAccess={directAccess}
               onAdd={(params) => createDomain(params)}
               isAdding={isAdding}
               lockReason={lockReason}
@@ -125,7 +137,11 @@ function AppDomainsTab(): React.JSX.Element {
                   />
                 </a>
                 <span className="inline-flex gap-1.5">
-                  <AccessBadge access={access.get(app.domain)} />
+                  {accessLoading ? (
+                    <Skeleton className="h-5 w-16" />
+                  ) : (
+                    <AccessBadge access={access.get(app.domain)?.access} />
+                  )}
                   <Badge variant="secondary">
                     {t("domains.defaultDomain")}
                   </Badge>
@@ -133,25 +149,16 @@ function AppDomainsTab(): React.JSX.Element {
               </div>
             )}
 
-            {cloudflareHostnames.map((hostname) => (
-              <div
-                key={hostname}
-                className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3"
-              >
-                <a
-                  className="inline-flex min-w-0 items-center gap-1.5 text-sm font-medium hover:underline"
-                  href={`https://${hostname}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <span className="min-w-0 break-all">{hostname}</span>
-                  <RiExternalLinkLine
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                </a>
-                <AccessBadge access={access.get(hostname)} />
-              </div>
+            {cloudflareRows.map((row) => (
+              <TunnelHostRow
+                key={row.hostname}
+                appId={appId}
+                org={org}
+                row={row}
+                canManage={canTunnel}
+                directAccess={directAccess}
+                lockReason={lockReason}
+              />
             ))}
 
             {isError ? (
@@ -176,7 +183,7 @@ function AppDomainsTab(): React.JSX.Element {
                   {t("common:retry")}
                 </Button>
               </div>
-            ) : isLoading ? (
+            ) : isLoading || accessLoading ? (
               <div
                 aria-busy="true"
                 className="flex items-center justify-between gap-4 px-4 py-4"
@@ -189,10 +196,29 @@ function AppDomainsTab(): React.JSX.Element {
                 <DomainCard
                   key={domain.id}
                   domain={domain}
-                  access={access.get(domain.hostname)}
-                  onDelete={(id) => deletion.mutate({ domainId: id })}
+                  access={access.get(domain.hostname)?.access}
+                  cdn={access.get(domain.hostname)?.cdn}
+                  onDelete={(id) =>
+                    deletion.mutate({
+                      domainId: id,
+                      removeCdn: access.get(domain.hostname)?.cdn,
+                    })
+                  }
                   onRetry={(id) => verification.mutate({ domainId: id })}
                   onSwitchMode={() => setSwitchTarget(domain)}
+                  onUseTunnel={
+                    canTunnel && !domain.hostname.startsWith("*.")
+                      ? (hostname) =>
+                          tunnel.mutate({
+                            hostname,
+                            removeCdn: access.get(hostname)?.cdn,
+                          })
+                      : undefined
+                  }
+                  isMoving={
+                    tunnel.isPending &&
+                    tunnel.variables.hostname === domain.hostname
+                  }
                   isDeleting={
                     deletion.isPending &&
                     deletion.variables.domainId === domain.id
@@ -204,7 +230,7 @@ function AppDomainsTab(): React.JSX.Element {
                   lockReason={lockReason}
                 />
               ))
-            ) : (
+            ) : cloudflareRows.length > 0 ? null : (
               <div className="flex flex-col items-center px-4 py-10 text-center">
                 <RiGlobalLine
                   className="size-6 text-muted-foreground"

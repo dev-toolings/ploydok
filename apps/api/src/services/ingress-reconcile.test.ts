@@ -20,6 +20,9 @@ mock.module("../caddy/attachment.js", () => ({
     return { attached: 1, skipped: 0, failed: 0 }
   },
 }))
+mock.module("../cloudflare/tunnel-hosts.js", () => ({
+  reconcileTunnelHosts: async () => { events.push("tunnel-routes"); return { hosts: [], failed: 0 } },
+}))
 const { reconcileIngressOnce } = await import("./ingress-reconcile.js")
 
 it("restores all routes after attachment rollout converges", async () => {
@@ -27,7 +30,7 @@ it("restores all routes after attachment rollout converges", async () => {
   const caddy = { ensureRequestLogging: async () => {} }
   const report = await reconcileIngressOnce({ db, caddy, agent: {}, logger: {} } as any)
   expect(events).toEqual([
-    "attachment-start", "attachment-converged", "app-routes", "service-routes", "database-routes",
+    "attachment-start", "attachment-converged", "app-routes", "service-routes", "database-routes", "tunnel-routes",
   ])
   expect(report.ok).toBe(true)
 })

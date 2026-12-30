@@ -686,6 +686,7 @@ EOF
       if [[ -f "$(real_path /etc/systemd/system/ploydok-updates.socket)" ]]; then
         run systemctl disable --now ploydok-refresh.timer ploydok-updates.socket
       fi
+      run rm -f "$(real_path /etc/sudoers.d/ploydok-docker)"
       run systemctl disable --now ploydok.service
       # Also clean a stack deployed while the systemd unit was inactive.
       run bash "$(real_path /usr/local/lib/ploydok/stop-stack.sh)"

@@ -65,6 +65,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
       `"packages": {
   "hono": ["hono@4.12.14", "", {}],
   "@types/bun": ["@types/bun@1.3.12", "", {}],
+  "vite/esbuild": ["esbuild@0.25.0", "", {}],
   "@ploydok/shared": ["@ploydok/shared@workspace:packages/shared"],
 }`,
     )
@@ -80,8 +81,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     const manifests = await collectManifestDependencies(tempDir)
     const dependencies = manifests.flatMap((manifest) => manifest.dependencies)
 
-    expect(dependencies).toHaveLength(2)
-    expect(dependencies.map((dependency) => dependency.name)).toEqual(["@types/bun", "hono"])
+    expect(dependencies).toHaveLength(3)
+    expect(dependencies.map((dependency) => dependency.name)).toEqual(["@types/bun", "esbuild", "hono"])
   })
 })
 

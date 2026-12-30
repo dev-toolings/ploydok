@@ -50,6 +50,8 @@ export interface CaddyServer {
     disable?: boolean
     skip?: string[]
   }
+  trusted_proxies?: { source: "static"; ranges: string[] }
+  client_ip_headers?: string[]
 }
 
 export interface CaddyLayer4Server {
@@ -86,9 +88,11 @@ export interface CaddyMatch {
   host?: string[]
   path?: string[]
   query?: Record<string, string[]>
-  remote_ip?: {
+  /** The visitor behind a trusted proxy, else the peer itself. */
+  client_ip?: {
     ranges: string[]
   }
+  not?: CaddyMatch[]
   file?: {
     root: string
     try_files: string[]

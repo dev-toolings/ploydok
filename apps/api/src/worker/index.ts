@@ -48,10 +48,6 @@ import {
   stopAuditRetentionCron,
 } from "./handlers/audit-retention"
 import {
-  startPurgeWebhookSecretsCron,
-  stopPurgeWebhookSecretsCron,
-} from "./jobs/purge-old-webhook-secrets"
-import {
   startCertExpiryCheckCron,
   stopCertExpiryCheckCron,
 } from "./jobs/cert-expiry-check"
@@ -90,8 +86,12 @@ import {
 } from "./jobs/scheduled-jobs-runner"
 import {
   capturePlatformManifests,
+  cveScanEnabled,
+  findRepoRoot,
   refreshAdvisories,
 } from "../advisories/service"
+import { refreshPlatformStack } from "../advisories/stack"
+import { startPushCatchUpCron, stopPushCatchUpCron } from "./jobs/push-catch-up"
 import { startCveRefreshCron, stopCveRefreshCron } from "./jobs/cve-refresh"
 import {
   startPurgeBuildLogsCron,
@@ -101,7 +101,6 @@ import {
   startCaddyReconcileCron,
   stopCaddyReconcileCron,
 } from "./jobs/caddy-reconcile"
-import { startAutoHealCron, stopAutoHealCron } from "./jobs/auto-heal"
 import {
   startCloudflareGrantCron,
   stopCloudflareGrantCron,
@@ -589,6 +588,9 @@ export function startWorker(
         )
         await capturePlatformManifests(db)
         const result = await refreshAdvisories(db, connection)
+        if (cveScanEnabled()) {
+          await refreshPlatformStack(db, connection, findRepoRoot())
+        }
         logger.info({ jobId: job.id, ...result }, "cve.refresh done")
       },
       { connection, concurrency: 1 }
@@ -616,7 +618,6 @@ export function startWorker(
 
   const stopCapacity = capacity.start(deployWorker)
   startRegistryGcCron({ db, queue: gcQueue })
-  startPurgeWebhookSecretsCron(db)
   startCertExpiryCheckCron(db)
   startRotateDatabasesCron(db)
   startBackupDatabasesCron(db)
@@ -637,9 +638,9 @@ export function startWorker(
       "daily Docker cleanup disabled (PLOYDOK_DOCKER_CLEANUP_ENABLED=off)"
     )
   }
-  startAutoHealCron(db)
   startDiskHistorySampler(db)
   startImageUpdateWatchCron(db)
+  startPushCatchUpCron(db)
   startOutboxDispatcher(db)
   startQueueOutboxDispatcher(db, transactionalOutboxQueues)
   startResourceCreationReconciler(db)
@@ -650,7 +651,6 @@ export function startWorker(
   async function stop() {
     stopCapacity()
     stopRegistryGcCron()
-    stopPurgeWebhookSecretsCron()
     stopCertExpiryCheckCron()
     stopRotateDatabasesCron()
     stopBackupDatabasesCron()
@@ -665,9 +665,9 @@ export function startWorker(
     stopCaddyReconcileCron()
     stopCloudflareGrantCron()
     stopDockerCleanupCron()
-    stopAutoHealCron()
     stopDiskHistorySampler()
     stopImageUpdateWatchCron()
+    stopPushCatchUpCron()
     stopOutboxDispatcher()
     await stopQueueOutboxDispatcher()
     await stopResourceCreationReconciler()

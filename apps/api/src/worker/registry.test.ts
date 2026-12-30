@@ -3,7 +3,7 @@
  * Unit tests for the registry client.
  *
  * All HTTP calls are intercepted via a global `fetch` mock so no real registry
- * is required. We test listTags, getManifest, deleteDigest, gcKeepLast, and
+ * is required. We test listTags, getManifest, deleteDigest, and
  * diskGuard.
  */
 import { describe, it, expect, beforeEach, afterEach, spyOn, mock } from "bun:test";
@@ -168,96 +168,6 @@ describe("deleteDigest", () => {
     await expect(
       deleteDigest("myapp", "sha256:abc"),
     ).rejects.toThrow(/403/);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// gcKeepLast
-// ---------------------------------------------------------------------------
-
-describe("gcKeepLast", () => {
-  let fetchSpy: ReturnType<typeof spyOn>;
-
-  afterEach(() => {
-    fetchSpy?.mockRestore?.();
-    mock.restore();
-  });
-
-  it("returns empty array when tag count ≤ n", async () => {
-    fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
-      makeResponse({ name: "myapp", tags: ["v1", "v2"] }),
-    );
-
-    const { gcKeepLast } = await import("./registry");
-    const deleted = await gcKeepLast("myapp", 3);
-
-    expect(deleted).toEqual([]);
-  });
-
-  it("deletes oldest tags when count > n (sorts by createdAt desc, keeps newest)", async () => {
-    // We need to mock multiple fetch calls:
-    // 1. listTags → ["v1", "v2", "v3", "v4"]
-    // 2-5. getManifest for each tag (returns manifest + triggers config blob fetch)
-    // 6-7. deleteDigest for the 2 oldest
-
-    const manifests: Record<string, { digest: string; created: string }> = {
-      v1: { digest: "sha256:" + "a".repeat(64), created: "2024-01-01T00:00:00Z" },
-      v2: { digest: "sha256:" + "b".repeat(64), created: "2024-02-01T00:00:00Z" },
-      v3: { digest: "sha256:" + "c".repeat(64), created: "2024-03-01T00:00:00Z" },
-      v4: { digest: "sha256:" + "d".repeat(64), created: "2024-04-01T00:00:00Z" },
-    };
-
-    const callCount = { n: 0 };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : (input as Request).url;
-      callCount.n++;
-
-      // listTags
-      if (url.includes("/tags/list")) {
-        return makeResponse({ name: "myapp", tags: ["v1", "v2", "v3", "v4"] });
-      }
-
-      // DELETE
-      if (url.includes("/manifests/sha256:") && url.match(/sha256:[a-f0-9]{64}/)) {
-        return new Response(null, { status: 202 });
-      }
-
-      // getManifest — match /manifests/v1, /manifests/v2 etc.
-      for (const [tag, m] of Object.entries(manifests)) {
-        if (url.includes(`/manifests/${tag}`)) {
-          return makeResponse(
-            {
-              schemaVersion: 2,
-              mediaType: "application/vnd.docker.distribution.manifest.v2+json",
-              config: {
-                digest: `sha256:config${tag}`,
-                mediaType: "application/vnd.docker.container.image.v1+json",
-              },
-            },
-            200,
-            { "Docker-Content-Digest": m.digest },
-          );
-        }
-      }
-
-      // config blob fetch
-      for (const [tag, m] of Object.entries(manifests)) {
-        if (url.includes(`/blobs/sha256:config${tag}`)) {
-          return makeResponse({ created: m.created });
-        }
-      }
-
-      return makeResponse({}, 404);
-    }) as unknown as typeof fetch);
-
-    const { gcKeepLast } = await import("./registry");
-    const deleted = await gcKeepLast("myapp", 2);
-
-    // Should have deleted 2 oldest: v1 (Jan) and v2 (Feb)
-    expect(deleted).toHaveLength(2);
-    expect(deleted).toContain("sha256:" + "a".repeat(64));
-    expect(deleted).toContain("sha256:" + "b".repeat(64));
   });
 });
 

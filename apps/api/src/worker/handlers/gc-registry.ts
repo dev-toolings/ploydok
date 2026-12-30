@@ -8,7 +8,7 @@
  *  - stopRegistryGcCron()     : cancel the scheduled cron (used in tests / shutdown)
  *  - getRegistryUsageForApp() : per-app registry stats (tags, bytes, diskPct)
  */
-import { and, desc, eq } from "drizzle-orm"
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm"
 import { z } from "zod"
 import type { Queue } from "bullmq"
 import { nanoid } from "nanoid"
@@ -22,10 +22,11 @@ import {
 } from "../registry"
 import type { Db } from "@ploydok/db"
 import type { Agent } from "../../agent"
+import { getSharedAgent } from "../../debug/singletons"
+import { lockAppLeases } from "../app-deploy-lock"
 import { imageRepoForApp } from "../../services/runtime-containers"
 import {
   createRunningBuildLookup,
-  runningBuildMatch,
   type RuntimeIdentity,
 } from "../../services/runtime-build"
 import { enqueueWithDbRow } from "../queue-enqueue"
@@ -148,7 +149,6 @@ export async function runRegistryGc(opts: GcOptions): Promise<GcResult> {
 
   let reposScanned = 0
   let tagsDeleted = 0
-  const runningBuild = createRunningBuildLookup(db, opts.agent)
 
   for (const app of appRows) {
     const { id: appId, keep_per_repo } = app
@@ -163,10 +163,6 @@ export async function runRegistryGc(opts: GcOptions): Promise<GcResult> {
     const effectiveKeep = keepPerRepo === 0 ? 0 : (keep_per_repo ?? keepPerRepo)
 
     if (effectiveKeep > 0 && tags.length <= effectiveKeep) continue
-    // Never prune a service whose active image cannot be identified.
-    const protectedTags = await loadProtectedTags(db, app, runningBuild)
-    if (!protectedTags) continue
-
     // 2. Join with builds table to get creation dates.
     const buildRows = await db
       .select({ image_tag: builds.image_tag, created_at: builds.created_at })
@@ -179,8 +175,7 @@ export async function runRegistryGc(opts: GcOptions): Promise<GcResult> {
     for (const row of buildRows) {
       if (row.image_tag && row.created_at) {
         // image_tag format: <registry>/app-<id>:<tag>  — extract the tag part.
-        const shortTag = row.image_tag.split(":").at(-1) ?? row.image_tag
-        buildDateByTag.set(shortTag, row.created_at)
+        buildDateByTag.set(tagOf(row.image_tag), row.created_at)
       }
     }
 
@@ -194,14 +189,34 @@ export async function runRegistryGc(opts: GcOptions): Promise<GcResult> {
       })
     )
 
-    // Filter nulls and unknown digests.
-    const valid = resolved.filter(
-      (m): m is NonNullable<typeof m> & { digest: string } =>
-        m !== null && m.digest !== "sha256:unknown" && m.digest !== ""
-    )
+    // Deleting a digest removes every tag on it (a Git tag, or a cached rebuild
+    // of the same commit), so retention counts images, not tags.
+    const images = new Map<
+      string,
+      { digest: string; tags: string[]; createdAt: Date | undefined }
+    >()
+    for (const item of resolved) {
+      if (!item || item.digest === "sha256:unknown" || item.digest === "")
+        continue
+      const image = images.get(item.digest)
+      if (!image) {
+        images.set(item.digest, {
+          digest: item.digest,
+          tags: [item.tag],
+          createdAt: item.createdAt,
+        })
+        continue
+      }
+      image.tags.push(item.tag)
+      if (
+        item.createdAt &&
+        (!image.createdAt || item.createdAt > image.createdAt)
+      )
+        image.createdAt = item.createdAt
+    }
 
     // 4. Sort: known date newest-first, then unknown.
-    valid.sort((a, b) => {
+    const newestFirst = [...images.values()].sort((a, b) => {
       if (a.createdAt && b.createdAt)
         return b.createdAt.getTime() - a.createdAt.getTime()
       if (a.createdAt) return -1
@@ -209,40 +224,42 @@ export async function runRegistryGc(opts: GcOptions): Promise<GcResult> {
       return 0
     })
 
-    // Collect digests of protected tags so we never delete them, even if they
-    // sort beyond keepPerRepo (e.g. running container holds an old tag).
-    const protectedDigests = new Set<string>()
-    for (const item of valid) {
-      if (protectedTags.has(item.tag)) protectedDigests.add(item.digest)
-    }
-
-    // 5. Delete extras, deduplicated by digest, skipping protected digests.
-    const toDelete = valid.slice(effectiveKeep)
-    const seen = new Set<string>()
-
-    for (const item of toDelete) {
-      if (seen.has(item.digest)) continue
-      seen.add(item.digest)
-      if (protectedDigests.has(item.digest)) {
-        // eslint-disable-next-line no-console
-        console.log(
-          `[gc-registry] skipped protected ${repo}:${item.tag} (${item.digest})`
-        )
-        continue
+    // 5. Delete extras, skipping protected images even when they sort beyond
+    // keepPerRepo (e.g. the running container holds an old one).
+    const extras = newestFirst.slice(effectiveKeep)
+    if (extras.length === 0) continue
+    tagsDeleted += await db.transaction(async (tx) => {
+      // A rollback puts an old image back online. None can start between this
+      // reading of what is in use and the deletions.
+      await lockAppLeases(tx as unknown as Db, appId)
+      const isProtected = await loadImageProtection(
+        tx as unknown as Db,
+        app,
+        opts.agent ?? getSharedAgent()
+      )
+      // Never prune a service whose active image cannot be identified.
+      if (!isProtected) return 0
+      let deleted = 0
+      for (const item of extras) {
+        const label = `${repo}:${item.tags.join(",")} (${item.digest})`
+        if (isProtected(item)) {
+          // eslint-disable-next-line no-console
+          console.log(`[gc-registry] skipped protected ${label}`)
+          continue
+        }
+        try {
+          await rc.deleteDigest(repo, item.digest)
+          deleted++
+          // eslint-disable-next-line no-console
+          console.log(`[gc-registry] deleted ${label}`)
+        } catch (err) {
+          // Non-fatal: log and continue.
+          // eslint-disable-next-line no-console
+          console.warn(`[gc-registry] failed to delete ${label}:`, err)
+        }
       }
-      try {
-        await rc.deleteDigest(repo, item.digest)
-        tagsDeleted++
-        // eslint-disable-next-line no-console
-        console.log(
-          `[gc-registry] deleted ${repo}:${item.tag} (${item.digest})`
-        )
-      } catch (err) {
-        // Non-fatal — log and continue.
-        // eslint-disable-next-line no-console
-        console.warn(`[gc-registry] failed to delete ${repo}:${item.tag}:`, err)
-      }
-    }
+      return deleted
+    })
   }
 
   // eslint-disable-next-line no-console
@@ -266,33 +283,71 @@ export async function runRegistryGc(opts: GcOptions): Promise<GcResult> {
   return result
 }
 
+/** Tag of `<registry>/<repo>:<tag>`, pinned by digest or not. */
+function tagOf(image: string): string {
+  return image.split("@")[0]!.split(":").at(-1)!
+}
+
 /**
- * Identify tags that must never be deleted by GC for a given app:
- *   - the build tag tied to the running container or Swarm task
+ * Identify images that must never be deleted by GC for a given app:
+ *   - the image of the build that is online
+ *   - the images its containers run, whatever the database recorded
  *   - the latest succeeded build (so a rollback always has a fallback)
+ *   - the image of the deployment, restart or rollback in progress
  *
  * A null result defers the repo when the Swarm revision is ambiguous.
  */
-async function loadProtectedTags(
+async function loadImageProtection(
   db: Db,
   runtime: RuntimeIdentity,
-  runningBuild: ReturnType<typeof createRunningBuildLookup>
-): Promise<Set<string> | null> {
+  agent: Pick<Agent, "listContainers">
+): Promise<((image: { digest: string; tags: string[] }) => boolean) | null> {
   const appId = runtime.id
   const tags = new Set<string>()
-  const running = runningBuildMatch(runtime)
-  if (runtime.runtime_mode === "swarm" && runtime.swarm_service_name) {
-    const build = await runningBuild(runtime)
-    if (!build?.image_tag) return null
-    tags.add(build.image_tag.split("@")[0]!.split(":").at(-1)!)
-  } else if (running) {
-    const rows = await db
-      .select({ image_tag: builds.image_tag })
-      .from(builds)
-      .where(and(eq(builds.app_id, appId), running))
-      .limit(1)
-    const tag = rows[0]?.image_tag
-    if (tag) tags.add(tag.split(":").at(-1) ?? tag)
+  const digests = new Set<string>()
+  const protect = (image: string) => {
+    tags.add(tagOf(image))
+    const digest = image.split("@")[1]
+    if (digest) digests.add(digest)
+  }
+
+  const inventory = await agent.listContainers({ kindFilter: "app" })
+  for (const container of inventory.containers) {
+    if (container.appId !== appId || container.status === "stopped") continue
+    if (container.image) protect(container.image)
+  }
+
+  // A rollback leases a build that already succeeded, so its status says nothing.
+  // Read before the live build: a rollback that ends in between is seen there.
+  const active = await db
+    .select({ id: builds.id, image_tag: builds.image_tag })
+    .from(builds)
+    .where(
+      and(
+        eq(builds.app_id, appId),
+        or(
+          eq(builds.status, "running"),
+          sql`EXISTS (
+            SELECT 1 FROM app_deploy_leases lease
+            WHERE lease.build_id = ${builds.id} AND lease.lease_until > now()
+          )`
+        )
+      )
+    )
+  for (const { image_tag } of active) if (image_tag) protect(image_tag)
+
+  const build = await createRunningBuildLookup(db, {
+    listContainers: async () => inventory,
+  })(runtime)
+  if (build?.image_tag) {
+    protect(build.image_tag)
+  } else if (
+    runtime.runtime_mode === "swarm" &&
+    runtime.swarm_service_name &&
+    // These have no image of their own.
+    !["compose", "static"].includes(build?.build_method ?? "")
+  ) {
+    return null
   }
 
   // Latest succeeded build (rollback safety net). Filter on status so a
@@ -300,13 +355,25 @@ async function loadProtectedTags(
   const latestSucceeded = await db
     .select({ image_tag: builds.image_tag })
     .from(builds)
-    .where(and(eq(builds.app_id, appId), eq(builds.status, "succeeded")))
+    .where(
+      and(
+        eq(builds.app_id, appId),
+        inArray(builds.status, ["succeeded", "succeeded_with_warning"])
+      )
+    )
     .orderBy(desc(builds.created_at))
     .limit(1)
-  const latestTag = latestSucceeded[0]?.image_tag
-  if (latestTag) tags.add(latestTag.split(":").at(-1) ?? latestTag)
+  const latestImage = latestSucceeded[0]?.image_tag
+  if (latestImage) protect(latestImage)
 
-  return tags
+  return (image) =>
+    digests.has(image.digest) ||
+    image.tags.some(
+      (tag) =>
+        tags.has(tag) ||
+        // Pushed before the row records it, as `<commit>-<build id>`.
+        active.some(({ id }) => tag.endsWith(`-${id}`))
+    )
 }
 
 // ---------------------------------------------------------------------------

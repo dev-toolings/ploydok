@@ -10,6 +10,14 @@ import { Button } from "@workspace/ui/components/button"
 import { Textarea } from "@workspace/ui/components/textarea"
 import { Alert, AlertDescription } from "@workspace/ui/components/alert"
 import { Skeleton } from "@workspace/ui/components/skeleton"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "../../../../../../components/i18n/dialog"
 import { createPageHead } from "../../../../../../lib/page-metadata"
 import {
   useAppCaddyExtra,
@@ -30,9 +38,10 @@ function AdvancedSettingsPage() {
   const { data, isLoading } = useAppCaddyExtra(appId)
   const updateMutation = useUpdateAppCaddyExtra()
 
-  const [jsonText, setJsonText] = useState(
-    data?.handlers ? JSON.stringify(data.handlers, null, 2) : ""
-  )
+  // null until the user edits: the saved handlers arrive after the first render.
+  const [draft, setDraft] = useState<string | null>(null)
+  const jsonText =
+    draft ?? (data?.handlers ? JSON.stringify(data.handlers, null, 2) : "")
   const [validationError, setValidationError] = useState<string | null>(null)
 
   const validateJson = (text: string) => {
@@ -57,7 +66,7 @@ function AdvancedSettingsPage() {
   }
 
   const handleJsonChange = (value: string) => {
-    setJsonText(value)
+    setDraft(value)
     validateJson(value)
   }
 
@@ -80,7 +89,7 @@ function AdvancedSettingsPage() {
     }
 
     await updateMutation.mutateAsync({ appId, handlers })
-    setJsonText(handlers ? JSON.stringify(handlers, null, 2) : "")
+    setDraft(handlers ? JSON.stringify(handlers, null, 2) : "")
   }
 
   if (isLoading) {
@@ -96,7 +105,7 @@ function AdvancedSettingsPage() {
           <Skeleton className="h-4 w-40" />
           <Skeleton className="h-64 w-full rounded-md" />
         </div>
-        <div className="flex gap-2">
+        <div className="flex justify-end gap-2">
           <Skeleton className="h-9 w-20 rounded-md" />
           <Skeleton className="h-9 w-20 rounded-md" />
         </div>
@@ -138,7 +147,60 @@ function AdvancedSettingsPage() {
       </Alert>
 
       <div className="space-y-2">
-        <label className="block text-sm font-medium">{t("advanced.jsonConfig")}</label>
+        <div className="flex items-center justify-between gap-2">
+          <label className="block text-sm font-medium">{t("advanced.jsonConfig")}</label>
+          <Dialog>
+            <DialogTrigger asChild>
+              <Button variant="outline" size="sm">
+                {t("advanced.examples")}
+              </Button>
+            </DialogTrigger>
+            <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+              <DialogHeader>
+                <DialogTitle>{t("advanced.examples")}</DialogTitle>
+                <DialogDescription>
+                  {t("advanced.examplesDesc")}
+                </DialogDescription>
+              </DialogHeader>
+              <div className="min-w-0 space-y-4">
+                <div>
+                  <p className="mb-1 font-medium">
+                    {t("advanced.example1")}
+                  </p>
+                  <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">{`[
+  {
+    "handler": "headers",
+    "response": {
+      "headers": {
+        "Strict-Transport-Security": ["max-age=63072000; includeSubDomains"]
+      }
+    }
+  }
+]`}</pre>
+                </div>
+                <div>
+                  <p className="mb-1 font-medium">{t("advanced.example2")}</p>
+                  <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">{`[
+  {
+    "handler": "static_response",
+    "status_code": 301,
+    "headers": { "Location": ["/docs"] }
+  }
+]`}</pre>
+                </div>
+                <div>
+                  <p className="mb-1 font-medium">{t("advanced.example3")}</p>
+                  <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">{`[
+  {
+    "handler": "rewrite",
+    "uri": "/v1{http.request.uri.path}"
+  }
+]`}</pre>
+                </div>
+              </div>
+            </DialogContent>
+          </Dialog>
+        </div>
         <Textarea
           value={jsonText}
           onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) =>
@@ -154,52 +216,11 @@ function AdvancedSettingsPage() {
         )}
       </div>
 
-      <details className="rounded-lg border border-border bg-muted/20 p-4 text-sm">
-        <summary className="cursor-pointer font-medium">
-          {t("advanced.examples")}
-        </summary>
-        <div className="mt-3 space-y-4">
-          <div>
-            <p className="mb-1 font-medium">
-              {t("advanced.example1")}
-            </p>
-            <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">{`[
-  {
-    "handler": "headers",
-    "response": {
-      "headers": {
-        "Strict-Transport-Security": ["max-age=63072000; includeSubDomains"]
-      }
-    }
-  }
-]`}</pre>
-          </div>
-          <div>
-            <p className="mb-1 font-medium">{t("advanced.example2")}</p>
-            <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">{`[
-  {
-    "handler": "static_response",
-    "status_code": 301,
-    "headers": { "Location": ["/docs"] }
-  }
-]`}</pre>
-          </div>
-          <div>
-            <p className="mb-1 font-medium">{t("advanced.example3")}</p>
-            <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">{`[
-  {
-    "handler": "rewrite",
-    "uri": "/v1{http.request.uri.path}"
-  }
-]`}</pre>
-          </div>
-        </div>
-      </details>
-
-      <div className="flex gap-2">
+      <div className="flex justify-end gap-2">
         <Button
           onClick={handleSave}
-          loading={updateMutation.isPending} disabled={!isValid}
+          loading={updateMutation.isPending}
+          disabled={!isValid || !data}
           className="w-fit"
         >
           {updateMutation.isPending ? t("advanced.saving") : t("common:save")}
@@ -207,9 +228,7 @@ function AdvancedSettingsPage() {
         <Button
           variant="outline"
           onClick={() => {
-            setJsonText(
-              data?.handlers ? JSON.stringify(data.handlers, null, 2) : ""
-            )
+            setDraft(null)
             setValidationError(null)
           }}
           className="w-fit"

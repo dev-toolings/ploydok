@@ -25,6 +25,7 @@ import type {
   CdnConfig,
   CloudflareManagedCdn,
   CloudflareManagedCdnStatus,
+  CloudflarePurge,
 } from "@ploydok/shared"
 import type {
   AppDetail,
@@ -553,7 +554,11 @@ export function useAppCloudflareCdn(appId: string) {
 export function usePreviewCloudflareCdn(appId: string) {
   return useMutation({
     mutationFn: (config: CloudflareManagedCdn) =>
-      apiFetch<{ type: string; action: "keep" | "create" | "update" }>(
+      apiFetch<{
+        type: string
+        origin: string
+        action: "keep" | "create" | "update"
+      }>(
         `/apps/${appId}/cdn/cloudflare/preview`,
         { method: "POST", body: config }
       ),
@@ -593,10 +598,11 @@ export function useUpdateAppCloudflareCdn() {
 
 export function usePurgeAppCloudflareCdn(appId: string) {
   const qc = useQueryClient()
-  return useMutation<{ ok: true }, ApiError, void>({
-    mutationFn: () =>
+  return useMutation<{ ok: true }, ApiError, CloudflarePurge>({
+    mutationFn: (body) =>
       apiFetch<{ ok: true }>(`/apps/${appId}/cdn/cloudflare/purge`, {
         method: "POST",
+        body,
       }),
     onSuccess: () => {
       toast.success(i18n.t("apps:toasts.cachePurgeRequested"))

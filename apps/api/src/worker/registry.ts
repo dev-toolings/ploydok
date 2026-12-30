@@ -4,7 +4,7 @@
  *
  * Targets the local registry:2 instance at `PLOYDOK_REGISTRY_API_URL`.
  * Supports basic auth via `PLOYDOK_REGISTRY_USER` / `PLOYDOK_REGISTRY_PASS`.
- * Provides GC helpers: keep-last-N and disk-guard threshold check.
+ * Provides the disk-guard threshold check.
  */
 import { env } from "../env";
 import { getSharedAgent } from "../debug/singletons";
@@ -243,62 +243,6 @@ export async function tagManifest(
   if (!putRes.ok) {
     throw new Error(`registry tagManifest PUT failed (${putRes.status}): ${await putRes.text()}`)
   }
-}
-
-/**
- * Garbage-collect a repository by keeping only the `n` most recently created
- * images and deleting the rest.
- *
- * Sort order: images with a known `createdAt` date come first (newest first),
- * followed by images with no creation date (kept by default to avoid accidental
- * deletion of pinned tags).
- *
- * Returns the list of deleted digests.
- */
-export async function gcKeepLast(
-  repo: string,
-  n = 3,
-): Promise<string[]> {
-  const tags = await listTags(repo);
-  if (tags.length <= n) return [];
-
-  // Fetch manifests (with creation dates) in parallel, with a concurrency cap.
-  const manifests = await Promise.all(
-    tags.map(async (tag) => {
-      const m = await getManifest(repo, tag);
-      return m ? { tag, ...m } : null;
-    }),
-  );
-
-  // Drop nulls and items without a digest.
-  const valid = manifests.filter(
-    (m): m is NonNullable<typeof m> & { digest: string } =>
-      m !== null && m.digest !== "sha256:unknown",
-  );
-
-  // Sort: known date newest-first, then unknown date.
-  valid.sort((a, b) => {
-    if (a.createdAt && b.createdAt) {
-      return b.createdAt.getTime() - a.createdAt.getTime();
-    }
-    if (a.createdAt) return -1; // a has date → keep (comes before b)
-    if (b.createdAt) return 1;  // b has date → keep
-    return 0;
-  });
-
-  // Keep the first `n`, delete the rest (deduplicate by digest).
-  const toDelete = valid.slice(n);
-  const deleted: string[] = [];
-  const seenDigests = new Set<string>();
-
-  for (const item of toDelete) {
-    if (seenDigests.has(item.digest)) continue;
-    seenDigests.add(item.digest);
-    await deleteDigest(repo, item.digest);
-    deleted.push(item.digest);
-  }
-
-  return deleted;
 }
 
 // ---------------------------------------------------------------------------

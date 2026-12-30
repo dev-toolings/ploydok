@@ -1,20 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import * as React from "react"
 import { useTranslation } from "react-i18next"
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@workspace/ui/components/alert-dialog"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
+  RiCloudLine,
   RiDeleteBinLine,
   RiExternalLinkLine,
   RiFileCopyLine,
@@ -24,6 +13,8 @@ import {
 } from "@remixicon/react"
 import { toast } from "sonner"
 import { copyToClipboard, notifyCopyFailed } from "../../lib/clipboard"
+import { ConfirmIconButton } from "./ConfirmIconButton"
+import type * as React from "react"
 import type { Domain, DomainAccess, TlsStatus } from "../../lib/domains"
 
 // ---------------------------------------------------------------------------
@@ -33,7 +24,11 @@ import type { Domain, DomainAccess, TlsStatus } from "../../lib/domains"
 function TlsBadge({ status }: { status: TlsStatus }): React.JSX.Element {
   const { t } = useTranslation("apps")
   if (status === "not_required") {
-    return <span className="text-xs text-muted-foreground">{t("routing.tlsStatus.not_required")}</span>
+    return (
+      <span className="text-xs text-muted-foreground">
+        {t("routing.tlsStatus.not_required")}
+      </span>
+    )
   }
   if (status === "issued") {
     return <Badge variant="success">{t("domains.issued")}</Badge>
@@ -66,10 +61,15 @@ export function AccessBadge({
 export interface DomainCardProps {
   domain: Domain
   access: DomainAccess | undefined
+  /** The CDN of the app uses this hostname. */
+  cdn: boolean | undefined
   onDelete: (domainId: string) => void
   onRetry: (domainId: string) => void
   onSwitchMode: (domainId: string) => void
+  /** Absent when this domain cannot use a tunnel. */
+  onUseTunnel?: (hostname: string) => void
   isDeleting?: boolean
+  isMoving?: boolean
   isRetrying?: boolean
   lockReason?: string
 }
@@ -77,10 +77,13 @@ export interface DomainCardProps {
 export function DomainCard({
   domain,
   access,
+  cdn,
   onDelete,
   onRetry,
   onSwitchMode,
+  onUseTunnel,
   isDeleting,
+  isMoving,
   isRetrying,
   lockReason,
 }: DomainCardProps): React.JSX.Element {
@@ -104,7 +107,8 @@ export function DomainCard({
     <div className="flex flex-col gap-3 px-4 py-3">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          {domain.tlsStatus === "issued" && !domain.hostname.startsWith("*.") ? (
+          {domain.tlsStatus === "issued" &&
+          !domain.hostname.startsWith("*.") ? (
             <a
               className="inline-flex min-w-0 items-center gap-1.5 text-sm font-medium hover:underline"
               href={`https://${domain.hostname}`}
@@ -162,40 +166,36 @@ export function DomainCard({
             <RiShuffleLine className="size-4" aria-hidden="true" />
           </Button>
 
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                className="text-destructive hover:text-destructive"
-                loading={isDeleting}
-                disabled={actionLocked}
-                title={lockReason ?? t("domains.removeDomain")}
-                aria-label={t("domains.removeHostname", {
-                  hostname: domain.hostname,
-                })}
-              >
-                <RiDeleteBinLine className="size-4" aria-hidden="true" />
-              </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>{t("domains.removeConfirm")}</AlertDialogTitle>
-                <AlertDialogDescription>
-                  {t("domains.removeHint", { hostname: domain.hostname })}
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>{t("common:cancel")}</AlertDialogCancel>
-                <AlertDialogAction
-                  className="bg-none bg-destructive text-white hover:bg-none hover:bg-destructive/90 active:bg-none"
-                  onClick={() => onDelete(domain.id)}
-                >
-                  {t("domains.remove")}
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
+          {onUseTunnel && (
+            <ConfirmIconButton
+              hostname={domain.hostname}
+              cdn={cdn}
+              lockReason={lockReason}
+              label={t("domains.tunnel.toTunnel")}
+              icon={<RiCloudLine className="size-4" aria-hidden="true" />}
+              title={t("domains.tunnel.toTunnelTitle")}
+              description={t("domains.tunnel.switchHint", {
+                hostname: domain.hostname,
+              })}
+              action={t("domains.tunnel.switch")}
+              loading={isMoving}
+              onConfirm={() => onUseTunnel(domain.hostname)}
+            />
+          )}
+
+          <ConfirmIconButton
+            destructive
+            hostname={domain.hostname}
+            cdn={cdn}
+            lockReason={lockReason}
+            label={t("domains.removeDomain")}
+            icon={<RiDeleteBinLine className="size-4" aria-hidden="true" />}
+            title={t("domains.removeConfirm")}
+            description={t("domains.removeHint", { hostname: domain.hostname })}
+            action={t("domains.remove")}
+            loading={isDeleting}
+            onConfirm={() => onDelete(domain.id)}
+          />
         </div>
       </div>
 
@@ -212,7 +212,9 @@ export function DomainCard({
             <TxtRecordField
               label={t("domains.txtName")}
               value={verificationName}
-              onCopy={() => copyTxtValue(verificationName, t("domains.txtName"))}
+              onCopy={() =>
+                copyTxtValue(verificationName, t("domains.txtName"))
+              }
             />
             <TxtRecordField
               label={t("domains.txtValue")}

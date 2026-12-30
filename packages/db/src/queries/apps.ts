@@ -440,28 +440,3 @@ export async function insertAuditLog(
     return false
   }
 }
-
-// ---------------------------------------------------------------------------
-// Webhook secret rotation
-// ---------------------------------------------------------------------------
-
-/** Rotates the per-app webhook secret: current → old, new → current. */
-export async function rotateAppWebhookSecret(
-  db: Db,
-  appId: string,
-  currentSecretBlob: Buffer | null,
-  newSecretBlob: Buffer,
-  now: Date
-): Promise<void> {
-  await db
-    .update(apps)
-    .set({
-      webhook_secret: newSecretBlob,
-      webhook_secret_old: currentSecretBlob,
-      webhook_secret_old_expires_at: new Date(
-        now.getTime() + 24 * 60 * 60 * 1000
-      ),
-      updated_at: now,
-    })
-    .where(eq(apps.id, appId))
-}

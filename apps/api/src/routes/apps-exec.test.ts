@@ -24,9 +24,11 @@ import { env } from "../env"
 import {
   buildStartFrame,
   closeShellSession,
+  getExecWriteProof,
   getRequestedExecMode,
   getUserIdFromRequest,
   hasFreshSecondFactorCookie,
+  SHELL_COMMAND,
 } from "./apps-exec"
 import type { ExecFrame } from "@ploydok/agent-proto"
 
@@ -81,11 +83,11 @@ describe("closeShellSession", () => {
 // ---------------------------------------------------------------------------
 
 describe("buildStartFrame", () => {
-  it("produces correct ExecFrame with /bin/sh and tty:true", () => {
+  it("produces correct ExecFrame that prefers bash with tty:true", () => {
     const frame: ExecFrame = buildStartFrame("ctr-abc", 120, 40)
     expect(frame.start).toBeDefined()
     expect(frame.start!.containerId).toBe("ctr-abc")
-    expect(frame.start!.cmd).toEqual(["/bin/sh"])
+    expect(frame.start!.cmd).toEqual(SHELL_COMMAND)
     expect(frame.start!.tty).toBe(true)
     expect(frame.start!.cols).toBe(120)
     expect(frame.start!.rows).toBe(40)
@@ -153,6 +155,16 @@ describe("getRequestedExecMode", () => {
   it("falls back to ro for unknown mode", () => {
     const req = new Request("http://localhost/ws/apps/app-1/exec?mode=write")
     expect(getRequestedExecMode(req)).toBe("ro")
+  })
+})
+
+describe("getExecWriteProof", () => {
+  const req = new Request("http://localhost/ws/apps/a1/exec?mode=rw")
+
+  it("skips the second factor in dev only", () => {
+    expect(getExecWriteProof(req, "u1", "dev")).toBe("dev_mode")
+    expect(getExecWriteProof(req, "u1", "prod")).toBeNull()
+    expect(getExecWriteProof(req, "u1", "test")).toBeNull()
   })
 })
 

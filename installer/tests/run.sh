@@ -677,6 +677,7 @@ fi
 assert_file "$TMP/server-root/usr/local/lib/ploydok/get-ploydok.sh"
 assert_file "$TMP/server-root/usr/local/bin/ploydok"
 assert_file "$TMP/server-root/usr/local/lib/ploydok/server-updates"
+assert_file "$TMP/server-root/usr/local/lib/ploydok/docker-engine"
 assert_file "$TMP/server-root/etc/systemd/system/ploydok-updates.socket"
 [[ "$(grep -c 'image: 127.0.0.1:5000/ploydok-.*@sha256:' "$TMP/server-root/opt/ploydok/docker-stack.yml")" == 6 ]]
 
@@ -688,6 +689,7 @@ bash "$ROOT/installer/tests/release-promotion.sh"
 bash "$ROOT/installer/tests/server-package.sh"
 bash "$ROOT/installer/tests/server-release.sh"
 bash "$ROOT/installer/tests/server-updates.sh"
+bash "$ROOT/installer/tests/docker-engine.sh"
 bash "$ROOT/installer/tests/rollout.sh"
 bash "$ROOT/installer/tests/server-upgrade.sh"
 bash "$ROOT/installer/tests/swarm-first-readiness.sh"

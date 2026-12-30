@@ -28,7 +28,6 @@ import { Route as AuthedDatabasesSplatRouteImport } from './routes/_authed/datab
 import { Route as AuthedOrgsOrgSlugRouteImport } from './routes/_authed/orgs/$orgSlug'
 import { Route as AuthedSettingsIndexRouteImport } from './routes/_authed/settings/index'
 import { Route as AuthedSettingsAccessTokensRouteImport } from './routes/_authed/settings/access-tokens'
-import { Route as AuthedSettingsCloudflareRouteImport } from './routes/_authed/settings/cloudflare'
 import { Route as AuthedSettingsNotificationsRouteImport } from './routes/_authed/settings/notifications'
 import { Route as AuthedSettingsRegistryRouteImport } from './routes/_authed/settings/registry'
 import { Route as AuthedSettingsSecurityRouteImport } from './routes/_authed/settings/security'
@@ -42,10 +41,8 @@ import { Route as AuthedOrgsOrgSlugDashboardRouteImport } from './routes/_authed
 import { Route as AuthedOrgsOrgSlugDeploymentsRouteImport } from './routes/_authed/orgs/$orgSlug/deployments'
 import { Route as AuthedOrgsOrgSlugDiskRouteImport } from './routes/_authed/orgs/$orgSlug/disk'
 import { Route as AuthedOrgsOrgSlugEventWebhooksRouteImport } from './routes/_authed/orgs/$orgSlug/event-webhooks'
-import { Route as AuthedOrgsOrgSlugMarketplaceRouteImport } from './routes/_authed/orgs/$orgSlug/marketplace'
 import { Route as AuthedOrgsOrgSlugMembersRouteImport } from './routes/_authed/orgs/$orgSlug/members'
 import { Route as AuthedOrgsOrgSlugMonitoringRouteImport } from './routes/_authed/orgs/$orgSlug/monitoring'
-import { Route as AuthedOrgsOrgSlugScheduledJobsRouteImport } from './routes/_authed/orgs/$orgSlug/scheduled-jobs'
 import { Route as AuthedOrgsOrgSlugSettingsRouteImport } from './routes/_authed/orgs/$orgSlug/settings'
 import { Route as AuthedOrgsOrgSlugSharedEnvRouteImport } from './routes/_authed/orgs/$orgSlug/shared-env'
 import { Route as AuthedOrgsOrgSlugStorageRouteImport } from './routes/_authed/orgs/$orgSlug/storage'
@@ -60,6 +57,8 @@ import { Route as AuthedSettingsSecuritySessionsRouteImport } from './routes/_au
 import { Route as AuthedSettingsSecurityTotpRouteImport } from './routes/_authed/settings/security/totp'
 import { Route as AuthedOrgsOrgSlugAppsIndexRouteImport } from './routes/_authed/orgs/$orgSlug/apps/index'
 import { Route as AuthedOrgsOrgSlugAppsIdRouteImport } from './routes/_authed/orgs/$orgSlug/apps/$id'
+import { Route as AuthedOrgsOrgSlugCronsIndexRouteImport } from './routes/_authed/orgs/$orgSlug/crons/index'
+import { Route as AuthedOrgsOrgSlugCronsJobIdRouteImport } from './routes/_authed/orgs/$orgSlug/crons/$jobId'
 import { Route as AuthedOrgsOrgSlugDatabasesIndexRouteImport } from './routes/_authed/orgs/$orgSlug/databases/index'
 import { Route as AuthedOrgsOrgSlugDatabasesIdRouteImport } from './routes/_authed/orgs/$orgSlug/databases/$id'
 import { Route as AuthedOrgsOrgSlugProjectsProjectIdRouteImport } from './routes/_authed/orgs/$orgSlug/projects/$projectId'
@@ -178,12 +177,6 @@ const AuthedSettingsAccessTokensRoute =
     path: '/settings/access-tokens',
     getParentRoute: () => AuthedRoute,
   } as any)
-const AuthedSettingsCloudflareRoute =
-  AuthedSettingsCloudflareRouteImport.update({
-    id: '/settings/cloudflare',
-    path: '/settings/cloudflare',
-    getParentRoute: () => AuthedRoute,
-  } as any)
 const AuthedSettingsNotificationsRoute =
   AuthedSettingsNotificationsRouteImport.update({
     id: '/settings/notifications',
@@ -256,12 +249,6 @@ const AuthedOrgsOrgSlugEventWebhooksRoute =
     path: '/event-webhooks',
     getParentRoute: () => AuthedOrgsOrgSlugRoute,
   } as any)
-const AuthedOrgsOrgSlugMarketplaceRoute =
-  AuthedOrgsOrgSlugMarketplaceRouteImport.update({
-    id: '/marketplace',
-    path: '/marketplace',
-    getParentRoute: () => AuthedOrgsOrgSlugRoute,
-  } as any)
 const AuthedOrgsOrgSlugMembersRoute =
   AuthedOrgsOrgSlugMembersRouteImport.update({
     id: '/members',
@@ -272,12 +259,6 @@ const AuthedOrgsOrgSlugMonitoringRoute =
   AuthedOrgsOrgSlugMonitoringRouteImport.update({
     id: '/monitoring',
     path: '/monitoring',
-    getParentRoute: () => AuthedOrgsOrgSlugRoute,
-  } as any)
-const AuthedOrgsOrgSlugScheduledJobsRoute =
-  AuthedOrgsOrgSlugScheduledJobsRouteImport.update({
-    id: '/scheduled-jobs',
-    path: '/scheduled-jobs',
     getParentRoute: () => AuthedOrgsOrgSlugRoute,
   } as any)
 const AuthedOrgsOrgSlugSettingsRoute =
@@ -362,6 +343,18 @@ const AuthedOrgsOrgSlugAppsIdRoute = AuthedOrgsOrgSlugAppsIdRouteImport.update({
   path: '/apps/$id',
   getParentRoute: () => AuthedOrgsOrgSlugRoute,
 } as any)
+const AuthedOrgsOrgSlugCronsIndexRoute =
+  AuthedOrgsOrgSlugCronsIndexRouteImport.update({
+    id: '/crons/',
+    path: '/crons/',
+    getParentRoute: () => AuthedOrgsOrgSlugRoute,
+  } as any)
+const AuthedOrgsOrgSlugCronsJobIdRoute =
+  AuthedOrgsOrgSlugCronsJobIdRouteImport.update({
+    id: '/crons/$jobId',
+    path: '/crons/$jobId',
+    getParentRoute: () => AuthedOrgsOrgSlugRoute,
+  } as any)
 const AuthedOrgsOrgSlugDatabasesIndexRoute =
   AuthedOrgsOrgSlugDatabasesIndexRouteImport.update({
     id: '/databases/',
@@ -512,7 +505,6 @@ export interface FileRoutesByFullPath {
   '/databases/$': typeof AuthedDatabasesSplatRoute
   '/orgs/$orgSlug': typeof AuthedOrgsOrgSlugRouteWithChildren
   '/settings/access-tokens': typeof AuthedSettingsAccessTokensRoute
-  '/settings/cloudflare': typeof AuthedSettingsCloudflareRoute
   '/settings/notifications': typeof AuthedSettingsNotificationsRoute
   '/settings/registry': typeof AuthedSettingsRegistryRoute
   '/settings/security': typeof AuthedSettingsSecurityRouteWithChildren
@@ -526,10 +518,8 @@ export interface FileRoutesByFullPath {
   '/orgs/$orgSlug/deployments': typeof AuthedOrgsOrgSlugDeploymentsRoute
   '/orgs/$orgSlug/disk': typeof AuthedOrgsOrgSlugDiskRoute
   '/orgs/$orgSlug/event-webhooks': typeof AuthedOrgsOrgSlugEventWebhooksRoute
-  '/orgs/$orgSlug/marketplace': typeof AuthedOrgsOrgSlugMarketplaceRoute
   '/orgs/$orgSlug/members': typeof AuthedOrgsOrgSlugMembersRoute
   '/orgs/$orgSlug/monitoring': typeof AuthedOrgsOrgSlugMonitoringRoute
-  '/orgs/$orgSlug/scheduled-jobs': typeof AuthedOrgsOrgSlugScheduledJobsRoute
   '/orgs/$orgSlug/settings': typeof AuthedOrgsOrgSlugSettingsRouteWithChildren
   '/orgs/$orgSlug/shared-env': typeof AuthedOrgsOrgSlugSharedEnvRoute
   '/orgs/$orgSlug/storage': typeof AuthedOrgsOrgSlugStorageRoute
@@ -544,6 +534,7 @@ export interface FileRoutesByFullPath {
   '/settings/git-providers/': typeof AuthedSettingsGitProvidersIndexRoute
   '/settings/security/': typeof AuthedSettingsSecurityIndexRoute
   '/orgs/$orgSlug/apps/$id': typeof AuthedOrgsOrgSlugAppsIdRouteWithChildren
+  '/orgs/$orgSlug/crons/$jobId': typeof AuthedOrgsOrgSlugCronsJobIdRoute
   '/orgs/$orgSlug/databases/$id': typeof AuthedOrgsOrgSlugDatabasesIdRoute
   '/orgs/$orgSlug/projects/$projectId': typeof AuthedOrgsOrgSlugProjectsProjectIdRoute
   '/orgs/$orgSlug/services/$id': typeof AuthedOrgsOrgSlugServicesIdRoute
@@ -552,6 +543,7 @@ export interface FileRoutesByFullPath {
   '/orgs/$orgSlug/settings/github': typeof AuthedOrgsOrgSlugSettingsGithubRoute
   '/orgs/$orgSlug/settings/sso': typeof AuthedOrgsOrgSlugSettingsSsoRoute
   '/orgs/$orgSlug/apps/': typeof AuthedOrgsOrgSlugAppsIndexRoute
+  '/orgs/$orgSlug/crons/': typeof AuthedOrgsOrgSlugCronsIndexRoute
   '/orgs/$orgSlug/databases/': typeof AuthedOrgsOrgSlugDatabasesIndexRoute
   '/orgs/$orgSlug/services/': typeof AuthedOrgsOrgSlugServicesIndexRoute
   '/orgs/$orgSlug/settings/': typeof AuthedOrgsOrgSlugSettingsIndexRoute
@@ -584,7 +576,6 @@ export interface FileRoutesByTo {
   '/cloudflare/callback': typeof AuthedCloudflareCallbackRoute
   '/databases/$': typeof AuthedDatabasesSplatRoute
   '/settings/access-tokens': typeof AuthedSettingsAccessTokensRoute
-  '/settings/cloudflare': typeof AuthedSettingsCloudflareRoute
   '/settings/notifications': typeof AuthedSettingsNotificationsRoute
   '/settings/registry': typeof AuthedSettingsRegistryRoute
   '/invitations/accept': typeof PublicInvitationsAcceptRoute
@@ -597,10 +588,8 @@ export interface FileRoutesByTo {
   '/orgs/$orgSlug/deployments': typeof AuthedOrgsOrgSlugDeploymentsRoute
   '/orgs/$orgSlug/disk': typeof AuthedOrgsOrgSlugDiskRoute
   '/orgs/$orgSlug/event-webhooks': typeof AuthedOrgsOrgSlugEventWebhooksRoute
-  '/orgs/$orgSlug/marketplace': typeof AuthedOrgsOrgSlugMarketplaceRoute
   '/orgs/$orgSlug/members': typeof AuthedOrgsOrgSlugMembersRoute
   '/orgs/$orgSlug/monitoring': typeof AuthedOrgsOrgSlugMonitoringRoute
-  '/orgs/$orgSlug/scheduled-jobs': typeof AuthedOrgsOrgSlugScheduledJobsRoute
   '/orgs/$orgSlug/shared-env': typeof AuthedOrgsOrgSlugSharedEnvRoute
   '/orgs/$orgSlug/storage': typeof AuthedOrgsOrgSlugStorageRoute
   '/orgs/$orgSlug/tags': typeof AuthedOrgsOrgSlugTagsRoute
@@ -613,6 +602,7 @@ export interface FileRoutesByTo {
   '/orgs/$orgSlug': typeof AuthedOrgsOrgSlugIndexRoute
   '/settings/git-providers': typeof AuthedSettingsGitProvidersIndexRoute
   '/settings/security': typeof AuthedSettingsSecurityIndexRoute
+  '/orgs/$orgSlug/crons/$jobId': typeof AuthedOrgsOrgSlugCronsJobIdRoute
   '/orgs/$orgSlug/databases/$id': typeof AuthedOrgsOrgSlugDatabasesIdRoute
   '/orgs/$orgSlug/projects/$projectId': typeof AuthedOrgsOrgSlugProjectsProjectIdRoute
   '/orgs/$orgSlug/services/$id': typeof AuthedOrgsOrgSlugServicesIdRoute
@@ -621,6 +611,7 @@ export interface FileRoutesByTo {
   '/orgs/$orgSlug/settings/github': typeof AuthedOrgsOrgSlugSettingsGithubRoute
   '/orgs/$orgSlug/settings/sso': typeof AuthedOrgsOrgSlugSettingsSsoRoute
   '/orgs/$orgSlug/apps': typeof AuthedOrgsOrgSlugAppsIndexRoute
+  '/orgs/$orgSlug/crons': typeof AuthedOrgsOrgSlugCronsIndexRoute
   '/orgs/$orgSlug/databases': typeof AuthedOrgsOrgSlugDatabasesIndexRoute
   '/orgs/$orgSlug/services': typeof AuthedOrgsOrgSlugServicesIndexRoute
   '/orgs/$orgSlug/settings': typeof AuthedOrgsOrgSlugSettingsIndexRoute
@@ -657,7 +648,6 @@ export interface FileRoutesById {
   '/_authed/databases/$': typeof AuthedDatabasesSplatRoute
   '/_authed/orgs/$orgSlug': typeof AuthedOrgsOrgSlugRouteWithChildren
   '/_authed/settings/access-tokens': typeof AuthedSettingsAccessTokensRoute
-  '/_authed/settings/cloudflare': typeof AuthedSettingsCloudflareRoute
   '/_authed/settings/notifications': typeof AuthedSettingsNotificationsRoute
   '/_authed/settings/registry': typeof AuthedSettingsRegistryRoute
   '/_authed/settings/security': typeof AuthedSettingsSecurityRouteWithChildren
@@ -671,10 +661,8 @@ export interface FileRoutesById {
   '/_authed/orgs/$orgSlug/deployments': typeof AuthedOrgsOrgSlugDeploymentsRoute
   '/_authed/orgs/$orgSlug/disk': typeof AuthedOrgsOrgSlugDiskRoute
   '/_authed/orgs/$orgSlug/event-webhooks': typeof AuthedOrgsOrgSlugEventWebhooksRoute
-  '/_authed/orgs/$orgSlug/marketplace': typeof AuthedOrgsOrgSlugMarketplaceRoute
   '/_authed/orgs/$orgSlug/members': typeof AuthedOrgsOrgSlugMembersRoute
   '/_authed/orgs/$orgSlug/monitoring': typeof AuthedOrgsOrgSlugMonitoringRoute
-  '/_authed/orgs/$orgSlug/scheduled-jobs': typeof AuthedOrgsOrgSlugScheduledJobsRoute
   '/_authed/orgs/$orgSlug/settings': typeof AuthedOrgsOrgSlugSettingsRouteWithChildren
   '/_authed/orgs/$orgSlug/shared-env': typeof AuthedOrgsOrgSlugSharedEnvRoute
   '/_authed/orgs/$orgSlug/storage': typeof AuthedOrgsOrgSlugStorageRoute
@@ -689,6 +677,7 @@ export interface FileRoutesById {
   '/_authed/settings/git-providers/': typeof AuthedSettingsGitProvidersIndexRoute
   '/_authed/settings/security/': typeof AuthedSettingsSecurityIndexRoute
   '/_authed/orgs/$orgSlug/apps/$id': typeof AuthedOrgsOrgSlugAppsIdRouteWithChildren
+  '/_authed/orgs/$orgSlug/crons/$jobId': typeof AuthedOrgsOrgSlugCronsJobIdRoute
   '/_authed/orgs/$orgSlug/databases/$id': typeof AuthedOrgsOrgSlugDatabasesIdRoute
   '/_authed/orgs/$orgSlug/projects/$projectId': typeof AuthedOrgsOrgSlugProjectsProjectIdRoute
   '/_authed/orgs/$orgSlug/services/$id': typeof AuthedOrgsOrgSlugServicesIdRoute
@@ -697,6 +686,7 @@ export interface FileRoutesById {
   '/_authed/orgs/$orgSlug/settings/github': typeof AuthedOrgsOrgSlugSettingsGithubRoute
   '/_authed/orgs/$orgSlug/settings/sso': typeof AuthedOrgsOrgSlugSettingsSsoRoute
   '/_authed/orgs/$orgSlug/apps/': typeof AuthedOrgsOrgSlugAppsIndexRoute
+  '/_authed/orgs/$orgSlug/crons/': typeof AuthedOrgsOrgSlugCronsIndexRoute
   '/_authed/orgs/$orgSlug/databases/': typeof AuthedOrgsOrgSlugDatabasesIndexRoute
   '/_authed/orgs/$orgSlug/services/': typeof AuthedOrgsOrgSlugServicesIndexRoute
   '/_authed/orgs/$orgSlug/settings/': typeof AuthedOrgsOrgSlugSettingsIndexRoute
@@ -732,7 +722,6 @@ export interface FileRouteTypes {
     | '/databases/$'
     | '/orgs/$orgSlug'
     | '/settings/access-tokens'
-    | '/settings/cloudflare'
     | '/settings/notifications'
     | '/settings/registry'
     | '/settings/security'
@@ -746,10 +735,8 @@ export interface FileRouteTypes {
     | '/orgs/$orgSlug/deployments'
     | '/orgs/$orgSlug/disk'
     | '/orgs/$orgSlug/event-webhooks'
-    | '/orgs/$orgSlug/marketplace'
     | '/orgs/$orgSlug/members'
     | '/orgs/$orgSlug/monitoring'
-    | '/orgs/$orgSlug/scheduled-jobs'
     | '/orgs/$orgSlug/settings'
     | '/orgs/$orgSlug/shared-env'
     | '/orgs/$orgSlug/storage'
@@ -764,6 +751,7 @@ export interface FileRouteTypes {
     | '/settings/git-providers/'
     | '/settings/security/'
     | '/orgs/$orgSlug/apps/$id'
+    | '/orgs/$orgSlug/crons/$jobId'
     | '/orgs/$orgSlug/databases/$id'
     | '/orgs/$orgSlug/projects/$projectId'
     | '/orgs/$orgSlug/services/$id'
@@ -772,6 +760,7 @@ export interface FileRouteTypes {
     | '/orgs/$orgSlug/settings/github'
     | '/orgs/$orgSlug/settings/sso'
     | '/orgs/$orgSlug/apps/'
+    | '/orgs/$orgSlug/crons/'
     | '/orgs/$orgSlug/databases/'
     | '/orgs/$orgSlug/services/'
     | '/orgs/$orgSlug/settings/'
@@ -804,7 +793,6 @@ export interface FileRouteTypes {
     | '/cloudflare/callback'
     | '/databases/$'
     | '/settings/access-tokens'
-    | '/settings/cloudflare'
     | '/settings/notifications'
     | '/settings/registry'
     | '/invitations/accept'
@@ -817,10 +805,8 @@ export interface FileRouteTypes {
     | '/orgs/$orgSlug/deployments'
     | '/orgs/$orgSlug/disk'
     | '/orgs/$orgSlug/event-webhooks'
-    | '/orgs/$orgSlug/marketplace'
     | '/orgs/$orgSlug/members'
     | '/orgs/$orgSlug/monitoring'
-    | '/orgs/$orgSlug/scheduled-jobs'
     | '/orgs/$orgSlug/shared-env'
     | '/orgs/$orgSlug/storage'
     | '/orgs/$orgSlug/tags'
@@ -833,6 +819,7 @@ export interface FileRouteTypes {
     | '/orgs/$orgSlug'
     | '/settings/git-providers'
     | '/settings/security'
+    | '/orgs/$orgSlug/crons/$jobId'
     | '/orgs/$orgSlug/databases/$id'
     | '/orgs/$orgSlug/projects/$projectId'
     | '/orgs/$orgSlug/services/$id'
@@ -841,6 +828,7 @@ export interface FileRouteTypes {
     | '/orgs/$orgSlug/settings/github'
     | '/orgs/$orgSlug/settings/sso'
     | '/orgs/$orgSlug/apps'
+    | '/orgs/$orgSlug/crons'
     | '/orgs/$orgSlug/databases'
     | '/orgs/$orgSlug/services'
     | '/orgs/$orgSlug/settings'
@@ -876,7 +864,6 @@ export interface FileRouteTypes {
     | '/_authed/databases/$'
     | '/_authed/orgs/$orgSlug'
     | '/_authed/settings/access-tokens'
-    | '/_authed/settings/cloudflare'
     | '/_authed/settings/notifications'
     | '/_authed/settings/registry'
     | '/_authed/settings/security'
@@ -890,10 +877,8 @@ export interface FileRouteTypes {
     | '/_authed/orgs/$orgSlug/deployments'
     | '/_authed/orgs/$orgSlug/disk'
     | '/_authed/orgs/$orgSlug/event-webhooks'
-    | '/_authed/orgs/$orgSlug/marketplace'
     | '/_authed/orgs/$orgSlug/members'
     | '/_authed/orgs/$orgSlug/monitoring'
-    | '/_authed/orgs/$orgSlug/scheduled-jobs'
     | '/_authed/orgs/$orgSlug/settings'
     | '/_authed/orgs/$orgSlug/shared-env'
     | '/_authed/orgs/$orgSlug/storage'
@@ -908,6 +893,7 @@ export interface FileRouteTypes {
     | '/_authed/settings/git-providers/'
     | '/_authed/settings/security/'
     | '/_authed/orgs/$orgSlug/apps/$id'
+    | '/_authed/orgs/$orgSlug/crons/$jobId'
     | '/_authed/orgs/$orgSlug/databases/$id'
     | '/_authed/orgs/$orgSlug/projects/$projectId'
     | '/_authed/orgs/$orgSlug/services/$id'
@@ -916,6 +902,7 @@ export interface FileRouteTypes {
     | '/_authed/orgs/$orgSlug/settings/github'
     | '/_authed/orgs/$orgSlug/settings/sso'
     | '/_authed/orgs/$orgSlug/apps/'
+    | '/_authed/orgs/$orgSlug/crons/'
     | '/_authed/orgs/$orgSlug/databases/'
     | '/_authed/orgs/$orgSlug/services/'
     | '/_authed/orgs/$orgSlug/settings/'
@@ -1075,13 +1062,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedSettingsAccessTokensRouteImport
       parentRoute: typeof AuthedRoute
     }
-    '/_authed/settings/cloudflare': {
-      id: '/_authed/settings/cloudflare'
-      path: '/settings/cloudflare'
-      fullPath: '/settings/cloudflare'
-      preLoaderRoute: typeof AuthedSettingsCloudflareRouteImport
-      parentRoute: typeof AuthedRoute
-    }
     '/_authed/settings/notifications': {
       id: '/_authed/settings/notifications'
       path: '/settings/notifications'
@@ -1173,13 +1153,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedOrgsOrgSlugEventWebhooksRouteImport
       parentRoute: typeof AuthedOrgsOrgSlugRoute
     }
-    '/_authed/orgs/$orgSlug/marketplace': {
-      id: '/_authed/orgs/$orgSlug/marketplace'
-      path: '/marketplace'
-      fullPath: '/orgs/$orgSlug/marketplace'
-      preLoaderRoute: typeof AuthedOrgsOrgSlugMarketplaceRouteImport
-      parentRoute: typeof AuthedOrgsOrgSlugRoute
-    }
     '/_authed/orgs/$orgSlug/members': {
       id: '/_authed/orgs/$orgSlug/members'
       path: '/members'
@@ -1192,13 +1165,6 @@ declare module '@tanstack/react-router' {
       path: '/monitoring'
       fullPath: '/orgs/$orgSlug/monitoring'
       preLoaderRoute: typeof AuthedOrgsOrgSlugMonitoringRouteImport
-      parentRoute: typeof AuthedOrgsOrgSlugRoute
-    }
-    '/_authed/orgs/$orgSlug/scheduled-jobs': {
-      id: '/_authed/orgs/$orgSlug/scheduled-jobs'
-      path: '/scheduled-jobs'
-      fullPath: '/orgs/$orgSlug/scheduled-jobs'
-      preLoaderRoute: typeof AuthedOrgsOrgSlugScheduledJobsRouteImport
       parentRoute: typeof AuthedOrgsOrgSlugRoute
     }
     '/_authed/orgs/$orgSlug/settings': {
@@ -1297,6 +1263,20 @@ declare module '@tanstack/react-router' {
       path: '/apps/$id'
       fullPath: '/orgs/$orgSlug/apps/$id'
       preLoaderRoute: typeof AuthedOrgsOrgSlugAppsIdRouteImport
+      parentRoute: typeof AuthedOrgsOrgSlugRoute
+    }
+    '/_authed/orgs/$orgSlug/crons/': {
+      id: '/_authed/orgs/$orgSlug/crons/'
+      path: '/crons'
+      fullPath: '/orgs/$orgSlug/crons/'
+      preLoaderRoute: typeof AuthedOrgsOrgSlugCronsIndexRouteImport
+      parentRoute: typeof AuthedOrgsOrgSlugRoute
+    }
+    '/_authed/orgs/$orgSlug/crons/$jobId': {
+      id: '/_authed/orgs/$orgSlug/crons/$jobId'
+      path: '/crons/$jobId'
+      fullPath: '/orgs/$orgSlug/crons/$jobId'
+      preLoaderRoute: typeof AuthedOrgsOrgSlugCronsJobIdRouteImport
       parentRoute: typeof AuthedOrgsOrgSlugRoute
     }
     '/_authed/orgs/$orgSlug/databases/': {
@@ -1526,20 +1506,20 @@ interface AuthedOrgsOrgSlugRouteChildren {
   AuthedOrgsOrgSlugDeploymentsRoute: typeof AuthedOrgsOrgSlugDeploymentsRoute
   AuthedOrgsOrgSlugDiskRoute: typeof AuthedOrgsOrgSlugDiskRoute
   AuthedOrgsOrgSlugEventWebhooksRoute: typeof AuthedOrgsOrgSlugEventWebhooksRoute
-  AuthedOrgsOrgSlugMarketplaceRoute: typeof AuthedOrgsOrgSlugMarketplaceRoute
   AuthedOrgsOrgSlugMembersRoute: typeof AuthedOrgsOrgSlugMembersRoute
   AuthedOrgsOrgSlugMonitoringRoute: typeof AuthedOrgsOrgSlugMonitoringRoute
-  AuthedOrgsOrgSlugScheduledJobsRoute: typeof AuthedOrgsOrgSlugScheduledJobsRoute
   AuthedOrgsOrgSlugSettingsRoute: typeof AuthedOrgsOrgSlugSettingsRouteWithChildren
   AuthedOrgsOrgSlugSharedEnvRoute: typeof AuthedOrgsOrgSlugSharedEnvRoute
   AuthedOrgsOrgSlugStorageRoute: typeof AuthedOrgsOrgSlugStorageRoute
   AuthedOrgsOrgSlugTagsRoute: typeof AuthedOrgsOrgSlugTagsRoute
   AuthedOrgsOrgSlugIndexRoute: typeof AuthedOrgsOrgSlugIndexRoute
   AuthedOrgsOrgSlugAppsIdRoute: typeof AuthedOrgsOrgSlugAppsIdRouteWithChildren
+  AuthedOrgsOrgSlugCronsJobIdRoute: typeof AuthedOrgsOrgSlugCronsJobIdRoute
   AuthedOrgsOrgSlugDatabasesIdRoute: typeof AuthedOrgsOrgSlugDatabasesIdRoute
   AuthedOrgsOrgSlugProjectsProjectIdRoute: typeof AuthedOrgsOrgSlugProjectsProjectIdRoute
   AuthedOrgsOrgSlugServicesIdRoute: typeof AuthedOrgsOrgSlugServicesIdRoute
   AuthedOrgsOrgSlugAppsIndexRoute: typeof AuthedOrgsOrgSlugAppsIndexRoute
+  AuthedOrgsOrgSlugCronsIndexRoute: typeof AuthedOrgsOrgSlugCronsIndexRoute
   AuthedOrgsOrgSlugDatabasesIndexRoute: typeof AuthedOrgsOrgSlugDatabasesIndexRoute
   AuthedOrgsOrgSlugServicesIndexRoute: typeof AuthedOrgsOrgSlugServicesIndexRoute
 }
@@ -1552,21 +1532,21 @@ const AuthedOrgsOrgSlugRouteChildren: AuthedOrgsOrgSlugRouteChildren = {
   AuthedOrgsOrgSlugDeploymentsRoute: AuthedOrgsOrgSlugDeploymentsRoute,
   AuthedOrgsOrgSlugDiskRoute: AuthedOrgsOrgSlugDiskRoute,
   AuthedOrgsOrgSlugEventWebhooksRoute: AuthedOrgsOrgSlugEventWebhooksRoute,
-  AuthedOrgsOrgSlugMarketplaceRoute: AuthedOrgsOrgSlugMarketplaceRoute,
   AuthedOrgsOrgSlugMembersRoute: AuthedOrgsOrgSlugMembersRoute,
   AuthedOrgsOrgSlugMonitoringRoute: AuthedOrgsOrgSlugMonitoringRoute,
-  AuthedOrgsOrgSlugScheduledJobsRoute: AuthedOrgsOrgSlugScheduledJobsRoute,
   AuthedOrgsOrgSlugSettingsRoute: AuthedOrgsOrgSlugSettingsRouteWithChildren,
   AuthedOrgsOrgSlugSharedEnvRoute: AuthedOrgsOrgSlugSharedEnvRoute,
   AuthedOrgsOrgSlugStorageRoute: AuthedOrgsOrgSlugStorageRoute,
   AuthedOrgsOrgSlugTagsRoute: AuthedOrgsOrgSlugTagsRoute,
   AuthedOrgsOrgSlugIndexRoute: AuthedOrgsOrgSlugIndexRoute,
   AuthedOrgsOrgSlugAppsIdRoute: AuthedOrgsOrgSlugAppsIdRouteWithChildren,
+  AuthedOrgsOrgSlugCronsJobIdRoute: AuthedOrgsOrgSlugCronsJobIdRoute,
   AuthedOrgsOrgSlugDatabasesIdRoute: AuthedOrgsOrgSlugDatabasesIdRoute,
   AuthedOrgsOrgSlugProjectsProjectIdRoute:
     AuthedOrgsOrgSlugProjectsProjectIdRoute,
   AuthedOrgsOrgSlugServicesIdRoute: AuthedOrgsOrgSlugServicesIdRoute,
   AuthedOrgsOrgSlugAppsIndexRoute: AuthedOrgsOrgSlugAppsIndexRoute,
+  AuthedOrgsOrgSlugCronsIndexRoute: AuthedOrgsOrgSlugCronsIndexRoute,
   AuthedOrgsOrgSlugDatabasesIndexRoute: AuthedOrgsOrgSlugDatabasesIndexRoute,
   AuthedOrgsOrgSlugServicesIndexRoute: AuthedOrgsOrgSlugServicesIndexRoute,
 }
@@ -1610,7 +1590,6 @@ interface AuthedRouteChildren {
   AuthedDatabasesSplatRoute: typeof AuthedDatabasesSplatRoute
   AuthedOrgsOrgSlugRoute: typeof AuthedOrgsOrgSlugRouteWithChildren
   AuthedSettingsAccessTokensRoute: typeof AuthedSettingsAccessTokensRoute
-  AuthedSettingsCloudflareRoute: typeof AuthedSettingsCloudflareRoute
   AuthedSettingsNotificationsRoute: typeof AuthedSettingsNotificationsRoute
   AuthedSettingsRegistryRoute: typeof AuthedSettingsRegistryRoute
   AuthedSettingsSecurityRoute: typeof AuthedSettingsSecurityRouteWithChildren
@@ -1632,7 +1611,6 @@ const AuthedRouteChildren: AuthedRouteChildren = {
   AuthedDatabasesSplatRoute: AuthedDatabasesSplatRoute,
   AuthedOrgsOrgSlugRoute: AuthedOrgsOrgSlugRouteWithChildren,
   AuthedSettingsAccessTokensRoute: AuthedSettingsAccessTokensRoute,
-  AuthedSettingsCloudflareRoute: AuthedSettingsCloudflareRoute,
   AuthedSettingsNotificationsRoute: AuthedSettingsNotificationsRoute,
   AuthedSettingsRegistryRoute: AuthedSettingsRegistryRoute,
   AuthedSettingsSecurityRoute: AuthedSettingsSecurityRouteWithChildren,

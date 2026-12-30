@@ -53,7 +53,9 @@ export function NavigationProgress(): React.JSX.Element | null {
     if (phase !== "appearing") return
     const timer = setTimeout(() => {
       setProgress(20)
-      setPhase("growing")
+      // The navigation may have ended while a long render held this timer back:
+      // forcing "growing" then would leave the bar on screen for good.
+      setPhase((current) => (current === "appearing" ? "growing" : current))
     }, APPEAR_DELAY_MS)
     return () => clearTimeout(timer)
   }, [phase])

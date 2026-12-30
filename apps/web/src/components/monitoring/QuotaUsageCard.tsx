@@ -47,7 +47,14 @@ export function QuotaUsageCard(): React.JSX.Element {
           </p>
           <h2 className="text-sm font-medium">{t("planDeclaration")}</h2>
         </div>
-        <CountPill value={data?.running ?? 0} total={data?.apps ?? 0} />
+        {isLoading ? (
+          <div
+            aria-hidden="true"
+            className="h-6 w-20 rounded-full skeleton-surface"
+          />
+        ) : (
+          <CountPill value={data?.running ?? 0} total={data?.apps ?? 0} />
+        )}
       </header>
 
       {isLoading ? (

@@ -2,6 +2,7 @@
 import { describe, it, expect, beforeEach } from "bun:test"
 import { Hono } from "hono"
 import { nanoid } from "nanoid"
+import { eq } from "drizzle-orm"
 import { sessions, users, totp_secrets } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { makeTestDb, TEST_PG_URL } from "../test/db-helpers"
@@ -202,6 +203,28 @@ describe.skipIf(skip)("requireTotpVerified middleware", () => {
     expect(res.status).toBe(403)
     const body = await res.json() as { code: string }
     expect(body.code).toBe("totp_required")
+  })
+
+  it("409 if the stored secret was encrypted with another key", async () => {
+    const { userId, token } = await makeUser(db)
+    await enrollTotp(db, userId)
+    await db
+      .update(totp_secrets)
+      .set({
+        secret_encrypted: JSON.stringify({
+          enc: Buffer.alloc(48).toString("base64"),
+          nonce: Buffer.alloc(12).toString("base64"),
+        }),
+      })
+      .where(eq(totp_secrets.user_id, userId))
+    const app = await makeApp(db)
+
+    const res = await app.request("/secure", {
+      headers: authHeaders(token, { "X-TOTP-Code": "000000" }),
+    })
+    expect(res.status).toBe(409)
+    const body = (await res.json()) as { error: { code: string } }
+    expect(body.error.code).toBe("TOTP_SECRET_UNREADABLE")
   })
 
   it("rate-limits TOTP brute-force after 5 invalid attempts", async () => {

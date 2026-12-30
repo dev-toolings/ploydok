@@ -10,8 +10,11 @@ import { describe, it, expect, mock, beforeEach, spyOn } from "bun:test"
 Bun.env["PLOYDOK_IMAGE_REMOVE_RETRY_MS"] = "1"
 import {
   app_delete_jobs,
+  app_deploy_leases,
   apps,
+  builds,
   databases,
+  preview_deployments,
   projects,
   services,
 } from "@ploydok/db"
@@ -20,6 +23,9 @@ import * as queueAuditMod from "../queue-audit"
 import * as appVolumesMod from "../../services/app-volumes"
 import * as registryMod from "../registry"
 import * as singletonsMod from "../../debug/singletons"
+import * as agentClientMod from "../../agent/client"
+import * as routingMod from "../../domains/routing"
+import * as previewTeardownMod from "./preview-teardown"
 import { env } from "../../env"
 import { mkdtemp, mkdir, writeFile, access, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -33,6 +39,7 @@ const stopAppMock = mock(async () => {})
 const containersGoneMock = mock(async () => ({ gone: true, remaining: [] as string[] }))
 
 mock.module("../swarm-runner.js", () => ({
+  runtimeServiceName: (app: { id: string; slug: string }) => `ploydok-app-${app.slug}-${app.id}`,
   stopSwarmApp: stopSwarmAppMock,
   waitForAppContainersGone: containersGoneMock,
 }))
@@ -49,13 +56,26 @@ function createMockDb(options?: {
   remainingAppIds?: string[]
   databaseIds?: string[]
   serviceIds?: string[]
+  /** Number of reads that still see a deployment holding the app. */
+  leaseReads?: number
+  /** Pull request numbers of the active previews. */
+  previews?: number[]
 }) {
   const updateCalls: Array<{ table: unknown; values: unknown }> = []
 
   const select = mock((selection: Record<string, unknown>) => ({
     from: mock((table: unknown) => ({
       where: mock(() => ({
+        for: async () => [],
+        then: (resolve: (rows: unknown[]) => void) =>
+          resolve(
+            table === preview_deployments
+              ? (options?.previews ?? []).map((prNumber) => ({ prNumber }))
+              : []
+          ),
         limit: mock(async () => {
+          if (table === apps && "slug" in selection) return [{ id: "abc", slug: "shop" }]
+
           if (
             table === apps &&
             Object.prototype.hasOwnProperty.call(selection, "project_id") &&
@@ -66,6 +86,12 @@ function createMockDb(options?: {
 
           if (table === apps) {
             return (options?.remainingAppIds ?? []).map((id) => ({ id }))
+          }
+
+          if (table === app_deploy_leases) {
+            if (!options?.leaseReads) return []
+            options.leaseReads--
+            return [{ app_id: "app" }]
           }
 
           if (table === projects) {
@@ -90,6 +116,7 @@ function createMockDb(options?: {
 
   const db = {
     select,
+    transaction: async (run: (tx: unknown) => Promise<unknown>) => run(db),
     update: mock((table: unknown) => ({
       set: mock((values: unknown) => ({
         where: mock(async () => {
@@ -111,9 +138,27 @@ function createMockDb(options?: {
   return { db: db as unknown as import("@ploydok/db").Db, updateCalls }
 }
 
+/** Never reach the agent of the machine that runs the tests. */
+const serviceRemoveMock = mock(
+  (_req: unknown, _meta: unknown, _opts: unknown, done: (err: Error | null, res: object) => void) =>
+    done(null, {})
+)
+function sharedAgent(overrides: Record<string, unknown> = {}) {
+  spyOn(singletonsMod, "getSharedAgent").mockReturnValue({
+    listContainers: async () => ({ containers: [] }),
+    imageRemove: async () => ({}),
+    ...overrides,
+  } as any)
+}
+
 describe("handleDeleteApp", () => {
   beforeEach(() => {
     mock.restore()
+    serviceRemoveMock.mockClear()
+    sharedAgent()
+    spyOn(agentClientMod, "createAgentClient").mockReturnValue({
+      serviceRemove: serviceRemoveMock, close() {},
+    } as any)
   })
 
   it("stops a workspace cascade before deleting storage if the runtime cannot stop", async () => {
@@ -131,7 +176,9 @@ describe("handleDeleteApp", () => {
     const { removeAppRuntime } = await import("./delete-app")
     const { db } = createMockDb()
     stopAppMock.mockClear()
-    containersGoneMock.mockResolvedValueOnce({ gone: false, remaining: ["app.1.x"] })
+    containersGoneMock
+      .mockResolvedValueOnce({ gone: false, remaining: ["app-blue"] })
+      .mockResolvedValueOnce({ gone: false, remaining: ["app-blue"] })
     const registry = spyOn(registryMod, "deleteRepository")
     const volumes = spyOn(appVolumesMod, "purgeAppVolumeRoot")
     await expect(removeAppRuntime(db, { appId: "draining" }, true)).rejects.toThrow("Unable to stop")
@@ -140,11 +187,173 @@ describe("handleDeleteApp", () => {
     expect(volumes).not.toHaveBeenCalled()
   })
 
-  it.each([true, false])("leaves volumes to the caller only in a workspace cascade (strict: %s)", async (strict) => {
+  it("keeps the app, its files and its images when the workloads cannot be stopped", async () => {
+    const { handleDeleteApp } = await import("./delete-app")
+    const { db, updateCalls } = createMockDb()
+    stopSwarmAppMock.mockRejectedValueOnce(new Error("agent unreachable"))
+    const registry = spyOn(registryMod, "deleteRepository")
+    const volumes = spyOn(appVolumesMod, "purgeAppVolumeRoot")
+    spyOn(queueClaimMod, "claimQueuedRow").mockResolvedValue({
+      app_id: "app-stuck", requested_by_user_id: "user-1", source: "api", options: {},
+    })
+    await expect(
+      handleDeleteApp(db, { id: "job", payload: { jobId: "job" } })
+    ).rejects.toThrow("nothing was deleted: agent unreachable")
+    expect(registry).not.toHaveBeenCalled()
+    expect(volumes).not.toHaveBeenCalled()
+    expect(db.delete).not.toHaveBeenCalled()
+    expect(updateCalls.find((call) => call.table === app_delete_jobs)?.values).toMatchObject({
+      status: "failed",
+      error_message: expect.stringContaining("agent unreachable"),
+    })
+    // "deleting" hides the app and its delete button.
+    expect(updateCalls.filter((call) => call.table === apps).at(-1)?.values).toMatchObject({ status: "failed" })
+  })
+
+  it("removes a service that an interrupted deployment never recorded", async () => {
+    const { removeAppRuntime } = await import("./delete-app")
+    const { db } = createMockDb()
+    containersGoneMock.mockResolvedValueOnce({
+      gone: false, remaining: ["ploydok-app-shop-abc-web.1.k2x9", "ploydok-app-shop-abc-web.2.p0q1"],
+    })
+    await removeAppRuntime(db, { appId: "abc", deleteImages: false }, true)
+    expect(serviceRemoveMock.mock.calls.map(([req]) => req)).toContainEqual({ serviceName: "ploydok-app-shop-abc-web" })
+  })
+
+  it.each([
+    [null, true],
+    ['503: This node is not a swarm manager. Use "docker swarm init" to connect it', true],
+    ["500: context deadline exceeded", false],
+  ])("removes the app's own service name when no container shows it (agent: %s)", async (failure, deleted) => {
+    const { removeAppRuntime } = await import("./delete-app")
+    const { db } = createMockDb()
+    if (failure) {
+      serviceRemoveMock.mockImplementationOnce((_req, _meta, _opts, done) => done(new Error(failure), {}))
+    }
+    const volumes = spyOn(appVolumesMod, "purgeAppVolumeRoot").mockResolvedValue()
+    const run = removeAppRuntime(db, { appId: "abc", deleteImages: false })
+    await (deleted ? run : expect(run).rejects.toThrow("Unable to stop"))
+    expect(serviceRemoveMock.mock.calls[0]?.[0]).toEqual({ serviceName: "ploydok-app-shop-abc" })
+    expect(volumes).toHaveBeenCalledTimes(deleted ? 1 : 0)
+  })
+
+  it("erases nothing when a deployment starts while the workloads stop", async () => {
+    const { removeAppRuntime } = await import("./delete-app")
+    const options: Parameters<typeof createMockDb>[0] = {}
+    const { db, updateCalls } = createMockDb(options)
+    const volumes = spyOn(appVolumesMod, "purgeAppVolumeRoot").mockResolvedValue()
+    let claimedBeforeStop = false
+    stopSwarmAppMock.mockImplementationOnce(async () => {
+      claimedBeforeStop = updateCalls.some(
+        (call) => (call.values as { status: string }).status === "deleting"
+      )
+      options.leaseReads = 1
+    })
+    await expect(
+      removeAppRuntime(db, { appId: "abc", deleteImages: false })
+    ).rejects.toThrow("still running")
+    expect(claimedBeforeStop).toBe(true)
+    expect(volumes).not.toHaveBeenCalled()
+  })
+
+  it("tears previews down before erasing anything, unrecorded containers included", async () => {
+    const { handleDeleteApp } = await import("./delete-app")
+    const { db } = createMockDb({ previews: [7, 8] })
+    const events: string[] = []
+    sharedAgent({
+      listContainers: async ({ kindFilter }: { kindFilter: string }) => ({
+        containers: kindFilter === "preview"
+          ? [{ id: "orphan", appId: "abc" }, { id: "other", appId: "another-app" }]
+          : [],
+      }),
+      containerRemove: async ({ containerId }: { containerId: string }) => { events.push(`remove ${containerId}`) },
+    })
+    spyOn(previewTeardownMod, "handlePreviewTeardown").mockImplementation(async (_db, payload) => {
+      events.push(`preview ${(payload as { prNumber: number }).prNumber}`)
+    })
+    spyOn(registryMod, "deleteRepository").mockImplementation(async (repo) => {
+      events.push(`images ${repo}`)
+      return { tagsDeleted: 0, errors: [] }
+    })
+    spyOn(queueClaimMod, "claimQueuedRow").mockResolvedValue({
+      app_id: "abc", requested_by_user_id: "user-1", source: "api", options: {},
+    })
+    await handleDeleteApp(db, { id: "job", payload: { jobId: "job" } })
+    expect(events).toEqual(["preview 7", "preview 8", "remove orphan", "images app-abc", "images preview-app-abc"])
+  })
+
+  it("deletes nothing when a preview cannot be torn down", async () => {
+    const { handleDeleteApp } = await import("./delete-app")
+    const { db, updateCalls } = createMockDb({ previews: [7] })
+    spyOn(previewTeardownMod, "handlePreviewTeardown").mockRejectedValue(new Error("caddy unreachable"))
+    const registry = spyOn(registryMod, "deleteRepository")
+    spyOn(queueClaimMod, "claimQueuedRow").mockResolvedValue({
+      app_id: "abc", requested_by_user_id: "user-1", source: "api", options: {},
+    })
+    await expect(
+      handleDeleteApp(db, { id: "job", payload: { jobId: "job" } })
+    ).rejects.toThrow("caddy unreachable")
+    expect(registry).not.toHaveBeenCalled()
+    expect(db.delete).not.toHaveBeenCalled()
+    expect(updateCalls.find((call) => call.table === app_delete_jobs)?.values).toMatchObject({ status: "failed" })
+  })
+
+  it("cancels a running deployment and waits for it before stopping the workloads", async () => {
+    const { handleDeleteApp } = await import("./delete-app")
+    const { db, updateCalls } = createMockDb({ leaseReads: 1 })
+    let cancelledFirst = false
+    stopSwarmAppMock.mockImplementationOnce(async () => {
+      cancelledFirst = updateCalls.some(
+        (call) => call.table === builds && (call.values as { status: string }).status === "cancelled"
+      )
+    })
+    spyOn(queueClaimMod, "claimQueuedRow").mockResolvedValue({
+      app_id: "app-building", requested_by_user_id: "user-1", source: "api",
+      options: { deleteImages: false, deleteBuildArtifacts: false },
+    })
+    const started = Date.now()
+    await handleDeleteApp(db, { id: "job", payload: { jobId: "job" } })
+    expect(cancelledFirst).toBe(true)
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900)
+    expect(db.delete).toHaveBeenCalledWith(apps)
+  })
+
+  it("keeps the workloads and their files, and removes every route, when asked to skip Docker", async () => {
+    const { handleDeleteApp } = await import("./delete-app")
+    const { db, updateCalls } = createMockDb({ previews: [7] })
+    stopSwarmAppMock.mockClear()
+    const routes = spyOn(routingMod, "removeAppRoutes").mockResolvedValue()
+    const previewRoute = mock(async (_id: string) => {})
+    spyOn(singletonsMod, "getSharedCaddy").mockReturnValue({ removeRoute: previewRoute } as any)
+    const previews = spyOn(previewTeardownMod, "handlePreviewTeardown")
+    const volumes = spyOn(appVolumesMod, "purgeAppVolumeRoot").mockResolvedValue()
+    // A task that restarts pulls its image again.
+    const images = spyOn(registryMod, "deleteRepository")
+    images.mockClear()
+    spyOn(queueClaimMod, "claimQueuedRow").mockResolvedValue({
+      app_id: "kept", requested_by_user_id: "user-1", source: "api",
+      options: { dockerCleanup: false, deleteBuildArtifacts: false },
+    })
+    const result = await handleDeleteApp(db, { id: "job", payload: { jobId: "job" } })
+    expect(stopSwarmAppMock).not.toHaveBeenCalled()
+    expect(previews).not.toHaveBeenCalled()
+    expect(routes.mock.calls[0]?.[1]).toBe("kept")
+    expect(previewRoute.mock.calls).toEqual([["preview-kept-kept-pr-7"]])
+    expect(volumes).not.toHaveBeenCalled()
+    expect(images).not.toHaveBeenCalled()
+    expect(result?.steps).toMatchObject({
+      registry: { kept: true }, localImages: { ok: true, kept: true },
+      appVolumes: { ok: true, kept: true }, staticArtifacts: { ok: true, kept: true },
+    })
+    expect(updateCalls.at(-1)?.values).toMatchObject({
+      status: "succeeded", error_message: expect.stringContaining("[appVolumes] kept"),
+    })
+  })
+
+  it.each([true, false])("leaves volumes to the caller only in a workspace cascade (keepStorage: %s)", async (strict) => {
     const { removeAppRuntime, failedDeleteSteps } = await import("./delete-app")
     const { db } = createMockDb()
     spyOn(registryMod, "deleteRepository").mockResolvedValue({ tagsDeleted: 0, errors: ["registry offline"] })
-    spyOn(singletonsMod, "getSharedAgent").mockReturnValue({ imageRemove: async () => ({}) } as any)
     const volumes = spyOn(appVolumesMod, "purgeAppVolumeRoot").mockResolvedValue()
     const result = await removeAppRuntime(db, { appId: "registry-down" }, strict)
     expect(failedDeleteSteps(result)).toEqual(["registry"])
@@ -168,6 +377,7 @@ describe("handleDeleteApp", () => {
     }))
     spyOn(singletonsMod, "getSharedAgent").mockReturnValue({
       imageRemove: remove,
+      listContainers: async () => ({ containers: [] }),
     } as any)
     const registry = spyOn(registryMod, "deleteRepository").mockResolvedValue({
       tagsDeleted: 2,
@@ -177,7 +387,7 @@ describe("handleDeleteApp", () => {
       app_id: "Demo_APP",
       requested_by_user_id: "user-1",
       source: "api",
-      options: { dockerCleanup: false, deleteCaddyRoutes: false },
+      options: { dockerCleanup: true, deleteCaddyRoutes: false },
     })
     try {
       await handleDeleteApp(db, { id: "delete", payload: { jobId: "delete" } })
@@ -221,13 +431,14 @@ describe("handleDeleteApp", () => {
     })
     spyOn(singletonsMod, "getSharedAgent").mockReturnValue({
       imageRemove: remove,
+      listContainers: async () => ({ containers: [] }),
     } as any)
     spyOn(queueClaimMod, "claimQueuedRow").mockResolvedValue({
       app_id: "demo",
       requested_by_user_id: "user-1",
       source: "api",
       options: {
-        dockerCleanup: false,
+        dockerCleanup: true,
         deleteBuildArtifacts: false,
         deleteCaddyRoutes: false,
       },
@@ -264,13 +475,14 @@ describe("handleDeleteApp", () => {
     })
     spyOn(singletonsMod, "getSharedAgent").mockReturnValue({
       imageRemove: remove,
+      listContainers: async () => ({ containers: [] }),
     } as any)
     spyOn(queueClaimMod, "claimQueuedRow").mockResolvedValue({
       app_id: "demo",
       requested_by_user_id: "user-1",
       source: "api",
       options: {
-        dockerCleanup: false,
+        dockerCleanup: true,
         deleteBuildArtifacts: false,
         deleteCaddyRoutes: false,
       },
@@ -472,7 +684,7 @@ describe("handleDeleteApp", () => {
       source: "api",
       options: {
         deleteImages: false,
-        dockerCleanup: false,
+        dockerCleanup: true,
         deleteBuildArtifacts: false,
         deleteCaddyRoutes: false,
       },
@@ -546,7 +758,7 @@ describe("handleDeleteApp", () => {
       source: "api",
       options: {
         deleteImages: false,
-        dockerCleanup: false,
+        dockerCleanup: true,
         deleteBuildArtifacts: false,
         deleteCaddyRoutes: false,
       },

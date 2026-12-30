@@ -13,7 +13,9 @@ let containerHealth = {
   containerMissing: false,
 }
 
+const swarmRunner = await import("../worker/swarm-runner")
 mock.module("../worker/swarm-runner", () => ({
+  ...swarmRunner,
   listSwarmTasks: async () => swarmTasks,
   taskIsHealthy: (
     task: (typeof swarmTasks)[number],
@@ -32,7 +34,9 @@ mock.module("../debug/singletons", () => ({
   getSharedCaddy: () => ({}),
 }))
 
+const buildStatic = await import("../worker/handlers/build-static")
 mock.module("../worker/handlers/build-static", () => ({
+  ...buildStatic,
   caddyStaticRootForApp: (appId: string) => `/tmp/caddy/${appId}`,
   staticRootForApp: () => "/tmp",
 }))
@@ -134,6 +138,17 @@ describe("resolveHealthyRecheckTarget", () => {
         { ...swarmApp, runtime_has_healthcheck: true } as never
       )
     ).rejects.toThrow("Runtime is not healthy")
+  })
+
+  it("does not put a stopped static site back online", async () => {
+    const { resolveHealthyRecheckTarget } = await import("./apps")
+
+    await expect(
+      resolveHealthyRecheckTarget(
+        {} as never,
+        app({ build_method: "static", status: "stopped" }) as never
+      )
+    ).rejects.toThrow("Static site is not online")
   })
 
   it("uses the static artifact as the persisted healthy target", async () => {

@@ -316,7 +316,8 @@ function StorageDestinationsPage(): React.JSX.Element {
   const { orgSlug } = Route.useParams()
   const { provider } = Route.useSearch()
   const navigate = Route.useNavigate()
-  const { data: membership } = useMembers(orgSlug)
+  const { data: membership, isLoading: membershipLoading } =
+    useMembers(orgSlug)
   const isOwner = membership?.members.some(
     (member) => member.is_me && member.role === "owner"
   )
@@ -391,6 +392,8 @@ function StorageDestinationsPage(): React.JSX.Element {
           <Button type="button" onClick={openCreate} className="gap-1.5">
             {t("add")}
           </Button>
+        ) : membershipLoading ? (
+          <Skeleton className="h-9 w-36" />
         ) : null
       }
     >

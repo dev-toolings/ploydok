@@ -17,6 +17,8 @@ const EVENT_EMOJI: Record<NotificationEvent, string> = {
   "backup.succeeded": "💾",
   "backup.failed": "💥",
   "backup.stale": "⚠️",
+  "cron.failed": "⏰",
+  "cron.recovered": "✅",
   "cve.detected": "🚨",
   "app.autohealed": "🩹",
   "app.autoheal_failed": "🚑",

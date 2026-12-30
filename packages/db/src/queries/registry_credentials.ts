@@ -58,3 +58,19 @@ export async function deleteRegistryCredential(
     .returning({ id: registry_credentials.id });
   return rows.length > 0;
 }
+
+export async function updateRegistryCredential(
+  db: Db,
+  userId: string,
+  id: string,
+  patch: Partial<Omit<RegistryCredentialInsert, 'id' | 'user_id'>>,
+): Promise<boolean> {
+  const rows = await db
+    .update(registry_credentials)
+    .set(patch)
+    .where(
+      and(eq(registry_credentials.id, id), eq(registry_credentials.user_id, userId)),
+    )
+    .returning({ id: registry_credentials.id });
+  return rows.length > 0;
+}

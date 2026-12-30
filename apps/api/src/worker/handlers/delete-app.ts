@@ -2,11 +2,16 @@
 /**
  * Delete-app cascade handler: Coolify-style.
  *
- * Steps performed (each one best-effort, all errors collected and surfaced):
- *  1. Stop the Swarm service (if any) then leftover blue/green containers.
+ * Steps performed:
+ *  1. Cancel a running deployment and keep new ones out, tear the previews
+ *     down, then stop the Swarm services and leftover containers. Nothing is
+ *     erased unless they are confirmed gone: the job fails and the app stays,
+ *     so the owner can delete it again.
+ * The next steps are best-effort, all errors collected and surfaced:
  *  2. Delete app registry manifests and local images. Scheduled GC reclaims blobs.
- *  3. Remove Caddy upstream/route for the app.
- *  4. Delete on-disk build workspaces (~/.ploydok-dev/builds/<appId>/).
+ *  3. Remove the Caddy routes of the app, aliases included.
+ *  4. Delete on-disk build workspaces (~/.ploydok-dev/builds/<appId>/), then
+ *     volumes and static files, unless the workloads were left running.
  *  5. Delete the `apps` row: `builds`, `domains`, `env_vars` cascade via FK.
  *
  * Triggered by job `app.delete.requested`. Each option flag mirrors the
@@ -15,19 +20,26 @@
  */
 import path from "node:path"
 import { rm } from "node:fs/promises"
-import { eq } from "drizzle-orm"
+import { and, eq, inArray, ne } from "drizzle-orm"
 import { z } from "zod"
-import { apps, app_delete_jobs } from "@ploydok/db"
+import { app_delete_jobs, apps, builds, preview_deployments } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
+import { claimAppForDeletion } from "../app-deploy-lock"
 import { claimQueuedRow } from "../queue-claim"
 import { auditUnauthorized, auditClaimed } from "../queue-audit"
 import { env } from "../../env"
 import { workerLog as logger } from "../logger"
 import { CaddyClient } from "../../caddy/client.js"
+import { removeAppRoutes } from "../../domains/routing.js"
+import { removeAppFromCloudflare } from "../../cloudflare/cleanup.js"
 import { projectHasRemainingNetworkConsumers, removeProjectNetworks } from "../../caddy/attachment.js"
-import { getSharedAgent } from "../../debug/singletons.js"
+import { getSharedAgent, getSharedCaddy } from "../../debug/singletons.js"
 import { createAgentClient } from "../../agent/client.js"
+import { isNotFound, toAgentError } from "../../agent/errors.js"
 import { staticRootForApp } from "./build-static.js"
+import { previewResourceId } from "./preview-deploy.js"
+import { handlePreviewTeardown } from "./preview-teardown.js"
+import { removeComposeSwarmServices, swarmAgentFromGrpc } from "../compose-swarm.js"
 import { deleteRepository } from "../registry.js"
 import { imageRepoForApp } from "../../services/runtime-containers.js"
 import { purgeAppVolumeRoot } from "../../services/app-volumes.js"
@@ -36,7 +48,8 @@ export interface DeleteAppOptions {
   appId: string
   /** Wipe app registry manifests and local images. Default true. */
   deleteImages?: boolean
-  /** Stop + force-remove the Docker containers. Default true. */
+  /** Stop and remove the workloads. False leaves them running, with the
+   * images, volumes and static files they use. Default true. */
   dockerCleanup?: boolean
   /** Remove the on-disk build workspace. Default true. */
   deleteBuildArtifacts?: boolean
@@ -52,12 +65,13 @@ export interface DeleteAppResult {
   appId: string
   steps: {
     containers: { ok: boolean; error?: string }
-    registry: { ok: boolean; tagsDeleted: number; error?: string }
-    localImages: { ok: boolean; error?: string }
+    registry: { ok: boolean; tagsDeleted: number; kept?: true; error?: string }
+    localImages: { ok: boolean; kept?: true; error?: string }
     caddy: { ok: boolean; error?: string }
     buildArtifacts: { ok: boolean; error?: string }
-    staticArtifacts: { ok: boolean; error?: string }
-    appVolumes: { ok: boolean; error?: string }
+    staticArtifacts: { ok: boolean; kept?: true; error?: string }
+    appVolumes: { ok: boolean; kept?: true; error?: string }
+    cloudflare?: { ok: boolean; error?: string }
     dbCascade: { ok: boolean; error?: string }
   }
 }
@@ -127,31 +141,103 @@ export async function purgeAppStorage(
   return steps
 }
 
-/** Swarm drains tasks after acknowledging removal. Checked once blue/green
+// Docker's answer when Swarm was never enabled: no service can exist.
+const SWARM_INACTIVE = /docker swarm init/i
+
+/** Remove what no app row recorded, then check that Docker runs nothing left.
+ * Swarm drains tasks after acknowledging removal. Checked once blue/green
  * containers are gone too, since they carry the same app label. */
-async function assertAppContainersGone(appId: string): Promise<void> {
-  const { waitForAppContainersGone } = await import("../swarm-runner.js")
+async function assertWorkloadsGone(db: Db, appId: string): Promise<void> {
+  const { runtimeServiceName, waitForAppContainersGone } = await import("../swarm-runner.js")
+  const [app] = await db
+    .select({ id: apps.id, slug: apps.slug })
+    .from(apps)
+    .where(eq(apps.id, appId))
+    .limit(1)
   const agent = createAgentClient()
+  const swarm = swarmAgentFromGrpc(agent)
   try {
-    const { gone, remaining } = await waitForAppContainersGone({
-      agent,
-      appId,
-      serviceNames: [],
-    })
-    if (!gone) throw new Error(`containers still present: ${remaining.join(", ")}`)
+    // A service still pulling its image has no container to be found by.
+    if (app) {
+      await removeComposeSwarmServices(swarm, [runtimeServiceName(app)], true).catch((err) => {
+        if (!SWARM_INACTIVE.test(errToString(err))) throw err
+      })
+    }
+    const wait = { agent, appId, serviceNames: [] }
+    const left = await waitForAppContainersGone({ ...wait, timeoutMs: 0 })
+    if (!left.gone) {
+      // An interrupted deployment can leave services the app row never recorded.
+      // Swarm names a task container <service>.<slot>.<task>.
+      const services = new Set(
+        left.remaining.flatMap((name) => name.match(/^(ploydok-app-[a-z0-9-]+)\.\d+\./)?.[1] ?? [])
+      )
+      await removeComposeSwarmServices(swarm, [...services], true)
+      const { gone, remaining } = await waitForAppContainersGone(wait)
+      if (!gone) throw new Error(`containers still present: ${remaining.join(", ")}`)
+    }
   } finally {
     agent.close()
+  }
+  // A preview deployment records its container only once it is healthy.
+  const { containers } = await getSharedAgent().listContainers({ kindFilter: "preview" })
+  for (const container of containers) {
+    if (container.appId !== appId) continue
+    try {
+      await getSharedAgent().containerRemove({
+        containerId: container.id,
+        force: true,
+        removeVolumes: false,
+      })
+    } catch (err) {
+      if (!isNotFound(toAgentError(err))) throw err
+    }
+  }
+}
+
+function activePreviews(db: Db, appId: string) {
+  return db
+    .select({ prNumber: preview_deployments.pr_number })
+    .from(preview_deployments)
+    .where(
+      and(eq(preview_deployments.app_id, appId), ne(preview_deployments.status, "torn_down"))
+    )
+}
+
+const DEPLOY_STOP_TIMEOUT_MS = 60_000
+const DEPLOY_STILL_RUNNING =
+  "A deployment of this app is still running. Try again once it has stopped."
+
+/** A deployment still in progress would create the workloads again after the
+ * stop. Cancelling makes it undo its own changes, then release its lease. */
+async function stopActiveDeployment(db: Db, appId: string): Promise<void> {
+  const deadline = Date.now() + DEPLOY_STOP_TIMEOUT_MS
+  for (;;) {
+    // Repeated: a request queued meanwhile can take the lease that was freed.
+    await db
+      .update(builds)
+      .set({
+        cancel_requested_at: new Date(),
+        status: "cancelled",
+        finished_at: new Date(),
+        error_message: "The app is being deleted",
+      })
+      .where(
+        and(eq(builds.app_id, appId), inArray(builds.status, ["pending", "running"]))
+      )
+    if (await claimAppForDeletion(db, appId)) return
+    if (Date.now() >= deadline) throw new Error(DEPLOY_STILL_RUNNING)
+    await new Promise((resolve) => setTimeout(resolve, 1_000))
   }
 }
 
 /** Both single-app jobs and workspace deletion clean up the same runtime.
  * The caller owns the database transaction and project network teardown.
- * `strict` (workspace deletion, which can still roll back) fails unless every
- * container is gone, and leaves `purgeAppStorage` to the caller. */
+ * Throws unless every workload is gone. `keepStorage` (workspace deletion,
+ * which can still roll back) leaves `purgeAppStorage` to the caller. */
 export async function removeAppRuntime(
   db: Db,
   opts: DeleteAppOptions,
-  strict = false
+  keepStorage = false
 ): Promise<DeleteAppResult> {
   const { appId } = opts
   const deleteImages = opts.deleteImages ?? true
@@ -175,35 +261,34 @@ export async function removeAppRuntime(
 
   // 1. Stop + remove Swarm services and leftover blue/green containers.
   if (dockerCleanup) {
+    const claim = async () => {
+      if (!(await claimAppForDeletion(db, appId))) throw new Error(DEPLOY_STILL_RUNNING)
+    }
     try {
+      await claim()
       const { stopSwarmApp } = await import("../swarm-runner.js")
       await stopSwarmApp(appId, db)
-    } catch (err) {
-      result.steps.containers = { ok: false, error: errToString(err) }
-      log.warn({ appId, err }, "swarm service cleanup failed (continuing)")
-    }
-    try {
       const { stopApp } = await import("../runner.js")
-      await stopApp(appId, db, { strict })
-      if (strict) await assertAppContainersGone(appId)
+      await stopApp(appId, db, { strict: true })
+      // Stopping replaced the status that keeps deployments out.
+      await claim()
+      await assertWorkloadsGone(db, appId)
     } catch (err) {
-      const previous = result.steps.containers.error
-      result.steps.containers = {
-        ok: false,
-        error: [previous, errToString(err)].filter(Boolean).join("; "),
-      }
-      log.warn({ appId, err }, "container cleanup failed (continuing)")
+      log.error({ appId, err }, "workloads could not be stopped, nothing deleted")
+      throw new Error(
+        `Unable to stop application workloads, nothing was deleted: ${errToString(err)}`,
+        { cause: err }
+      )
     }
-  }
-
-  if (strict && !result.steps.containers.ok) {
-    throw new Error("Unable to stop application workloads")
   }
 
   // 2. Wipe only this app's normal and preview repositories. Retention GC
   // protects rollback images, so it must not be used for permanent deletion.
   // Blob reclamation belongs to scheduled registry GC, never this cascade.
-  if (deleteImages) {
+  if (deleteImages && !dockerCleanup) {
+    result.steps.registry.kept = true
+    result.steps.localImages = { ok: true, kept: true }
+  } else if (deleteImages) {
     const repo = imageRepoForApp(appId)
     const registryErrors: string[] = []
     const localErrors: string[] = []
@@ -237,13 +322,13 @@ export async function removeAppRuntime(
     }
   }
 
-  // 3. Caddy: delete upstream/route. (stopApp already calls removeUpstream
-  //    when dockerCleanup ran: this is the explicit fallback for the case
-  //    where containers were skipped or stopApp failed before reaching it.)
+  // 3. Caddy routes. Stopping the workloads already removed them.
   if (deleteCaddyRoutes && !dockerCleanup) {
     try {
-      const caddy = new CaddyClient()
-      await caddy.removeRoute(appId)
+      await removeAppRoutes(db, appId, new CaddyClient())
+      for (const { prNumber } of await activePreviews(db, appId)) {
+        await getSharedCaddy().removeRoute(previewResourceId(appId, prNumber))
+      }
     } catch (err) {
       result.steps.caddy = { ok: false, error: errToString(err) }
       log.warn({ appId, err }, "caddy cleanup failed (continuing)")
@@ -261,7 +346,13 @@ export async function removeAppRuntime(
     }
   }
 
-  if (!strict) Object.assign(result.steps, await purgeAppStorage(appId))
+  if (!dockerCleanup) {
+    // The workloads were left running on these files.
+    result.steps.staticArtifacts = { ok: true, kept: true }
+    result.steps.appVolumes = { ok: true, kept: true }
+  } else if (!keepStorage) {
+    Object.assign(result.steps, await purgeAppStorage(appId))
+  }
   return result
 }
 
@@ -344,9 +435,21 @@ export async function handleDeleteApp(
         ...(errorMessage ? { error_message: errorMessage } : {}),
       })
       .where(eq(app_delete_jobs.id, jobId))
+    if (status === "succeeded") return
+    // The app is still there. "deleting" locks it in the interface.
+    await db
+      .update(apps)
+      .set({ status: "failed", updated_at: new Date() })
+      .where(and(eq(apps.id, appId), eq(apps.status, "deleting")))
   }
 
   try {
+    await stopActiveDeployment(db, appId)
+    if (opts.dockerCleanup ?? true) {
+      for (const { prNumber } of await activePreviews(db, appId)) {
+        await handlePreviewTeardown(db, { appId, prNumber })
+      }
+    }
     const result = await removeAppRuntime(db, { ...opts, appId })
 
     // 4b. Remove both project networks after the last consumer leaves.
@@ -376,6 +479,20 @@ export async function handleDeleteApp(
       log.warn({ appId, err }, "project-network cleanup check failed (non-fatal)")
     }
 
+    // 4c. While the app row still says what was published at Cloudflare.
+    try {
+      const leftovers = await removeAppFromCloudflare(db, appId)
+      if (leftovers.length)
+        result.steps.cloudflare = { ok: false, error: leftovers.join("; ") }
+    } catch (err) {
+      result.steps.cloudflare = { ok: false, error: errToString(err) }
+    }
+    if (result.steps.cloudflare)
+      log.warn(
+        { appId, error: result.steps.cloudflare.error },
+        "cloudflare cleanup incomplete (continuing)"
+      )
+
     // 5. DB cascade: deleting the apps row removes builds/env_vars/domains
     //    via the existing FK constraints (onDelete: 'cascade').
     try {
@@ -390,12 +507,12 @@ export async function handleDeleteApp(
     // The app is deleted once its row is gone: leftover cleanup steps are
     // warnings recorded on the job, not a failed deletion.
     const finalStatus = result.steps.dbCascade.ok ? "succeeded" : "failed"
-    const errorMsg = Object.entries(result.steps)
-      .filter(([, step]) => step.error)
-      .map(([name, step]) => `[${name}] ${step.error}`)
-      .join("; ")
+    const notes = Object.entries(result.steps).flatMap(([name, step]) => {
+      if (step.error) return [`[${name}] ${step.error}`]
+      return "kept" in step ? [`[${name}] kept: the workloads were left running`] : []
+    })
 
-    await finalize(finalStatus, errorMsg)
+    await finalize(finalStatus, notes.join("; "))
     return result
   } catch (err) {
     await finalize("failed", errToString(err))

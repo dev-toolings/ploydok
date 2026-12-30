@@ -9,6 +9,15 @@ import { withTimeout } from "./routing"
 /** How visitors reach a hostname. "unknown" when DNS gives no public answer. */
 export type DomainAccess = "direct" | "cloudflare" | "tunnel" | "unknown"
 
+export interface DomainAccessRow {
+  hostname: string
+  access: DomainAccess
+  /** The managed CDN uses it, and is removed with it. */
+  cdn?: true
+  /** Set for a hostname published through a tunnel. */
+  tunnel?: "pending" | "configured" | "failed"
+}
+
 type Resolve = (hostname: string) => Promise<string[]>
 
 export async function inspectDomainAccess(
@@ -37,17 +46,15 @@ export async function listDomainAccess(
   appId: string,
   hostnames: string[],
   inspect: (hostname: string) => Promise<DomainAccess> = inspectDomainAccess
-): Promise<Array<{ hostname: string; access: DomainAccess }>> {
+): Promise<DomainAccessRow[]> {
   const [tunnels, sites] = await Promise.all([
     db
-      .select({ hostname: cloudflare_tunnel_routes.hostname })
+      .select({
+        hostname: cloudflare_tunnel_routes.hostname,
+        status: cloudflare_tunnel_routes.status,
+      })
       .from(cloudflare_tunnel_routes)
-      .where(
-        and(
-          eq(cloudflare_tunnel_routes.app_id, appId),
-          eq(cloudflare_tunnel_routes.status, "configured")
-        )
-      ),
+      .where(eq(cloudflare_tunnel_routes.app_id, appId)),
     db
       .select({ hostname: app_cloudflare_cdn.hostname })
       .from(app_cloudflare_cdn)
@@ -58,18 +65,24 @@ export async function listDomainAccess(
         )
       ),
   ])
-  const tunnelHosts = new Set(tunnels.map((row) => row.hostname))
+  const published = new Map(tunnels.map((row) => [row.hostname, row.status]))
+  const cached = new Set(sites.map((row) => row.hostname))
   const all = new Set([
     ...hostnames,
-    ...tunnelHosts,
-    ...sites.map((row) => row.hostname),
+    ...published.keys(),
+    ...cached,
   ])
   return Promise.all(
-    [...all].map(async (hostname) => ({
-      hostname,
-      access: tunnelHosts.has(hostname)
-        ? ("tunnel" as const)
-        : await inspect(hostname),
-    }))
+    [...all].map(async (hostname) => {
+      const tunnel = published.get(hostname)
+      return {
+        hostname,
+        // Never look up a tunnel hostname: asking before its record is public
+        // makes the resolver remember for 30 minutes that it does not exist.
+        access: tunnel ? "tunnel" : await inspect(hostname),
+        ...(tunnel && { tunnel }),
+        ...(cached.has(hostname) && { cdn: true as const }),
+      }
+    })
   )
 }

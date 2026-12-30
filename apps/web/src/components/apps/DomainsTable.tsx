@@ -12,6 +12,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@workspace/ui/components/alert-dialog"
+import { TableFrame } from "@workspace/ui/components/table-frame"
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
 import type { Domain } from "../../lib/apps-domains"
@@ -164,7 +165,7 @@ export function DomainsTable({
 }: DomainsTableProps): React.JSX.Element {
   const { t } = useTranslation(["apps", "common"])
   return (
-    <div className="w-full overflow-hidden rounded-lg border border-border">
+    <TableFrame>
       <table className="w-full table-fixed text-sm">
         <colgroup>
           <col className="w-[55%]" />
@@ -172,7 +173,7 @@ export function DomainsTable({
           <col className="w-[25%]" />
         </colgroup>
         <thead>
-          <tr className="border-b border-border bg-muted/40 text-left text-xs font-medium text-muted-foreground">
+          <tr className="text-left text-xs font-medium text-muted-foreground">
             <th className="px-4 py-2.5">{t("domains.hostname")}</th>
             <th className="px-4 py-2.5">{t("domains.tlsStatus")}</th>
             <th className="px-4 py-2.5 text-right">{t("common:actions")}</th>
@@ -231,7 +232,7 @@ export function DomainsTable({
           <AddDomainRow isAdding={isAdding} onAdd={onAdd} lockReason={lockReason} />
         </tbody>
       </table>
-    </div>
+    </TableFrame>
   )
 }
 

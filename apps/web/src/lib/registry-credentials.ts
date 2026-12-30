@@ -33,6 +33,8 @@ interface CreateResponse {
   label: string
   registryHost: string
   username: string
+  /** False when the registry could not confirm the login. */
+  verified: boolean
 }
 
 // ---------------------------------------------------------------------------
@@ -60,15 +62,61 @@ export function useCreateRegistryCredential() {
           headers: { "Content-Type": "application/json" },
           body: payload,
         }),
-      onSuccess: () => {
-        toast.success(i18n.t("settings:registry.saved"))
-        void qc.invalidateQueries({ queryKey: ["registry", "credentials"] })
-      },
-      onError: (err) => {
-        toast.error(err.message)
+      // Errors are shown inside the dialog that submits this mutation.
+      onSuccess: async ({ verified }) => {
+        if (verified) toast.success(i18n.t("settings:registry.saved"))
+        else toast.warning(i18n.t("settings:registry.savedUnverified"))
+        await qc.invalidateQueries({ queryKey: ["registry", "credentials"] })
       },
     }
   )
+}
+
+export type RegistryTestResult =
+  "accepted" | "rejected" | "not_required" | "unreachable"
+
+/** The password is omitted to keep the stored one. */
+export type UpdateRegistryCredentialPayload = { id: string } & Partial<
+  CreateRegistryCredentialPayload
+>
+
+export function useUpdateRegistryCredential() {
+  const qc = useQueryClient()
+  return useMutation<
+    { id: string; verified: boolean | null },
+    ApiError,
+    UpdateRegistryCredentialPayload
+  >({
+    mutationFn: ({ id, ...body }) =>
+      apiFetch<{ id: string; verified: boolean | null }>(
+        `/registry/credentials/${id}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body,
+        }
+      ),
+    // Errors are shown inside the dialog that submits this mutation.
+    onSuccess: async ({ verified }) => {
+      if (verified === false) {
+        toast.warning(i18n.t("settings:registry.savedUnverified"))
+      } else toast.success(i18n.t("settings:registry.saved"))
+      await qc.invalidateQueries({ queryKey: ["registry", "credentials"] })
+    },
+  })
+}
+
+export function useTestRegistryCredential() {
+  return useMutation<{ result: RegistryTestResult }, ApiError, string>({
+    mutationFn: (id) =>
+      apiFetch<{ result: RegistryTestResult }>(
+        `/registry/credentials/${id}/test`,
+        { method: "POST" }
+      ),
+    onError: (err) => {
+      toast.error(err.message)
+    },
+  })
 }
 
 export function useDeleteRegistryCredential() {

@@ -2,8 +2,10 @@
 import type { Db } from "@ploydok/db"
 import type { CommitStatusInput } from "@ploydok/shared"
 import { syncGitHubCheckRun } from "../github/check-runs"
+import { syncGitHubDeployment } from "../github/deployments"
 import { getInstallationAccess } from "../github/installation-tokens"
 import { resolveGitLabConnection } from "../gitlab/connection"
+import { buildPublicUrl, instanceAppEndpoint } from "../domains/app-domain"
 import { childLogger } from "../logger"
 import { env } from "../env"
 import { getProvider } from "./index"
@@ -15,6 +17,8 @@ const CONTEXT = "ploydok/build"
 
 export interface AppForCommitStatus {
   id: string
+  name: string
+  domain?: string | null
   git_provider: string | null
   repo_full_name: string | null
   github_installation_id: string | null
@@ -119,6 +123,26 @@ async function postGitHubStatus(
     return
   }
   const access = await getInstallationAccess(app.github_installation_id)
+  if (buildId) {
+    const publicUrl = app.domain
+      ? buildPublicUrl(app.domain, instanceAppEndpoint(app.domain))
+      : null
+    // Its failure must not hide the build result carried by the check below.
+    await syncGitHubDeployment(access, {
+      repoFullName: `${input.owner}/${input.repo}`,
+      sha: input.sha,
+      environment: app.name,
+      buildId,
+      state: input.state,
+      ...(publicUrl && { environmentUrl: publicUrl }),
+      ...(input.targetUrl !== undefined && { logUrl: input.targetUrl }),
+      ...(input.description !== undefined && {
+        description: input.description,
+      }),
+    }).catch((err) =>
+      log.warn({ err, appId: app.id }, "github deployment not recorded")
+    )
+  }
   // A check run carries a details page; an installation that has not accepted
   // the Checks permission keeps the plain commit status.
   if (

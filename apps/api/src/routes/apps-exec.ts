@@ -8,7 +8,7 @@
 // Auth   : cookie ploydok_access vérifié AVANT upgrade (close 4001 sinon).
 // Ownership : userOwnsApp() vérifié AVANT upgrade (close 4001 sinon).
 // container_id : lu depuis DB (jamais depuis la query string).
-// Shell  : /bin/sh (MVP — le param `shell` est ignoré).
+// Shell  : bash si l'image le contient, sinon /bin/sh (le param `shell` est ignoré).
 //
 // Frames client → server :
 //   Binary                         = stdin brut
@@ -64,7 +64,15 @@ export type ExecMode = "ro" | "rw"
 
 const IDLE_TIMEOUT_MS = 900_000 // 15 min
 const ABSOLUTE_TIMEOUT_MS = 3_600_000 // 1 h
-const SHELL = "/bin/sh"
+// Tab completion and history need bash: Debian's /bin/sh is dash, which has
+// neither. Alpine has no bash, but its BusyBox sh supports both.
+// PROMPT_COMMAND runs once, after the image's own bashrc, to add the aliases.
+const SHELL_SCRIPT = `if command -v bash >/dev/null 2>&1; then
+  export PROMPT_COMMAND='unset PROMPT_COMMAND; alias ls="ls --color=auto" ll="ls -alF"'
+  exec bash
+fi
+exec /bin/sh`
+export const SHELL_COMMAND = ["/bin/sh", "-c", SHELL_SCRIPT]
 const WRITE_PROOF_TTL_MS = 15 * 60 * 1000
 const CLOSE_CODE_FORBIDDEN = 4003
 
@@ -168,6 +176,21 @@ export function hasFreshSecondFactorCookie(
 }
 
 /**
+ * What allows a write session, or null when it must be refused. Local
+ * development skips the second factor; production always sets NODE_ENV=prod.
+ */
+export function getExecWriteProof(
+  req: Request,
+  userId: string,
+  nodeEnv = env.NODE_ENV
+): "dev_mode" | "fresh_second_factor_cookie" | null {
+  if (nodeEnv === "dev") return "dev_mode"
+  return hasFreshSecondFactorCookie(req, userId)
+    ? "fresh_second_factor_cookie"
+    : null
+}
+
+/**
  * Verifies the access cookie and returns the user id.
  * Returns null if the token is missing or invalid.
  */
@@ -233,7 +256,7 @@ export function buildStartFrame(
   return {
     start: {
       containerId,
-      cmd: [SHELL],
+      cmd: SHELL_COMMAND,
       tty: true,
       cols,
       rows,
@@ -382,8 +405,10 @@ wsExecRouter.get(
         // Browser WebSockets cannot initiate a dedicated WebAuthn/TOTP prompt
         // today. We therefore keep the authenticated session as the open gate
         // and require a separate fresh second-factor cookie only for rw mode.
+        const writeProof =
+          requestedMode === "rw" ? getExecWriteProof(c.req.raw, userId) : null
         if (requestedMode === "rw") {
-          if (!hasFreshSecondFactorCookie(c.req.raw, userId)) {
+          if (!writeProof) {
             ws.close(CLOSE_CODE_FORBIDDEN, "write proof required")
             return
           }
@@ -461,10 +486,7 @@ wsExecRouter.get(
               mode: requestedMode,
               write_enabled: writeEnabled,
               open_proof: "authenticated_session_cookie",
-              write_proof:
-                requestedMode === "rw"
-                  ? "fresh_second_factor_cookie"
-                  : null,
+              write_proof: writeProof,
             }),
             created_at: new Date(),
           })

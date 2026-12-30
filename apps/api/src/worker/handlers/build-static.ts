@@ -23,6 +23,7 @@ import {
   rm,
   stat,
   symlink,
+  utimes,
 } from "node:fs/promises"
 import { existsSync } from "node:fs"
 import path from "node:path"
@@ -84,6 +85,7 @@ export interface StaticBuildOptions {
 
 export interface StaticBuildResult {
   appId: string
+  /** Release actually published: record this one, not the requested name. */
   sha: string
   installedAt: string
   currentSymlink: string
@@ -187,19 +189,28 @@ async function detectDefaultInstallCommand(
   }
 }
 
+/** Name of the release that visitors get, or null when nothing is published. */
+export async function currentStaticRelease(
+  appId: string
+): Promise<string | null> {
+  return readlink(currentLink(appId)).catch(() => null)
+}
+
 /**
- * Promote un build SHA en `current` via symlink atomique :
- *   1. créer un symlink temporaire `current.<rand>` → `<sha>/`
- *   2. `rename()` atomique du temporaire vers `current` (POSIX garantit l'atomicité)
+ * Puts a release online with one atomic rename of the `current` link. Throws
+ * when its files are gone, and the current release stays online.
  */
-export async function promoteSha(appId: string, sha: string): Promise<void> {
-  const target = shaDir(appId, sha)
+export async function promoteStaticRelease(
+  appId: string,
+  staticRelease: string
+): Promise<void> {
+  const target = shaDir(appId, staticRelease)
   if (!existsSync(target)) {
-    throw new Error(`promoteSha: missing ${target}`)
+    throw new Error(`Static release ${staticRelease} is no longer on disk`)
   }
   const link = currentLink(appId)
   const tmp = `${link}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`
-  await symlink(sha, tmp)
+  await symlink(staticRelease, tmp)
   await rename(tmp, link)
 }
 
@@ -210,21 +221,28 @@ export async function promoteSha(appId: string, sha: string): Promise<void> {
 export async function gcOldShas(appId: string, keepN: number): Promise<number> {
   const dir = appDir(appId)
   if (!existsSync(dir)) return 0
-  const link = currentLink(appId)
-  let currentTarget: string | null = null
-  try {
-    currentTarget = await readlink(link)
-  } catch {
-    currentTarget = null
-  }
-  const entries = await readdir(dir, { withFileTypes: true })
-  const shas = entries
-    .filter((e) => e.isDirectory() && e.name !== "current")
+  const currentTarget = await currentStaticRelease(appId)
+  const names = (await readdir(dir, { withFileTypes: true }))
+    .filter((e) => e.isDirectory())
     .map((e) => e.name)
-    .sort()
-    .reverse()
+  // `.tmp-*` is a copy that a crash interrupted.
+  const leftovers = names.filter((name) => name.startsWith("."))
+  const releases = await Promise.all(
+    names
+      .filter((name) => !name.startsWith("."))
+      .map(async (name) => ({
+        name,
+        mtimeMs: (await stat(path.join(dir, name))).mtimeMs,
+      }))
+  )
+  const shas = releases
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .map((release) => release.name)
 
-  const toDelete = shas.slice(keepN).filter((s) => s !== currentTarget)
+  const toDelete = [
+    ...leftovers,
+    ...shas.slice(keepN).filter((s) => s !== currentTarget),
+  ]
   for (const s of toDelete) {
     await rm(path.join(dir, s), { recursive: true, force: true })
   }
@@ -282,39 +300,40 @@ export async function runStaticBuild(
     throw new Error(`static output directory not found: ${staticOutputDir}`)
   }
 
-  const target = shaDir(opts.appId, opts.sha)
-  const tmpTarget = path.join(
-    appDir(opts.appId),
-    `.tmp-${opts.sha}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-  )
+  const previousSha = await currentStaticRelease(opts.appId)
+  // The caller names releases uniquely, but a retried job or a preview rebuilt
+  // on the same commit reuses its name. Never write over what is online.
+  const suffix = Math.random().toString(36).slice(2, 8)
+  const sha = opts.sha === previousSha ? `${opts.sha}-${suffix}` : opts.sha
+  const target = shaDir(opts.appId, sha)
+  const tmpTarget = path.join(appDir(opts.appId), `.tmp-${sha}-${suffix}`)
   try {
     await mkdir(appDir(opts.appId), { recursive: true })
     await rm(target, { recursive: true, force: true })
-    await rm(tmpTarget, { recursive: true, force: true })
     await cp(outputDir, tmpTarget, {
       recursive: true,
       errorOnExist: false,
       force: true,
     })
+    // gcOldShas orders releases by date.
+    const now = new Date()
+    await utimes(tmpTarget, now, now)
     await rename(tmpTarget, target)
   } catch (err) {
+    await rm(tmpTarget, { recursive: true, force: true }).catch(() => {})
     throw describePublishFailure(err)
   }
-  log.info(
-    { appId: opts.appId, sha: opts.sha, outputDir, target },
-    "static.build.installed"
-  )
-  const previousSha = await readlink(currentLink(opts.appId)).catch(() => null)
+  log.info({ appId: opts.appId, sha, outputDir, target }, "static.build.installed")
   try {
     await opts.beforePublish?.()
-    await promoteSha(opts.appId, opts.sha)
+    await promoteStaticRelease(opts.appId, sha)
   } catch (error) {
     await rm(target, { recursive: true, force: true })
     throw error
   }
   return {
     appId: opts.appId,
-    sha: opts.sha,
+    sha,
     installedAt: new Date().toISOString(),
     currentSymlink: currentLink(opts.appId),
     shaDir: target,

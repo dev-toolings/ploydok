@@ -25,7 +25,7 @@ const DEFAULT_AGENT_RPC_TIMEOUT_MS = 30_000
 const DEFAULT_AGENT_PROBE_TIMEOUT_MS = 5_000
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function grpcUnary<Res>(
+export function grpcUnary<Res>(
   fn: (...args: any[]) => grpc.ClientUnaryCall,
   req: unknown,
   timeoutMs = DEFAULT_AGENT_RPC_TIMEOUT_MS
@@ -115,6 +115,7 @@ export function swarmComposeServiceName(
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 20)
+    .replace(/-+$/, "")
   const name = `ploydok-app-${token || "svc"}-${svc || "web"}`
   if (!SERVICE_NAME_RE.test(name)) {
     throw new Error(`invalid Swarm service name: ${name}`)
@@ -247,6 +248,7 @@ export type ComposeSwarmAgent = {
       exitCode?: number | undefined
       healthStatus?: string | undefined
       state?: string | undefined
+      matchesServiceSpec?: boolean | undefined
     }>
   }>
 }
@@ -335,6 +337,8 @@ export async function waitForSwarmServiceCondition(
     restartPolicy?: ComposeContainer["restartPolicy"]
     timeoutMs?: number
     pollMs?: number
+    /** Ignore tasks of the previous definition while a service is updated. */
+    currentSpecOnly?: boolean
     onPoll?: () => void | Promise<void>
   }
 ): Promise<void> {
@@ -372,6 +376,9 @@ export async function waitForSwarmServiceCondition(
         "inspect Swarm tasks",
         error
       )
+    }
+    if (input.currentSpecOnly) {
+      result = { tasks: result.tasks.filter((task) => task.matchesServiceSpec === true) }
     }
     lastTasks = result.tasks
     await input.onPoll?.()

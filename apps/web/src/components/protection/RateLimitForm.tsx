@@ -55,7 +55,7 @@ export function RateLimitForm({ appId }: RateLimitFormProps): React.JSX.Element 
             <Label htmlFor="rl-rps">{t("protection.rpsLabel")}</Label>
             <Input
               id="rl-rps"
-              type="number"
+              numeric
               min={1}
               max={10000}
               value={rps}

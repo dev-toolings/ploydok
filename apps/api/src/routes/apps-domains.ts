@@ -7,7 +7,7 @@ import { nanoid } from "nanoid"
 import { createDb, tls_certificates, domains } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { env } from "../env"
-import { getAppForUser } from "@ploydok/db/queries"
+import { getAppForOwner, getAppForUser } from "@ploydok/db/queries"
 import {
   listDomainsForApp,
   addDomain,
@@ -26,7 +26,23 @@ import { requireScope } from "../auth/require-scope"
 import { encryptField, decryptField } from "../github/app-credentials"
 import { listDomainAccess } from "../domains/access"
 import { resolveCertificateValidation } from "../domains/caddy-tls"
-import type { CloudflareFetch } from "../cloudflare/client"
+import {
+  CloudflareError,
+  cloudflareFailure,
+  type CloudflareFetch,
+} from "../cloudflare/client"
+import {
+  getOrgCloudflareConnection,
+  workspaceClient,
+} from "../cloudflare/connection"
+import {
+  hasPublicAddress,
+  removeDomainRecords,
+  type DomainDnsResult,
+} from "../cloudflare/domain-records"
+import { hostnameCdn, removeHostnameCdn } from "../cloudflare/hostname-cdn"
+import { tunnelPublisher } from "../cloudflare/publications"
+import { productionTunnelRuntime } from "../cloudflare/runtime"
 import { parseAndValidateCert } from "../domains/cert-parser"
 import {
   assertDomainAvailable,
@@ -78,7 +94,12 @@ const AddDomainBody = z.object({
   tls_mode: TlsModeEnum.optional().default("http01"),
   dns01_provider: Dns01ProviderEnum.optional(),
   wildcard: z.boolean().optional().default(false),
+  /** Also create the DNS records when Cloudflare manages the domain. */
+  create_dns: z.boolean().optional().default(false),
+  /** Confirms that a CDN set on this hostname is removed first. */
+  remove_cdn: z.boolean().optional().default(false),
 })
+const RecheckBody = AddDomainBody.pick({ create_dns: true })
 
 const SwitchTlsModeBody = z.object({
   tls_mode: TlsModeEnum,
@@ -200,6 +221,75 @@ export function createAppsDomainsRouter(
     return resolveCertificateValidation(db, appId, hostname, cloudflareFetch)
   }
 
+  // Writing to the workspace's Cloudflare account takes the same rights as the
+  // Cloudflare page: an owner, and the management scope for an API token.
+  async function canWriteCloudflare(user: AuthUser, appId: string) {
+    return (
+      (!user.token_scopes || user.token_scopes.includes("admin:*")) &&
+      !!(await getAppForOwner(db, appId, user.id))
+    )
+  }
+
+  async function createDns(
+    user: AuthUser,
+    app: { id: string; project_id: string },
+    domain: { id: string; hostname: string; verify_token: string | null }
+  ): Promise<DomainDnsResult> {
+    if (!(await canWriteCloudflare(user, app.id))) return "skipped"
+    return tunnelPublisher(
+      db,
+      productionTunnelRuntime(db),
+      cloudflareFetch
+    ).serveDirectly(app.project_id, app.id, domain)
+  }
+
+  /** The error to answer with, or null once no CDN uses the hostname. */
+  async function removeCdn(
+    user: AuthUser,
+    app: { id: string; project_id: string },
+    hostname: string,
+    confirmed: boolean
+  ) {
+    try {
+      const sites = (
+        await hostnameCdn(db, app.project_id, hostname, confirmed)
+      ).filter((site) => site.app_id === app.id && site.status !== "disabled")
+      if (!sites.length) return null
+      if (!(await canWriteCloudflare(user, app.id)))
+        throw new CloudflareError("CF_PERMISSION", 403)
+      const { client } = await workspaceClient(
+        db,
+        app.project_id,
+        cloudflareFetch
+      )
+      await removeHostnameCdn(db, client, sites)
+      return null
+    } catch (error) {
+      if (!(error instanceof CloudflareError)) throw error
+      return {
+        status: error.status,
+        body: { error: { code: error.code, message: error.code } },
+      }
+    }
+  }
+
+  // Best effort, like the Caddy cleanup: the domain is already gone here.
+  async function tryRemoveRecords(
+    orgId: string,
+    domain: { id: string; hostname: string }
+  ): Promise<void> {
+    try {
+      if (!(await getOrgCloudflareConnection(db, orgId))) return
+      const { client } = await workspaceClient(db, orgId, cloudflareFetch)
+      await removeDomainRecords(client, domain)
+    } catch (err) {
+      log.warn(
+        { domainId: domain.id, reason: cloudflareFailure(err) },
+        "cloudflare: domain records could not be removed"
+      )
+    }
+  }
+
   const wildcardZoneError = {
     error: {
       code: "WILDCARD_ZONE_REQUIRED",
@@ -251,7 +341,10 @@ export function createAppsDomainsRouter(
     const hostnames = rows.map((row) => row.hostname)
     if (app.domain) hostnames.push(app.domain)
 
-    return c.json({ access: await listDomainAccess(db, appId, hostnames) })
+    return c.json({
+      access: await listDomainAccess(db, appId, hostnames),
+      directAccess: hasPublicAddress(),
+    })
   })
 
   // -------------------------------------------------------------------------
@@ -321,6 +414,10 @@ export function createAppsDomainsRouter(
     const tls = await resolveTls(appId, hostname, body)
     if (!tls) return c.json(wildcardZoneError, 400)
 
+    // A CDN here points to the tunnel that the hostname is leaving.
+    const refusal = await removeCdn(user, app, hostname, body.remove_cdn)
+    if (refusal) return c.json(refusal.body, refusal.status)
+
     const verifyToken = randomBytes(16).toString("hex")
     let row: Awaited<ReturnType<typeof addDomain>>
     try {
@@ -351,6 +448,8 @@ export function createAppsDomainsRouter(
       throw err
     }
 
+    const dns = body.create_dns ? await createDns(user, app, row) : undefined
+
     // Enqueue DNS verification job
     await domainVerifyQueue.add(
       "domain.verify",
@@ -358,7 +457,7 @@ export function createAppsDomainsRouter(
       { jobId: `verify-${row.id}-0` }
     )
 
-    return c.json({ domain: serializeDomain(row) }, 201)
+    return c.json({ domain: serializeDomain(row), ...(dns && { dns }) }, 201)
   })
 
   // -------------------------------------------------------------------------
@@ -386,7 +485,16 @@ export function createAppsDomainsRouter(
       )
     }
 
+    const refusal = await removeCdn(
+      user,
+      app,
+      domain.hostname,
+      c.req.query("remove_cdn") === "true"
+    )
+    if (refusal) return c.json(refusal.body, refusal.status)
+
     await deleteDomain(db, domainId)
+    void tryRemoveRecords(app.project_id, domain)
 
     // Best-effort Caddy cleanup.
     void tryCaddyRemoveDomain(domainId, domain.hostname)
@@ -431,6 +539,11 @@ export function createAppsDomainsRouter(
       })
       .where(eq(domains.id, domainId))
     const updated = await getDomain(db, domainId)
+    const body = RecheckBody.safeParse(await c.req.json().catch(() => ({})))
+    const dns =
+      body.success && body.data.create_dns
+        ? await createDns(user, app, domain)
+        : undefined
 
     await domainVerifyQueue.add(
       "domain.verify",
@@ -438,7 +551,10 @@ export function createAppsDomainsRouter(
       { jobId: `verify-${domainId}-recheck-${Date.now()}` }
     )
 
-    return c.json({ domain: serializeDomain(updated ?? domain) })
+    return c.json({
+      domain: serializeDomain(updated ?? domain),
+      ...(dns && { dns }),
+    })
   })
 
   // -------------------------------------------------------------------------

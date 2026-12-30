@@ -4,7 +4,6 @@ import type { Db } from "@ploydok/db";
 import type { ParsedPushEvent } from "@ploydok/shared";
 import { childLogger } from "../logger";
 import { handlePushGeneric } from "../webhook-handlers/push";
-import { decryptField } from "../github/app-credentials";
 
 const log = childLogger("gitlab.webhook");
 
@@ -37,17 +36,6 @@ export interface GitLabWebhookExtras {
 }
 
 // ---------------------------------------------------------------------------
-// Encryption helpers for per-app webhook secrets (nonce || enc layout)
-// ---------------------------------------------------------------------------
-
-// Per-app secrets are stored as nonce (12 bytes) || AES-GCM ciphertext in bytea.
-async function decryptWebhookSecret(blob: Buffer): Promise<string> {
-  const nonce = blob.subarray(0, 12);
-  const enc = blob.subarray(12);
-  return decryptField(enc, nonce);
-}
-
-// ---------------------------------------------------------------------------
 // Token verification
 //
 // GitLab webhooks carry a plain shared secret in the `X-Gitlab-Token` header
@@ -62,59 +50,6 @@ export function verifyGitLabToken(
   const a = Buffer.from(receivedHeader);
   const b = Buffer.from(expectedSecret);
   return a.length === b.length && timingSafeEqual(a, b);
-}
-
-export interface PerAppTokenBlobs {
-  current: Buffer;
-  old?: Buffer;
-  oldExpiresAt?: Date | null;
-}
-
-/**
- * Verifies a GitLab webhook token with dual-accept for per-app secrets.
- *
- * Strategy:
- *  - If perApp is provided: try current secret, then old secret (if present and not expired).
- *  - If perApp is not provided: fall through to the global GitLab config secret.
- *
- * Returns { valid: boolean, usedOldSecret: boolean }.
- */
-export async function verifyGitLabTokenWithFallback(
-  receivedHeader: string | null,
-  globalSecret: string,
-  perApp?: PerAppTokenBlobs,
-): Promise<{ valid: boolean; usedOldSecret: boolean }> {
-  if (!perApp) {
-    return { valid: verifyGitLabToken(receivedHeader, globalSecret), usedOldSecret: false };
-  }
-
-  // Try current per-app secret
-  try {
-    const currentPlain = await decryptWebhookSecret(perApp.current);
-    if (verifyGitLabToken(receivedHeader, currentPlain)) {
-      return { valid: true, usedOldSecret: false };
-    }
-  } catch (err) {
-    log.warn({ err }, "failed to decrypt current per-app gitlab webhook secret");
-  }
-
-  // Try old per-app secret (if present and not expired)
-  if (perApp.old) {
-    const now = new Date();
-    if (!perApp.oldExpiresAt || perApp.oldExpiresAt > now) {
-      try {
-        const oldPlain = await decryptWebhookSecret(perApp.old);
-        if (verifyGitLabToken(receivedHeader, oldPlain)) {
-          log.info("webhook.signature.old_secret_accepted (gitlab) — provider still using previous secret");
-          return { valid: true, usedOldSecret: true };
-        }
-      } catch (err) {
-        log.warn({ err }, "failed to decrypt old per-app gitlab webhook secret");
-      }
-    }
-  }
-
-  return { valid: false, usedOldSecret: false };
 }
 
 // ---------------------------------------------------------------------------

@@ -7,13 +7,13 @@ import { CloudflareError } from "./client"
 export const CONNECTOR_TEMPLATE = "cloudflared"
 const marker = "__PLOYDOK_CLOUDFLARE_INPUT__"
 
-// Swarm's ContainerSpec.Command replaces the image entrypoint. No host
-// networking, published ports, shell, external files or privileged mounts.
+// The image entrypoint is already cloudflared, so command only holds arguments.
+// No host networking, published ports, shell, external files or privileged mounts.
 export const connectorCompose = `services:
   cloudflared:
     image: cloudflare/cloudflared:${CLOUDFLARED_VERSION}
     restart: unless-stopped
-    command: ["cloudflared", "tunnel", "--no-autoupdate", "run"]
+    command: ["tunnel", "--no-autoupdate", "run"]
     environment:
       TUNNEL_TOKEN: "${marker}"
 `

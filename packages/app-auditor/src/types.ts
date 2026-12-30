@@ -62,6 +62,7 @@ export interface OsvVulnerabilityDetail {
     score: string
   }>
   affected?: unknown[]
+  database_specific?: Record<string, unknown>
   references?: Array<{
     type?: string
     url: string

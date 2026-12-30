@@ -24,9 +24,11 @@ import {
 import type { CaddyClient } from "./client.js"
 import type { Logger } from "pino"
 import { caddyStaticRootForApp } from "../worker/handlers/build-static.js"
+import { appRouteMiddlewares } from "./app-middlewares.js"
 import { composeContainerName, composeToContainers } from "../marketplace/compose-to-containers.js"
 import { upsertServiceRoute } from "./service-routes.js"
 import { createRunningBuildLookup } from "../services/runtime-build.js"
+import { releaseSettings } from "../services/release.js"
 import { ContainerHealthStatus } from "@ploydok/agent-proto"
 import type { Agent } from "../agent/index.js"
 import { isNotFound, toAgentError } from "../agent/errors.js"
@@ -128,6 +130,7 @@ export async function fetchRunningAppsForCaddy(
       routing_status: appsTable.routing_status,
       routing_dns_status: appsTable.routing_dns_status,
       domain: appsTable.domain,
+      status: appsTable.status,
       container_id: appsTable.container_id,
       runtime_mode: appsTable.runtime_mode,
       swarm_service_name: appsTable.swarm_service_name,
@@ -173,7 +176,16 @@ export async function fetchRunningAppsForCaddy(
   return Promise.all(
     rows.map(async (row) => {
       const build = await runningBuild(row)
-      return { ...row, current_build_id: build?.id ?? null }
+      // The row describes the next deployment: route what is online.
+      return {
+        ...releaseSettings(row, build?.release),
+        // Only a static deployment sets "serving".
+        build_method:
+          row.status === "serving"
+            ? "static"
+            : (build?.build_method ?? row.build_method),
+        current_build_id: build?.id ?? null,
+      }
     })
   )
 }
@@ -661,6 +673,9 @@ export async function reconcileCaddyRoutes(
           opts.db && upstream ? await caddy.getUpstream(row.id) : null
 
         const applyRoute = async () => {
+          const middlewares = opts.db
+            ? await appRouteMiddlewares(opts.db, row.id)
+            : { cdn: row }
           if (isStatic) {
             await fenceDeploySideEffect()
             await caddy.upsertStaticRoute({
@@ -668,7 +683,7 @@ export async function reconcileCaddyRoutes(
               host: row.domain!,
               root: caddyStaticRootForApp(row.id),
               spaFallback: row.static_spa_fallback ?? true,
-              cdn: row,
+              middlewares,
             })
             return
           }
@@ -681,7 +696,7 @@ export async function reconcileCaddyRoutes(
             )
           }
           await fenceDeploySideEffect()
-          await caddy.setUpstream(row.id, row.domain!, upstream!, { cdn: row })
+          await caddy.setUpstream(row.id, row.domain!, upstream!, middlewares)
         }
 
         let routeApplied = false

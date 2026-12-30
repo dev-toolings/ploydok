@@ -18,6 +18,7 @@ import type { Db } from "@ploydok/db"
 import type { Logger } from "pino"
 import type { CaddyClient } from "../caddy/client.js"
 import type { Agent } from "../agent"
+import { reconcileTunnelHosts } from "../cloudflare/tunnel-hosts.js"
 import {
   fetchPublicDatabaseProxiesForCaddy,
   fetchRunningAppsForCaddy,
@@ -79,6 +80,9 @@ export async function reconcileIngressOnce(opts: {
       reconcileDatabaseTcpProxies({ caddy, logger, databases }),
     ])
 
+  // Tunnel routes copy the app routes, so they come after them.
+  const tunnels = await reconcileTunnelHosts(db, caddy)
+
   // Canonical hosts also include extra domains. This restores logger state after
   // Caddy restarts from its Caddyfile, even when upstreams have not changed.
   const [primaryHosts, extraHosts] = await Promise.all([
@@ -87,8 +91,7 @@ export async function reconcileIngressOnce(opts: {
   ])
   await caddy.ensureRequestLogging([
     ...new Set(
-      [...primaryHosts, ...extraHosts]
-        .map((row) => row.host)
+      [...[...primaryHosts, ...extraHosts].map((row) => row.host), ...tunnels.hosts]
         .filter((host): host is string => Boolean(host))
     ),
   ])
@@ -99,7 +102,8 @@ export async function reconcileIngressOnce(opts: {
     appRoutes.failed +
     serviceRoutes.failed +
     databaseProxies.failed +
-    attachments.failed
+    attachments.failed +
+    tunnels.failed
   const ok =
     appRoutes.bootstrapped &&
     serviceRoutes.bootstrapped &&

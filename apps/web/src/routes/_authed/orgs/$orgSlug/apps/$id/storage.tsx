@@ -96,10 +96,14 @@ function AppStoragePage(): React.JSX.Element {
             <RiBookOpenLine className="size-3.5" aria-hidden="true" />
             {t("storage.guide")}
           </Button>
-          <Badge variant="secondary" className="gap-1.5">
-            <RiHardDrive3Line className="size-3.5" aria-hidden="true" />
-            {t("storage.volumes", { count: volumes.length })}
-          </Badge>
+          {isLoading ? (
+            <Skeleton className="h-6 w-24 rounded-full" />
+          ) : (
+            <Badge variant="secondary" className="gap-1.5">
+              <RiHardDrive3Line className="size-3.5" aria-hidden="true" />
+              {t("storage.volumes", { count: volumes.length })}
+            </Badge>
+          )}
         </div>
       </div>
 
@@ -137,7 +141,7 @@ function AppStoragePage(): React.JSX.Element {
               <Label htmlFor="volume-size-limit">{t("storage.limitMb")}</Label>
               <Input
                 id="volume-size-limit"
-                type="number"
+                numeric
                 min={1}
                 value={sizeLimitMb}
                 onChange={(event) => setSizeLimitMb(event.target.value)}
@@ -499,7 +503,7 @@ function VolumePanel({
             <div className="space-y-1.5">
               <Label>Limit MB</Label>
               <Input
-                type="number"
+                numeric
                 min={1}
                 value={sizeLimitMb}
                 onChange={(event) => setSizeLimitMb(event.target.value)}

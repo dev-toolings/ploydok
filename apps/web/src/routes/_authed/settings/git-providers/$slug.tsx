@@ -3,6 +3,7 @@ import * as React from "react"
 import { createFileRoute, notFound } from "@tanstack/react-router"
 import { RiCheckboxCircleFill, RiCircleLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
+import { Skeleton } from "@workspace/ui/components/skeleton"
 import { createPageHead } from "../../../../lib/page-metadata"
 import { ShellPage } from "../../../../components/layout/AppShell"
 import { GitHubPanel } from "../../../../components/settings/providers/GitHubPanel"
@@ -60,12 +61,12 @@ function ProviderStatusBadge({
   slug,
 }: {
   slug: ProviderSlug
-}): React.JSX.Element | null {
+}): React.JSX.Element {
   const { t } = useTranslation("settings")
   const providers = useGitProviderStatus()
   const status = providers.data?.[slug]
 
-  if (providers.isLoading) return null
+  if (providers.isLoading) return <Skeleton className="h-4 w-20" />
   if (slug === "gitlab" && providers.data?.gitlab.state === "unavailable") {
     return (
       <span className="inline-flex items-center gap-1 font-sans text-xs text-amber-600 dark:text-amber-400">

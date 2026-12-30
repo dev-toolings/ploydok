@@ -167,9 +167,11 @@ export function useNotifications(): {
   state: NotificationsState
   markAllRead: () => void
   markReadFailed: boolean
+  historyLoading: boolean
 } {
   const [state, dispatch] = useReducer(notificationsReducer, initialState)
   const [markReadFailed, setMarkReadFailed] = useState(false)
+  const [historyLoading, setHistoryLoading] = useState(true)
   const connected = useEventsConnected()
   // The parent EventsProvider is keyed by this same account.
   const { me } = useRouteContext({ from: "/_authed" })
@@ -251,6 +253,9 @@ export function useNotifications(): {
       .catch((err: unknown) => {
         console.warn("notifications: failed to load history", err)
       })
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false)
+      })
     return () => {
       cancelled = true
     }
@@ -302,5 +307,5 @@ export function useNotifications(): {
       }
     )
   }
-  return { state, markAllRead, markReadFailed }
+  return { state, markAllRead, markReadFailed, historyLoading }
 }

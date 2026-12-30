@@ -10,9 +10,10 @@ import {
   RiShieldKeyholeLine,
 } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
+import { Skeleton } from "@workspace/ui/components/skeleton"
 import { cn } from "@workspace/ui/lib/utils"
 import { createPageHead } from "../../../../lib/page-metadata"
-import { useMe } from "../../../../lib/auth"
+import { useSessionMe } from "../../../../lib/auth"
 import { usePasskeys } from "../../../../lib/passkeys"
 import { useSessions } from "../../../../lib/sessions"
 
@@ -30,13 +31,14 @@ interface PostureSignal {
   status: PostureStatus
   icon: React.ComponentType<{ className?: string }>
   to?: string
+  loading?: boolean
 }
 
 function SecurityPosturePage(): React.JSX.Element {
   const { t } = useTranslation("settings")
-  const { data: me } = useMe()
-  const { data: passkeys } = usePasskeys()
-  const { data: sessions } = useSessions()
+  const me = useSessionMe()
+  const { data: passkeys, isLoading: passkeysLoading } = usePasskeys()
+  const { data: sessions, isLoading: sessionsLoading } = useSessions()
 
   const statusStyles: Record<
     PostureStatus,
@@ -87,6 +89,7 @@ function SecurityPosturePage(): React.JSX.Element {
       status: passkeyStatus,
       icon: RiFingerprintLine,
       to: "/settings/security/passkey",
+      loading: passkeysLoading,
     },
     {
       label: t("posture.totp"),
@@ -120,6 +123,7 @@ function SecurityPosturePage(): React.JSX.Element {
       status: sessionStatus,
       icon: RiMacbookLine,
       to: "/settings/security/sessions",
+      loading: sessionsLoading,
     },
   ]
 
@@ -185,31 +189,34 @@ function PostureRow({
       )}
     >
       <div className="relative">
-        <span
-          aria-hidden
-          className={cn("absolute top-1 left-1 size-2 rounded-full", dot)}
-        />
+        {signal.loading ? null : (
+          <span
+            aria-hidden
+            className={cn("absolute top-1 left-1 size-2 rounded-full", dot)}
+          />
+        )}
         <div className="flex size-10 items-center justify-center rounded-md border border-border bg-background">
           <Icon className="size-5 text-muted-foreground" />
         </div>
       </div>
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1" aria-busy={signal.loading}>
         <div className="flex flex-wrap items-baseline gap-x-3">
           <p className="text-sm font-medium">{signal.label}</p>
-          <p
-            className={cn(
-              "font-sans text-xs",
-              text
-            )}
-          >
-            {label}
-          </p>
+          {signal.loading ? null : (
+            <p className={cn("font-sans text-xs", text)}>{label}</p>
+          )}
         </div>
-        <p className="truncate text-xs text-muted-foreground">
-          <span className="font-medium text-foreground">{signal.verdict}</span>
-          <span className="mx-1.5 opacity-40">·</span>
-          {signal.hint}
-        </p>
+        {signal.loading ? (
+          <Skeleton className="mt-1 h-3 w-56 max-w-full" />
+        ) : (
+          <p className="truncate text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">
+              {signal.verdict}
+            </span>
+            <span className="mx-1.5 opacity-40">·</span>
+            {signal.hint}
+          </p>
+        )}
       </div>
       {signal.to ? (
         <RiArrowRightSLine className="size-4 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />

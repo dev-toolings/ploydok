@@ -37,6 +37,8 @@ export async function handlePushGeneric(
     changedFiles?: string[]
     payloadHash?: string
     rawBody?: Buffer
+    /** Limits the push to one app of the repository (missed push replay). */
+    appId?: string
   },
   deliveryId: string
 ): Promise<void> {
@@ -50,6 +52,12 @@ export async function handlePushGeneric(
     },
     "push event received"
   )
+
+  // Deleting a branch or a tag sends no commit (GitLab) or a null one (GitHub).
+  if (!event.commitSha || /^0+$/.test(event.commitSha)) {
+    log.debug({ ref: event.ref, deliveryId }, "ref deleted, nothing to deploy")
+    return
+  }
 
   const matchingApps = await db
     .select({
@@ -65,7 +73,8 @@ export async function handlePushGeneric(
     .where(
       and(
         eq(apps.git_provider, event.provider),
-        eq(apps.repo_full_name, event.repoFullName)
+        eq(apps.repo_full_name, event.repoFullName),
+        event.appId ? eq(apps.id, event.appId) : undefined
       )
     )
 

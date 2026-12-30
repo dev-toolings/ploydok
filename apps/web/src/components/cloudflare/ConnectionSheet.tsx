@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
-import { Link } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 import { Button } from "@workspace/ui/components/button"
 import { Label } from "@workspace/ui/components/label"
@@ -17,6 +16,7 @@ import {
 import { AccessForm } from "./AccessForm"
 import { ApiTokenForm } from "./ApiTokenForm"
 import { Confirmation } from "./Controls"
+import { OAuthClientDialog } from "./OAuthClientDialog"
 import { Row, Section } from "./Section"
 import type { CloudflareConnection, CloudflareZone } from "@ploydok/shared"
 
@@ -292,11 +292,11 @@ export function ConnectionSheet({
         {client.canManage && (
           <div className="rounded-2xl bg-panel p-4">
             <Row label={t("client.instanceTitle")} hint={t("client.shared")}>
-              <Button asChild size="sm" variant="outline">
-                <Link to="/settings/cloudflare" search={{ org }}>
+              <OAuthClientDialog>
+                <Button type="button" size="sm" variant="outline">
                   {t(client.configured ? "client.manage" : "welcome.prepare")}
-                </Link>
-              </Button>
+                </Button>
+              </OAuthClientDialog>
             </Row>
           </div>
         )}

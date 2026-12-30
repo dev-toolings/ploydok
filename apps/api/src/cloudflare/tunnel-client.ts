@@ -123,10 +123,14 @@ export class TunnelClient {
   }
 }
 
+/**
+ * Replace or remove our own rule for a hostname. Our rules carry the public
+ * hostname as Host header, so any other rule for it is refused, not overwritten.
+ */
 export function changeIngress(
   config: TunnelConfig,
   hostname: string,
-  previousOrigin: string | null,
+  owned: boolean,
   route: TunnelIngress | null
 ): TunnelConfig {
   const current = config.ingress.filter((r) => r.hostname === hostname)
@@ -134,8 +138,8 @@ export function changeIngress(
     current.length > 1 ||
     current.some(
       (r) =>
-        !previousOrigin ||
-        r.originRequest?.httpHostHeader !== previousOrigin ||
+        !owned ||
+        r.originRequest?.httpHostHeader !== hostname ||
         r.path
     )
   )
@@ -151,4 +155,35 @@ export function changeIngress(
     throw new CloudflareError("CF_TUNNEL_CONFIG", 409)
   }
   return { ...config, ingress: route ? [route, ...other] : other }
+}
+
+/** Stop serving a hostname at Cloudflare, and optionally drop its DNS record. */
+export async function removeTunnelRoute(
+  client: CloudflareClient,
+  remote: TunnelClient,
+  route: {
+    tunnel_id: string
+    hostname: string
+    zone_id: string
+    dns_record_id: string | null
+  },
+  deleteDns: boolean
+): Promise<void> {
+  const config = await remote.config(route.tunnel_id)
+  const next = changeIngress(config, route.hostname, true, null)
+  if (deleteDns) {
+    if (!route.dns_record_id) throw new CloudflareError("CF_DNS_CONFLICT", 409)
+    const records = await client.listRecords(route.zone_id, route.hostname)
+    const record = records.find((r) => r.id === route.dns_record_id)
+    if (
+      record &&
+      (record.type !== "CNAME" ||
+        record.content !== route.tunnel_id + ".cfargotunnel.com")
+    ) {
+      throw new CloudflareError("CF_CHANGED", 409)
+    }
+    if (record) await client.deleteRecord(route.zone_id, record.id)
+  }
+  if (next.ingress.length !== config.ingress.length)
+    await remote.configure(route.tunnel_id, next)
 }
