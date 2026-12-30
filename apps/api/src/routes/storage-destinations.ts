@@ -13,8 +13,11 @@ import {
 } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import {
+  buildStorageProviderEndpoint,
+  ConnectedR2DestinationSchema,
   CreateStorageDestinationSchema,
   detectStorageProvider,
+  parseR2Endpoint,
   STORAGE_PROVIDERS,
   storageCredentialsMatchKind,
   StorageProviderIdSchema,
@@ -24,6 +27,21 @@ import {
 import type { AuthUser } from "../auth/middleware"
 import { requireRole } from "../auth/require-role"
 import { requireScope } from "../auth/require-scope"
+import { CloudflareError, type CloudflareFetch } from "../cloudflare/client"
+import { accountClient, cloudflareInput } from "../cloudflare/connection"
+import {
+  ensureR2Bucket,
+  issueR2Key,
+  revokeR2Key,
+  revokeR2Keys,
+  waitForR2Key,
+  type IssuedR2Key,
+} from "../cloudflare/r2"
+import {
+  destinationSecretId,
+  readR2Keys,
+  type R2KeyRef,
+} from "../cloudflare/r2-keys"
 import { env } from "../env"
 import { encryptField } from "../github/app-credentials"
 import { childLogger } from "../logger"
@@ -37,6 +55,8 @@ import {
   storageErrorDetails,
   type StorageFailureReason,
 } from "../storage/object-store"
+
+import { cloudflareErrorResponse } from "./cloudflare"
 
 const log = childLogger("storage-destinations")
 
@@ -137,10 +157,12 @@ async function createCredentialsSecret(
   db: Pick<Db, "insert">,
   orgId: string,
   destinationId: string,
-  credentials: StorageCredentialsInput
+  credentials: (StorageCredentialsInput | IssuedR2Key) & {
+    pendingRevocations?: R2KeyRef[]
+  }
 ): Promise<string> {
   const encrypted = await encryptField(JSON.stringify(credentials))
-  const secretId = `storage-destination-secret-${destinationId}`
+  const secretId = destinationSecretId(destinationId)
   await db
     .insert(secrets)
     .values({
@@ -220,7 +242,14 @@ function destinationSnapshotWhere(
   )
 }
 
-export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
+export function createStorageDestinationsRouter(
+  db: Db,
+  options: {
+    fetchFn?: CloudflareFetch
+    waitForKey?: typeof waitForR2Key
+  } = {}
+): Hono<AppEnv> {
+  const { fetchFn, waitForKey = waitForR2Key } = options
   const router = new Hono<AppEnv>()
   const read = [requireScope("storage:read"), requireRole(db, ["owner", "member"])] as const
   const write = [requireScope("storage:write"), requireRole(db, ["owner"])] as const
@@ -308,6 +337,97 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
     return c.json({ destination: destinationSummary(destination, 0) }, 201)
   })
 
+  // Creates the bucket if asked, then a key for this bucket only. The key goes
+  // from Cloudflare to the encrypted secret: the browser never sees it.
+  router.post(
+    "/:orgSlug/storage-destinations/cloudflare-r2",
+    requireScope("admin:*"),
+    requireRole(db, ["owner"]),
+    async (c) => {
+      const orgId = getOrgId(c)
+      try {
+        const input = cloudflareInput(
+          ConnectedR2DestinationSchema,
+          await c.req.json().catch(() => null)
+        )
+        const { accountId, jurisdiction, bucket } = input
+        const endpoint = buildStorageProviderEndpoint("cloudflare-r2", {
+          account: accountId,
+          jurisdiction,
+        })!
+        // The form sends the same id again when an answer got lost.
+        const { id } = input
+        const existing = async () => {
+          const [row] = await db
+            .select()
+            .from(storage_destinations)
+            .where(
+              and(
+                eq(storage_destinations.id, id),
+                eq(storage_destinations.org_id, orgId)
+              )
+            )
+            .limit(1)
+          if (!row) return null
+          if (row.s3_endpoint !== endpoint || row.s3_bucket !== bucket)
+            throw new CloudflareError("CF_CONFLICT", 409)
+          return c.json({
+            destination: destinationSummary(row, await usageCount(db, id)),
+          })
+        }
+        const done = await existing()
+        if (done) return done
+        const { client } = await accountClient(db, orgId, accountId, fetchFn)
+        if (input.createBucket)
+          await ensureR2Bucket(client, accountId, jurisdiction, bucket)
+        const key = await issueR2Key(client, accountId, jurisdiction, bucket)
+        const created = await db
+          .transaction(async (tx) => {
+            const secretId = await createCredentialsSecret(tx, orgId, id, key)
+            const [row] = await tx
+              .insert(storage_destinations)
+              .values({
+                id,
+                org_id: orgId,
+                name: input.name,
+                kind: "s3",
+                provider: "cloudflare-r2",
+                s3_endpoint: endpoint,
+                s3_bucket: bucket,
+                s3_region: "auto",
+                credentials_secret_id: secretId,
+              })
+              .returning()
+            return row!
+          })
+          .catch(async (error: unknown) => {
+            // Never leave a live key behind that nobody can see or revoke here.
+            await revokeR2Key(client, key).catch(() => undefined)
+            // Two attempts at once: the first one wins.
+            if (isUniqueViolation(error)) return null
+            throw error
+          })
+        if (!created) {
+          const winner = await existing()
+          if (winner) return winner
+          throw new CloudflareError("CF_CONFLICT", 409)
+        }
+        await waitForKey({
+          kind: "s3",
+          endpoint,
+          bucket,
+          region: "auto",
+          credentials: key,
+        })
+        return c.json({ destination: destinationSummary(created, 0) }, 201)
+      } catch (error) {
+        if (error instanceof CloudflareError)
+          return cloudflareErrorResponse(error, c)
+        throw error
+      }
+    }
+  )
+
   router.patch("/:orgSlug/storage-destinations/:id", ...write, async (c) => {
     const orgId = getOrgId(c)
     const destinationId = c.req.param("id")!
@@ -384,13 +504,23 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
         return { kind: "in_use" as const }
       }
 
+      const newCredentials = input.credentials ?? null
+      const keys = await readR2Keys(tx, destinationId)
+      if (keys.current && !newCredentials && isUsedFieldChanged(locked, input))
+        return { kind: "key_bound" as const }
+
       let credentialsSecretId = locked.credentials_secret_id
-      if (input.credentials !== undefined && input.credentials !== null) {
+      let pendingRevocations: R2KeyRef[] = []
+      if (newCredentials) {
+        pendingRevocations = await revokeR2Keys(db, orgId, keys.all, fetchFn)
         credentialsSecretId = await createCredentialsSecret(
           tx,
           orgId,
           destinationId,
-          input.credentials
+          {
+            ...newCredentials,
+            ...(pendingRevocations.length ? { pendingRevocations } : {}),
+          }
         )
       }
       const destinationChanged =
@@ -427,12 +557,32 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
           )
         )
         .returning()
-      return { kind: "updated" as const, rows, count }
+      return {
+        kind: "updated" as const,
+        rows,
+        count,
+        warning: pendingRevocations.length
+          ? "CF_R2_KEY"
+          : newCredentials && keys.unreadable && parseR2Endpoint(locked.s3_endpoint)
+            ? "CF_R2_KEY_UNKNOWN"
+            : null,
+      }
     })
     if (updateResult.kind === "not_found") {
       return c.json(
         { error: { code: "NOT_FOUND", message: "Storage destination not found" } },
         404
+      )
+    }
+    if (updateResult.kind === "key_bound") {
+      return c.json(
+        {
+          error: {
+            code: "R2_KEY_BOUND",
+            message: "The key of this destination only works for its bucket",
+          },
+        },
+        409
       )
     }
     if (updateResult.kind === "in_use") {
@@ -453,12 +603,17 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
         404
       )
     }
-    return c.json({ destination: destinationSummary(updated, updateResult.count) })
+    return c.json({
+      destination: destinationSummary(updated, updateResult.count),
+      ...(updateResult.warning ? { warning: updateResult.warning } : {}),
+    })
   })
 
   router.delete("/:orgSlug/storage-destinations/:id", ...write, async (c) => {
     const orgId = getOrgId(c)
     const destinationId = c.req.param("id")!
+    // The owner accepts to revoke the key at Cloudflare without us.
+    const force = c.req.query("force") === "true"
     try {
       const deleted = await db.transaction(async (tx) => {
         const locked = await tx
@@ -472,7 +627,7 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
           )
           .for("update")
           .limit(1)
-        if (!locked[0]) return { found: false, inUse: false }
+        if (!locked[0]) return { found: false, inUse: false, keyLeft: false }
         const references = await tx.execute<{ count: string | number }>(sql`
           SELECT (
             (SELECT count(*) FROM backup_configs WHERE destination_id = ${destinationId}) +
@@ -480,7 +635,28 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
           ) AS count
         `)
         if (Number(Array.from(references)[0]?.count ?? 0) > 0) {
-          return { found: true, inUse: true }
+          return { found: true, inUse: true, keyLeft: false }
+        }
+        // Before the delete: it forgets where the key is, a retry could not
+        // revoke it any more.
+        const [shared] = await tx.execute(sql`
+          SELECT 1 FROM backup_configs
+            WHERE s3_credentials_secret_id = ${destinationSecretId(destinationId)}
+          UNION ALL
+          SELECT 1 FROM volume_backup_configs
+            WHERE s3_credentials_secret_id = ${destinationSecretId(destinationId)}
+          LIMIT 1
+        `)
+        // A backup that uses the secret directly keeps it, and needs its key.
+        if (!force && !shared) {
+          const keys = await readR2Keys(tx, destinationId)
+          const unknown =
+            keys.unreadable && !!parseR2Endpoint(locked[0].s3_endpoint)
+          if (
+            unknown ||
+            (await revokeR2Keys(db, orgId, keys.all, fetchFn)).length
+          )
+            return { found: true, inUse: false, keyLeft: true }
         }
         await tx
           .delete(storage_destinations)
@@ -490,7 +666,7 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
               eq(storage_destinations.org_id, orgId)
             )
           )
-        const ownSecretId = `storage-destination-secret-${destinationId}`
+        const ownSecretId = destinationSecretId(destinationId)
         await tx.execute(sql`
           DELETE FROM secrets
           WHERE id = ${ownSecretId}
@@ -504,7 +680,7 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
               SELECT 1 FROM volume_backup_configs WHERE s3_credentials_secret_id = ${ownSecretId}
             )
         `)
-        return { found: true, inUse: false }
+        return { found: true, inUse: false, keyLeft: false }
       })
       if (!deleted.found) {
         return c.json(
@@ -518,6 +694,17 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
             error: {
               code: "DESTINATION_IN_USE",
               message: "Storage destination is used by one or more backup configs",
+            },
+          },
+          409
+        )
+      }
+      if (deleted.keyLeft) {
+        return c.json(
+          {
+            error: {
+              code: "CF_R2_KEY",
+              message: "Cloudflare did not confirm that the key was revoked",
             },
           },
           409

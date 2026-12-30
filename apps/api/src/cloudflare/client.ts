@@ -21,6 +21,8 @@ interface CfEnvelope<T> {
   result_info?: {
     page?: number
     total_pages?: number
+    /** R2 lists. The others use `cursors`. */
+    cursor?: string
     cursors?: { after?: string }
   }
 }
@@ -175,13 +177,15 @@ export class CloudflareClient {
 
   async request<T>(
     path: string,
-    init: RequestInit = {}
+    init: Omit<RequestInit, "headers"> & {
+      headers?: Record<string, string>
+    } = {}
   ): Promise<CfEnvelope<T>> {
     let res: Response
     try {
       res = await this.fetchFn(`${CF_API}${path}`, {
         ...init,
-        headers: this.headers(),
+        headers: { ...this.headers(), ...init.headers },
         redirect: "error",
         signal: AbortSignal.timeout(15_000),
       })

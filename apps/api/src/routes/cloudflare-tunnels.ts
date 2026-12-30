@@ -20,7 +20,11 @@ import {
   type CloudflareTunnelRoute,
 } from "@ploydok/shared"
 import { CloudflareError, type CloudflareFetch } from "../cloudflare/client"
-import { cloudflareInput, workspaceClient } from "../cloudflare/connection"
+import {
+  accountClient,
+  cloudflareInput,
+  workspaceClient,
+} from "../cloudflare/connection"
 import { hostnameCdn, removeHostnameCdn } from "../cloudflare/hostname-cdn"
 import { tunnelPublisher } from "../cloudflare/publications"
 import {
@@ -56,17 +60,12 @@ export function createTunnelRouter(
   const publisher = tunnelPublisher(db, runtime, options.fetchFn)
 
   async function forAccount(org: string, accountId: string) {
-    const { client, connection } = await workspaceClient(
+    const { client, connection } = await accountClient(
       db,
       org,
+      accountId,
       options.fetchFn
     )
-    if (
-      connection.account_id
-        ? connection.account_id !== accountId
-        : !(await client.listZones(accountId)).length
-    )
-      throw new CloudflareError("CF_ZONE", 403)
     return { client, connection, remote: new TunnelClient(client, accountId) }
   }
 

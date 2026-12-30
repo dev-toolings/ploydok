@@ -28,6 +28,7 @@ import { makeTestDb, TEST_PG_URL } from "../test/db-helpers"
 import { refreshCloudflareGrants } from "../worker/jobs/refresh-cloudflare-grants"
 import { createCloudflareRouter, type CloudflareEnv } from "./cloudflare"
 import { createCloudflareOAuthRouter } from "./cloudflare-oauth"
+import { createStorageDestinationsRouter } from "./storage-destinations"
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -265,6 +266,40 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare OAuth", () => {
     answer.scope = "zone.read dns.write offline_access"
     await connect(["cdn", "tunnels"])
     expect((await status()).oauth.features).toEqual(["dns"])
+  })
+
+  it("keeps the R2 access while a key created with it exists", async () => {
+    await connect(["r2"])
+    const router = new Hono<CloudflareEnv>()
+    router.use("*", async (c, next) => {
+      c.set("user", owner)
+      await next()
+    })
+    router.route(
+      "/orgs",
+      createStorageDestinationsRouter(db, {
+        fetchFn,
+        waitForKey: async () => undefined,
+      })
+    )
+    const created = await router.request(
+      `/orgs/${org}/storage-destinations/cloudflare-r2`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          id: crypto.randomUUID(),
+          name: "R2",
+          accountId: cf.accountId,
+          jurisdiction: "default",
+          bucket: "nightly",
+          createBucket: true,
+        }),
+      }
+    )
+    expect(created.status).toBe(201)
+    expect((await connect(["cdn"])).data.error).toBe("CF_IN_USE")
+    expect((await status()).oauth.features).toEqual(["dns", "r2"])
   })
 
   it("accepts a state once, from the session that started it", async () => {

@@ -168,7 +168,7 @@ export function OAuthClientForm({
       <Progress step={step} />
       <div className="space-y-4">
         <p className="text-sm leading-6 text-muted-foreground">
-          {t("client.stepHint." + STEPS[step - 1])}
+          {t("client.stepHint." + STEPS[step - 1], { total: scopes.length })}
         </p>
         {step === 1 && (
           <>
@@ -203,9 +203,14 @@ export function OAuthClientForm({
         {step === 2 && (
           <>
             <ul className="space-y-1 rounded-xl bg-panel-inset px-4 py-3 text-sm leading-5">
-              {scopes.map(([scope, { name, box }]) => (
+              {scopes.map(([scope, { name, box, optional }]) => (
                 <li key={scope} className="flex items-center gap-2">
                   <span className="min-w-0 flex-1 font-medium">{name}</span>
+                  {optional && (
+                    <span className="text-xs text-muted-foreground">
+                      {t("client.optional")}
+                    </span>
+                  )}
                   <Badge variant="secondary">{box}</Badge>
                   <CopyButton iconOnly label={name} value={name} />
                 </li>

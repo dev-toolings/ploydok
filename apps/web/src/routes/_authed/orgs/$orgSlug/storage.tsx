@@ -21,6 +21,7 @@ import { ShellPage, ShellPanel } from "../../../../components/layout/AppShell"
 import { createPageHead } from "../../../../lib/page-metadata"
 import { useMembers } from "../../../../lib/memberships"
 import {
+  isR2KeyLeft,
   useCreateStorageDestination,
   useDeleteStorageDestination,
   useLocalStorageRoot,
@@ -77,6 +78,8 @@ function StorageDestinationsPage(): React.JSX.Element {
     null
   )
   const [deleteOpen, setDeleteOpen] = React.useState(false)
+  // Cloudflare did not revoke the key: the owner may delete anyway.
+  const [keyLeft, setKeyLeft] = React.useState(false)
   const [checking, setChecking] = React.useState<{
     destination: StorageDestination
     check: "restore" | "create"
@@ -96,6 +99,7 @@ function StorageDestinationsPage(): React.JSX.Element {
 
   const openDelete = React.useCallback((destination: StorageDestination) => {
     setDeleting(destination)
+    setKeyLeft(false)
     setDeleteOpen(true)
   }, [])
 
@@ -137,8 +141,21 @@ function StorageDestinationsPage(): React.JSX.Element {
             : ("test" as const),
     deleting:
       deleteDestination.isPending &&
-      deleteDestination.variables === destination.id,
+      deleteDestination.variables.destinationId === destination.id,
   }))
+
+  const handleCreated = (
+    destination: StorageDestination,
+    options: DestinationSubmitOptions = { createBucket: false }
+  ): void => {
+    closeForm()
+    // Prove the destination right away: the row shows the result (and why it
+    // failed) without a second click.
+    testDestination.mutate({
+      destinationId: destination.id,
+      createBucket: options.createBucket,
+    })
+  }
 
   const handleSave = async (
     input: StorageDestinationInput,
@@ -153,18 +170,22 @@ function StorageDestinationsPage(): React.JSX.Element {
       return
     }
     const { destination } = await createDestination.mutateAsync(input)
-    closeForm()
-    // Prove the destination right away: the row shows the result (and why it
-    // failed) without a second click.
-    testDestination.mutate({
-      destinationId: destination.id,
-      createBucket: options.createBucket,
-    })
+    handleCreated(destination, options)
   }
 
   const handleDelete = (): void => {
     if (!deleting) return
-    deleteDestination.mutate(deleting.id)
+    deleteDestination.mutate(
+      { destinationId: deleting.id, force: keyLeft },
+      {
+        onError: (failure) => {
+          if (!isR2KeyLeft(failure)) return
+          setDeleting(deleting)
+          setKeyLeft(true)
+          setDeleteOpen(true)
+        },
+      }
+    )
     setDeleteOpen(false)
   }
 
@@ -238,6 +259,7 @@ function StorageDestinationsPage(): React.JSX.Element {
       )}
 
       <DestinationFormDialog
+        org={orgSlug}
         open={formOpen || (!!provider && !!isOwner)}
         initialProvider={provider}
         localRoot={localRoot}
@@ -245,6 +267,7 @@ function StorageDestinationsPage(): React.JSX.Element {
         isPending={savePending}
         onOpenChange={(open) => (open ? setFormOpen(true) : closeForm())}
         onSubmit={handleSave}
+        onCreated={handleCreated}
       />
 
       <AlertDialog open={checkOpen} onOpenChange={setCheckOpen}>
@@ -295,7 +318,9 @@ function StorageDestinationsPage(): React.JSX.Element {
             </AlertDialogTitle>
             <AlertDialogDescription>
               {deleting
-                ? t("deleteDescription", { name: deleting.name })
+                ? keyLeft
+                  ? t("r2Connected.keyLeft", { bucket: deleting.bucket })
+                  : t("deleteDescription", { name: deleting.name })
                 : null}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -310,7 +335,7 @@ function StorageDestinationsPage(): React.JSX.Element {
               }}
               className="bg-none bg-destructive text-white hover:bg-none hover:bg-destructive/90 active:bg-none"
             >
-              {t("deleteConfirm")}
+              {t(keyLeft ? "r2Connected.deleteAnyway" : "deleteConfirm")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

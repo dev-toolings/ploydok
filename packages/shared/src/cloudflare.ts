@@ -43,12 +43,20 @@ export const CLOUDFLARE_FEATURE_SCOPES = {
   ],
   tunnels: ["argotunnel.write"],
   access: ["access.read", "access-acct.read"],
+  // Cloudflare only issues a key for a permission the grant itself holds, hence
+  // the bucket item scope next to the one that creates tokens.
+  r2: [
+    "workers-r2.write",
+    "workers-r2-bucket-item.write",
+    "account-api-tokens.write",
+  ],
 } as const
 export const CloudflareFeatureSchema = z.enum([
   "dns",
   "cdn",
   "tunnels",
   "access",
+  "r2",
 ])
 export type CloudflareFeature = z.infer<typeof CloudflareFeatureSchema>
 
@@ -63,7 +71,12 @@ type CloudflareScope =
  */
 export const CLOUDFLARE_SCOPE_PICKER: Record<
   CloudflareScope,
-  { name: string; box: "Edit" | "Read" | "Purge" }
+  {
+    name: string
+    box: "Edit" | "Read" | "Purge"
+    /** Left optional at Cloudflare: only workspaces that use R2 grant it. */
+    optional?: true
+  }
 > = {
   "dns.write": { name: "DNS", box: "Edit" },
   "zone.read": { name: "Zone", box: "Read" },
@@ -77,6 +90,21 @@ export const CLOUDFLARE_SCOPE_PICKER: Record<
   "argotunnel.write": { name: "Argo Tunnel (Legacy)", box: "Edit" },
   "cache.purge": { name: "Cache", box: "Purge" },
   "cache-settings.write": { name: "Cache Settings", box: "Edit" },
+  "workers-r2.write": {
+    name: "Workers R2 Storage",
+    box: "Edit",
+    optional: true,
+  },
+  "workers-r2-bucket-item.write": {
+    name: "Workers R2 Storage Bucket Item",
+    box: "Edit",
+    optional: true,
+  },
+  "account-api-tokens.write": {
+    name: "Account API Tokens",
+    box: "Edit",
+    optional: true,
+  },
 }
 
 export function cloudflareGrantedFeatures(
@@ -88,7 +116,7 @@ export function cloudflareGrantedFeatures(
 }
 
 export const CloudflareOAuthStartSchema = z
-  .object({ features: z.array(CloudflareFeatureSchema).max(4) })
+  .object({ features: z.array(CloudflareFeatureSchema).max(5) })
   .strict()
 export const CloudflareOAuthClientSchema = z
   .object({

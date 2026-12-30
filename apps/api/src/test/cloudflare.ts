@@ -24,6 +24,10 @@ export function cloudflareFixture() {
   const tunnels = new Map<string, TunnelSummary>()
   const configs = new Map<string, TunnelConfig>()
   const calls: string[] = []
+  /** Keyed by jurisdiction and name, like R2 itself. */
+  const buckets = new Set<string>()
+  type R2Token = { id: string; value: string; policies: unknown }
+  const r2Tokens = new Map<string, R2Token>()
   type Rule = { id: string; ref: string; enabled: boolean; expression: string }
   const rules: Rule[] = []
   const behavior = {
@@ -31,6 +35,7 @@ export function cloudflareFixture() {
     rejectDns: false,
     rejectToken: false,
     rejectPurge: false,
+    rejectTokens: false,
   }
   const fetchFn: CloudflareFetch = async (target, init = {}) => {
     const url = new URL(target instanceof Request ? target.url : target)
@@ -105,6 +110,42 @@ export function cloudflareFixture() {
       }
       if (type === "access" && item === "organizations")
         return success({ auth_domain: "example.cloudflareaccess.com" })
+      if (type === "r2" && item === "buckets") {
+        const jurisdiction = new Headers(init.headers).get("cf-r2-jurisdiction")
+        const prefix = jurisdiction + "/"
+        if (method === "POST") {
+          buckets.add(prefix + data.name)
+          return success({ name: data.name })
+        }
+        if (sub)
+          return buckets.has(prefix + sub)
+            ? success({ name: sub })
+            : reject(404)
+        // One bucket per page, to exercise the cursor.
+        const names = [...buckets]
+          .filter((key) => key.startsWith(prefix))
+          .map((key) => key.slice(prefix.length))
+        const index = Number(url.searchParams.get("cursor") ?? 0)
+        return Response.json({
+          success: true,
+          result: { buckets: names.slice(index, index + 1).map((name) => ({ name })) },
+          result_info:
+            index + 1 < names.length ? { cursor: String(index + 1) } : {},
+        })
+      }
+      if (type === "tokens") {
+        if (behavior.rejectTokens) return reject(403)
+        if (item === "permission_groups")
+          return success([
+            { id: "read-group", name: "Workers R2 Storage Bucket Item Read" },
+            { id: "write-group", name: "Workers R2 Storage Bucket Item Write" },
+          ])
+        if (method === "DELETE")
+          return r2Tokens.delete(item!) ? success({ id: item }) : reject(404)
+        const token = { id: unique(), value: unique(), policies: data.policies }
+        r2Tokens.set(token.id, token)
+        return success(token)
+      }
       if (type !== "cfd_tunnel") return reject(404)
       if (!item && method === "GET") return success([...tunnels.values()])
       if (!item && method === "POST") {
@@ -142,5 +183,7 @@ export function cloudflareFixture() {
     behavior,
     tunnels,
     configs,
+    buckets,
+    r2Tokens,
   }
 }
