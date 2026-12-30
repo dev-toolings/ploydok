@@ -56,8 +56,12 @@
           ploydok_version to its image tag, pass ploydok_allow_edge=true on a
           development host, or ploydok_local_images=true on a staging host.
 
-    - name: Look for a running control plane
-      ansible.builtin.command: docker service inspect --format "{% raw %}{{.ID}}{% endraw %}" ploydok_api
+    # The service object survives a failed installation. Only a healthy task
+    # proves that there is nothing left to install.
+    - name: Look for a healthy control plane
+      ansible.builtin.shell: >-
+        docker ps -q --filter label=com.docker.swarm.service.name=ploydok_api
+        --filter health=healthy | grep -q .
       register: ploydok_running
       check_mode: false
       changed_when: false
@@ -88,14 +92,21 @@
             path: /root/.docker
             state: directory
             mode: "0700"
-        - name: Write the registry credential
+        - name: Read the existing Docker client configuration
+          ansible.builtin.command: cat /root/.docker/config.json
+          register: docker_client
+          check_mode: false
+          changed_when: false
+          failed_when: docker_client.rc != 0 and 'No such file' not in docker_client.stderr
+        - name: Add the registry credential to it
           ansible.builtin.copy:
             dest: /root/.docker/config.json
             mode: "0600"
             content: >-
-              {{ {'auths': {ploydok_image_registry.split('/')[0]:
-              {'auth': (ploydok_registry_user ~ ':' ~ ploydok_registry_token) | b64encode}}}
-              | to_json }}
+              {{ (docker_client.stdout | default('{}', true) | from_json)
+              | combine({'auths': {ploydok_image_registry.split('/')[0]:
+              {'auth': (ploydok_registry_user ~ ':' ~ ploydok_registry_token) | b64encode}}},
+              recursive=true) | to_json }}
 
     - name: Stage a local server package
       when: local_package | bool and (ploydok_running.rc != 0 or ploydok_upgrade | bool)

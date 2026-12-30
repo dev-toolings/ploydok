@@ -72,6 +72,9 @@ def affected(path: str) -> set[str]:
         ):
             return {"api"}
         return {"api", "web"}
+    if path == "agent/Cargo.lock":
+        # The API image carries it for the dependency advisories.
+        return {"agent", "api"}
     if path.startswith("agent/"):
         return {"agent"}
     for image in ("caddy", "adminer"):
@@ -129,7 +132,7 @@ else echo unknown; fi"""
         raise SystemExit("VM 237 upgrade outcome unknown: no guest receipt")
     if status != "0":
         raise SystemExit(f"VM 237 upgrade failed: guest exited with status {status}")
-    refs, origins = inventory(guest("inspect"))
+    refs, origins, _ = inventory(guest("inspect"))
     if not all(commit in origins[image] for image in IMAGES):
         raise SystemExit("VM 237 upgrade failed: active revision differs from receipt")
     print("Recovered verified VM 237 upgrade after losing the agent response")
@@ -170,10 +173,13 @@ exit "$rc"
             print(f"VM 237: could not confirm receipt cleanup at {run}")
 
 
-def inventory(output: str) -> tuple[dict[str, str], dict[str, set[str]]]:
-    refs, origins = {}, {}
+def inventory(output: str) -> tuple[dict[str, str], dict[str, set[str]], str]:
+    refs, origins, receipt = {}, {}, ""
     for line in output.splitlines():
         name, ref, *commits = line.split()
+        if name == "receipt" and not commits and re.fullmatch("[0-9a-f]{40}", ref):
+            receipt = ref
+            continue
         if (
             name not in IMAGES
             or name in refs
@@ -186,10 +192,12 @@ def inventory(output: str) -> tuple[dict[str, str], dict[str, set[str]]]:
         refs[name], origins[name] = ref, set(commits)
     if set(refs) != set(IMAGES):
         raise ValueError("Incomplete VM 237 image inventory")
-    return refs, origins
+    return refs, origins, receipt
 
 
-def select(origins: dict[str, set[str]], commit: str) -> tuple[list[str], bool]:
+def select(
+    origins: dict[str, set[str]], commit: str, receipt: str
+) -> tuple[list[str], bool]:
     # Compare trees, not a merge base. A lab build can come from another branch.
     reuse = set()
     installer_current = False
@@ -207,9 +215,16 @@ def select(origins: dict[str, set[str]], commit: str) -> tuple[list[str], bool]:
         changed = set().union(*(affected(path) for path in paths))
         matches = {image for image in IMAGES if base in origins[image]}
         reuse.update(matches - changed)
-        if len(matches) == len(IMAGES) and not any(
-            p.startswith("installer/") and not p.startswith("installer/tests/")
-            for p in paths
+        # Image tags are pushed before the rollout. Only the receipt proves that
+        # the host tools of that commit were installed too.
+        if (
+            base == receipt
+            and len(matches) == len(IMAGES)
+            and not any(
+                p == "install.sh"
+                or (p.startswith("installer/") and not p.startswith("installer/tests/"))
+                for p in paths
+            )
         ):
             installer_current = True
     return [image for image in IMAGES if image not in reuse], not installer_current
@@ -254,6 +269,7 @@ def prepare(
             bundle,
             commit,
             "--",
+            "install.sh",
             "installer",
             ":(exclude)installer/tests",
             "scripts/release-local/scan.sh",
@@ -341,8 +357,8 @@ def main() -> None:
     ip = ipaddress.IPv4Address(read("pvecli", "vm", "ip", VM_ID))
     if not ip.is_private or ip.is_loopback or ip.is_link_local:
         raise SystemExit("Expected a private IPv4 address for VM 237")
-    refs, origins = inventory(guest("inspect"))
-    build, installer = select(origins, commit)
+    refs, origins, receipt = inventory(guest("inspect"))
+    build, installer = select(origins, commit, receipt)
     print(f"VM 237 | committed revision {commit}")
     if warning := swarm_memory_warning():
         print(warning)
