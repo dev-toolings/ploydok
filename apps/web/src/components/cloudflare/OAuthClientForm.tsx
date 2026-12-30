@@ -160,7 +160,9 @@ export function OAuthClientForm({
           return
         }
         if (!input.success || save.isPending) return
-        save.mutate(input.data, { onSuccess: onSaved })
+        // Saving refreshes the page, which can unmount this form: a `mutate`
+        // callback would then be dropped. The error shows through save.error.
+        save.mutateAsync(input.data).then(onSaved, () => undefined)
       }}
     >
       <Progress step={step} />

@@ -341,12 +341,28 @@
   "manageHint": "Account, access and API token of this workspace.",
   "summary_one": "{{account}}, {{count}} zone",
   "summary_other": "{{account}}, {{count}} zones",
+  "pending": {
+    "title": "Finish the Cloudflare connection",
+    "hint": "One step left: authorize this workspace at Cloudflare.",
+    "step": "Step",
+    "status": "Status",
+    "action": "Action",
+    "client": {
+      "title": "OAuth application",
+      "hint": "Shared by every workspace.",
+      "status": "Saved"
+    },
+    "workspace": {
+      "title": "Workspace authorization",
+      "hint": "Choose the access, then the account at Cloudflare.",
+      "status": "To do"
+    }
+  },
   "welcome": {
     "title": "Link your applications to Cloudflare",
     "hint": "One authorization for the whole workspace.",
     "prepare": "Prepare the connection",
     "next": {
-      "connect": "You will choose the account at Cloudflare.",
       "prepare": "This instance has no OAuth application yet. You create it once, in three steps.",
       "wait": "To connect with OAuth, an instance administrator must prepare the connection first. An API token works right now."
     },
