@@ -3,7 +3,6 @@
 
 import os
 import socket
-import ssl
 import subprocess
 import tarfile
 import tempfile
@@ -196,6 +195,7 @@ class Deployment(unittest.TestCase):
             "install.sh",
             "get-ploydok.sh",
             "quickstart.sh",
+            "docker-engine",
             "server-updates",
             "ploydok-cli",
             "ploydok-dr",
@@ -292,15 +292,15 @@ class Deployment(unittest.TestCase):
                 [n for n in archive.getnames() if n.endswith(".tar")], ["web.tar"]
             )
         send_buffers = []
-        wrap = ssl.SSLContext.wrap_socket
+        sendfile = socket.socket.sendfile
 
-        def observe(context, sock, **options):
+        def observe(sock, file):
             send_buffers.append(sock.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF))
-            return wrap(context, sock, **options)
+            return sendfile(sock, file)
 
         with (
             patch.object(pve, "guest", self.run_guest),
-            patch.object(ssl.SSLContext, "wrap_socket", observe),
+            patch.object(socket.socket, "sendfile", observe),
         ):
             pve.deliver(bundle, self.base, "127.0.0.1")
         # Linux reports twice the requested send buffer for bookkeeping.
@@ -316,6 +316,20 @@ class Deployment(unittest.TestCase):
         )
         self.assertEqual(log.count("image load --input web.tar"), 1)
         self.assertEqual(log.count("install\n"), 1)
+
+    def test_altered_package_is_never_unpacked(self):
+        bundle = pve.prepare(self.output, self.base, ["web"], REFS)
+
+        def altered(sock, _file):
+            sock.sendall(b"other content")
+
+        with (
+            patch.object(pve, "guest", self.run_guest),
+            patch.object(socket.socket, "sendfile", altered),
+            self.assertRaisesRegex(RuntimeError, "checksum did NOT match"),
+        ):
+            pve.deliver(bundle, self.base, "127.0.0.1")
+        self.assertNotIn("install\n", (self.tmp / "calls").read_text())
 
     def test_reused_scan_failure_blocks_installation(self):
         os.environ["FAIL_SCAN"] = "image.tar"
@@ -380,7 +394,6 @@ esac
 """
 
 CURL = r"""
-if [[ "$*" == *"https://127.0.0.1:"* ]]; then exec /usr/bin/curl "$@"; fi
 if [[ -n "${WRONG_CONFIG:-}" ]]; then echo '{"config":{"digest":"other"}}'; exit; fi
 jq -n --arg id "$(printf 'b%.0s' {1..64})" '{config:{digest:("sha256:"+$id)}}'
 """

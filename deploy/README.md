@@ -14,10 +14,12 @@ uvx --from ansible-core ansible-playbook -i localhost, deploy/ansible/pve.yml --
 uvx --from ansible-core ansible-playbook -i localhost, deploy/ansible/pve.yml
 ```
 
-The controller needs Python 3.11+, OpenSSL with `-addext`, Bash 4+, Docker
+The controller needs Python 3.11+, Bash 4+, Docker
 Buildx and `pvecli` configured for VM 237 with QEMU guest agent access.
-The guest needs Git, jq, curl, Docker with `image save --platform`, access to
-Trivy and its database, and a route back to the controller for HTTPS.
+The guest needs Git, jq, curl, Python 3.8+, Docker with `image save --platform`,
+and access to Trivy and its database. The controller connects to the guest on a
+TCP port between 20000 and 29999 to send the package. The guest never connects
+back, so the workstation firewall needs no rule.
 
 Use fixed RAM on a single-node Swarm host. A change to the memory reported
 by the guest can restart the Swarm agent session while a new task waits for
@@ -51,7 +53,7 @@ digests, API readiness and BuildKit discovery from the API container.
 Keep using Ansible for this host. Only stable packages enable the update timer.
 
 Run `python3 -B deploy/ansible/test_pve.py` for local checks with simulated
-Docker commands and a loopback HTTPS transfer.
+Docker commands and a loopback transfer.
 
 ## Full package for a separate staging host
 

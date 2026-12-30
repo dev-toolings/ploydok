@@ -109,6 +109,23 @@ cleanup() {
   exit "$status"
 }
 
+# Accept one connection, from the controller only.
+receive() {
+  timeout 900 python3 -c '
+import socket, sys
+with socket.create_server(("", int(sys.argv[2]))) as server, open("delivery.tar", "wb") as out:
+    server.settimeout(120)
+    while True:
+        conn, peer = server.accept()
+        if peer[0] == sys.argv[1]:
+            break
+        conn.close()
+    conn.settimeout(180)
+    while chunk := conn.recv(1 << 20):
+        out.write(chunk)
+' "$1" "$2" || fail 'the package was not received'
+}
+
 upgrade() {
   commit="$1"
   staged=()
@@ -117,8 +134,7 @@ upgrade() {
   work="$(mktemp -d /var/tmp/ploydok-pve.XXXXXXXX)"
   trap cleanup EXIT
   cd "$work"
-  printf %s "$4" | base64 -d >ca.pem
-  curl -q --noproxy '*' -fsS --cacert ca.pem --connect-timeout 12 --max-time 900 "$3" -o delivery.tar
+  receive "$3" "$4"
   printf '%s  delivery.tar\n' "$2" | sha256sum -c -
   tar -xf delivery.tar
   rm delivery.tar
@@ -135,7 +151,8 @@ if [[ -z "${BASH_SOURCE[0]:-}" || "${BASH_SOURCE[0]}" == "$0" ]]; then
      "$(docker info --format '{{.Swarm.Nodes}}')" == 1 ]] || fail 'unexpected target'
   if [[ "$1" == inspect ]]; then
     inventory
-  elif [[ "$1" == upgrade && "$2" =~ ^[a-f0-9]{40}$ && "$3" =~ ^[a-f0-9]{64}$ ]]; then
+  elif [[ "$1" == upgrade && "$2" =~ ^[a-f0-9]{40}$ && "$3" =~ ^[a-f0-9]{64}$ &&
+          "$4" =~ ^[0-9.]+$ && "$5" =~ ^2[0-9]{4}$ ]]; then
     upgrade "$2" "$3" "$4" "$5"
   else
     fail 'invalid deployment'
