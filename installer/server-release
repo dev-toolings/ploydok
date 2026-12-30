@@ -19,8 +19,8 @@ fail() { echo "Ploydok release: $*" >&2; exit 2; }
 
 check_contents() {
   local key value component tag saved file
-  for file in VERSION COMMIT ARCH images.tar image-ids.env \
-    installer/{install.sh,get-ploydok.sh,quickstart.sh,docker-engine,server-updates,ploydok-cli,ploydok-dr,migrate-stack-descriptor,ingress-handoff,verify-release-images,verify-restored-platform} \
+  for file in VERSION COMMIT ARCH images.tar image-ids.env install.sh \
+    installer/{install.sh,get-ploydok.sh,docker-engine,server-updates,server-security,ploydok-cli,ploydok-dr,migrate-stack-descriptor,ingress-handoff,verify-release-images,verify-restored-platform} \
     installer/templates/{docker-stack.yml,ploydok-stop-stack.sh} \
     installer/templates/ploydok-{updates.socket,updates@.service,check.service,refresh.timer,refresh.service,apply@.service,ingress-recovery.service}; do
     [[ -s "$file" && ! -L "$file" ]] || fail "missing $file"
@@ -66,6 +66,9 @@ cleanup_release() {
   done
   if [[ "$volume_created" == 1 ]]; then docker volume rm "$volume" >/dev/null || status=1; fi
   rm -f -- "$manifest"
+  if [[ "$status" != 0 && "$action" == install ]]; then
+    echo 'Ploydok: the installation did not finish. Fix the error above, then run the same command again' >&2
+  fi
   exit "$status"
 }
 
@@ -141,7 +144,7 @@ check_install() {
   if [[ -s "$install_root/updates/release" ]] ||
      [[ ! -e "$unfinished" && ( -e "$install_root/docker-stack.yml" || -e "$install_root/docker-compose.yml" ||
         -e "$data_root/.env" || -e "$data_root/master.key" ) ]]; then
-    fail 'existing installation preserved. Use ploydok-cli upgrade --version=X.Y.Z'
+    fail 'existing installation preserved. Use ploydok upgrade'
   fi
   [[ -e "$unfinished" ]] || return 0
   if command -v docker >/dev/null; then
@@ -149,11 +152,23 @@ check_install() {
     if [[ "$swarm" == active ]]; then
       services="$(docker service ls -q --filter label=com.docker.stack.namespace=ploydok)"
       [[ -z "$services" ]] ||
-        fail 'an unfinished installation still runs services. Run ploydok-cli uninstall --yes, then retry'
+        fail 'an unfinished installation still runs services. Run ploydok uninstall --yes, then ploydok install'
     fi
   fi
   resume=1
   echo 'Resuming the unfinished installation with its existing secrets'
+}
+
+# The agent starts the build worker after the API. Without this wait the first
+# deployment and `ploydok doctor` fail on a server that is just announced.
+wait_build_worker() {
+  local _
+  echo 'Waiting for the build worker'
+  for _ in {1..45}; do
+    if (source installer/server-updates; build_worker); then return 0; fi
+    sleep 2
+  done
+  echo 'Ploydok release: the build worker is not ready yet. Check it with: ploydok doctor' >&2
 }
 
 server_release() {
@@ -217,6 +232,7 @@ server_release() {
       fail 'set --public-host=dashboard.example.org'
     main
     bash installer/verify-release-images "$manifest"
+    wait_build_worker
   else
     stage_server_images
     install_cli
@@ -236,6 +252,11 @@ server_release() {
     systemctl enable --now ploydok-updates.socket ploydok-refresh.timer
   elif [[ -n "$previous" && "$previous" != *-* ]]; then
     systemctl disable --now ploydok-updates.socket ploydok-refresh.timer
+  fi
+  # The platform is installed: a refused or failed setting must not undo that.
+  if [[ "$action" == install ]]; then
+    bash /usr/local/lib/ploydok/server-security offer 9>&- ||
+      echo 'Ploydok release: check this server later with: ploydok security' >&2
   fi
 }
 

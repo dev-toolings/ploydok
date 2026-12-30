@@ -59,8 +59,23 @@ record() {
   fi
 }
 
+# These commands are on the host before the platform and stay after its removal.
+confirmed() {
+  [[ -n "$(current_version)" ]] || fail 'not installed, or the installation did not finish. Run: ploydok install'
+}
+
+# Same endpoint and DNS namespace as the deployment worker.
+build_worker() {
+  local api workers
+  api="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_api --filter health=healthy | head -1)"
+  [[ -n "$api" ]] &&
+    workers="$(docker exec "$api" sh -ec 'buildctl --addr "$PLOYDOK_BUILDKIT_ADDR" --timeout 5 debug workers --format "{{range .}}{{println .ID}}{{end}}"' 2>/dev/null)" &&
+    [[ -n "$workers" ]]
+}
+
 status_json() {
   local auto=false files=("$state/release")
+  confirmed
   [[ -s "$state/release" ]] || fail 'no confirmed server package'
   [[ ! -e "$state/auto" ]] || auto=true
   [[ ! -f "$state/latest" ]] || files+=("$state/latest")
@@ -155,8 +170,9 @@ change() {
     echo 'Skipping refresh: another update is in progress'
     return 0
   }
+  confirmed
   current="$(current_version)"
-  [[ "$current" =~ $stable ]] || fail 'no confirmed release'
+  [[ "$current" =~ $stable ]] || fail 'updates require a stable release'
   target='' reason='' trigger="$1"
   # server-release exits 75 when an upgrade or a Caddy drain holds its lock.
   # Nothing was installed: the package stays ready for the next tick.
@@ -243,7 +259,8 @@ serve() {
 }
 
 doctor() {
-  local version commit component api workers
+  local version commit component api
+  confirmed
   [[ -s "$state/release" ]] || fail 'no confirmed server package'
   version="$(current_version)"
   commit="$(jq -er .commit "$state/release")"
@@ -267,9 +284,7 @@ doctor() {
   docker exec "$api" bun -e 'process.exit((await fetch("http://127.0.0.1:3335/health/ready", {signal: AbortSignal.timeout(8000)})).ok ? 0 : 1)' ||
     fail 'API readiness check failed'
   echo 'API readiness OK'
-  # Check the same endpoint and DNS namespace used by the deployment worker.
-  workers="$(docker exec "$api" sh -ec 'buildctl --addr "$PLOYDOK_BUILDKIT_ADDR" --timeout 5 debug workers --format "{{range .}}{{println .ID}}{{end}}"' 2>/dev/null)" &&
-    [[ -n "$workers" ]] || fail 'no BuildKit worker reachable from the API'
+  build_worker || fail 'no BuildKit worker reachable from the API'
   echo 'BuildKit worker OK'
 }
 
@@ -281,8 +296,8 @@ main() {
     serve) serve ;;
     version)
       local installed
+      confirmed
       installed="$(current_version)"
-      [[ -n "$installed" ]] || fail 'no confirmed server package'
       echo "$installed"
       ;;
     doctor) doctor ;;

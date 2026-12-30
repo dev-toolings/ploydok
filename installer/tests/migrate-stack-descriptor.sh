@@ -144,3 +144,18 @@ sed 's/published: 443/published: 8443/' "$TMP/before.yml" > "$TMP/loopback.yml"
 [[ -z "$(bash "$MIGRATE" "$TMP/loopback.yml")" ]] || fail "loopback-only port was published over UDP"
 
 echo "migrate-stack-descriptor tests OK"
+
+# The caller tests the function, which disables errexit inside it.
+(
+  eval "$(sed -n '/^migrate_stack_descriptor() {/,/^}/p' "$(dirname "${BASH_SOURCE[0]}")/../ploydok-cli")"
+  work="$(mktemp -d)"
+  trap 'rm -rf -- "$work"' EXIT
+  printf '  api:\n    tmpfs:\n' >"$work/stack.yml"
+  echo 'exit 42' >"$work/helper"
+  DRY_RUN=0 PLOYDOK_STACK_MIGRATOR="$work/helper"
+  if migrate_stack_descriptor "$work/stack.yml" 2>/dev/null; then
+    echo 'a failed descriptor migration was accepted' >&2
+    exit 1
+  fi
+)
+echo 'Failed descriptor migration is refused'

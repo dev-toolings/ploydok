@@ -670,6 +670,8 @@ setup_code="$TMP/server-root/var/lib/ploydok/secrets/setup-token"
 assert_contains "$TMP/server-root/var/lib/ploydok/.env" PLOYDOK_SETUP_TOKEN_REQUIRED=1
 [[ "$(sed -n 's/^PLOYDOK_SETUP_TOKEN=//p' "$TMP/server-root/var/lib/ploydok/.env")" == "$(<"$setup_code")" ]]
 assert_contains "$TMP/server.log" "https://dashboard.test/setup"
+assert_contains "$TMP/server-root/opt/ploydok/Caddyfile" "auto_https disable_redirects"
+assert_text_not_contains "$(cat "$TMP/takeover-root/opt/ploydok/Caddyfile")" "auto_https"
 if grep -Fq -f "$setup_code" "$TMP/server.log" || grep -qE 'systemctl (stop|disable) nginx|docker pull|/setup\?' "$TMP/server.log"; then
   echo 'packaged install exposed a code, stopped a proxy or bypassed local images' >&2
   exit 1
@@ -677,6 +679,7 @@ fi
 assert_file "$TMP/server-root/usr/local/lib/ploydok/get-ploydok.sh"
 assert_file "$TMP/server-root/usr/local/bin/ploydok"
 assert_file "$TMP/server-root/usr/local/lib/ploydok/server-updates"
+assert_file "$TMP/server-root/usr/local/lib/ploydok/server-security"
 assert_file "$TMP/server-root/usr/local/lib/ploydok/docker-engine"
 assert_file "$TMP/server-root/etc/systemd/system/ploydok-updates.socket"
 [[ "$(grep -c 'image: 127.0.0.1:5000/ploydok-.*@sha256:' "$TMP/server-root/opt/ploydok/docker-stack.yml")" == 6 ]]
@@ -689,6 +692,7 @@ bash "$ROOT/installer/tests/release-promotion.sh"
 bash "$ROOT/installer/tests/server-package.sh"
 bash "$ROOT/installer/tests/server-release.sh"
 bash "$ROOT/installer/tests/server-updates.sh"
+bash "$ROOT/installer/tests/server-security.sh"
 bash "$ROOT/installer/tests/docker-engine.sh"
 bash "$ROOT/installer/tests/rollout.sh"
 bash "$ROOT/installer/tests/server-upgrade.sh"

@@ -215,7 +215,7 @@ setup() {
   [[ $EUID == 0 || -n "$root" ]] || fail 'run once with sudo: docker-engine setup'
   here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   install -D -m 0755 "$here/docker-engine" "$root$installed"
-  install -D -m 0755 "$here/quickstart.sh" "$root/usr/local/bin/ploydok"
+  install -D -m 0755 "$here/../install.sh" "$root/usr/local/bin/ploydok"
   # Without sudo, only root can upgrade.
   [[ -d "$root/etc/sudoers.d" ]] || return 0
   rule="$(mktemp)"

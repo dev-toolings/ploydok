@@ -74,7 +74,7 @@ rm ran
   export expected_version=1.2.3
   echo "$expected_version" >data/VERSION
   archive
-  quick() { bash -s -- --public-host=dashboard.test "$@" <"$root/installer/quickstart.sh"; }
+  quick() { bash -s -- --public-host=dashboard.test "$@" <"$root/install.sh"; }
   redirect=https://github.com/dev-toolings/ploydok/releases reject quick
   redirect=https://github.com/dev-toolings/ploydok/releases/tag/v1.2.3-rc.1 reject quick
   redirect=https://example.org/releases/tag/v1.2.3 reject quick
@@ -90,12 +90,26 @@ rm ran
   grep -Fxq 'install --version=1.2.3 --public-host=dashboard.test --mode=coexist' ran
   [[ ! -e "$(<launcher-path)" ]]
   rm ran
-  echo 'Stable quick start and cleanup OK'
+  # An installed server is left alone, before its package is downloaded.
+  echo '{}' >receipt
+  sed "s#/opt/ploydok/updates/release#$tmp/receipt#" "$root/install.sh" >installed.sh
+  reject bash installed.sh install --public-host=dashboard.test
+  (bash installed.sh install --public-host=dashboard.test 2>&1 || true) | grep -Fq 'already installed'
+  echo 'Stable one-line install and cleanup OK'
 )
+
+# One command on the host: operations reach ploydok-cli with their arguments.
+printf '#!/bin/sh\necho "cli $*"\n' >bin/ploydok-cli
+chmod +x bin/ploydok-cli
+sed "s#/usr/local/bin/ploydok-cli#$tmp/bin/ploydok-cli#g" "$root/install.sh" >bin/ploydok
+[[ "$(bash bin/ploydok uninstall --yes)" == 'cli uninstall --yes' ]]
+[[ "$(bash bin/ploydok check-agent-pki --warn-days=30)" == 'cli check-agent-pki --warn-days=30' ]]
+echo 'Single ploydok command OK'
 echo "$version" >data/VERSION
 
 cd data
-for file in install.sh get-ploydok.sh quickstart.sh docker-engine server-updates ploydok-cli ploydok-dr migrate-stack-descriptor \
+echo fixture >install.sh
+for file in install.sh get-ploydok.sh docker-engine server-updates server-security ploydok-cli ploydok-dr migrate-stack-descriptor \
   ingress-handoff verify-release-images verify-restored-platform templates/docker-stack.yml templates/ploydok-stop-stack.sh \
   templates/ploydok-{updates.socket,updates@.service,check.service,refresh.timer,refresh.service,apply@.service,ingress-recovery.service}; do
   echo fixture >"installer/$file"
@@ -225,9 +239,12 @@ echo 'Unfinished installation resume OK'
     main
   )
   if (attempt wrong.test 0 swarm) >/dev/null 2>&1; then exit 1; fi
-  [[ ! -e "$tmp/staged" && ! -e "$env" ]]
+  [[ ! -e "$tmp/staged" && ! -e "$env" && ! -e "$tmp/host/usr/local/bin/ploydok" ]]
   if (attempt wrong.test 0 templates) >/dev/null 2>&1; then exit 1; fi
   [[ -e "$tmp/staged" ]]
+  # A failed attempt leaves the commands that resume or remove it.
+  [[ -x "$tmp/host/usr/local/bin/ploydok" && -x "$tmp/host/usr/local/bin/ploydok-cli" &&
+     -x "$tmp/host/usr/local/lib/ploydok/server-updates" && ! -e "$tmp/host/etc/systemd" ]]
   cp "$env" "$first"
   calls="$(wc -l <"$tmp/openssl")"
   if (attempt right.test 1 templates) >/dev/null 2>&1; then exit 1; fi
@@ -240,6 +257,91 @@ echo 'Unfinished installation resume OK'
   [[ "$(wc -l <"$tmp/openssl")" == "$calls" ]]
 )
 echo 'Resumed secrets and public address OK'
+
+# An interruption between the certificates and their keys is repaired.
+(
+  export PLOYDOK_INSTALL_ROOT="$tmp/pki"
+  source "$root/installer/install.sh" --version=0.1.0-rc.2 --mode=coexist --yes --public-host=dashboard.test
+  openssl() {
+    echo run >>"$tmp/pki-runs"
+    while [[ $# -gt 0 ]]; do case "$1" in -out|-keyout) echo pem >"$2" ;; esac; shift; done
+  }
+  dir="$tmp/pki/var/lib/ploydok/pki"
+  mkdir -p "$dir"
+  for file in ca server client; do echo old >"$dir/$file.pem"; done
+  echo old >"$dir/server.key"
+  echo old >"$dir/client.key"
+  generate_agent_pki >/dev/null
+  [[ "$(<"$dir/client.key")" == pem && "$(<"$dir/client.pem")" == pem ]]
+  runs="$(wc -l <"$tmp/pki-runs")"
+  generate_agent_pki >/dev/null
+  [[ "$(wc -l <"$tmp/pki-runs")" == "$runs" ]]
+)
+echo 'Interrupted agent PKI repair OK'
+
+# The archive of a removed platform holds its master key.
+(
+  export PLOYDOK_INSTALL_ROOT="$tmp/gone"
+  mkdir -p "$tmp/gone/var/lib/ploydok" "$tmp/gone/var/backups"
+  echo secret >"$tmp/gone/var/lib/ploydok/master.key"
+  systemctl() { :; }
+  export -f systemctl
+  umask 022
+  bash "$root/installer/ploydok-cli" uninstall --yes >/dev/null
+  archives=("$tmp"/gone/var/backups/ploydok-data-*.tar.gz)
+  [[ "${#archives[@]}" == 1 && "$(stat -c %a "${archives[0]}")" == 600 ]]
+)
+echo 'Private uninstall archive OK'
+
+# Before the first unit exists, systemctl refuses an unknown name. The removal
+# must still finish, and a removed server must accept a new installation.
+(
+  export PLOYDOK_INSTALL_ROOT="$tmp/early"
+  mkdir -p "$tmp/early"/{var/lib/ploydok,var/backups,etc/sudoers.d,opt/ploydok/updates}
+  touch "$tmp/early/etc/sudoers.d/ploydok-docker"
+  systemctl() { return 1; }
+  export -f systemctl
+  bash "$root/installer/ploydok-cli" uninstall --yes >/dev/null
+  [[ ! -e "$tmp/early/etc/sudoers.d/ploydok-docker" && ! -e "$tmp/early/opt/ploydok/.installing" ]]
+  echo '{}' >"$tmp/early/opt/ploydok/updates/release"
+  touch "$tmp/early/var/lib/ploydok/.env"
+  bash "$root/installer/ploydok-cli" uninstall --yes >/dev/null
+  source "$root/installer/server-release"
+  install_root="$tmp/early/opt/ploydok" data_root="$tmp/early/var/lib/ploydok" unfinished="$install_root/.installing"
+  docker() { :; }
+  check_install >/dev/null
+  [[ "$resume" == 1 ]]
+)
+echo 'Early removal and reinstallation OK'
+
+# The data of databases and applications keeps the owner of its container.
+(
+  data="$tmp/owned"
+  mkdir -p "$data"/{volumes/db-1,app-volumes/app-1,pki}
+  touch "$data/.env" "$data/volumes/db-1/PG_VERSION" "$data/pki/ca.key"
+  printf '#!/bin/sh\necho "$*" >>"%s"\n' "$tmp/chowned" >"$tmp/bin/chown"
+  chmod +x "$tmp/bin/chown"
+  source "$root/installer/install.sh" --version=0.1.0-rc.2 --mode=coexist --yes --public-host=dashboard.test
+  own_platform_data "$data"
+  rm "$tmp/bin/chown"
+  grep -Fxq "ploydok:ploydok $data $data/volumes $data/app-volumes" "$tmp/chowned"
+  recursive="$(grep -e '^-R ' "$tmp/chowned")"
+  [[ "$recursive" == *"$data/.env"* && "$recursive" == *"$data/pki"* && "$recursive" != *volumes* ]]
+)
+echo 'Workload data ownership OK'
+
+# A resumed installation must not start on the configuration of the last one.
+(
+  source "$root/installer/install.sh" --version=0.1.0-rc.2 --mode=coexist --yes --public-host=dashboard.test
+  docker() { return 1; }
+  forget_caddy_config
+  mkdir -p "$tmp/caddy-volume/caddy"
+  touch "$tmp/caddy-volume/caddy/autosave.json"
+  docker() { echo "$tmp/caddy-volume"; }
+  forget_caddy_config
+  [[ ! -e "$tmp/caddy-volume/caddy/autosave.json" ]]
+)
+echo 'Resumed Caddy configuration OK'
 
 # Docker with containerd drops a repository's digest when its last tag is
 # removed. A running task then prevents removal of the final bundle tag.

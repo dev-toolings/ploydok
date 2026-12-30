@@ -5,6 +5,7 @@ on:
     branches:
       - main
     paths:
+      - "install.sh"
       - "installer/**"
       - "project-docs/operations/install/**"
       - "apps/docs/src/pages/project-docs/operations/install.mdx"
@@ -14,6 +15,7 @@ on:
     branches:
       - main
     paths:
+      - "install.sh"
       - "installer/**"
       - "project-docs/operations/install/**"
       - "apps/docs/src/pages/project-docs/operations/install.mdx"
@@ -35,7 +37,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y gettext-base
 
       - name: Shell syntax
-        run: bash -n installer/install.sh installer/ploydok-cli installer/tests/run.sh
+        run: for file in install.sh installer/*.sh installer/{ploydok-cli,server-release,server-updates,server-security,docker-engine} installer/tests/*.sh; do bash -n "$file"; done
 
       - name: Installer scenarios
         run: bash installer/tests/run.sh
