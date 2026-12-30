@@ -2,17 +2,14 @@
 """Select, scan and deliver a local Ploydok upgrade to the dedicated Proxmox VM."""
 
 import argparse
-import base64
 import hashlib
-import http.server
 import ipaddress
 import json
 import os
 import re
+import secrets
 import shlex
-import shutil
 import socket
-import ssl
 import subprocess
 import tarfile
 import tempfile
@@ -283,80 +280,53 @@ def add_file(archive: tarfile.TarFile, path: Path, name: str) -> None:
         archive.addfile(entry, data)
 
 
+def push(bundle: Path, ip: str, port: int, done: threading.Event) -> None:
+    """Send the package once the guest listens, unless its command ended first."""
+    deadline = time.monotonic() + 120
+    while not done.wait(0.5) and time.monotonic() < deadline:
+        with socket.socket() as sock:
+            # Bound only the bulk transfer. Auto-tuning can queue several MiB
+            # on the lab uplink and starve dashboard and guest-agent requests.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 64 * 1024)
+            sock.settimeout(5)
+            try:
+                sock.connect((ip, port))
+            except OSError:
+                continue
+            sock.settimeout(180)
+            try:
+                with bundle.open("rb") as data:
+                    sock.sendfile(data)
+                sock.shutdown(socket.SHUT_WR)
+            except OSError as error:
+                # The guest then refuses the package: its checksum differs.
+                print(f"VM 237: transfer interrupted ({error})")
+            return
+
+
 def deliver(bundle: Path, commit: str, ip: str) -> None:
-    # There is no SSH deployment identity on this guest. Use the authenticated
-    # guest agent for the certificate and checksum, and HTTPS for the payload.
+    # There is no SSH deployment identity on this guest, and a workstation
+    # firewall refuses connections from it. The controller connects instead.
+    # The package holds no secret. Its checksum travels through the
+    # authenticated guest agent, so altered content is never unpacked.
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
         route.connect((ip, 5000))
         local = route.getsockname()[0]
     with bundle.open("rb") as file:
         digest = hashlib.file_digest(file, "sha256").hexdigest()
-    cert, key = bundle.parent / "cert.pem", bundle.parent / "tls.pem"
-    subprocess.run(
-        [
-            "openssl",
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-days",
-            "1",
-            "-subj",
-            "/CN=agent-local",
-            "-addext",
-            f"subjectAltName=IP:{local}",
-            "-keyout",
-            key,
-            "-out",
-            cert,
-        ],
-        check=True,
-        stderr=subprocess.DEVNULL,
-    )
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(cert, key)
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            if self.path != "/delivery.tar":
-                return self.send_error(404)
-            self.send_response(200)
-            self.send_header("Content-Length", str(bundle.stat().st_size))
-            self.end_headers()
-            with bundle.open("rb") as data:
-                shutil.copyfileobj(data, self.wfile, 1024 * 1024)
-
-    class PrivateServer(http.server.HTTPServer):
-        def get_request(self):
-            sock, peer = super().get_request()
-            if peer[0] != ip:
-                sock.close()
-                raise OSError("Unexpected peer")
-            # Bound only the bulk transfer. Auto-tuning can queue several MiB
-            # on the lab uplink and starve dashboard and guest-agent requests.
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 64 * 1024)
-            sock.settimeout(180)
-            return context.wrap_socket(sock, server_side=True), peer
-
-    with PrivateServer((local, 0), Handler) as server:
-        url = f"https://{local}:{server.server_port}/delivery.tar"
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
-        worker.start()
-        try:
-            result = guest(
-                "upgrade",
-                commit,
-                digest,
-                url,
-                base64.b64encode(cert.read_bytes()).decode(),
-            )
-            for line in result.splitlines():
-                if line.startswith(("Verified ", "PASS reused ", "/dev/")):
-                    print(line)
-        finally:
-            server.shutdown()
-            worker.join()
+    # Below the ephemeral range, so no outgoing connection holds the port.
+    port = 20000 + secrets.randbelow(10000)
+    done = threading.Event()
+    worker = threading.Thread(target=push, args=(bundle, ip, port, done), daemon=True)
+    worker.start()
+    try:
+        result = guest("upgrade", commit, digest, local, str(port))
+        for line in result.splitlines():
+            if line.startswith(("Verified ", "PASS reused ", "/dev/")):
+                print(line)
+    finally:
+        done.set()
+        worker.join(timeout=10)
 
 
 def main() -> None:
