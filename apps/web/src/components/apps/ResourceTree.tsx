@@ -3,17 +3,21 @@ import * as React from "react"
 import { Link } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 import {
-  RiArrowRightSLine,
   RiDatabase2Line,
   RiDeleteBinLine,
-  RiFolderLine,
   RiFolderTransferLine,
   RiSearchLine,
   RiShapesLine,
 } from "@remixicon/react"
 import { Button } from "@workspace/ui/components/button"
+import { Checkbox } from "@workspace/ui/components/checkbox"
 import { Input } from "@workspace/ui/components/input"
 import { Skeleton } from "@workspace/ui/components/skeleton"
+import {
+  TreeView,
+  TreeViewBranch,
+  TreeViewItem,
+} from "@workspace/ui/components/tree-view"
 import { DatabaseStatusBadge } from "../databases/DatabaseStatusBadge"
 import { ServiceStatusBadge } from "../services/ServiceStatusBadge"
 import { resolveDisplayedAppState } from "../../lib/app-runtime"
@@ -43,6 +47,7 @@ interface Props {
   databases: Array<Database>
   services: Array<ServiceSummary>
   containers: Array<ContainerSnapshot>
+  healthLoading?: boolean
   selected: Set<string>
   setSelected: (next: Set<string>) => void
   onOpen: (dialog: ProjectDialog) => void
@@ -63,7 +68,13 @@ function keyOf(row: ResourceRef) {
   return `${row.type}:${row.id}`
 }
 
-function rowsFor({ apps, databases, services, containers }: Props): Array<Row> {
+function rowsFor({
+  apps,
+  databases,
+  services,
+  containers,
+  healthLoading,
+}: Props): Array<Row> {
   const rows: Array<Row> = []
   for (const app of apps) {
     const { status, health } = resolveDisplayedAppState(app, containers)
@@ -75,7 +86,13 @@ function rowsFor({ apps, databases, services, containers }: Props): Array<Row> {
       detail: [app.repoFullName ?? app.imageRef, app.branch, app.domain]
         .filter(Boolean)
         .join(" · "),
-      badge: <AppStatusBadge status={status ?? app.status} health={health} />,
+      badge: (
+        <AppStatusBadge
+          status={status ?? app.status}
+          health={health}
+          healthLoading={healthLoading}
+        />
+      ),
       icon: <AppIcon name={app.name} src={app.iconUrl} className="size-8" />,
       incident: status === "failed" || health === "unhealthy",
       deleting: app.status === "deleting",
@@ -166,7 +183,30 @@ export function ResourceTree(props: Props) {
       ({ project, visible, match }) =>
         visible.length || (match && !!project.id) || (!needle && !project.id)
     )
+  const selectable = sections
+    .flatMap(({ visible }) => visible)
+    .filter((row) => !row.deleting)
   const chosen = rows.filter((row) => selected.has(keyOf(row)) && !row.deleting)
+  function selectAll(items: Array<Row>, label: string, className?: string) {
+    const free = items.filter((row) => !row.deleting)
+    const count = free.filter((row) => selected.has(keyOf(row))).length
+    return (
+      <Checkbox
+        className={className}
+        aria-label={label}
+        disabled={!free.length}
+        checked={count > 0 && (count === free.length ? true : "indeterminate")}
+        onCheckedChange={(checked) => {
+          const next = new Set(selected)
+          for (const row of free) {
+            if (checked) next.add(keyOf(row))
+            else next.delete(keyOf(row))
+          }
+          setSelected(next)
+        }}
+      />
+    )
+  }
   function move(items: Array<Row>) {
     onOpen({
       kind: "move",
@@ -194,11 +234,36 @@ export function ResourceTree(props: Props) {
             }}
           />
         </div>
+        {inventory.canManage &&
+          sections.length > 1 &&
+          selectable.length > 0 && (
+            <label className="flex cursor-pointer items-center gap-2 px-2 text-sm">
+              {selectAll(selectable, t("projects.selectAll"))}
+              {t("projects.selectAll")}
+            </label>
+          )}
         {inventory.canManage && chosen.length > 0 && (
           <>
             <Button size="sm" onClick={() => move(chosen)}>
               <RiFolderTransferLine />
               {t("projects.moveTitle", { count: chosen.length })}
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() =>
+                onOpen({
+                  kind: "delete-resources",
+                  resources: chosen.map(({ type, id, name }) => ({
+                    type,
+                    id,
+                    name,
+                  })),
+                })
+              }
+            >
+              <RiDeleteBinLine />
+              {t("projects.deleteSelected", { count: chosen.length })}
             </Button>
             <Button
               size="sm"
@@ -218,105 +283,103 @@ export function ResourceTree(props: Props) {
           {t("projects.noResults")}
         </p>
       )}
-      {sections.map(({ project, visible }) => {
-        const open = !collapsed.has(project.id)
-        const incidents = visible.filter((item) => item.incident).length
-        return (
-          <section
-            key={project.id}
-            className="min-w-0 rounded-xl bg-panel-inset px-3"
-          >
-            <div className="flex items-center gap-1 py-2">
-              <h2 className="flex min-w-0 flex-1 items-center gap-2">
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t("projectView.toggle", { name: project.name })}
-                  aria-expanded={open}
-                  onClick={() => {
-                    const next = new Set(collapsed)
-                    if (open) next.add(project.id)
-                    else next.delete(project.id)
-                    setCollapsed(next)
-                  }}
-                >
-                  <RiArrowRightSLine className={open ? "rotate-90" : ""} />
-                </Button>
-                <RiFolderLine className="size-4 shrink-0 text-muted-foreground" />
-                {project.id ? (
-                  <Link
-                    to="/orgs/$orgSlug/projects/$projectId"
-                    params={{ orgSlug, projectId: project.id }}
-                    search={{
-                      environmentId:
-                        entries.get(project.id) ?? productionEnvironment,
-                    }}
-                    className="truncate rounded-sm py-1 text-sm font-medium hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {project.name}
-                  </Link>
-                ) : (
-                  <span className="truncate text-sm font-medium">
-                    {project.name}
-                  </span>
-                )}
-                {props.loadingExtras ? (
-                  <Skeleton className="h-3 w-4" />
-                ) : (
-                  <span className="text-xs text-muted-foreground">
-                    {visible.length}
-                  </span>
-                )}
-                {incidents > 0 && (
-                  <span className="ml-auto text-xs text-destructive">
-                    {t("projects.incidents", { count: incidents })}
-                  </span>
-                )}
-              </h2>
-              {inventory.canManage && project.id && (
-                <>
-                  <NewResourceMenu
-                    project={project}
-                    orgSlug={orgSlug}
-                    onOpen={onOpen}
-                  />
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={t("projects.deleteTitle", {
-                      name: project.name,
-                    })}
-                    onClick={() => onOpen({ kind: "delete", project })}
-                  >
-                    <RiDeleteBinLine />
-                  </Button>
-                </>
-              )}
-            </div>
-            {open && (
-              <ul className="ml-2 border-l border-border pl-2 sm:ml-3 sm:pl-4">
+      {sections.length > 0 && (
+        <TreeView>
+          {sections.map(({ project, visible }) => {
+            const open = !collapsed.has(project.id)
+            const incidents = visible.filter((item) => item.incident).length
+            return (
+              <TreeViewBranch
+                key={project.id}
+                open={open}
+                onOpenChange={(next) => {
+                  const ids = new Set(collapsed)
+                  if (next) ids.delete(project.id)
+                  else ids.add(project.id)
+                  setCollapsed(ids)
+                }}
+                toggleLabel={t("projectView.toggle", { name: project.name })}
+                leading={
+                  inventory.canManage &&
+                  selectAll(
+                    visible,
+                    t("projects.selectAllIn", { name: project.name }),
+                    "after:-inset-1"
+                  )
+                }
+                label={
+                  <h2 className="flex min-w-0 flex-1 items-center gap-2">
+                    {project.id ? (
+                      <Link
+                        to="/orgs/$orgSlug/projects/$projectId"
+                        params={{ orgSlug, projectId: project.id }}
+                        search={{
+                          environmentId:
+                            entries.get(project.id) ?? productionEnvironment,
+                        }}
+                        className="truncate rounded-sm py-1 text-sm font-medium hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        {project.name}
+                      </Link>
+                    ) : (
+                      <span className="truncate text-sm font-medium">
+                        {project.name}
+                      </span>
+                    )}
+                    {props.loadingExtras ? (
+                      <Skeleton className="h-3 w-4" />
+                    ) : (
+                      <span className="text-xs text-muted-foreground">
+                        {visible.length}
+                      </span>
+                    )}
+                    {incidents > 0 && (
+                      <span className="ml-auto text-xs text-destructive">
+                        {t("projects.incidents", { count: incidents })}
+                      </span>
+                    )}
+                  </h2>
+                }
+                actions={
+                  inventory.canManage &&
+                  project.id && (
+                    <>
+                      <NewResourceMenu
+                        project={project}
+                        orgSlug={orgSlug}
+                        onOpen={onOpen}
+                      />
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={t("projects.deleteTitle", {
+                          name: project.name,
+                        })}
+                        onClick={() => onOpen({ kind: "delete", project })}
+                      >
+                        <RiDeleteBinLine />
+                      </Button>
+                    </>
+                  )
+                }
+              >
                 {!visible.length && !props.loadingExtras && (
-                  <li className="pb-4 text-sm text-muted-foreground">
+                  <TreeViewItem className="min-h-9 text-sm text-muted-foreground">
                     {t("projects.empty")}
-                  </li>
+                  </TreeViewItem>
                 )}
                 {visible.map((row) => {
                   const key = keyOf(row)
                   return (
-                    <li
-                      key={key}
-                      className="flex min-w-0 items-center gap-2 border-t border-border py-2 sm:gap-3"
-                    >
+                    <TreeViewItem key={key}>
                       {inventory.canManage && (
-                        <input
-                          type="checkbox"
-                          className="size-4 shrink-0 accent-primary"
+                        <Checkbox
                           aria-label={t("projects.select", { name: row.name })}
                           checked={selected.has(key)}
                           disabled={row.deleting}
-                          onChange={(event) => {
+                          onCheckedChange={(checked) => {
                             const next = new Set(selected)
-                            if (event.target.checked) next.add(key)
+                            if (checked) next.add(key)
                             else next.delete(key)
                             setSelected(next)
                           }}
@@ -326,7 +389,7 @@ export function ResourceTree(props: Props) {
                         <Link
                           to={organizationPath(orgSlug, row.path) as never}
                           disabled={row.deleting}
-                          className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg p-1.5 hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring sm:gap-3"
+                          className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg p-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset sm:gap-3"
                         >
                           <span className="hidden size-8 shrink-0 items-center justify-center text-muted-foreground sm:flex">
                             {row.icon}
@@ -370,14 +433,14 @@ export function ResourceTree(props: Props) {
                           <RiFolderTransferLine />
                         </Button>
                       )}
-                    </li>
+                    </TreeViewItem>
                   )
                 })}
-              </ul>
-            )}
-          </section>
-        )
-      })}
+              </TreeViewBranch>
+            )
+          })}
+        </TreeView>
+      )}
     </div>
   )
 }

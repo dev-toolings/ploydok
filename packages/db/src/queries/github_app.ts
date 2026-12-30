@@ -669,13 +669,59 @@ export async function deleteGitHubInstallationUserForUser(
     )
 }
 
-/** Atomically removes an uninstalled GitHub installation and every user link. */
+/**
+ * Same ownership rule as sameInstanceAsStoredApp in provider-repos.ts, for
+ * events that do not go through upsertInstallation. Locks the stored row when
+ * called in a transaction.
+ */
+export async function isGitHubInstallationOfAnotherInstance(
+  db: Db,
+  installationId: string,
+  githubAppId: string
+): Promise<boolean> {
+  const [stored] = await db
+    .select({ app: provider_installations.github_app_id })
+    .from(provider_installations)
+    .where(
+      and(
+        eq(provider_installations.provider, "github"),
+        eq(
+          provider_installations.external_id,
+          githubInstallationExternalId(installationId)
+        )
+      )
+    )
+    .for("update")
+  if (!stored?.app || stored.app === githubAppId) return false
+  const rows = await db
+    .select({ id: github_app.id, base_url: github_app.base_url })
+    .from(github_app)
+    .where(inArray(github_app.id, [stored.app, githubAppId]))
+  const origin = (id: string) =>
+    rows.find((row) => row.id === id)?.base_url ?? "https://github.com"
+  return origin(stored.app) !== origin(githubAppId)
+}
+
+/**
+ * Atomically removes an uninstalled GitHub installation and every user link.
+ * Returns false when the row belongs to an App of another GitHub instance.
+ */
 export async function deleteGitHubInstallationAndUsers(
   db: Db,
-  installationId: string
-): Promise<void> {
+  installationId: string,
+  githubAppId?: string
+): Promise<boolean> {
   const externalId = githubInstallationExternalId(installationId)
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
+    if (
+      githubAppId &&
+      (await isGitHubInstallationOfAnotherInstance(
+        tx as unknown as Db,
+        installationId,
+        githubAppId
+      ))
+    )
+      return false
     await tx
       .update(github_installation_legacy_backfill)
       .set({ consumed_at: new Date() })
@@ -699,6 +745,7 @@ export async function deleteGitHubInstallationAndUsers(
     await tx
       .delete(provider_installations)
       .where(eq(provider_installations.id, `github:${externalId}`))
+    return true
   })
 }
 

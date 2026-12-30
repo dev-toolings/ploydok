@@ -4,7 +4,13 @@ import path from "node:path"
 import { and, eq, inArray, sql } from "drizzle-orm"
 import { nanoid } from "nanoid"
 import { z } from "zod"
-import { apps, builds, projects, system_jobs } from "@ploydok/db"
+import {
+  apps,
+  builds,
+  projects,
+  system_jobs,
+  type BuildRelease,
+} from "@ploydok/db"
 import {
   ALL_PROBE_KEYS,
   MANIFEST_FILE_PROBE_KEYS,
@@ -41,31 +47,31 @@ import { detectDockerfilePort } from "../detect-port"
 import { buildImage } from "../buildkit"
 import { logBus } from "../log-bus"
 import { nixpacksBuild } from "../nixpacks"
-import { diskGuard, gcKeepLast, tagManifest } from "../registry"
+import { diskGuard, tagManifest } from "../registry"
 import { workerLog } from "../logger"
 import { eventBus } from "../event-bus"
-import { runBlueGreen } from "../runner"
 import { runSwarmDeploy } from "../swarm-runner"
+import { applyComposeRelease } from "../compose-deploy"
 import {
-  deployPlannedComposeStack,
   planComposeSwarmDeploy,
   readComposeFileFromWorkspace,
-  swarmAgentFromGrpc,
-  waitForSwarmServiceCondition,
-  removeComposeSwarmServices,
 } from "../compose-swarm"
-import { createAgentClient } from "../../agent/client.js"
-import { ensureCaddyOnProjectNetwork } from "../../caddy/attachment.js"
-import { ensureProjectSwarmNetwork } from "../../services/projects.js"
-import { CaddyClient } from "../../caddy/client.js"
+import type { Agent } from "../../agent"
+import { appRouteMiddlewares } from "../../caddy/app-middlewares.js"
 import { publishHealthyAppRoute, syncAppDomainAliases } from "../../domains/routing.js"
 import {
   dispatchStaticDeploy,
   gcOldShas,
   caddyStaticRootForApp,
-  promoteSha,
+  promoteStaticRelease,
 } from "./build-static"
 import { imageRepoForApp } from "../../services/runtime-containers"
+import {
+  captureRelease,
+  platformEnv,
+  sealComposeSource,
+} from "../../services/release"
+import { recordCurrentBuild, settledAppStatus } from "../../services/runtime-build"
 import { classifyAgentError, FatalDeployError } from "../errors"
 import {
   recordDeploymentOutcome,
@@ -194,8 +200,15 @@ interface AppForDeploy {
   cdn_headers: string | null
   cdn_external_provider: string | null
   runtime_port: number | null
+  healthcheck_path: string | null
+  healthcheck_port: number | null
+  healthcheck_interval_s: number | null
+  healthcheck_timeout_s: number | null
+  healthcheck_retries: number | null
+  healthcheck_start_period_s: number | null
   runtime_mode: "docker" | "swarm"
   swarm_service_name: string | null
+  current_build_id: string | null
   replicas: number
   restart_policy: string | null
   domain: string | null
@@ -214,14 +227,90 @@ interface AppForDeploy {
 
 import { isSymfonyFlexWorkspace } from "./symfony-detect"
 
+/** Pin a reference to a digest. The tag stays readable; Docker ignores it. */
 export function pinImageReference(imageRef: string, digest: string): string {
-  const withoutDigest = imageRef.split("@", 1)[0]!
-  const lastSlash = withoutDigest.lastIndexOf("/")
-  const lastColon = withoutDigest.lastIndexOf(":")
-  const repository =
-    lastColon > lastSlash ? withoutDigest.slice(0, lastColon) : withoutDigest
-  return `${repository}@${digest}`
+  return `${imageRef.split("@", 1)[0]}@${digest}`
 }
+
+/**
+ * Freeze the image a mutable tag designates now, so this build can be restored
+ * after the tag moves. Falls back to the tag when the registry cannot answer:
+ * Docker may still hold the image, but this build cannot be rolled back to.
+ */
+export async function resolveImageReference(opts: {
+  agent: Pick<Agent, "registryImageDigest">
+  imageRef: string
+  registryAuth: { username: string; password: string } | null
+  onLog: (line: string) => void
+}): Promise<string> {
+  if (opts.imageRef.includes("@")) return opts.imageRef
+  try {
+    const { digest } = await opts.agent.registryImageDigest({
+      image: opts.imageRef,
+      registryAuth: opts.registryAuth ?? undefined,
+    })
+    if (/^sha256:[a-f0-9]{64}$/.test(digest)) {
+      return pinImageReference(opts.imageRef, digest)
+    }
+    opts.onLog(
+      `[deploy] warning: the registry returned no digest for ${opts.imageRef}. Deploying the tag: a rollback to this version will not be possible`
+    )
+  } catch (error) {
+    opts.onLog(
+      `[deploy] warning: cannot resolve the digest of ${opts.imageRef}. Deploying the tag: a rollback to this version will not be possible: ${
+        error instanceof Error ? error.message : String(error)
+      }`
+    )
+  }
+  return opts.imageRef
+}
+
+/** Pin every image of a Compose file, so this build can be restored as it was. */
+async function resolveComposeImages(
+  compose: string,
+  onLog: (line: string) => void
+): Promise<Record<string, string>> {
+  const plan = planComposeSwarmDeploy({
+    compose,
+    kindToken: "images",
+    network: "images",
+    labels: {},
+  })
+  const agent = getSharedAgent()
+  return Object.fromEntries(
+    await Promise.all(
+      plan.services.map(async ({ composeName, image }) => [
+        composeName,
+        await resolveImageReference({
+          agent,
+          imageRef: image,
+          registryAuth: null,
+          onLog,
+        }),
+      ])
+    )
+  )
+}
+
+/** Service whose image runs the hooks of a Compose app. */
+function composeHookService(compose: string): string {
+  const plan = planComposeSwarmDeploy({
+    compose,
+    kindToken: "hook",
+    network: "hook",
+    labels: {},
+  })
+  const service =
+    plan.services.find(({ name }) => name === plan.entrypoint?.name) ??
+    plan.services[0]
+  if (!service) throw new Error("The Compose file declares no service")
+  return service.composeName
+}
+
+// Same default as runSwarmDeploy: the release must record the port really used.
+const DEFAULT_RUNTIME_PORT = 3000
+
+const TRANSITIONAL_STATUSES = ["pending", "building", "restarting"]
 
 /**
  * Fetch the app row + project owner_id needed for a deploy.
@@ -262,8 +351,15 @@ async function getAppForDeploy(db: Db, appId: string): Promise<AppForDeploy> {
       cdn_headers: apps.cdn_headers,
       cdn_external_provider: apps.cdn_external_provider,
       runtime_port: apps.runtime_port,
+      healthcheck_path: apps.healthcheck_path,
+      healthcheck_port: apps.healthcheck_port,
+      healthcheck_interval_s: apps.healthcheck_interval_s,
+      healthcheck_timeout_s: apps.healthcheck_timeout_s,
+      healthcheck_retries: apps.healthcheck_retries,
+      healthcheck_start_period_s: apps.healthcheck_start_period_s,
       runtime_mode: apps.runtime_mode,
       swarm_service_name: apps.swarm_service_name,
+      current_build_id: apps.current_build_id,
       replicas: apps.replicas,
       restart_policy: apps.restart_policy,
       domain: apps.domain,
@@ -458,12 +554,12 @@ export async function resolveCloneSourceForApp(
 /**
  * Handle a `deploy.requested` job.
  *
- * Orchestration (M2.3 scope):
- *  1. Clone the repo (shallow).
- *  2. Detect build method (Dockerfile vs. Nixpacks).
- *  3. Build with Nixpacks (Nixpacks path only — Docker path is TODO M3.1).
- *  4. TODO M3.3: blue-green runner.
- *  5. Mark build succeeded.
+ * Orchestration:
+ *  1. Clone the repo at the requested commit (shallow).
+ *  2. Detect the build method.
+ *  3. Build an artifact unique to this build.
+ *  4. Put it online (Swarm service, Compose stack or static release).
+ *  5. Record the terminal status with the release now online.
  *
  * On any error: mark build `failed`, re-throw so the caller can mark the job
  * failed and handle retry logic.
@@ -549,6 +645,11 @@ export async function handleDeploy(
 
   // Fetch app + owner
   const app = await getAppForDeploy(db, appId)
+  // Queuing the deployment, or a crashed attempt, already replaced the status
+  // a failure or a cancellation must restore.
+  if (TRANSITIONAL_STATUSES.includes(app.status)) {
+    app.status = await settledAppStatus(db, app)
+  }
   // Resolve owner once — reused for all eventBus publishes below.
   const ownerId: string | null = app.owner_id ?? null
 
@@ -747,13 +848,13 @@ export async function handleDeploy(
   await updateBuildStatus(db, buildId, "running", { logPath })
 
   // Track final outcome so the finally block can write log_path once.
-  let finalStatus: "succeeded" | "succeeded_with_warning" | "failed" =
-    "succeeded"
+  let finalStatus = "succeeded" as
+    | "succeeded"
+    | "succeeded_with_warning"
+    | "failed"
   let finalPatch: {
     finishedAt: Date
     errorMessage?: string
-    containerId?: string
-    runtimeRef?: string
     postDeployError?: string
   } = { finishedAt: new Date() }
   // Resolved commit sha (updated once clone resolves HEAD, used for commit status)
@@ -765,7 +866,8 @@ export async function handleDeploy(
   let deploymentOutcome: DeploymentOutcome = "succeeded"
   let leaseLost = false
   let cancelledByFence = false
-  let rollbackStaticPromotion: (() => Promise<void>) | null = null
+  let rollbackStaticPromotion: (() => Promise<boolean>) | null = null
+  let builtImage = false
   let runtimePublished = false
   let appStateReconciled = false
   const reconcileInterruptedApp = async (): Promise<void> => {
@@ -774,6 +876,123 @@ export async function handleDeploy(
     await restoreInterruptedAppState(db, app)
   }
   const deployStartMs = Date.now()
+
+  const hookContext = (imageRef: string, hookEnv: Record<string, string>) => ({
+    onLog,
+    db,
+    agent: getSharedAgent(),
+    appId: app.id,
+    ownerId: app.owner_id,
+    projectId: app.project_id,
+    imageRef,
+    env: hookEnv,
+    buildId,
+  })
+  const runPreHook = async (
+    imageRef: string,
+    hookEnv: Record<string, string>
+  ): Promise<void> => {
+    if (!app.hooks_pre_deploy) return
+    onLog("[deploy] running pre-deploy hook")
+    await fenceDeploySideEffect()
+    try {
+      await runPreDeployHook(
+        hookContext(imageRef, hookEnv),
+        app.hooks_pre_deploy,
+        app.hooks_timeout_s ?? 300
+      )
+    } catch (hookErr) {
+      throw classifyAgentError(hookErr)
+    }
+  }
+  /**
+   * Record what is online as soon as it is, whatever becomes of this build: a
+   * cancellation or a failure after this point does not take it offline.
+   */
+  /**
+   * Written before the switch, so a crash right after it still knows what runs.
+   * A retry of the build that is already online must not describe what it has
+   * not applied yet.
+   */
+  const recordRelease = (release: BuildRelease) =>
+    db
+      .update(builds)
+      .set({ release })
+      .where(
+        and(
+          eq(builds.id, buildId),
+          sql`NOT EXISTS (
+            SELECT 1 FROM apps live
+            WHERE live.id = ${app.id} AND live.current_build_id = ${buildId}
+          )`,
+          currentDeployLeaseCondition()
+        )
+      )
+  const recordLive = async (
+    release: BuildRelease,
+    runtimeRef?: string
+  ): Promise<void> => {
+    await db
+      .update(builds)
+      .set({ release, ...(runtimeRef && { runtime_ref: runtimeRef }) })
+      .where(and(eq(builds.id, buildId), currentDeployLeaseCondition()))
+    await recordCurrentBuild(db, app.id, buildId)
+  }
+  /** The new runtime serves: run the post-deploy hook and record the outcome. */
+  const finishRuntime = async (live: {
+    imageRef: string
+    hookEnv: Record<string, string>
+    runtimeRef: string
+    release: BuildRelease
+  }): Promise<void> => {
+    const { runtimeRef } = live
+    runtimePublished = true
+    await recordLive(live.release, runtimeRef)
+    onLog(`[deploy] runtime live: ${runtimeRef}`)
+    let postDeployError: string | undefined
+    if (app.hooks_post_deploy) {
+      onLog("[deploy] running post-deploy hook")
+      await fenceDeploySideEffect()
+      const postResult = await runPostDeployHook(
+        hookContext(live.imageRef, live.hookEnv),
+        app.hooks_post_deploy,
+        app.hooks_timeout_s ?? 300
+      )
+      if (!postResult.ok) {
+        postDeployError = postResult.error ?? "unknown"
+        finalStatus = "succeeded_with_warning"
+        onLog(
+          `[deploy] post-deploy hook failed (non-fatal): ${postDeployError}`
+        )
+        log.warn(
+          { buildId, err: postDeployError },
+          "post-deploy hook failed (succeeded_with_warning)"
+        )
+      }
+    }
+    finalPatch = {
+      finishedAt: new Date(),
+      ...(postDeployError !== undefined && {
+        postDeployError: postDeployError.slice(0, 500),
+      }),
+    }
+    if (ownerId) {
+      try {
+        eventBus.publish(`user:${ownerId}`, {
+          type: "deploy.status_change",
+          appId: app.id,
+          buildId,
+          message: "Runtime live",
+          data: { runtimeRef, status: "running" },
+        })
+      } catch (pubErr) {
+        log.warn(
+          { pubErr, buildId },
+          "eventBus publish deploy.status_change (runtime live) failed (non-fatal)"
+        )
+      }
+    }
+  }
 
   try {
     // Await provider status so no detached request can outlive cancellation.
@@ -791,19 +1010,19 @@ export async function handleDeploy(
     // ── Phase 1.B: Docker-image source ──────────────────────────────────────
     //
     // When git_provider === 'image', skip clone + build entirely. The image
-    // reference is used directly; runBlueGreen's pre-spawn pullImage handles
-    // authentication via the registry credential associated with the app.
+    // reference is used directly, pinned to the digest its tag designates now.
     if (isImageSource) {
+      const registryAuth = await loadRegistryAuthForApp(db, app)
       const imageRef = payload.imageUpdate
         ? pinImageReference(app.image_ref!, payload.imageUpdate.toDigest)
-        : app.image_ref!
+        : await resolveImageReference({
+            agent: getSharedAgent(),
+            imageRef: app.image_ref!,
+            registryAuth,
+            onLog,
+          })
       scanImageRef = imageRef
-      const imageLog = (line: string) => {
-        log.debug({ buildId }, line)
-        logBus.publish(`build:${buildId}`, line)
-        logStream.write(line + "\n")
-      }
-      imageLog(`[deploy] image source: ${imageRef}`)
+      onLog(`[deploy] image source: ${imageRef}`)
       await updateBuildStatus(db, buildId, "running", { imageTag: imageRef })
 
       if (ownerId) {
@@ -823,139 +1042,46 @@ export async function handleDeploy(
         }
       }
 
-      const registryAuth = await loadRegistryAuthForApp(db, app)
       const secretEnv = await buildEnvForDeploy(db, app.id, "prod", "runtime")
 
-      // Pre-deploy hook (image source path)
-      if (app.hooks_pre_deploy) {
-        imageLog("[deploy] running pre-deploy hook")
-        const hookCtx = {
-          onLog: imageLog,
-          db,
-          agent: getSharedAgent(),
-          appId: app.id,
-          ownerId: app.owner_id,
-          projectId: app.project_id,
-          imageRef,
-          env: secretEnv,
-          buildId,
-        }
-        try {
-          await fenceDeploySideEffect()
-          await runPreDeployHook(
-            hookCtx,
-            app.hooks_pre_deploy,
-            app.hooks_timeout_s ?? 300
-          )
-        } catch (hookErr) {
-          throw classifyAgentError(hookErr)
-        }
-      }
+      await runPreHook(imageRef, secretEnv)
 
+      const release = captureRelease({
+        ...app,
+        runtime_port: app.runtime_port ?? DEFAULT_RUNTIME_PORT,
+      })
+      await recordRelease(release)
       let runtimeRef: string
-      let containerId: string | undefined
       try {
         await fenceDeploySideEffect()
-        if (app.runtime_mode === "docker") {
-          const runOpts: Parameters<typeof runBlueGreen>[0] = {
-            appId: app.id,
-            imageRef,
-            env: secretEnv,
-            db,
-          }
-          if (app.runtime_port !== null) runOpts.runtimePort = app.runtime_port
-          if (registryAuth) runOpts.registryAuth = registryAuth
-          ;({ containerId } = await runBlueGreen(runOpts))
-          runtimeRef = containerId
-        } else {
-          const result = await runSwarmDeploy({
-            appId: app.id,
-            imageRef,
-            env: secretEnv,
-            db,
-            ...(job.onSwarmHealthWait
-              ? { onHealthWait: job.onSwarmHealthWait }
-              : {}),
-            ...(registryAuth ? { registryAuth } : {}),
-            ...(app.runtime_port !== null
-              ? { runtimePort: app.runtime_port }
-              : {}),
-          })
-          runtimeRef = result.runtimeRef
-        }
+        ;({ runtimeRef } = await runSwarmDeploy({
+          appId: app.id,
+          imageRef,
+          env: secretEnv,
+          db,
+          release,
+          ...(job.onSwarmHealthWait
+            ? { onHealthWait: job.onSwarmHealthWait }
+            : {}),
+          ...(registryAuth ? { registryAuth } : {}),
+        }))
       } catch (runErr) {
         throw classifyAgentError(runErr)
       }
-      runtimePublished = true
-      imageLog(`[deploy] runtime live: ${runtimeRef}`)
+      await finishRuntime({
+        imageRef,
+        hookEnv: secretEnv,
+        runtimeRef,
+        release,
+      })
 
-      // Post-deploy hook (image source path) — non-fatal on failure
-      if (app.hooks_post_deploy) {
-        imageLog("[deploy] running post-deploy hook")
-        const postHookCtx = {
-          onLog: imageLog,
-          db,
-          agent: getSharedAgent(),
-          appId: app.id,
-          ownerId: app.owner_id,
-          projectId: app.project_id,
-          imageRef,
-          env: secretEnv,
-          buildId,
-        }
-        await fenceDeploySideEffect()
-        const postResult = await runPostDeployHook(
-          postHookCtx,
-          app.hooks_post_deploy,
-          app.hooks_timeout_s ?? 300
-        )
-        if (!postResult.ok) {
-          imageLog(
-            `[deploy] post-deploy hook failed (non-fatal): ${postResult.error ?? "unknown"}`
-          )
-          finalStatus = "succeeded_with_warning"
-          finalPatch = {
-            finishedAt: new Date(),
-            ...(containerId ? { containerId } : {}),
-            runtimeRef,
-            ...(postResult.error
-              ? { postDeployError: postResult.error.slice(0, 500) }
-              : {}),
-          }
-          log.warn(
-            { buildId, err: postResult.error },
-            "post-deploy hook failed (succeeded_with_warning)"
-          )
-        }
-      }
-
-      if (finalStatus !== "succeeded_with_warning") {
-        finalPatch = {
-          finishedAt: new Date(),
-          ...(containerId ? { containerId } : {}),
-          runtimeRef,
-        }
-      }
-
-      if (ownerId) {
-        try {
-          eventBus.publish(`user:${ownerId}`, {
-            type: "deploy.status_change",
-            appId: app.id,
-            buildId,
-            message: "Runtime live",
-            data: { containerId, runtimeRef, status: "running" },
-          })
-        } catch (pubErr) {
-          log.warn(
-            { pubErr, buildId },
-            "eventBus publish (image live) failed (non-fatal)"
-          )
-        }
-      }
-
-      if (finalStatus !== "succeeded_with_warning") {
-        finalStatus = "succeeded"
+      const deployedDigest = imageRef.split("@")[1]
+      if (!payload.imageUpdate && app.track_latest && deployedDigest) {
+        // The watcher compares the registry with what is online.
+        await db
+          .update(apps)
+          .set({ last_image_digest: deployedDigest, updated_at: new Date() })
+          .where(and(eq(apps.id, app.id), currentDeployLeaseCondition()))
       }
       if (payload.imageUpdate) {
         await fenceDeploySideEffect()
@@ -1030,6 +1156,7 @@ export async function handleDeploy(
         appId: app.id,
         buildId,
         branch: branchName,
+        ...(payload.commitSha ? { sha: payload.commitSha } : {}),
         ...(currentDeployAbortSignal()
           ? { signal: currentDeployAbortSignal()! }
           : {}),
@@ -1040,12 +1167,21 @@ export async function handleDeploy(
     const { workspacePath, headSha } = cloneResult
     workspacePathForAudit = workspacePath
 
-    // When the deploy was triggered without an explicit commit (manual deploy,
-    // initial create), persist the actual HEAD sha so the UI can show it.
-    const resolvedCommitSha = payload.commitSha ?? headSha ?? null
-    if (resolvedCommitSha && payload.commitSha == null) {
+    // Record the commit really checked out: a manual deploy requests none, and
+    // an annotated tag is announced by the sha of its tag object.
+    const resolvedCommitSha = headSha ?? payload.commitSha ?? null
+    if (resolvedCommitSha && resolvedCommitSha !== payload.commitSha) {
       await updateBuildStatus(db, buildId, "running", {
         commitSha: resolvedCommitSha,
+      })
+      // The start could not be announced on this commit before.
+      await fenceDeploySideEffect()
+      await postCommitStatusForApp(db, redis, app, {
+        sha: resolvedCommitSha,
+        state: "pending",
+        description: "Build en cours",
+        buildId,
+        beforeSend: fenceDeploySideEffect,
       })
     }
     // Capture for finally block commit status hooks
@@ -1108,7 +1244,7 @@ export async function handleDeploy(
     // Persisting here means subsequent deploys skip the probe and go straight
     // to the right port.
     //
-    // Falls back to the hardcoded 3000 in runner.ts only when nothing could be
+    // Falls back to DEFAULT_RUNTIME_PORT only when nothing could be
     // detected, which is the only sensible behavior for opaque nixpacks images.
     if (
       detected.method === "docker" &&
@@ -1157,7 +1293,6 @@ export async function handleDeploy(
         .update(apps)
         .set({ start_command: app.start_command, updated_at: new Date() })
         .where(and(eq(apps.id, app.id), currentDeployLeaseCondition()))
-      runtimePublished = true
       onLog(
         `[deploy] inferred start command for ${workspaceClassification.framework ?? workspaceClassification.stack}: ${startCommand}`
       )
@@ -1255,11 +1390,13 @@ export async function handleDeploy(
     // contains uppercase, so we lowercase for the repo component only.
     const stripScheme = (u: string) => u.replace(/^https?:\/\//, "")
     const commitSha = resolvedCommitSha ?? buildId
+    // Rebuilding a commit must never replace the artifact of an earlier build.
+    const releaseId = `${commitSha}-${buildId}`
     const pushRegistry = stripScheme(env.PLOYDOK_REGISTRY_PUSH_URL)
     const pullRegistry = stripScheme(env.PLOYDOK_REGISTRY_URL)
     const repo = imageRepoForApp(app.id)
-    const pushRef = `${pushRegistry}/${repo}:${commitSha}`
-    const imageRef = `${pullRegistry}/${repo}:${commitSha}`
+    const pushRef = `${pushRegistry}/${repo}:${releaseId}`
+    const imageRef = `${pullRegistry}/${repo}:${releaseId}`
     scanImageRef =
       detected.method === "static" || detected.method === "compose"
         ? null
@@ -1277,17 +1414,13 @@ export async function handleDeploy(
     // the same var). Same convention as Vercel's VERCEL_* or Railway's
     // RAILWAY_* — lets user code surface the deployed version without wiring
     // a custom secret. User secrets win on key conflict (spread after).
-    const platformEnv: Record<string, string> = {
-      PLOYDOK_APP_ID: app.id,
-      PLOYDOK_BUILD_ID: buildId,
-      PLOYDOK_COMMIT_SHA: commitSha,
-    }
+    const platformVars = platformEnv(app.id, buildId, commitSha)
     const buildEnv: Record<string, string> = {
-      ...platformEnv,
+      ...platformVars,
       ...buildEnvSecrets,
     }
     const runtimeSecretEnv: Record<string, string> = {
-      ...platformEnv,
+      ...platformVars,
       ...runtimeSecretEnvRaw,
     }
     try {
@@ -1307,118 +1440,48 @@ export async function handleDeploy(
         app.root_dir
       )
       onLog(`[deploy] using ${composeFile.filename}`)
-      const network = await ensureProjectSwarmNetwork(db, app.project_id)
-      const kindToken = `${app.slug}-${app.id}`.replace(/[^a-z0-9-]+/gi, "-")
-      const plan = planComposeSwarmDeploy({
-        compose: composeFile.contents,
-        kindToken,
-        network,
-        extraEnv: runtimeSecretEnv,
-        replicas: app.replicas ?? 1,
-        labels: {
-          "ploydok.kind": "app",
-          "ploydok.app_id": app.id,
-          "ploydok.owner_id": app.owner_id,
-        },
-      })
-      const entrypoint = plan.services.find((service) => service.name === plan.entrypoint?.name)
-      const swarmClient = createAgentClient()
-      const swarm = swarmAgentFromGrpc(swarmClient)
-      await fenceDeploySideEffect()
-      const names = await deployPlannedComposeStack(swarm, plan, {
-        onPoll: fenceDeploySideEffect,
-      }).catch((error) => {
-        swarmClient.close()
-        throw error
-      })
+      const composeSource = composeFile.contents
+      const composeImages = await resolveComposeImages(composeSource, onLog)
+      // A migration must run in the version that is about to start.
+      const hookImage =
+        app.hooks_pre_deploy || app.hooks_post_deploy
+          ? composeImages[composeHookService(composeSource)]!
+          : ""
+      await runPreHook(hookImage, runtimeSecretEnv)
+      const composeRecord = {
+        composeSource: await sealComposeSource(composeSource),
+        composeImages,
+      }
+      let stack: Awaited<ReturnType<typeof applyComposeRelease>>
       try {
-        if (entrypoint) await waitForSwarmServiceCondition(swarm, {
-          serviceName: entrypoint.name,
-          condition: entrypoint.healthcheck ? "service_healthy" : "service_started",
-          replicas: entrypoint.replicas, restartPolicy: entrypoint.restartPolicy,
-          onPoll: fenceDeploySideEffect,
-        })
-        // Let the entrypoint materialize the overlay before connecting Caddy.
-        if (entrypoint) {
-          await fenceDeploySideEffect()
-          await ensureCaddyOnProjectNetwork(getSharedAgent(), network)
-        }
-      } catch (error) {
-        await runOwnedDeployReconciliation(() => removeComposeSwarmServices(swarm, names))
-        throw error
-      } finally {
-        swarmClient.close()
-      }
-      if (app.domain && plan.entrypoint) {
-        try {
-          await fenceDeploySideEffect()
-          const routeResult = await publishHealthyAppRoute({
-            db, appId: app.id, buildId, hostname: app.domain,
-            getCurrentRouteHost: () => getSharedCaddy().getRouteHost(app.id),
-            proxied: app.cdn_mode === "external",
-            beforePersist: fenceDeploySideEffect,
-            applyRoute: async () => {
-              await fenceDeploySideEffect()
-              const caddy = new CaddyClient()
-              const upstream = { host: plan.entrypoint!.name, port: plan.entrypoint!.port }
-              await caddy.setUpstream(app.id, app.domain!, upstream)
-            },
-            afterRoute: async () => {
-              const caddy = new CaddyClient()
-              const upstream = { host: plan.entrypoint!.name, port: plan.entrypoint!.port }
-              const aliases = await syncAppDomainAliases({
-                db, appId: app.id, caddy, upstream,
-                beforeSideEffect: fenceDeploySideEffect,
-              })
-              if (aliases.errors.length) throw new Error("Alias routing requires attention")
-            },
-          })
-          if (!routeResult.routeApplied) {
-            onLog(
-              `[deploy] compose stack is healthy but its primary route requires DNS/TLS action`
+        await fenceDeploySideEffect()
+        stack = await applyComposeRelease({
+          db,
+          appId: app.id,
+          composeSource,
+          images: composeImages,
+          beforeApply: async (port) => {
+            await recordRelease(
+              captureRelease(
+                { ...app, runtime_port: port ?? app.runtime_port },
+                composeRecord
+              )
             )
-          }
-        } catch (error) {
-          await runOwnedDeployReconciliation(() => {
-            const cleanupClient = createAgentClient()
-            const cleanupSwarm = swarmAgentFromGrpc(cleanupClient)
-            return removeComposeSwarmServices(cleanupSwarm, names).finally(() => {
-              cleanupClient.close()
-            })
-          }).catch((cleanupError) =>
-            workerLog.error(
-              { appId: app.id, names, cleanupError },
-              "compose: failed to remove services after route publication error"
-            )
-          )
-          throw error
-        }
-        onLog(
-          `[deploy] Caddy upstream ${plan.entrypoint.name}:${plan.entrypoint.port}`
-        )
-      }
-      await fenceDeploySideEffect()
-      await db
-        .update(apps)
-        .set({
-          runtime_mode: "swarm",
-          swarm_service_name: plan.entrypoint?.name ?? names[0] ?? null,
-          swarm_service_names: names,
-          container_id: null,
-          status: "running",
-          runtime_port: plan.entrypoint?.port ?? app.runtime_port,
-          runtime_has_healthcheck: Boolean(
-            plan.services.find(
-              (service) => service.name === plan.entrypoint?.name
-            )?.healthcheck
-          ),
-          updated_at: new Date(),
+          },
+          onLog,
         })
-        .where(and(eq(apps.id, app.id), currentDeployLeaseCondition()))
-      finalPatch = { finishedAt: new Date() }
-      finalStatus = "succeeded"
-      runtimePublished = true
-      onLog(`[deploy] compose stack live: ${names.join(", ")}`)
+      } catch (composeErr) {
+        throw classifyAgentError(composeErr)
+      }
+      await finishRuntime({
+        imageRef: hookImage,
+        hookEnv: runtimeSecretEnv,
+        runtimeRef: stack.runtimeRef,
+        release: captureRelease(
+          { ...app, runtime_port: stack.entrypoint?.port ?? app.runtime_port },
+          composeRecord
+        ),
+      })
       return
     }
 
@@ -1427,7 +1490,7 @@ export async function handleDeploy(
       await fenceDeploySideEffect()
       const staticResult = await dispatchStaticDeploy(
         app.id,
-        commitSha,
+        releaseId,
         app.static_output_dir ?? presetFields.static_output_dir ?? "dist",
         {
           workspacePath,
@@ -1445,9 +1508,19 @@ export async function handleDeploy(
         if (staticErr instanceof DeployCancelledError) throw staticErr
         throw classifyAgentError(staticErr)
       })
-      rollbackStaticPromotion = staticResult.previousSha
-        ? () => promoteSha(app.id, staticResult.previousSha!)
-        : () => fs.promises.unlink(staticResult.currentSymlink).catch(() => {})
+      // Kept until the terminal write: a cancellation before it restores the
+      // previous site. A worker that lost the lease must not undo a successor.
+      rollbackStaticPromotion = () =>
+        runOwnedDeployReconciliation(async () => {
+          await (staticResult.previousSha
+            ? promoteStaticRelease(app.id, staticResult.previousSha)
+            : fs.promises.unlink(staticResult.currentSymlink).catch(() => {}))
+          await db
+            .update(apps)
+            .set({ current_build_id: app.current_build_id })
+            .where(and(eq(apps.id, app.id), currentDeployLeaseCondition()))
+        })
+      await recordLive(captureRelease(app, { staticRelease: staticResult.sha }))
       onLog(`[deploy] static files installed: ${staticResult.shaDir}`)
 
       if (app.domain) {
@@ -1464,7 +1537,7 @@ export async function handleDeploy(
               host: app.domain!,
               root: caddyStaticRootForApp(app.id),
               spaFallback: app.static_spa_fallback ?? true,
-              cdn: app,
+              middlewares: await appRouteMiddlewares(db, app.id),
             })
           },
           afterRoute: async () => {
@@ -1487,13 +1560,6 @@ export async function handleDeploy(
         }
       }
 
-      const keep = app.keep_per_repo ?? 3
-      if (keep > 0) {
-        await fenceDeploySideEffect()
-        const deleted = await gcOldShas(app.id, keep)
-        if (deleted > 0) onLog(`[deploy] static GC removed ${deleted} build(s)`)
-      }
-
       await fenceDeploySideEffect()
       await db
         .update(apps)
@@ -1504,9 +1570,7 @@ export async function handleDeploy(
         })
         .where(and(eq(apps.id, app.id), currentDeployLeaseCondition()))
 
-      rollbackStaticPromotion = null
       finalPatch = { finishedAt: new Date() }
-      finalStatus = "succeeded"
       await fenceDeploySideEffect()
 
       if (ownerId) {
@@ -1573,7 +1637,7 @@ export async function handleDeploy(
       // If this is a tag deploy, also push the image under the git tag name.
       if (payload.kind === "tag" && payload.tag) {
         await fenceDeploySideEffect()
-        await tagManifest(repo, commitSha, payload.tag).catch((tagErr) => {
+        await tagManifest(repo, releaseId, payload.tag).catch((tagErr) => {
           log.warn(
             { tagErr, buildId, tag: payload.tag },
             "tag manifest push failed (non-fatal)"
@@ -1598,12 +1662,6 @@ export async function handleDeploy(
           )
         }
       }
-
-      // Post-push GC: keep last 3 images for this app repo.
-      await fenceDeploySideEffect()
-      gcKeepLast(repo, 3).catch((gcErr) => {
-        log.warn({ gcErr, repo }, "post-build GC failed (non-fatal)")
-      })
     } else {
       // Nixpacks path
       const nixpacksCache = path.join(
@@ -1727,7 +1785,7 @@ export async function handleDeploy(
       // If this is a tag deploy, also push the image under the git tag name.
       if (payload.kind === "tag" && payload.tag) {
         await fenceDeploySideEffect()
-        await tagManifest(repo, commitSha, payload.tag).catch((tagErr) => {
+        await tagManifest(repo, releaseId, payload.tag).catch((tagErr) => {
           log.warn(
             { tagErr, buildId, tag: payload.tag },
             "tag manifest push failed (non-fatal)"
@@ -1752,48 +1810,19 @@ export async function handleDeploy(
           )
         }
       }
-
-      // Post-push GC: keep last 3 images for this app repo.
-      await fenceDeploySideEffect()
-      gcKeepLast(repo, 3).catch((gcErr) => {
-        log.warn({ gcErr, repo }, "post-build GC failed (non-fatal)")
-      })
     }
 
-    // 4. Runtime deploy — Swarm by default, legacy Docker blue-green when a
-    // row is still pinned to runtime_mode=docker during migration.
-    onLog(
-      app.runtime_mode === "docker"
-        ? "[deploy] starting blue-green runner"
-        : "[deploy] starting swarm runner"
-    )
-    // Pre-deploy hook (git source path)
-    if (app.hooks_pre_deploy) {
-      onLog("[deploy] running pre-deploy hook")
-      const preHookCtx = {
-        onLog,
-        db,
-        agent: getSharedAgent(),
-        appId: app.id,
-        ownerId: app.owner_id,
-        projectId: app.project_id,
-        imageRef,
-        env: runtimeSecretEnv,
-        buildId,
-      }
-      try {
-        await fenceDeploySideEffect()
-        await runPreDeployHook(
-          preHookCtx,
-          app.hooks_pre_deploy,
-          app.hooks_timeout_s ?? 300
-        )
-      } catch (hookErr) {
-        throw classifyAgentError(hookErr)
-      }
-    }
+    builtImage = true
 
-    let containerId: string | undefined
+    // 4. Runtime deploy
+    await runPreHook(imageRef, runtimeSecretEnv)
+
+    onLog("[deploy] starting swarm runner")
+    const release = captureRelease({
+      ...app,
+      runtime_port: app.runtime_port ?? DEFAULT_RUNTIME_PORT,
+    })
+    await recordRelease(release)
     let runtimeRef: string
     const unsubscribeRuntimeLogs = logBus.subscribe(
       `runtime:${app.id}`,
@@ -1801,147 +1830,30 @@ export async function handleDeploy(
     )
     try {
       await fenceDeploySideEffect()
-      if (app.runtime_mode === "docker") {
-        const runOpts: Parameters<typeof runBlueGreen>[0] = {
-          appId: app.id,
-          imageRef,
-          env: runtimeSecretEnv,
-          db,
-        }
-        if (app.runtime_port !== null) runOpts.runtimePort = app.runtime_port
-        ;({ containerId } = await runBlueGreen(runOpts))
-        runtimeRef = containerId
-      } else {
-        const result = await runSwarmDeploy({
-          appId: app.id,
-          imageRef,
-          env: runtimeSecretEnv,
-          db,
-          ...(job.onSwarmHealthWait
-            ? { onHealthWait: job.onSwarmHealthWait }
-            : {}),
-          ...(app.runtime_port !== null
-            ? { runtimePort: app.runtime_port }
-            : {}),
-        })
-        runtimeRef = result.runtimeRef
-      }
+      ;({ runtimeRef } = await runSwarmDeploy({
+        appId: app.id,
+        imageRef,
+        env: runtimeSecretEnv,
+        db,
+        release,
+        ...(job.onSwarmHealthWait
+          ? { onHealthWait: job.onSwarmHealthWait }
+          : {}),
+      }))
     } catch (runErr) {
       throw classifyAgentError(runErr)
     } finally {
       unsubscribeRuntimeLogs()
     }
-    runtimePublished = true
-    onLog(`[deploy] runtime live: ${runtimeRef}`)
+    await finishRuntime({
+      imageRef,
+      hookEnv: runtimeSecretEnv,
+      runtimeRef,
+      release,
+    })
 
-    // Post-deploy hook (git source path) — non-fatal on failure
-    if (app.hooks_post_deploy) {
-      onLog("[deploy] running post-deploy hook")
-      const postHookCtx = {
-        onLog,
-        db,
-        agent: getSharedAgent(),
-        appId: app.id,
-        ownerId: app.owner_id,
-        projectId: app.project_id,
-        imageRef,
-        env: runtimeSecretEnv,
-        buildId,
-      }
-      await fenceDeploySideEffect()
-      const postResult = await runPostDeployHook(
-        postHookCtx,
-        app.hooks_post_deploy,
-        app.hooks_timeout_s ?? 300
-      )
-      if (!postResult.ok) {
-        onLog(
-          `[deploy] post-deploy hook failed (non-fatal): ${postResult.error ?? "unknown"}`
-        )
-        finalStatus = "succeeded_with_warning"
-        finalPatch = {
-          finishedAt: new Date(),
-          ...(containerId ? { containerId } : {}),
-          runtimeRef,
-          ...(postResult.error
-            ? { postDeployError: postResult.error.slice(0, 500) }
-            : {}),
-        }
-        log.warn(
-          { buildId, err: postResult.error },
-          "post-deploy hook failed (succeeded_with_warning)"
-        )
-      }
-    }
-
-    // Persist runtime reference into the build record via finalPatch.
-    if (finalStatus !== "succeeded_with_warning") {
-      finalPatch = {
-        finishedAt: new Date(),
-        ...(containerId ? { containerId } : {}),
-        runtimeRef,
-      }
-    }
-
-    // Notify: runtime is live.
-    if (ownerId) {
-      try {
-        eventBus.publish(`user:${ownerId}`, {
-          type: "deploy.status_change",
-          appId: app.id,
-          buildId,
-          message: "Runtime live",
-          data: { containerId, runtimeRef, status: "running" },
-        })
-      } catch (pubErr) {
-        log.warn(
-          { pubErr, buildId },
-          "eventBus publish deploy.status_change (container live) failed (non-fatal)"
-        )
-      }
-    }
-
-    // 5. Mark succeeded (log_path + terminal event written in finally)
-    // Note: finalStatus may already be "succeeded_with_warning" if post-deploy hook failed
-    if (finalStatus !== "succeeded_with_warning") {
-      finalStatus = "succeeded"
-    }
-
+    // 5. The terminal status, log_path and event are written in finally.
     log.info({ buildId, finalStatus }, "deploy completed")
-
-    // 6. Best-effort auto-prune: keep registry tidy after every success.
-    //    Honours image protection (running container + latest succeeded build
-    //    are never deleted). Failures are logged but never propagated — the
-    //    deploy itself already succeeded.
-    try {
-      const { jobId } = await enqueueWithDbRow({
-        db,
-        queue: gcQueue,
-        jobName: "gc.registry.requested",
-        insertRow: (tx) =>
-          tx
-            .insert(system_jobs)
-            .values({
-              id: nanoid(),
-              kind: "gc.registry",
-              requested_by_user_id: null,
-              source: "auto:deploy",
-              options: { appId: app.id, keepPerRepo: 3 },
-            })
-            .returning()
-            .then((r: (typeof system_jobs.$inferSelect)[]) => r[0]!),
-        buildPayload: (row) => ({ jobId: row.id }),
-      })
-      log.debug(
-        { jobId, appId: app.id, buildId },
-        "post-deploy registry-gc enqueued"
-      )
-    } catch (gcErr) {
-      log.warn(
-        { gcErr, appId: app.id, buildId },
-        "post-deploy registry-gc enqueue failed (non-fatal)"
-      )
-    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     log.error({ buildId, err }, "deploy failed")
@@ -1980,14 +1892,14 @@ export async function handleDeploy(
       err instanceof FatalDeployError ? "failure" : "error"
     deploymentOutcome = deploymentOutcomeForError(err)
 
-    // If a previous deploy had put the app in "running", a failed redeploy
-    // must NOT overwrite that — blue-green keeps the old container alive.
+    // A failed redeploy leaves the previous version online, so it must not
+    // hide it: route repair ignores an app that is neither running nor serving.
     // Otherwise (first deploy, previously stopped/failed, etc.) surface the
     // failure on the app row so the dashboard doesn't stick to "created".
     const fallbackStatus: typeof apps.$inferSelect.status = payload.imageUpdate
       ? (payload.imageUpdate.previousStatus as typeof apps.$inferSelect.status)
-      : app.status === "running"
-        ? "running"
+      : app.status === "running" || app.status === "serving"
+        ? app.status
         : "failed"
 
     await fenceDeploySideEffect()
@@ -2063,12 +1975,6 @@ export async function handleDeploy(
               ...(finalPatch.errorMessage !== undefined && {
                 error_message: finalPatch.errorMessage,
               }),
-              ...(finalPatch.containerId !== undefined && {
-                container_id: finalPatch.containerId,
-              }),
-              ...(finalPatch.runtimeRef !== undefined && {
-                runtime_ref: finalPatch.runtimeRef,
-              }),
               ...(finalPatch.postDeployError !== undefined && {
                 post_deploy_error: finalPatch.postDeployError,
               }),
@@ -2116,6 +2022,43 @@ export async function handleDeploy(
             { err, buildId, imageRef: scanImageRef },
             "image scan enqueue failed (non-fatal)"
           )
+      )
+    }
+
+    // Best-effort retention, once this build is recorded as the one online: the
+    // running image and the latest success are always kept.
+    if (deploySucceeded && builtImage) {
+      await enqueueWithDbRow({
+        db,
+        queue: gcQueue,
+        jobName: "gc.registry.requested",
+        insertRow: (tx) =>
+          tx
+            .insert(system_jobs)
+            .values({
+              id: nanoid(),
+              kind: "gc.registry",
+              requested_by_user_id: null,
+              source: "auto:deploy",
+              options: { appId: app.id },
+            })
+            .returning()
+            .then((r: (typeof system_jobs.$inferSelect)[]) => r[0]!),
+        buildPayload: (row) => ({ jobId: row.id }),
+      }).catch((gcErr) =>
+        log.warn(
+          { gcErr, appId: app.id, buildId },
+          "post-deploy registry-gc enqueue failed (non-fatal)"
+        )
+      )
+    }
+    const staticKeep = app.keep_per_repo ?? 3
+    if (deploySucceeded && rollbackStaticPromotion && staticKeep > 0) {
+      await gcOldShas(app.id, staticKeep).catch((gcErr) =>
+        log.warn(
+          { gcErr, appId: app.id, buildId },
+          "static release cleanup failed (non-fatal)"
+        )
       )
     }
 

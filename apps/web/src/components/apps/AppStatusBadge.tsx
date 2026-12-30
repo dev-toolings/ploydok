@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
 import { useTranslation } from "react-i18next"
+import { Skeleton } from "@workspace/ui/components/skeleton"
 import type { AppStatus } from "@ploydok/shared"
 import type { TFunction } from "i18next"
 
@@ -78,6 +79,8 @@ const HEALTH_STYLE: Record<
 interface AppStatusBadgeProps {
   status: AppStatus
   health?: Health | null
+  /** Health is still being fetched: hold its place next to a running app. */
+  healthLoading?: boolean
   className?: string
 }
 
@@ -120,6 +123,7 @@ function Pill({
 export function AppStatusBadge({
   status,
   health,
+  healthLoading = false,
   className,
 }: AppStatusBadgeProps): React.JSX.Element {
   const { t } = useTranslation("apps")
@@ -147,6 +151,8 @@ export function AppStatusBadge({
           pulse={healthStyle.pulse}
           ariaLabel={t("status.healthAria", { label: healthLabel })}
         />
+      ) : healthLoading && status === "running" ? (
+        <Skeleton className="h-5 w-[76px]" />
       ) : null}
     </span>
   )

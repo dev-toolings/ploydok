@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, it, test } from "bun:test"
+import { sql } from "drizzle-orm"
 import pino from "pino"
 import { ContainerHealthStatus } from "@ploydok/agent-proto"
 import { app_deploy_leases } from "@ploydok/db"
 import {
   canRestoreAppRoute,
+  fetchRunningAppsForCaddy,
   reconcileCaddyRoutes,
   reconcileServiceRoutes,
   type AppForReconcile,
@@ -218,6 +220,38 @@ function makeReconcileDb(activeLease = false) {
   }
 }
 
+describe("fetchRunningAppsForCaddy", () => {
+  it("routes the released port while a new one waits for a deployment", async () => {
+    const answers: unknown[][] = [
+      [{ id: "a1", runtime_port: 8080, status: "running", build_method: "auto" }],
+      [],
+      [{ id: "b1", build_method: "docker", release: { runtimePort: 3000 } }],
+    ]
+    const db = {
+      select: (fields: Record<string, unknown>) => {
+        const rows =
+          Object.keys(fields).join() === "app_id" ? [] : answers.shift()!
+        const query = {
+          from: () => query,
+          innerJoin: () => query,
+          where: () => query,
+          orderBy: () => query,
+          limit: async () => rows,
+          getSQL: () => sql`select 1`,
+          then: (resolve: (value: unknown) => unknown) => resolve(rows),
+        }
+        return query
+      },
+    }
+    const [app] = await fetchRunningAppsForCaddy(db as never)
+    expect(app).toMatchObject({
+      current_build_id: "b1",
+      runtime_port: 3000,
+      build_method: "docker",
+    })
+  })
+})
+
 describe("reconcileCaddyRoutes", () => {
   test("upserts une route par app prête", async () => {
     const { caddy, calls } = createFakeCaddy()
@@ -381,13 +415,15 @@ describe("reconcileCaddyRoutes", () => {
       host: "static-cdn.test.local",
       root: "/var/lib/ploydok/static/static-cdn/current",
       spaFallback: false,
-      cdn: {
-        cdn_mode: "internal",
-        cdn_cache_ttl_s: 600,
-        cdn_cache_paths: ["/assets/*"],
-        cdn_compression: true,
-        cdn_image_optim: true,
-        cdn_headers: '{"Cache-Control":"public, max-age=600"}',
+      middlewares: {
+        cdn: {
+          cdn_mode: "internal",
+          cdn_cache_ttl_s: 600,
+          cdn_cache_paths: ["/assets/*"],
+          cdn_compression: true,
+          cdn_image_optim: true,
+          cdn_headers: '{"Cache-Control":"public, max-age=600"}',
+        },
       },
     })
   })

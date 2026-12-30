@@ -456,3 +456,33 @@ it("keeps generated base64 characters literal through YAML serialization and vau
   const resolved = await resolveServiceCompose(protectedValues);
   expect(parse(resolved).services.web.environment.TOKEN).toBe("+/8=");
 });
+
+it("stores template files with their variables resolved and their secrets encrypted", async () => {
+  const result = prepareTemplateInstall({
+    projectSlug: "demo",
+    compose: `services:
+  web:
+    image: nginx
+    expose: [80]
+    volumes: ["../files/nginx.conf:/etc/nginx/nginx.conf:ro"]
+`,
+    templateToml: `[variables]
+token = "\${password:32}"
+
+[[config.mounts]]
+filePath = "/nginx.conf"
+content = """
+proxy_set_header Host $host;
+set $key "\${token}"; # \${UNKNOWN:-kept}
+"""
+`,
+  })
+  const token = result.generatedVars["token"] ?? Object.values(result.generatedVars)[0]!
+  const files = parse(result.composeResolved)["x-ploydok-files"]
+  expect(files["nginx.conf"]).toBe(
+    `proxy_set_header Host $host;\nset $key "${token}"; # \${UNKNOWN:-kept}\n`
+  )
+  const stored = await protectServiceSecrets(result.composeResolved, result.generatedVars)
+  expect(stored.compose_raw).not.toContain(token)
+  expect(await resolveServiceCompose(stored)).toBe(result.composeResolved)
+})

@@ -6,6 +6,7 @@ import {
   RiEyeLine,
   RiPencilLine,
 } from "@remixicon/react"
+import { TableFrame } from "@workspace/ui/components/table-frame"
 import { Button } from "@workspace/ui/components/button"
 import { Badge } from "@workspace/ui/components/badge"
 import { useDeleteSecret } from "../../lib/secrets"
@@ -40,10 +41,10 @@ export function SecretsTable({
   }
 
   return (
-    <div className="overflow-hidden rounded-lg border border-border">
+    <TableFrame>
       <table className="w-full text-sm">
         <thead>
-          <tr className="border-b border-border bg-muted/40">
+          <tr>
             <th className="px-4 py-2.5 text-left font-medium text-muted-foreground">
               Key
             </th>
@@ -142,6 +143,6 @@ export function SecretsTable({
           ))}
         </tbody>
       </table>
-    </div>
+    </TableFrame>
   )
 }

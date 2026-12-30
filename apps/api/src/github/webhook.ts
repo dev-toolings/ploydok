@@ -6,6 +6,7 @@ import {
   deleteInstallation as deleteInstallationDefault,
   deleteGitHubInstallationAndUsers as deleteGitHubInstallationAndUsersDefault,
   deleteRepos as deleteReposDefault,
+  isGitHubInstallationOfAnotherInstance,
   upsertInstallation as upsertInstallationDefault,
   upsertRepos as upsertReposDefault,
 } from "@ploydok/db/queries";
@@ -15,7 +16,6 @@ import {
   handlePullRequest,
   type PullRequestPayload,
 } from "../webhook-handlers/pull-request";
-import { decryptField } from "./app-credentials";
 
 const log = childLogger("webhook");
 
@@ -63,17 +63,6 @@ export interface WebhookDeps {
     upsertRepos?: typeof upsertReposDefault;
     deleteRepos?: typeof deleteReposDefault;
   };
-}
-
-// ---------------------------------------------------------------------------
-// Encryption helpers for per-app webhook secrets (nonce || enc layout)
-// ---------------------------------------------------------------------------
-
-// Per-app secrets are stored as nonce (12 bytes) || AES-GCM ciphertext in bytea.
-async function decryptWebhookSecret(blob: Buffer): Promise<string> {
-  const nonce = blob.subarray(0, 12);
-  const enc = blob.subarray(12);
-  return decryptField(enc, nonce);
 }
 
 // ---------------------------------------------------------------------------
@@ -217,7 +206,12 @@ async function handleInstallationEvent(
     }
 
     case "deleted": {
-      await queries.deleteGitHubInstallationAndUsers(db, installationId);
+      const deleted = await queries.deleteGitHubInstallationAndUsers(
+        db,
+        installationId,
+        githubAppId,
+      );
+      if (deleted === false) warnForeignInstallation();
       break;
     }
 
@@ -272,6 +266,7 @@ async function handleInstallationRepositoriesEvent(
   deliveryId: string,
   enqueue: EnqueueFn,
   queries: Required<NonNullable<WebhookDeps["queries"]>>,
+  githubAppId?: string,
 ): Promise<void> {
   const parsed = GhInstallationRepositoriesEventSchema.safeParse(payload);
   if (!parsed.success) {
@@ -298,6 +293,17 @@ async function handleInstallationRepositoriesEvent(
     },
     "installation_repositories event",
   );
+
+  if (
+    githubAppId &&
+    (await isGitHubInstallationOfAnotherInstance(db, installationId, githubAppId))
+  ) {
+    log.warn(
+      { event: "installation_repositories", action, deliveryId, installationId, githubAppId },
+      "installation id already owned by an App of another GitHub instance; event ignored",
+    );
+    return;
+  }
 
   switch (action) {
     case "added": {
@@ -334,63 +340,6 @@ async function handleInstallationRepositoriesEvent(
         "unknown installation_repositories action — no-op",
       );
   }
-}
-
-// PerAppSecretBlobs carries the current and (optional) old encrypted secret for dual-accept.
-export interface PerAppSecretBlobs {
-  current: Buffer;
-  old?: Buffer;
-  oldExpiresAt?: Date | null;
-}
-
-/**
- * Verifies a GitHub webhook signature using per-app secrets with dual-accept.
- *
- * Strategy:
- *  - If perApp is provided: try current secret first, then old secret (if present and not expired).
- *    If only the old secret passes, log an info event so operators know the provider still uses
- *    the previous secret.
- *  - If perApp is not provided: fall through to the global GitHub App secret (current behavior).
- *
- * Returns { valid: boolean, usedOldSecret: boolean }.
- */
-export async function verifySignatureWithFallback(
-  body: string,
-  signature: string | null,
-  globalSecret: string,
-  perApp?: PerAppSecretBlobs,
-): Promise<{ valid: boolean; usedOldSecret: boolean }> {
-  if (!perApp) {
-    return { valid: verifySignature(body, signature, globalSecret), usedOldSecret: false };
-  }
-
-  // Try current per-app secret
-  try {
-    const currentPlain = await decryptWebhookSecret(perApp.current);
-    if (verifySignature(body, signature, currentPlain)) {
-      return { valid: true, usedOldSecret: false };
-    }
-  } catch (err) {
-    log.warn({ err }, "failed to decrypt current per-app webhook secret");
-  }
-
-  // Try old per-app secret (if present and not expired)
-  if (perApp.old) {
-    const now = new Date();
-    if (!perApp.oldExpiresAt || perApp.oldExpiresAt > now) {
-      try {
-        const oldPlain = await decryptWebhookSecret(perApp.old);
-        if (verifySignature(body, signature, oldPlain)) {
-          log.info("webhook.signature.old_secret_accepted — provider still using previous secret");
-          return { valid: true, usedOldSecret: true };
-        }
-      } catch (err) {
-        log.warn({ err }, "failed to decrypt old per-app webhook secret");
-      }
-    }
-  }
-
-  return { valid: false, usedOldSecret: false };
 }
 
 // ---------------------------------------------------------------------------
@@ -447,7 +396,14 @@ export async function handleWebhook(
       break;
 
     case "installation_repositories":
-      await handleInstallationRepositoriesEvent(db, payload, deliveryId, enqueue, queries);
+      await handleInstallationRepositoriesEvent(
+        db,
+        payload,
+        deliveryId,
+        enqueue,
+        queries,
+        extras?.githubAppId,
+      );
       break;
 
     default:

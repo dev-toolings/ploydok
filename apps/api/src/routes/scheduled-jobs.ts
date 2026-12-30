@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Hono } from "hono"
+import { Hono, type Context } from "hono"
 import { z } from "zod"
 import { and, eq, isNotNull } from "drizzle-orm"
-import { CronExpressionParser } from "cron-parser"
 import {
   ScheduledJobCreateSchema,
   ScheduledJobUpdateSchema,
   ListScheduledJobsResponseSchema,
   GetScheduledJobResponseSchema,
+  ListScheduledJobRunsResponseSchema,
+  ScheduledJobRunSchema,
 } from "@ploydok/shared"
 import {
   createScheduledJob,
@@ -16,13 +17,19 @@ import {
   updateScheduledJob,
   deleteScheduledJob,
   listRecentJobRuns,
+  listRecentRunsByJob,
+  listJobRunSummaries,
+  getScheduledJobRun,
+  getScheduledJobStats,
 } from "@ploydok/db/queries"
 import { apps, memberships, projects, type Db } from "@ploydok/db"
 import type { AuthUser } from "../auth/middleware"
+import { requireScope } from "../auth/require-scope"
 import { childLogger } from "../logger"
 import { getSharedAgent } from "../debug/singletons"
+import { nextOccurrences } from "../services/cron-schedule"
 import {
-  runScheduledJobNow,
+  startScheduledJobRun,
   ScheduledJobAlreadyRunningError,
 } from "../worker/jobs/scheduled-jobs-runner"
 
@@ -31,7 +38,7 @@ const log = childLogger("scheduled-jobs.routes")
 type AppEnv = { Variables: { user?: AuthUser } }
 type ScheduledJobsRouterOptions = {
   agent?: ReturnType<typeof getSharedAgent>
-  runJobNow?: typeof runScheduledJobNow
+  startJobRun?: typeof startScheduledJobRun
 }
 
 function getUser(c: { get: (k: string) => unknown }): AuthUser {
@@ -99,15 +106,39 @@ async function validateJobConfig(
   return null
 }
 
+const RECENT_RUNS_PER_JOB = 20
+const RunsLimitSchema = z.coerce.number().int().min(1).max(100).default(50)
+const PreviewQuerySchema = ScheduledJobCreateSchema.pick({
+  schedule_cron: true,
+  timezone: true,
+})
+
 export function createScheduledJobsRouter(
   db: Db,
   opts: ScheduledJobsRouterOptions = {}
 ) {
   const router = new Hono<AppEnv>()
   const agent = opts.agent ?? getSharedAgent()
-  const runJobNow = opts.runJobNow ?? runScheduledJobNow
+  const startJobRun = opts.startJobRun ?? startScheduledJobRun
 
-  router.get("/", async (c) => {
+  /** The organization when the user owns it, else the error response. */
+  async function loadOwnedOrg(
+    c: Context<AppEnv>
+  ): Promise<{ id: string } | Response> {
+    const user = getUser(c)
+    if (!user) return c.json({ error: "Unauthorized" }, 401)
+    const [org] = await db
+      .select()
+      .from(projects)
+      .where(eq(projects.slug, c.req.param("orgSlug") ?? ""))
+      .limit(1)
+    if (!org) return c.json({ error: "Organization not found" }, 404)
+    const hasAccess = await verifyOrgOwnership(db, org.id, user.id)
+    if (!hasAccess) return c.json({ error: "Forbidden" }, 403)
+    return org
+  }
+
+  router.get("/", requireScope("admin:*"), async (c) => {
     const user = getUser(c)
     if (!user) return c.json({ error: "Unauthorized" }, 401)
 
@@ -127,6 +158,11 @@ export function createScheduledJobsRouter(
     if (!hasAccess) return c.json({ error: "Forbidden" }, 403)
 
     const jobs = await listJobsByOrg(db, orgRow.id)
+    const recentRuns = await listRecentRunsByJob(
+      db,
+      jobs.map((job) => job.id),
+      RECENT_RUNS_PER_JOB
+    )
 
     return c.json(
       ListScheduledJobsResponseSchema.parse({
@@ -135,12 +171,66 @@ export function createScheduledJobsRouter(
           last_run_at: job.last_run_at || null,
           last_run_status: job.last_run_status || null,
           next_run_at: job.next_run_at || null,
+          recent_runs: recentRuns.get(job.id) ?? [],
         })),
       })
     )
   })
 
-  router.get("/:id", async (c) => {
+  // Registered before "/:id", which would match this path.
+  router.get("/preview", requireScope("admin:*"), async (c) => {
+    const access = await loadOwnedOrg(c)
+    if (access instanceof Response) return access
+    const parsed = PreviewQuerySchema.safeParse(c.req.query())
+    if (!parsed.success) {
+      return c.json(
+        { error: "Validation failed", issues: parsed.error.issues },
+        400
+      )
+    }
+    const { schedule_cron, timezone } = parsed.data
+    try {
+      const next = nextOccurrences(schedule_cron, timezone, new Date(), 5)
+      return c.json({ next })
+    } catch (err) {
+      return c.json(
+        { error: "Invalid cron expression", details: String(err) },
+        400
+      )
+    }
+  })
+
+  router.get("/:id/runs", requireScope("admin:*"), async (c) => {
+    const access = await loadOwnedOrg(c)
+    if (access instanceof Response) return access
+    const job = await getScheduledJob(db, c.req.param("id"))
+    if (!job || job.org_id !== access.id) {
+      return c.json({ error: "Job not found" }, 404)
+    }
+    const limit = RunsLimitSchema.safeParse(c.req.query("limit"))
+    if (!limit.success) return c.json({ error: "Invalid limit" }, 400)
+    const [runs, stats] = await Promise.all([
+      listJobRunSummaries(db, job.id, limit.data),
+      getScheduledJobStats(db, job.id),
+    ])
+    return c.json(ListScheduledJobRunsResponseSchema.parse({ runs, stats }))
+  })
+
+  router.get("/:id/runs/:runId", requireScope("admin:*"), async (c) => {
+    const access = await loadOwnedOrg(c)
+    if (access instanceof Response) return access
+    const job = await getScheduledJob(db, c.req.param("id"))
+    if (!job || job.org_id !== access.id) {
+      return c.json({ error: "Job not found" }, 404)
+    }
+    const run = await getScheduledJobRun(db, c.req.param("runId"))
+    if (!run || run.job_id !== job.id) {
+      return c.json({ error: "Run not found" }, 404)
+    }
+    return c.json(ScheduledJobRunSchema.parse(run))
+  })
+
+  router.get("/:id", requireScope("admin:*"), async (c) => {
     const user = getUser(c)
     if (!user) return c.json({ error: "Unauthorized" }, 401)
 
@@ -166,7 +256,9 @@ export function createScheduledJobsRouter(
       return c.json({ error: "Job not found" }, 404)
     }
 
-    const recentRuns = await listRecentJobRuns(db, jobId, 20)
+    // `runs=0` skips the captured logs, up to 64 KB per run.
+    const recentRuns =
+      c.req.query("runs") === "0" ? [] : await listRecentJobRuns(db, jobId, 20)
 
     return c.json(
       GetScheduledJobResponseSchema.parse({
@@ -180,7 +272,7 @@ export function createScheduledJobsRouter(
         recentRuns: recentRuns.map((run) => ({
           ...run,
           finished_at: run.finished_at || null,
-          exit_code: run.exit_code || null,
+          exit_code: run.exit_code ?? null,
           output: run.output || null,
           error: run.error || null,
         })),
@@ -188,7 +280,7 @@ export function createScheduledJobsRouter(
     )
   })
 
-  router.post("/", async (c) => {
+  router.post("/", requireScope("admin:*"), async (c) => {
     const user = getUser(c)
     if (!user) return c.json({ error: "Unauthorized" }, 401)
 
@@ -217,8 +309,12 @@ export function createScheduledJobsRouter(
       }
 
       try {
-        const interval = CronExpressionParser.parse(validated.schedule_cron)
-        const nextRun = interval.next().toDate()
+        const [nextRun] = nextOccurrences(
+          validated.schedule_cron,
+          validated.timezone,
+          new Date(),
+          1
+        )
 
         const job = await createScheduledJob(db, {
           org_id: orgRow.id,
@@ -230,8 +326,12 @@ export function createScheduledJobsRouter(
           command: validated.command || null,
           env: validated.env || {},
           timeout_seconds: validated.timeout_seconds,
+          timezone: validated.timezone,
+          grace_seconds: validated.grace_seconds,
+          failure_threshold: validated.failure_threshold,
+          recovery_threshold: validated.recovery_threshold,
           enabled: validated.enabled,
-          next_run_at: nextRun,
+          next_run_at: nextRun ?? null,
           last_run_at: null,
           last_run_status: null,
         })
@@ -254,7 +354,7 @@ export function createScheduledJobsRouter(
     }
   })
 
-  router.patch("/:id", async (c) => {
+  router.patch("/:id", requireScope("admin:*"), async (c) => {
     const user = getUser(c)
     if (!user) return c.json({ error: "Unauthorized" }, 401)
 
@@ -294,10 +394,18 @@ export function createScheduledJobsRouter(
       }
 
       let nextRunAt = job.next_run_at
-      if (validated.schedule_cron) {
+      const resumed = validated.enabled === true && !job.enabled
+      const paused = validated.enabled === false && job.enabled
+      // Resuming replans too: a date passed during the pause is not overdue.
+      if (validated.schedule_cron || validated.timezone || resumed) {
         try {
-          const interval = CronExpressionParser.parse(validated.schedule_cron)
-          nextRunAt = interval.next().toDate()
+          nextRunAt =
+            nextOccurrences(
+              validated.schedule_cron ?? job.schedule_cron,
+              validated.timezone ?? job.timezone,
+              new Date(),
+              1
+            )[0] ?? null
         } catch (cronError) {
           return c.json(
             { error: "Invalid cron expression", details: String(cronError) },
@@ -321,7 +429,22 @@ export function createScheduledJobsRouter(
       if (validated.timeout_seconds !== undefined) {
         patch.timeout_seconds = validated.timeout_seconds
       }
+      if (validated.timezone !== undefined) patch.timezone = validated.timezone
+      if (validated.grace_seconds !== undefined) {
+        patch.grace_seconds = validated.grace_seconds
+      }
+      if (validated.failure_threshold !== undefined) {
+        patch.failure_threshold = validated.failure_threshold
+      }
+      if (validated.recovery_threshold !== undefined) {
+        patch.recovery_threshold = validated.recovery_threshold
+      }
       if (validated.enabled !== undefined) patch.enabled = validated.enabled
+      if (paused) {
+        patch.incident_open = false
+        patch.failure_streak = 0
+        patch.success_streak = 0
+      }
 
       const updated = await updateScheduledJob(db, jobId, patch as never)
       return c.json(updated)
@@ -336,7 +459,7 @@ export function createScheduledJobsRouter(
     }
   })
 
-  router.delete("/:id", async (c) => {
+  router.delete("/:id", requireScope("admin:*"), async (c) => {
     const user = getUser(c)
     if (!user) return c.json({ error: "Unauthorized" }, 401)
 
@@ -366,7 +489,7 @@ export function createScheduledJobsRouter(
     return c.json({ success: true })
   })
 
-  router.post("/:id/run", async (c) => {
+  router.post("/:id/run", requireScope("admin:*"), async (c) => {
     const user = getUser(c)
     if (!user) return c.json({ error: "Unauthorized" }, 401)
 
@@ -393,11 +516,15 @@ export function createScheduledJobsRouter(
     }
 
     try {
-      const run = await runJobNow(db, agent, jobId, {
+      const { run, completion } = await startJobRun(db, agent, jobId, {
         allowDisabled: true,
         source: "manual",
       })
-      return c.json(run, 200)
+      // A run can last hours: answer now, the client follows it in the history.
+      completion.catch((err) =>
+        log.error({ err, jobId }, "manual scheduled job run failed")
+      )
+      return c.json(run, 202)
     } catch (err) {
       if (err instanceof ScheduledJobAlreadyRunningError) {
         return c.json({ error: "Job is already running" }, 409)

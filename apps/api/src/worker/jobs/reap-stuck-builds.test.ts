@@ -1,14 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from "bun:test"
 import type { Db } from "@ploydok/db"
+import { sql, type SQL } from "drizzle-orm"
+import { PgDialect } from "drizzle-orm/pg-core"
 import { reapStuckBuilds } from "./reap-stuck-builds"
 
-function queryResult<T>(rows: T[]) {
+function queryResult<T>(rows: T[], onWhere: (condition: SQL) => void) {
   return {
     from() {
       return this
     },
-    where() {
+    innerJoin() {
+      return this
+    },
+    where(condition: SQL) {
+      onWhere(condition)
+      return this
+    },
+    orderBy() {
       return this
     },
     limit() {
@@ -22,14 +31,20 @@ function queryResult<T>(rows: T[]) {
 
 function fakeDb(selectRows: Array<Array<Record<string, unknown>>>) {
   const updates: Array<Record<string, unknown>> = []
-  let selectCalls = 0
+  const conditions: SQL[] = []
 
   return {
     db: {
-      select() {
-        selectCalls += 1
-        const rows = selectRows.shift() ?? []
-        return queryResult(rows)
+      select(fields?: Record<string, unknown>) {
+        // The lease subquery is embedded in the candidate query, never run.
+        const rows =
+          fields && Object.keys(fields).join() === "app_id"
+            ? []
+            : (selectRows.shift() ?? [])
+        return Object.assign(
+          queryResult(rows, (condition) => conditions.push(condition)),
+          { getSQL: () => sql`select 1 from app_deploy_leases where ${conditions[0]}` }
+        )
       },
       update() {
         return {
@@ -45,7 +60,8 @@ function fakeDb(selectRows: Array<Array<Record<string, unknown>>>) {
       },
     } as unknown as Db,
     updates,
-    selectCount: () => selectCalls,
+    remaining: () => selectRows.length,
+    conditions,
   }
 }
 
@@ -53,8 +69,17 @@ describe("reapStuckBuilds", () => {
   it("leaves pending build recovery to the queue-aware reconciler", async () => {
     const h = fakeDb([[], [{ id: "deferred-build", app_id: "app-1" }]])
     expect(await reapStuckBuilds(h.db)).toEqual({ reaped: [] })
-    expect(h.selectCount()).toBe(1)
+    expect(h.remaining()).toBe(1)
     expect(h.updates).toEqual([])
+  })
+
+  it("spares a long build whose worker still renews its deploy lease", async () => {
+    const h = fakeDb([[]])
+    await reapStuckBuilds(h.db)
+    const query = new PgDialect().sqlToQuery(h.conditions.at(-1)!)
+    expect(query.sql).toMatch(
+      /not exists.*app_deploy_leases.*"build_id" = "builds"\."id".*"lease_until" > /
+    )
   })
 
   it("marks a building app failed when its last running build is reaped", async () => {

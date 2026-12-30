@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Pulled in by every Docker start, at boot and after a restart or a crash.
+[Unit]
+Description=Ploydok interrupted Caddy handoff recovery
+Requires=docker.service
+After=docker.service
+[Service]
+Type=exec
+ExecStart=/usr/local/lib/ploydok/ingress-handoff recover
+Restart=on-failure
+RestartSec=10
+# A rollback can restore a helper that predates the recover command.
+RestartPreventExitStatus=2
+[Install]
+WantedBy=docker.service

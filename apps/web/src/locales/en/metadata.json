@@ -1,7 +1,7 @@
 {
   "cloudflare": {
     "title": "Cloudflare",
-    "description": "Manage DNS zones, tunnels and R2 storage."
+    "description": "Manage the Cloudflare connection, DNS, cache and tunnels."
   },
   "product": {
     "title": "Ploydok",
@@ -115,10 +115,6 @@
     "title": "Deployments",
     "description": "View deployment history and progress."
   },
-  "marketplace": {
-    "title": "Marketplace",
-    "description": "Browse templates for deploying services."
-  },
   "services": {
     "title": "Services",
     "description": "View and manage your Compose services."
@@ -151,9 +147,13 @@
     "title": "Storage",
     "description": "Manage reusable backup destinations."
   },
-  "scheduledJobs": {
-    "title": "Scheduled jobs",
-    "description": "Manage scheduled tasks for your resources."
+  "crons": {
+    "title": "Crons",
+    "description": "Schedule commands, follow their runs and get alerted when one fails or does not start."
+  },
+  "cron": {
+    "title": "Cron",
+    "description": "Schedule commands, follow their runs and get alerted when one fails or does not start."
   },
   "billing": {
     "title": "Billing",
@@ -220,8 +220,8 @@
     "description": "Explore the OpenShip interface preview."
   },
   "apiTokens": {
-    "title": "MCP & API tokens",
-    "description": "Connect AI agents to Ploydok through MCP."
+    "title": "Access tokens",
+    "description": "Connect Ploydok CLI through the REST API or an AI agent through MCP."
   },
   "notificationHistory": {
     "title": "Notifications",

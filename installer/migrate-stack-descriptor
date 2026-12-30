@@ -12,6 +12,9 @@
 # stops the API with SIGTERM, it exits 0, and nothing restarts it. Restart
 # policies become `any` and the API probe uses the /health liveness route.
 #
+# Caddy also publishes public port 443 over UDP for HTTP/3. This is skipped when
+# another program owns UDP 443, because Caddy could not start without the port.
+#
 # The rewrite is idempotent and prints `migrated` when it changed the file.
 set -Eeuo pipefail
 
@@ -28,7 +31,19 @@ legacy_services="$(awk '
   svc == "buildkitd:" && /^      replicas: 1$/ { print }
   (svc == "agent:" || svc == "caddy-admin:") && /^        order: stop-first$/ { print }
 ' "$descriptor")"
-if [[ -z "$legacy_services" ]] && ! grep -qE "$legacy_tmpfs|$legacy_restart|$legacy_probe" "$descriptor"; then exit 0; fi
+http3="$(awk '
+  /^  [A-Za-z0-9_.-]+:$/ { svc = $1 }
+  svc == "caddy:" && /^        published: 443$/ { https = 1 }
+  svc == "caddy:" && /^        protocol: udp$/ { http3 = 1 }
+  END { if (https && !http3) print 1 }
+' "$descriptor")"
+if [[ -n "$http3" ]]; then
+  if ! udp_listeners="$(ss -lnuH 'sport = :443')" || [[ -n "$udp_listeners" ]]; then
+    echo "UDP port 443 is not available: HTTP/3 stays disabled" >&2
+    http3=
+  fi
+fi
+if [[ -z "$legacy_services$http3" ]] && ! grep -qE "$legacy_tmpfs|$legacy_restart|$legacy_probe" "$descriptor"; then exit 0; fi
 
 tmp="$(mktemp "$(dirname -- "$descriptor")/.migrate-stack.XXXXXX")"
 trap 'rm -f -- "$tmp" "$tmp.awk"' EXIT
@@ -38,7 +53,7 @@ sed -E \
   -e "s|$legacy_probe|127.0.0.1:3335/health'|" \
   "$descriptor" >"$tmp"
 
-awk '
+awk -v http3="$http3" '
   function bytes(value,    n, unit) {
     if (!match(value, /^[0-9]+[kKmMgG]?$/)) return ""
     n = value + 0
@@ -90,6 +105,12 @@ awk '
     if (inServices && $0 ~ /^  [A-Za-z0-9_.-]+:[[:space:]]*$/) {
       svc = $1; sub(/:$/, "", svc); skipping = 0
     }
+    # Leaving the TCP entry of port 443: append its UDP counterpart.
+    if (tls && $0 !~ /^        /) {
+      print "      - target: 443\n        published: 443\n        protocol: udp\n        mode: host"
+      tls = 0
+    }
+    if (http3 && inServices && svc == "caddy" && $0 == "        published: 443") tls = 1
     if (skipping) {
       if ($0 ~ /^      - /) next
       skipping = 0

@@ -8,8 +8,10 @@ import {
 import { isScalar, parseDocument, visit } from "yaml"
 import { childLogger } from "../logger"
 import {
+  COMPOSE_FILES_KEY,
   composeRequiresContainerRuntime,
   composeToContainers,
+  templateFilePath,
 } from "./compose-to-containers.js"
 import { planComposeSwarmDeploy } from "../worker/compose-swarm.js"
 
@@ -66,6 +68,7 @@ type TemplateDocument = {
   config?: {
     env?: unknown
     domains?: unknown
+    mounts?: unknown
   }
 }
 
@@ -402,6 +405,22 @@ function interpolateCompose(compose: string, variables: Record<string, string>, 
   )
 }
 
+/** Added after interpolation: `$` belongs to the content of the files. */
+function attachTemplateFiles(compose: string, rawMounts: unknown, context: HelperContext): string {
+  if (rawMounts !== undefined && !Array.isArray(rawMounts)) throw validationError("template.toml config.mounts must be a list")
+  const files: Record<string, string> = Object.create(null)
+  for (const mount of (rawMounts ?? []) as Array<{ filePath?: unknown; content?: unknown } | null>) {
+    if (typeof mount?.filePath !== "string" || typeof mount.content !== "string")
+      throw validationError("template.toml config.mounts entries require filePath and content")
+    const path = templateFilePath(processTemplateValue(mount.filePath, context))
+    files[path] = processTemplateValue(mount.content, context)
+  }
+  if (!Object.keys(files).length && !compose.includes("../files")) return compose
+  const document = parseDocument(compose)
+  document.set(COMPOSE_FILES_KEY, { ...files })
+  return document.toString({ lineWidth: 0 })
+}
+
 function processTemplateToml(
   compose: string,
   templateToml: string,
@@ -496,7 +515,12 @@ function processTemplateToml(
     domain = host
   }
 
-  return { composeResolved, generatedVars, domain, declaredEntrypoint }
+  return {
+    composeResolved: attachTemplateFiles(composeResolved, config.mounts, context),
+    generatedVars,
+    domain,
+    declaredEntrypoint,
+  }
 }
 
 export function prepareTemplateInstall(input: {

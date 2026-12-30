@@ -3,11 +3,11 @@ import { createHash } from "crypto"
 import bcrypt from "bcryptjs"
 import type { Context, Next } from "hono"
 import type { Db } from "@ploydok/db"
-import { audit_log } from "@ploydok/db"
 import {
   getActiveToken,
   updateTokenLastUsed,
   getUser,
+  insertAuditEntry,
 } from "@ploydok/db/queries"
 import { childLogger } from "../logger"
 import type { AuthUser } from "./middleware"
@@ -81,7 +81,7 @@ export async function authenticatePat(
 
   // Audit log par appel — best-effort, ne bloque jamais la requête.
   try {
-    await db.insert(audit_log).values({
+    await insertAuditEntry(db, {
       user_id: user.id,
       action: "api_token.used",
       target_type: "api_token",

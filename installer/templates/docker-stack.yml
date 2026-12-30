@@ -194,6 +194,7 @@ services:
         published: ${PLOYDOK_HTTPS_PUBLISHED_PORT}
         protocol: tcp
         mode: host
+      # HTTP/3 (UDP) is only published when Ploydok owns public port 443.${PLOYDOK_HTTP3_STACK_PORT}
     networks:
       - ploydok
       - ploydok-public

@@ -37,7 +37,7 @@ sudo access. Pick ARM64 or AMD64 with AVX2. Allow at least 2 GB of RAM and
 10 GB of free disk. See [host sizing](#host-requirements) for workloads.
 
 Point a DNS name such as `dashboard.example.org` at the server. Allow inbound
-TCP 80 and 443 and keep the registry port 5000 private. Run this command as
+TCP 80 and 443, plus UDP 443 for HTTP/3, and keep the registry port 5000 private. Run this command as
 your regular user and enter the DNS name when prompted.
 
 ```bash
@@ -158,7 +158,19 @@ run `./ploydok install --public-host=dashboard.example.org`, or use the
 | `ploydok update` | Check for a newer stable release, download it and verify its signature without installing. |
 | `ploydok upgrade` | Apply the latest stable release. Use `--version=X.Y.Z` to select a newer release explicitly. |
 | `ploydok auto on` / `ploydok auto off` | Enable or disable installation after ten minutes without build activity. |
+| `ploydok docker status` | Compare Docker with the version tested with this release, and list what an upgrade restarts. |
+| `ploydok docker upgrade [--yes]` | Upgrade Docker, Compose, Buildx and containerd to the tested versions. |
 | `ploydok rollback` | Reinstall the previous signed server package and disable automatic installation. Database migrations remain in place. |
+
+`ploydok docker upgrade` supports Debian and Ubuntu and restarts every
+container of the host. Images, volumes and the Swarm stay in place. It asks for
+confirmation, refuses to run during a Ploydok build or update, never downgrades,
+and starts Docker again if the packages cannot be installed. Closing the
+terminal does not interrupt it. The log is `/var/log/ploydok-docker.log`.
+Members of the `docker` group run it without a password: that group already
+controls the host, and the sudo rule only accepts this one action. On a machine
+without a packaged installation, such as a development workstation, install the
+command once with `sudo bash installer/docker-engine setup`.
 
 Automatic installation is **off by default**. A pending or running build
 blocks installation. The host verifies the package again before applying it.
@@ -166,12 +178,22 @@ If installation fails, inspect `ploydok status` and `ploydok doctor` before
 retrying. The API only sends limited requests to a host service over a Unix
 socket. The service keeps running while the API restarts.
 
-An ingress change requires a single manager and direct Caddy bindings on
-ports 80 and 443. The CLI refuses an unsupported handoff before migration.
+An ingress change requires a single manager and direct Caddy bindings on the
+two ports published by the installed stack: 80 and 443, or the ones chosen in
+`coexist` and `bootstrap-http` modes (8080 and 8443 by default). The CLI
+refuses an unsupported handoff before migration.
+When Ploydok owns port 443, upgrades also publish it over UDP for HTTP/3. If
+another program already uses UDP 443, HTTP/3 stays disabled. Behind a
+Cloudflare proxy, visitors get HTTP/3 from Cloudflare instead.
 The old Caddy or its relay can stay active until the last existing connection
-closes. The upgrade lock covers that drain. The packaged rollout does not
-take a database snapshot. Reapplying an active descriptor cannot undo a
-database migration or keep a replaced upstream process alive.
+closes. The upgrade lock covers that drain.
+
+Every upgrade first dumps the control-plane database to
+`/var/lib/ploydok/backups/pre-upgrade-<version>-<date>.sql` (mode 0600) and
+stops before migration if the dump fails or is empty. The five newest
+dumps are kept. `PLOYDOK_SKIP_DB_SNAPSHOT=1` skips this step. Restoring a dump
+is manual: reapplying an active descriptor cannot undo a database migration or
+keep a replaced upstream process alive.
 
 ## Reference
 
@@ -216,8 +238,10 @@ See [GitHub App permissions](#first-deployment) for organization access.
 
 - Docker Swarm runtime mode for long-lived application services.
 - Replica scaling per application.
-- Blue/green deployment model.
-- `start-first` updates for cleaner reloads.
+- Deploy, restart and rollback all update the same Swarm service. The
+  `start-first` order starts the new task before stopping the old one.
+- Each successful build records its image, port and health check, so a rollback
+  restores that exact version with the current environment variables.
 - Healthcheck-aware deployment status.
 - Runtime reconciliation so stale DB state follows real running services.
 
@@ -518,7 +542,7 @@ control plane and the workloads it will run:
 
 The recommended starting point leaves headroom for BuildKit image builds,
 Docker image and registry growth, Prometheus retention, and temporary overlap
-during start-first or blue/green deployments. Application containers and
+during start-first deployments. Application containers and
 managed databases consume resources in addition to the control plane. A 4 GB
 swap file can absorb short peaks on an 8 GB host, but it is not a substitute
 for RAM under sustained load.

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import path from "node:path"
 import { rm } from "node:fs/promises"
-import { eq } from "drizzle-orm"
+import { and, eq, notInArray } from "drizzle-orm"
 import { z } from "zod"
-import { apps, projects } from "@ploydok/db"
+import { apps, preview_deployments, projects } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { ContainerHealthStatus } from "@ploydok/agent-proto"
 import {
@@ -42,7 +42,7 @@ import {
   caddyStaticRootForApp,
   dispatchStaticDeploy,
   gcOldShas,
-  promoteSha,
+  promoteStaticRelease,
 } from "./build-static"
 import { getSharedAgent, getSharedCaddy } from "../../debug/singletons"
 import { githubCloneUrl } from "../../github/urls"
@@ -62,7 +62,7 @@ import { isSymfonyFlexWorkspace } from "./symfony-detect"
 import { FatalDeployError } from "../errors"
 import { healthcheckTest } from "../healthcheck-shell"
 import { previewBuildMethodRefusal } from "../preview-build-methods"
-import { handlePreviewTeardown } from "./preview-teardown"
+import { handlePreviewTeardown, removePreviewRuntime } from "./preview-teardown"
 
 const log = workerLog.child({ subsystem: "preview-deploy" })
 const STOP_TIMEOUT_S = 10
@@ -341,13 +341,13 @@ function healthcheckConfig(app: AppForPreview, runtimePort: number) {
     intervalSeconds: app.healthcheck_interval_s ?? 5,
     timeoutSeconds: app.healthcheck_timeout_s ?? 3,
     retries: app.healthcheck_retries ?? 6,
-    startPeriodSeconds: app.healthcheck_start_period_s ?? 30,
+    startPeriodSeconds: app.healthcheck_start_period_s || 30,
     config: {
       test: healthcheckTest(hcPort, hcPath),
       intervalSeconds: app.healthcheck_interval_s ?? 5,
       timeoutSeconds: app.healthcheck_timeout_s ?? 3,
       retries: app.healthcheck_retries ?? 6,
-      startPeriodSeconds: app.healthcheck_start_period_s ?? 30,
+      startPeriodSeconds: app.healthcheck_start_period_s || 30,
     },
   }
 }
@@ -378,15 +378,13 @@ async function waitForPreviewHealth(params: {
   const agent = getSharedAgent()
   const check = healthcheckConfig(params.app, params.app.runtime_port ?? 3000)
 
-  if (check.startPeriodSeconds > 0) {
-    params.onLog(
-      `[preview] health grace period ${check.startPeriodSeconds}s before probing`
-    )
-    await Bun.sleep(check.startPeriodSeconds * 1_000)
-  }
+  // Docker reports a healthy container during its start period too, so probe
+  // from the start and only give up once that period is over.
+  const attempts =
+    Math.ceil(check.startPeriodSeconds / check.intervalSeconds) + check.retries
 
   let lastProbeOutput = ""
-  for (let attempt = 1; attempt <= check.retries; attempt++) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
     await Bun.sleep(check.intervalSeconds * 1_000)
     const resp = await agent.inspectContainerHealth({
       containerId: params.containerId,
@@ -398,13 +396,13 @@ async function waitForPreviewHealth(params: {
     }
     switch (resp.status) {
       case ContainerHealthStatus.CONTAINER_HEALTH_STATUS_HEALTHY:
-        params.onLog(`[preview] health OK (${attempt}/${check.retries})`)
+        params.onLog(`[preview] health OK (${attempt}/${attempts})`)
         return true
       case ContainerHealthStatus.CONTAINER_HEALTH_STATUS_STARTING:
-        params.onLog(`[preview] health starting (${attempt}/${check.retries})`)
+        params.onLog(`[preview] health starting (${attempt}/${attempts})`)
         break
       case ContainerHealthStatus.CONTAINER_HEALTH_STATUS_UNHEALTHY:
-        params.onLog(`[preview] health unhealthy (${attempt}/${check.retries})`)
+        params.onLog(`[preview] health unhealthy (${attempt}/${attempts})`)
         break
       default:
         params.onLog("[preview] health unavailable")
@@ -467,7 +465,7 @@ async function restorePreviousPreviewRoute(params: {
 
   if (params.previousHeadSha) {
     try {
-      await promoteSha(params.resourceId, params.previousHeadSha)
+      await promoteStaticRelease(params.resourceId, params.previousHeadSha)
       await caddy.upsertStaticRoute({
         appId: params.resourceId,
         host: params.previewDomain,
@@ -572,6 +570,24 @@ export async function handlePreviewDeploy(
   // A build takes minutes. Previews can be disabled, the pull request closed
   // or a newer commit queued meanwhile: publishing then would bring back a
   // preview that was just torn down. Checked right before the route switch.
+  /** A teardown that ran since the last check already removed its resources. */
+  const recordPreviewLive = async (
+    values: Partial<typeof preview_deployments.$inferInsert>
+  ): Promise<void> => {
+    const updated = await db
+      .update(preview_deployments)
+      .set({ ...values, status: "running", updated_at: new Date() })
+      .where(
+        and(
+          eq(preview_deployments.id, previewId),
+          notInArray(preview_deployments.status, ["tearing_down", "torn_down"])
+        )
+      )
+      .returning({ id: preview_deployments.id })
+    if (updated[0]) return
+    await removePreviewRuntime(appId, prNumber, newContainerRef)
+    throw new PreviewSupersededError()
+  }
   const assertStillWanted = async (): Promise<void> => {
     const [currentApp, current] = await Promise.all([
       getAppForPreview(db, appId),
@@ -766,12 +782,12 @@ export async function handlePreviewDeploy(
       })
 
       try {
-        await updatePreviewDeployment(db, previewId, {
+        await recordPreviewLive({
           head_sha: resolvedHeadSha,
-          status: "running",
           container_id: null,
         })
       } catch (error) {
+        if (error instanceof PreviewSupersededError) throw error
         await restorePreviousPreviewRoute({
           app,
           previewDomain,
@@ -921,12 +937,12 @@ export async function handlePreviewDeploy(
     })
 
     try {
-      await updatePreviewDeployment(db, previewId, {
+      await recordPreviewLive({
         head_sha: resolvedHeadSha,
-        status: "running",
         container_id: newContainerRef,
       })
     } catch (error) {
+      if (error instanceof PreviewSupersededError) throw error
       await restorePreviousPreviewRoute({
         app,
         previewDomain,

@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Hono } from "hono"
-import { eq } from "drizzle-orm"
-import { app_cloudflare_cdn, apps, type Db } from "@ploydok/db"
+import { z } from "zod"
+import { and, eq } from "drizzle-orm"
+import {
+  app_cloudflare_cdn,
+  apps,
+  cloudflare_tunnel_routes,
+  type Db,
+} from "@ploydok/db"
 import {
   getAppForUser,
   getAppForOwner,
@@ -11,12 +17,14 @@ import {
   CdnConfigSchema,
   cloudflareMinimumTtl,
   CloudflareManagedCdnSchema,
+  CloudflarePurgeSchema,
   type CdnConfig,
   type CloudflareManagedCdn,
   type CloudflareManagedCdnStatus,
 } from "@ploydok/shared"
 import { requireScope } from "../auth/require-scope"
 import type { AuthUser } from "../auth/middleware"
+import { syncAppRoutes } from "../caddy/app-routes"
 import { CaddyClient } from "../caddy/client"
 import {
   CloudflareClient,
@@ -28,18 +36,18 @@ import {
   assertZoneHost,
   checkConnection,
   cloudflareInput,
-  getCloudflareToken,
   getOrgCloudflareConnection,
   saveConnection,
   workspaceClient,
 } from "../cloudflare/connection"
 import { purgeCloudflareForApp } from "../cloudflare/purge"
-import { syncAppDomainAliases } from "../domains/routing"
-import { caddyStaticRootForApp } from "../worker/handlers/build-static"
 
 function getUser(c: { get: (key: string) => unknown }): AuthUser {
   return c.get("user") as AuthUser
 }
+
+// Lets an owner stop using Cloudflare here once it refuses access to the zone.
+const localDisable = z.object({ disable_locally: z.boolean().default(false) })
 
 export interface CdnRouterOptions {
   cloudflareFetch?: CloudflareFetch
@@ -76,65 +84,6 @@ function serializeCdnConfig(app: typeof apps.$inferSelect): CdnConfig {
     headers: parseHeaderConfig(app.cdn_headers),
     external_provider:
       app.cdn_external_provider === "cloudflare" ? "cloudflare" : null,
-  }
-}
-
-async function syncCdnToCaddy(
-  db: Db,
-  app: typeof apps.$inferSelect
-): Promise<void> {
-  if (!app.domain) return
-
-  if (app.build_method === "static") {
-    const site = {
-      root: caddyStaticRootForApp(app.id),
-      spaFallback: app.static_spa_fallback,
-    }
-    await caddyClient.upsertStaticRoute({
-      ...site,
-      appId: app.id,
-      host: app.domain,
-      cdn: app,
-    })
-    const aliases = await syncAppDomainAliases({
-      db,
-      appId: app.id,
-      static: site,
-      caddy: caddyClient,
-      cdn: app,
-    })
-    if (aliases.errors.length) throw new CloudflareError("CF_CADDY", 502)
-    return
-  }
-
-  const upstream =
-    (await caddyClient.getUpstream(app.id)) ??
-    (app.container_id
-      ? {
-          host: app.container_id,
-          port: app.healthcheck_port ?? app.runtime_port ?? 3000,
-        }
-      : null)
-
-  if (!upstream) return
-
-  await caddyClient.setUpstream(
-    app.id,
-    app.domain,
-    { host: upstream.host, port: upstream.port },
-    { cdn: app }
-  )
-
-  const domains = await listDomainsForApp(db, app.id)
-  for (const domain of domains) {
-    const domainUpstream = await caddyClient.getUpstream(`domain-${domain.id}`)
-    if (!domainUpstream) continue
-    await caddyClient.upsertRoute({
-      host: domain.hostname,
-      upstream: `${domainUpstream.host}:${domainUpstream.port}`,
-      appId: `domain-${domain.id}`,
-      middlewares: { cdn: app },
-    })
   }
 }
 
@@ -185,6 +134,38 @@ async function getCloudflareStatus(
 
 type App = typeof apps.$inferSelect
 
+/**
+ * The CDN only makes sense for a hostname this app answers. Anything else ends
+ * as "configured" in front of an empty page. A tunnel hostname has one possible
+ * target, so nobody has to know its cfargotunnel.com name.
+ */
+async function resolveOrigin(
+  db: Db,
+  app: App,
+  input: CloudflareManagedCdn
+): Promise<string> {
+  const [route] = await db
+    .select({ tunnelId: cloudflare_tunnel_routes.tunnel_id })
+    .from(cloudflare_tunnel_routes)
+    .where(
+      and(
+        eq(cloudflare_tunnel_routes.app_id, app.id),
+        eq(cloudflare_tunnel_routes.hostname, input.hostname),
+        eq(cloudflare_tunnel_routes.status, "configured")
+      )
+    )
+    .limit(1)
+  if (route) return route.tunnelId + ".cfargotunnel.com"
+  const attached =
+    app.domain === input.hostname ||
+    (await listDomainsForApp(db, app.id)).some(
+      (domain) => domain.hostname === input.hostname
+    )
+  if (!attached) throw new CloudflareError("CF_HOST_NOT_ATTACHED", 409)
+  if (!input.origin) throw new CloudflareError("CF_ORIGIN_REQUIRED")
+  return input.origin
+}
+
 async function prepareCloudflare(
   db: Db,
   app: App,
@@ -197,13 +178,13 @@ async function prepareCloudflare(
     throw new CloudflareError("CF_USE_WORKSPACE", 409)
   if (!input.api_token && !connection)
     throw new CloudflareError("CF_CONNECT_FIRST")
-  const client = new CloudflareClient(
-    input.api_token ?? (await getCloudflareToken(connection!)),
-    fetchFn
-  )
+  const client = input.api_token
+    ? new CloudflareClient(input.api_token, fetchFn)
+    : (await workspaceClient(db, app.project_id, fetchFn)).client
   const checked = input.api_token ? await checkConnection(client) : null
   const zone = await client.getZone(input.zone_id, connection?.account_id)
   assertZoneHost(zone, input.hostname)
+  const origin = await resolveOrigin(db, app, input)
   if (
     input.cache_ttl_s > 0 &&
     input.cache_ttl_s < cloudflareMinimumTtl(zone.plan)
@@ -217,7 +198,7 @@ async function prepareCloudflare(
   const dns = {
     zoneId: zone.id,
     hostname: input.hostname,
-    origin: input.origin,
+    origin,
     ownedId: same ? prior.dns_record_id : null,
   }
   const plan = await client.planProxy(dns)
@@ -258,7 +239,7 @@ async function applyCloudflare(
     zone_id: zone.id,
     zone_name: zone.name,
     hostname: input.hostname,
-    origin: input.origin,
+    origin: dns.origin,
     status: "syncing" as const,
     last_sync_error: null,
     updated_at: new Date(),
@@ -303,7 +284,7 @@ async function applyCloudflare(
         appId: app.id,
         zoneId: zone.id,
         hostname: input.hostname,
-        origin: input.origin,
+        origin: dns.origin,
         config: input,
       })
       await db
@@ -327,7 +308,7 @@ async function applyCloudflare(
         .where(where)
       step = "caddy"
     }
-    await syncCdnToCaddy(db, updated)
+    await syncAppRoutes(db, updated, caddyClient)
     await db
       .update(app_cloudflare_cdn)
       .set({
@@ -419,7 +400,7 @@ export function createCdnRouter(db: Db, opts: CdnRouterOptions = {}): Hono {
         CloudflareManagedCdnSchema,
         await c.req.json().catch(() => null)
       )
-      const { zone, plan } = await prepareCloudflare(
+      const { zone, dns, plan } = await prepareCloudflare(
         db,
         app,
         input,
@@ -430,7 +411,7 @@ export function createCdnRouter(db: Db, opts: CdnRouterOptions = {}): Hono {
         action: plan.action,
         type: plan.type,
         hostname: input.hostname,
-        origin: input.origin,
+        origin: dns.origin,
         ttl: input.cache_ttl_s,
         paths: input.cache_paths,
       })
@@ -497,7 +478,12 @@ export function createCdnRouter(db: Db, opts: CdnRouterOptions = {}): Hono {
     async (c) => {
       const app = await getAppForOwner(db, c.req.param("id")!, getUser(c).id)
       if (!app) throw new CloudflareError("CF_NOT_FOUND", 404)
+      const { paths } = cloudflareInput(
+        CloudflarePurgeSchema,
+        await c.req.json().catch(() => ({}))
+      )
       const ok = await purgeCloudflareForApp(db, app.id, {
+        paths,
         fetchFn: opts.cloudflareFetch,
         reportError: true,
       })
@@ -528,7 +514,7 @@ export function createCdnRouter(db: Db, opts: CdnRouterOptions = {}): Hono {
       )
     }
 
-    const parsed = CdnConfigSchema.safeParse(body)
+    const parsed = CdnConfigSchema.and(localDisable).safeParse(body)
     if (!parsed.success) {
       return c.json(
         {
@@ -554,6 +540,7 @@ export function createCdnRouter(db: Db, opts: CdnRouterOptions = {}): Hono {
       )
     }
 
+    let remoteRefusal: string | null = null
     if (app.cdn_mode === "external") {
       if (
         (user.token_scopes && !user.token_scopes.includes("admin:*")) ||
@@ -562,29 +549,35 @@ export function createCdnRouter(db: Db, opts: CdnRouterOptions = {}): Hono {
         throw new CloudflareError("CF_PERMISSION", 403)
       const current = await getCloudflareStatus(db, app.id)
       if (current.zone_id && current.status !== "disabled") {
-        const { client } = await workspaceClient(
-          db,
-          app.project_id,
-          opts.cloudflareFetch
-        )
         try {
+          const { client } = await workspaceClient(
+            db,
+            app.project_id,
+            opts.cloudflareFetch
+          )
           await client.disableCacheRule(current.zone_id, app.id)
         } catch (error) {
-          await db
-            .update(app_cloudflare_cdn)
-            .set({
-              status: "failed",
-              sync_step: "disable",
-              last_sync_error: cloudflareFailure(error),
-            })
-            .where(eq(app_cloudflare_cdn.app_id, app.id))
-          throw error
+          const refused =
+            error instanceof CloudflareError &&
+            [403, 404].includes(error.status)
+          if (!config.disable_locally || !refused) {
+            await db
+              .update(app_cloudflare_cdn)
+              .set({
+                status: "failed",
+                sync_step: "disable",
+                last_sync_error: cloudflareFailure(error),
+              })
+              .where(eq(app_cloudflare_cdn.app_id, app.id))
+            throw error
+          }
+          remoteRefusal = error.code
         }
         await db
           .update(app_cloudflare_cdn)
           .set({
             status: "disabled",
-            last_sync_error: null,
+            last_sync_error: remoteRefusal,
             sync_step: null,
             updated_at: new Date(),
           })
@@ -617,12 +610,14 @@ export function createCdnRouter(db: Db, opts: CdnRouterOptions = {}): Hono {
       )
     }
 
+    const remoteNotice = remoteRefusal ? { remote_rule_may_remain: true } : {}
     try {
-      await syncCdnToCaddy(db, updated)
+      await syncAppRoutes(db, updated, caddyClient)
     } catch (err) {
       return c.json(
         {
           ...serializeCdnConfig(updated),
+          ...remoteNotice,
           ready: false,
           warning: err instanceof Error ? err.message : "Caddy sync failed",
         },
@@ -630,7 +625,11 @@ export function createCdnRouter(db: Db, opts: CdnRouterOptions = {}): Hono {
       )
     }
 
-    return c.json({ ...serializeCdnConfig(updated), ready: true })
+    return c.json({
+      ...serializeCdnConfig(updated),
+      ...remoteNotice,
+      ready: true,
+    })
   })
 
   return router

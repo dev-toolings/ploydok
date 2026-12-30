@@ -167,12 +167,23 @@ function DatabaseMonitoringPanel({
     )
   }
 
+  if (!snapshot && isLoading) {
+    return (
+      <div
+        className="space-y-3"
+        aria-busy="true"
+        aria-label={t("detail.monitoringLoading")}
+      >
+        <div className="h-8 w-48 rounded skeleton-surface" />
+        <div className="h-48 rounded-2xl skeleton-surface" />
+      </div>
+    )
+  }
+
   if (!snapshot) {
     return (
       <div className="rounded-lg border border-border bg-muted/20 p-4 text-sm text-muted-foreground">
-        {isLoading
-          ? t("detail.monitoringLoading")
-          : t("detail.monitoringEmpty")}
+        {t("detail.monitoringEmpty")}
       </div>
     )
   }
@@ -238,7 +249,15 @@ function DatabaseDetailPage(): React.JSX.Element {
   if (isLoading) {
     return (
       <ShellPage title={t("detail.title")}>
-        <div className="text-muted-foreground">{t("common:loading")}</div>
+        <div
+          className="space-y-4"
+          aria-busy="true"
+          aria-label={t("common:loading")}
+        >
+          <div className="h-8 w-48 rounded skeleton-surface" />
+          <div className="h-40 rounded-lg skeleton-surface" />
+          <div className="h-64 rounded-lg skeleton-surface" />
+        </div>
       </ShellPage>
     )
   }

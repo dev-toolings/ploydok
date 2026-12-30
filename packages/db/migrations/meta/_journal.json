@@ -722,6 +722,27 @@
       "when": 1798493500000,
       "tag": "0103_cloudflare_native",
       "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1798580000000,
+      "tag": "0104_cloudflare_oauth",
+      "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1798666400000,
+      "tag": "0105_cron_monitoring",
+      "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1798666500000,
+      "tag": "0106_build_release",
+      "breakpoints": true
     }
   ]
 }

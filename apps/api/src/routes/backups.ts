@@ -10,7 +10,6 @@ import {
   backups,
   volume_backup_configs,
   volume_backups,
-  audit_log,
   projects,
   memberships,
   secrets,
@@ -18,7 +17,7 @@ import {
 } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { nanoid } from "nanoid"
-import { getAppForUser } from "@ploydok/db/queries"
+import { getAppForUser, insertAuditEntry } from "@ploydok/db/queries"
 import { S3EndpointSchema, tokenHasScope } from "@ploydok/shared"
 import { requireTotpVerified } from "../auth/second-factor"
 import { runBackupOnce } from "../databases/backup"
@@ -1333,7 +1332,7 @@ export function createBackupsRouter(db: Db): Hono<any, any, any> {
       const backup = backupRows[0]
       if (!backup || backup.database_id !== dbId) {
         try {
-          await db.insert(audit_log).values({
+          await insertAuditEntry(db, {
             user_id: user.id,
             action: "database.restore.rejected",
             target_type: "database",

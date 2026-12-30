@@ -148,7 +148,10 @@ function DeploymentsPage(): React.JSX.Element {
       eyebrow={organization?.name ?? t("eyebrow")}
       actions={me?.is_instance_admin ? <DeployCapacityDialog /> : null}
     >
-      <DeploymentSummary summary={deploymentsQuery.data?.summary} />
+      <DeploymentSummary
+        summary={deploymentsQuery.data?.summary}
+        loading={deploymentsQuery.isLoading}
+      />
 
       <section className="flex w-full flex-col rounded-2xl border border-[#ebebeb] pt-2 pb-3 dark:border-neutral-800">
         <div className="flex flex-col items-start gap-3 px-3 py-1 sm:flex-row sm:items-center sm:justify-between">
@@ -233,37 +236,44 @@ function DeploymentsPage(): React.JSX.Element {
 
 function DeploymentSummary({
   summary,
+  loading,
 }: {
   summary: WorkspaceDeploymentsSummary | undefined
+  loading: boolean
 }): React.JSX.Element | null {
   const { t } = useTranslation("workspace")
-  if (!summary) return null
+  if (!summary && !loading) return null
   const cards = [
-    { label: t("deployments.total"), value: summary.total },
+    { label: t("deployments.total"), value: summary?.total },
     {
       label: t("deployments.inProgress"),
-      value: summary.pending + summary.running,
+      value: summary && summary.pending + summary.running,
     },
     {
       label: t("deployments.successful"),
-      value: summary.succeeded + summary.succeededWithWarning,
+      value: summary && summary.succeeded + summary.succeededWithWarning,
     },
-    { label: t("deployments.failed"), value: summary.failed },
+    { label: t("deployments.failed"), value: summary?.failed },
   ]
 
   return (
     <section
       className="grid grid-cols-2 gap-4 lg:grid-cols-4"
       aria-label={t("deployments.summary")}
+      aria-busy={loading}
     >
       {cards.map((card) => (
         <div key={card.label} className="rounded-2xl bg-panel p-4">
           <p className="text-sm font-medium text-muted-foreground">
             {card.label}
           </p>
-          <p className="text-2xl leading-[34px] font-medium text-foreground tabular-nums">
-            {card.value}
-          </p>
+          {summary ? (
+            <p className="text-2xl leading-[34px] font-medium text-foreground tabular-nums">
+              {card.value}
+            </p>
+          ) : (
+            <div className="my-[3px] h-7 w-16 rounded skeleton-surface" />
+          )}
         </div>
       ))}
     </section>

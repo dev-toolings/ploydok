@@ -4,13 +4,11 @@ import { useTranslation } from "react-i18next"
 import {
   RiCloseLine,
   RiCloudLine,
+  RiDeleteBin6Line,
   RiExternalLinkLine,
-  RiFlashlightLine,
   RiQuestionLine,
-  RiSave3Line,
 } from "@remixicon/react"
 import { Alert, AlertDescription } from "@workspace/ui/components/alert"
-import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
   Card,
@@ -39,6 +37,7 @@ import {
   cloudflareZoneForHostname,
 } from "@ploydok/shared"
 import i18n from "../../lib/i18n"
+import { useDomainAccess } from "../../lib/domains"
 import { useCurrentOrganizationSlug } from "../../lib/organizations"
 import {
   cloudflareMessage,
@@ -46,11 +45,11 @@ import {
   useZones,
 } from "../../lib/cloudflare"
 import { Choice, Confirmation, Problem } from "../cloudflare/Controls"
+import { PurgeDialog } from "../cloudflare/PurgeDialog"
 import {
   useAppCdn,
   useAppCloudflareCdn,
   usePreviewCloudflareCdn,
-  usePurgeAppCloudflareCdn,
   useUpdateAppCdn,
   useUpdateAppCloudflareCdn,
 } from "../../lib/apps"
@@ -113,10 +112,10 @@ function parseHeaders(value: string): Record<string, string> {
 export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
   const { t } = useTranslation(["apps", "common"])
   const { data, isLoading, error } = useAppCdn(appId)
-  const { data: cloudflare } = useAppCloudflareCdn(appId)
+  const { data: cloudflare, isLoading: cloudflareLoading } =
+    useAppCloudflareCdn(appId)
   const update = useUpdateAppCdn()
   const updateCloudflare = useUpdateAppCloudflareCdn()
-  const purgeCloudflare = usePurgeAppCloudflareCdn(appId)
   const config = data ?? DEFAULT_CDN_CONFIG
   const [mode, setMode] = React.useState<CdnMode>(config.mode)
   const [ttl, setTtl] = React.useState(String(config.cache_ttl_s))
@@ -143,16 +142,48 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
   const [cloudflareOrigin, setCloudflareOrigin] = React.useState("")
   const [formError, setFormError] = React.useState<string | null>(null)
   const [guideOpen, setGuideOpen] = React.useState(false)
+  const access = useDomainAccess(mode === "external" ? appId : "")
   const zone =
     zones.data?.find((z) => z.id === cloudflareZoneId) ??
     cloudflareZoneForHostname(zones.data ?? [], cloudflareHostname) ??
     (zones.data?.length === 1 ? zones.data[0] : undefined)
+  // Only a hostname this app answers can be cached. A tunnel sets its origin.
+  // Until both lists arrive, the saved settings stand in: the fields must not
+  // show one value and then another on every page load.
+  const loaded = access.data && zones.data
+  const saved = cloudflare?.hostname
+    ? [
+        {
+          hostname: cloudflare.hostname,
+          tunnel: !!cloudflare.origin?.endsWith(".cfargotunnel.com"),
+        },
+      ]
+    : []
+  const hostnames = loaded
+    ? access.data
+        .filter(
+          (row) =>
+            row.tunnel !== "pending" &&
+            row.tunnel !== "failed" &&
+            cloudflareZoneForHostname(zones.data, row.hostname)
+        )
+        .map((row) => ({ hostname: row.hostname, tunnel: !!row.tunnel }))
+    : saved
+  const viaTunnel = hostnames.some(
+    (row) => row.hostname === cloudflareHostname && row.tunnel
+  )
   const minimum = cloudflareMinimumTtl(zone?.plan)
+  // Cloudflare refuses access to the zone: only a local disable can succeed.
+  // A running retry clears the error, so read the choice from its variables.
+  const zoneRefused = update.isPending
+    ? !!update.variables.disableLocally
+    : !!update.error &&
+      [403, 404].includes(update.error.status) &&
+      update.error.code.startsWith("CF_")
   const pending =
     update.isPending ||
     updateCloudflare.isPending ||
-    preview.isPending ||
-    purgeCloudflare.isPending
+    preview.isPending
   const changeMode = (next: CdnMode) => {
     setMode(next)
     setFormError(null)
@@ -163,6 +194,8 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
       setTtl(String(config.cache_ttl_s))
       setPathsText(pathsToText(config.cache_paths))
     }
+    // The field is hidden when off: drop an unsaved, possibly invalid edit.
+    if (next === "off") setHeadersText(headersToText(config.headers))
   }
 
   React.useEffect(() => {
@@ -182,13 +215,6 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
     setCloudflareHostname(cloudflare.hostname ?? "")
     setCloudflareOrigin(cloudflare.origin ?? "")
   }, [cloudflare])
-
-  const statusLabel =
-    mode === "internal"
-      ? t("cdn.statusInternal")
-      : mode === "external"
-        ? t("cdn.statusExternal")
-        : t("cdn.off")
 
   const handleSave = (): void => {
     setFormError(null)
@@ -222,7 +248,7 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
         setFormError(t("cdn.hostnameRequired"))
         return
       }
-      if (!cloudflareOrigin.trim()) {
+      if (!viaTunnel && !cloudflareOrigin.trim()) {
         setFormError(t("cdn.originRequired"))
         return
       }
@@ -234,7 +260,7 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
         zone_id: zone.id,
         zone_name: zone.name,
         hostname: cloudflareHostname.trim().toLowerCase(),
-        origin: cloudflareOrigin.trim(),
+        ...(viaTunnel ? {} : { origin: cloudflareOrigin.trim() }),
         cache_ttl_s: ttlSeconds,
         cache_paths: cachePaths,
         cache_all: !cachePaths.length || cachePaths.includes("/*"),
@@ -264,7 +290,7 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
   }
 
   if (isLoading) {
-    return <Skeleton className="h-96 rounded-lg" />
+    return <Skeleton className="h-20 rounded-2xl" />
   }
 
   if (error) {
@@ -278,340 +304,330 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
   return (
     <>
       <Card data-app-id={appId} aria-label={t("cdn.title")}>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <RiCloudLine className="size-4" aria-hidden="true" />
-            {t("cdn.cachingTitle")}
+        <CardHeader className="max-sm:has-data-[slot=card-action]:grid-cols-1">
+          <CardTitle>
+            <h2>{t("cdn.cachingTitle")}</h2>
           </CardTitle>
-          <CardDescription>{t("cdn.description")}</CardDescription>
-          <CardAction className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setGuideOpen(true)}
+          <CardDescription>{t(`cdn.modeHint.${mode}`)}</CardDescription>
+          <CardAction className="max-sm:col-start-1 max-sm:row-span-1 max-sm:row-start-3 max-sm:mt-2 max-sm:justify-self-start">
+            <Select
+              value={mode}
+              onValueChange={(value) => changeMode(value as CdnMode)}
             >
-              <RiQuestionLine className="size-4" aria-hidden="true" />
-              {t("cdn.guide")}
-            </Button>
-            <Badge variant={mode === "off" ? "outline" : "secondary"}>
-              {statusLabel}
-            </Badge>
+              <SelectTrigger
+                id="cdn-mode"
+                className="w-44"
+                aria-label={t("cdn.mode")}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="off">{t("cdn.off")}</SelectItem>
+                <SelectItem value="internal">{t("cdn.internal")}</SelectItem>
+                <SelectItem value="external">{t("cdn.external")}</SelectItem>
+              </SelectContent>
+            </Select>
           </CardAction>
         </CardHeader>
 
-        <CardContent className="space-y-5">
-          {data?.warning ? (
-            <Alert>
-              <AlertDescription>
-                {data.warning.startsWith("CF_")
-                  ? cloudflareMessage(data.warning)
-                  : data.warning}
-              </AlertDescription>
-            </Alert>
-          ) : null}
-
-          <div className="grid gap-4 md:grid-cols-[220px_1fr]">
-            <div className="space-y-2">
-              <Label htmlFor="cdn-mode">{t("cdn.mode")}</Label>
-              <Select
-                value={mode}
-                onValueChange={(value) => changeMode(value as CdnMode)}
-              >
-                <SelectTrigger id="cdn-mode">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="off">{t("cdn.off")}</SelectItem>
-                  <SelectItem value="internal">{t("cdn.internal")}</SelectItem>
-                  <SelectItem value="external">{t("cdn.external")}</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+        {(mode !== "off" || data?.warning || formError) && (
+          <CardContent className="space-y-5">
+            {data?.warning ? (
+              <Alert>
+                <AlertDescription>
+                  {data.warning.startsWith("CF_")
+                    ? cloudflareMessage(data.warning)
+                    : data.warning}
+                </AlertDescription>
+              </Alert>
+            ) : null}
 
             {mode === "external" ? (
               <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor="cdn-provider">{t("cdn.provider")}</Label>
-                  <Input
-                    id="cdn-provider"
-                    value={t("cdn.cloudflareManaged")}
-                    disabled
-                    readOnly
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="cloudflare-status">{t("cdn.syncStatus")}</Label>
-                  <Input
-                    id="cloudflare-status"
-                    value={
-                      cloudflare?.status
-                        ? t("cloudflare:syncState." + cloudflare.status)
-                        : t("cdn.notConfigured")
+                <div className="space-y-4 md:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                    <p className="text-sm">
+                      <span className="text-muted-foreground">
+                        {t("cdn.syncStatus")}
+                      </span>{" "}
+                      <span className="font-medium">
+                        {cloudflare?.status ? (
+                          t("cloudflare:syncState." + cloudflare.status)
+                        ) : cloudflareLoading ? (
+                          <span
+                            aria-busy="true"
+                            className="inline-block h-4 w-24 rounded align-middle skeleton-surface"
+                          />
+                        ) : (
+                          t("cdn.notConfigured")
+                        )}
+                      </span>
+                    </p>
+                    <div className="flex items-center gap-3">
+                      {orgSlug && (
+                        <Link
+                          className="text-sm font-medium underline underline-offset-2"
+                          to="/orgs/$orgSlug/cloudflare"
+                          params={{ orgSlug }}
+                          search={{ tab: "connection" }}
+                        >
+                          {t(
+                            connection.data?.connected
+                              ? "cloudflare:manage"
+                              : "cloudflare:connect"
+                          )}
+                        </Link>
+                      )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setGuideOpen(true)}
+                      >
+                        <RiQuestionLine className="size-4" aria-hidden="true" />
+                        {t("cdn.guide")}
+                      </Button>
+                    </div>
+                  </div>
+                  <Problem
+                    error={connection.error ?? zones.error}
+                    retry={() =>
+                      void (connection.error
+                        ? connection.refetch()
+                        : zones.refetch())
                     }
-                    disabled
-                    readOnly
+                    busy={connection.isFetching || zones.isFetching}
                   />
+                  {(connection.isLoading || zones.isLoading) && (
+                    <div className="space-y-2">
+                      <Label>{t("cloudflare:zone")}</Label>
+                      <Skeleton aria-busy="true" className="h-8" />
+                    </div>
+                  )}
+                  {zones.data && (
+                    <Choice
+                      label={t("cloudflare:zone")}
+                      value={zone?.id ?? ""}
+                      placeholder={t("cloudflare:chooseZone")}
+                      onChange={(id) => {
+                        setCloudflareZoneId(id)
+                        setCloudflareHostname("")
+                      }}
+                      options={zones.data.map((z) => ({
+                        value: z.id,
+                        label: z.name + (z.plan ? " · " + z.plan : ""),
+                      }))}
+                    />
+                  )}
                 </div>
-              </div>
-            ) : (
-              <div className="grid gap-4 sm:grid-cols-3">
-                <Metric
-                  icon={<RiFlashlightLine className="size-4" />}
-                  label={t("cdn.cache")}
-                  value={mode === "internal" ? t("cdn.caddy") : t("cdn.disabled")}
-                />
-                <Metric
-                  icon={<RiSave3Line className="size-4" />}
-                  label={t("cdn.compression")}
-                  value={compression ? t("common:on") : t("common:off")}
-                />
-                <Metric
-                  icon={<RiExternalLinkLine className="size-4" />}
-                  label={t("cdn.imageVariants")}
-                  value={imageOptim ? t("common:on") : t("common:off")}
-                />
-              </div>
-            )}
-          </div>
-
-          {mode === "external" ? (
-            <div className="grid gap-4 md:grid-cols-2">
-              <div className="space-y-2 md:col-span-2">
-                {orgSlug && (
-                  <Link
-                    className="text-sm font-medium underline underline-offset-2"
-                    to="/orgs/$orgSlug/cloudflare"
-                    params={{ orgSlug }}
-                    search={{ tab: "connection" }}
-                  >
-                    {t(
-                      connection.data?.connected
-                        ? "cloudflare:manage"
-                        : "cloudflare:connect"
-                    )}
-                  </Link>
-                )}
-                <Problem
-                  error={connection.error ?? zones.error}
-                  retry={() =>
-                    void (connection.error
-                      ? connection.refetch()
-                      : zones.refetch())
-                  }
-                  busy={connection.isFetching || zones.isFetching}
-                />
-                {zones.isLoading && (
-                  <Skeleton aria-busy="true" className="h-10" />
-                )}
-                {zones.data && (
+                <div className="space-y-2">
                   <Choice
-                    label={t("cloudflare:zone")}
-                    value={zone?.id ?? ""}
-                    placeholder={t("cloudflare:chooseZone")}
-                    onChange={setCloudflareZoneId}
-                    options={zones.data.map((z) => ({
-                      value: z.id,
-                      label: z.name + (z.plan ? " · " + z.plan : ""),
+                    label={t("cdn.proxiedHostname")}
+                    value={cloudflareHostname}
+                    placeholder={t("cdn.chooseHostname")}
+                    onChange={(hostname) => {
+                      setCloudflareHostname(hostname)
+                      setCloudflareZoneId("")
+                      setFormError(null)
+                    }}
+                    options={hostnames.map((row) => ({
+                      value: row.hostname,
+                      label: row.hostname,
                     }))}
                   />
-                )}
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="cloudflare-hostname">
-                  {t("cdn.proxiedHostname")}
-                </Label>
-                <Input
-                  id="cloudflare-hostname"
-                  value={cloudflareHostname}
-                  placeholder="app.example.com"
-                  onChange={(event) => {
-                    setCloudflareHostname(event.target.value)
-                    setFormError(null)
-                    if (
-                      cloudflareZoneForHostname(
-                        zones.data ?? [],
-                        event.target.value
-                      )
-                    )
-                      setCloudflareZoneId("")
-                  }}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="cloudflare-origin">
-                  {t("cdn.originTarget")}
-                </Label>
-                <Input
-                  id="cloudflare-origin"
-                  value={cloudflareOrigin}
-                  placeholder={t("cdn.originPlaceholder")}
-                  onChange={(event) => {
-                    setCloudflareOrigin(event.target.value)
-                    setFormError(null)
-                  }}
-                />
-              </div>
-              {cloudflare?.status && cloudflare.status !== "disabled" && (
-                <div
-                  className="space-y-2 rounded-lg bg-panel-inset p-3 text-xs md:col-span-2"
-                  role="status"
-                >
-                  <p>
-                    {t("cloudflare:step.cache")} · {t("cloudflare:step.dns")} ·{" "}
-                    {t("cloudflare:step.caddy")}
-                  </p>
-                  {cloudflare.sync_step && (
-                    <p className="font-medium">
-                      {t("cloudflare:currentStep", {
-                        step: t("cloudflare:step." + cloudflare.sync_step),
-                      })}
-                    </p>
-                  )}
-                  {cloudflare.last_sync_error && (
-                    <Problem error={cloudflare.last_sync_error} />
-                  )}
-                  {cloudflare.last_purge_error && (
-                    <Problem error={cloudflare.last_purge_error} />
-                  )}
-                  {cloudflare.last_purged_at && (
-                    <p>
-                      {t("cloudflare:lastPurge", {
-                        date: new Date(
-                          cloudflare.last_purged_at
-                        ).toLocaleString(i18n.language),
-                      })}
+                  <Problem
+                    error={access.error}
+                    retry={() => void access.refetch()}
+                    busy={access.isFetching}
+                  />
+                  {loaded && !hostnames.length && (
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      {t("cdn.noHostname")}
                     </p>
                   )}
                 </div>
+                <div className="space-y-2">
+                  <Label htmlFor="cloudflare-origin">
+                    {t("cdn.originTarget")}
+                  </Label>
+                  <Input
+                    id="cloudflare-origin"
+                    value={viaTunnel ? t("cdn.originTunnel") : cloudflareOrigin}
+                    disabled={viaTunnel}
+                    placeholder={t("cdn.originPlaceholder")}
+                    onChange={(event) => {
+                      setCloudflareOrigin(event.target.value)
+                      setFormError(null)
+                    }}
+                  />
+                </div>
+                {cloudflare?.status && cloudflare.status !== "disabled" && (
+                  <div
+                    className="space-y-2 rounded-lg bg-panel-inset p-3 text-xs md:col-span-2"
+                    role="status"
+                  >
+                    <p>
+                      {t("cloudflare:step.cache")} · {t("cloudflare:step.dns")}{" "}
+                      · {t("cloudflare:step.caddy")}
+                    </p>
+                    {cloudflare.sync_step && (
+                      <p className="font-medium">
+                        {t("cloudflare:currentStep", {
+                          step: t("cloudflare:step." + cloudflare.sync_step),
+                        })}
+                      </p>
+                    )}
+                    {cloudflare.last_sync_error && (
+                      <Problem error={cloudflare.last_sync_error} />
+                    )}
+                    {cloudflare.last_purge_error && (
+                      <Problem error={cloudflare.last_purge_error} />
+                    )}
+                    {cloudflare.last_purged_at && (
+                      <p>
+                        {t("cloudflare:lastPurge", {
+                          date: new Date(
+                            cloudflare.last_purged_at
+                          ).toLocaleString(i18n.language),
+                        })}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : null}
+
+            {mode !== "off" && (
+              <>
+                {mode === "internal" && (
+                  <div className="divide-y divide-border rounded-lg bg-panel-inset px-3 shadow-[0_1px_1px_0_#0000000d] dark:shadow-[0_1px_1px_0_#00000024]">
+                    <ToggleRow
+                      id="cdn-compression"
+                      title={t("cdn.compression")}
+                      description={t("cdn.compressionDesc")}
+                      checked={compression}
+                      onCheckedChange={setCompression}
+                    />
+                    <ToggleRow
+                      id="cdn-image-optim"
+                      title={t("cdn.imageOptim")}
+                      description={t("cdn.imageOptimDesc")}
+                      checked={imageOptim}
+                      onCheckedChange={setImageOptim}
+                    />
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <Label htmlFor="cdn-ttl">{t("cdn.ttl")}</Label>
+                  <Input
+                    id="cdn-ttl"
+                    numeric
+                    min={0}
+                    max={86400}
+                    value={ttl}
+                    className="max-w-40"
+                    onChange={(event) => {
+                      setTtl(event.target.value)
+                      setFormError(null)
+                    }}
+                  />
+                  {mode === "external" && (
+                    <p className="text-xs text-muted-foreground">
+                      {t("cloudflare:minimum", { seconds: minimum })}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="cdn-paths">{t("cdn.cachePaths")}</Label>
+                  <Textarea
+                    id="cdn-paths"
+                    value={pathsText}
+                    placeholder={"/assets/*\n/images/*"}
+                    className="min-h-20 font-mono text-sm"
+                    onChange={(event) => {
+                      setPathsText(event.target.value)
+                      setFormError(null)
+                    }}
+                  />
+                  {mode === "external" && (
+                    <p className="text-xs text-muted-foreground">
+                      {t("cloudflare:pathsHint")}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="cdn-headers">{t("cdn.headersJson")}</Label>
+                  <Textarea
+                    id="cdn-headers"
+                    value={headersText}
+                    placeholder={`{\n  "X-Content-Type-Options": "nosniff"\n}`}
+                    className="min-h-28 font-mono text-sm"
+                    onChange={(event) => {
+                      setHeadersText(event.target.value)
+                      setFormError(null)
+                    }}
+                  />
+                </div>
+              </>
+            )}
+
+            {formError ? (
+              <p role="alert" className="text-sm text-destructive">
+                {formError}
+              </p>
+            ) : null}
+          </CardContent>
+        )}
+
+        {(mode !== "off" || config.mode !== "off") && (
+          <CardFooter className="flex flex-wrap justify-end gap-2">
+            {mode === "external" &&
+              config.mode === "external" &&
+              cloudflare?.status &&
+              !["disabled", "syncing"].includes(cloudflare.status) &&
+              cloudflare.sync_step !== "disable" && (
+                <Button
+                  variant="outline"
+                  type="button"
+                  disabled={pending && !updateCloudflare.isPending}
+                  loading={updateCloudflare.isPending && !review}
+                  onClick={() => updateCloudflare.mutate({ appId, sync: true })}
+                >
+                  {cloudflare.status === "failed"
+                    ? t("cloudflare:resume")
+                    : t("cloudflare:resync")}
+                </Button>
               )}
-            </div>
-          ) : null}
-
-          <div className="grid gap-4 md:grid-cols-2">
-            <div className="space-y-2">
-              <Label htmlFor="cdn-ttl">{t("cdn.ttl")}</Label>
-              <Input
-                id="cdn-ttl"
-                type="number"
-                min={0}
-                max={86400}
-                value={ttl}
-                disabled={mode === "off"}
-                onChange={(event) => {
-                  setTtl(event.target.value)
-                  setFormError(null)
-                }}
-              />
-              {mode === "external" && (
-                <p className="text-xs text-muted-foreground">
-                  {t("cloudflare:minimum", { seconds: minimum })}
-                </p>
-              )}
-            </div>
-
-            <ToggleRow
-              id="cdn-compression"
-              title={t("cdn.compression")}
-              description={t("cdn.compressionDesc")}
-              checked={compression}
-              disabled={mode !== "internal"}
-              onCheckedChange={setCompression}
-            />
-
-            <div className="space-y-2 md:col-span-2">
-              <Label htmlFor="cdn-paths">{t("cdn.cachePaths")}</Label>
-              <Textarea
-                id="cdn-paths"
-                value={pathsText}
-                disabled={mode === "off"}
-                placeholder={"/assets/*\n/images/*"}
-                className="min-h-24 font-mono text-sm"
-                onChange={(event) => {
-                  setPathsText(event.target.value)
-                  setFormError(null)
-                }}
-              />
-              {mode === "external" && (
-                <p className="text-xs text-muted-foreground">
-                  {t("cloudflare:pathsHint")}
-                </p>
-              )}
-            </div>
-
-            <ToggleRow
-              id="cdn-image-optim"
-              title={t("cdn.imageOptim")}
-              description={t("cdn.imageOptimDesc")}
-              checked={imageOptim}
-              disabled={mode !== "internal"}
-              onCheckedChange={setImageOptim}
-            />
-          </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="cdn-headers">{t("cdn.headersJson")}</Label>
-            <Textarea
-              id="cdn-headers"
-              value={headersText}
-              placeholder={`{\n  "Cache-Control": "public, max-age=300",\n  "X-Content-Type-Options": "nosniff"\n}`}
-              className="min-h-32 font-mono text-sm"
-              onChange={(event) => setHeadersText(event.target.value)}
-            />
-          </div>
-
-          {formError ? (
-            <p role="alert" className="text-sm text-destructive">
-              {formError}
-            </p>
-          ) : null}
-        </CardContent>
-
-        <CardFooter className="flex flex-wrap justify-end gap-2">
-          {mode === "external" &&
-            config.mode === "external" &&
-            cloudflare?.status &&
-            !["disabled", "syncing"].includes(cloudflare.status) &&
-            cloudflare.sync_step !== "disable" && (
+            {mode === "external" && cloudflare?.configured ? (
               <Button
                 variant="outline"
-                type="button"
-                disabled={pending && !updateCloudflare.isPending}
-                loading={updateCloudflare.isPending && !review}
-                onClick={() => updateCloudflare.mutate({ appId, sync: true })}
+                className="border-transparent bg-cloudflare text-neutral-950 hover:border-transparent hover:bg-cloudflare/85 dark:border-transparent dark:bg-cloudflare dark:hover:bg-cloudflare/85"
+                onClick={() => setPurge(true)}
+                disabled={pending}
               >
-                {cloudflare.status === "failed"
-                  ? t("cloudflare:resume")
-                  : t("cloudflare:resync")}
+                <RiDeleteBin6Line className="size-4" aria-hidden="true" />
+                {t("cloudflare:apps.purge")}
               </Button>
-            )}
-          {mode === "external" && cloudflare?.configured ? (
+            ) : null}
             <Button
-              variant="outline"
-              onClick={() => {
-                purgeCloudflare.reset()
-                setPurge(true)
-              }}
-              disabled={pending}
+              onClick={handleSave}
+              disabled={
+                (mode === "external" && !connection.data?.connected) ||
+                (pending && !preview.isPending && !update.isPending)
+              }
+              loading={preview.isPending || (update.isPending && !disable)}
             >
-              {purgeCloudflare.isPending ? t("cdn.purging") : t("cdn.purgeCloudflare")}
+              {update.isPending || updateCloudflare.isPending
+                ? t("cdn.saving")
+                : mode === "external"
+                  ? t("cloudflare:reviewCdn")
+                  : t("cdn.saveCdn")}
             </Button>
-          ) : null}
-          <Button
-            onClick={handleSave}
-            disabled={
-              (mode === "external" && !connection.data?.connected) ||
-              (pending && !preview.isPending && !update.isPending)
-            }
-            loading={preview.isPending || (update.isPending && !disable)}
-          >
-            {update.isPending || updateCloudflare.isPending
-              ? t("cdn.saving")
-              : mode === "external"
-                ? t("cloudflare:reviewCdn")
-                : t("cdn.saveCdn")}
-          </Button>
-        </CardFooter>
+          </CardFooter>
+        )}
       </Card>
       {review && preview.data && (
         <Confirmation
@@ -619,7 +635,7 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
           description={t("cloudflare:review." + preview.data.action, {
             type: preview.data.type,
             host: review.hostname,
-            origin: review.origin,
+            origin: preview.data.origin,
           })}
           pending={updateCloudflare.isPending}
           error={updateCloudflare.error}
@@ -645,32 +661,28 @@ export function CdnSection({ appId }: { appId: string }): React.JSX.Element {
       {disable && (
         <Confirmation
           title={t("cloudflare:disableTitle")}
-          description={t("cloudflare:disableHint")}
+          description={t(
+            zoneRefused
+              ? "cloudflare:disableLocallyHint"
+              : "cloudflare:disableHint"
+          )}
+          confirm={zoneRefused ? t("cloudflare:disableLocally") : undefined}
           pending={update.isPending}
           error={update.error}
           onClose={() => setDisable(null)}
           onConfirm={() =>
             update.mutate(
-              { appId, config: disable },
+              { appId, config: disable, disableLocally: zoneRefused },
               { onSuccess: () => setDisable(null) }
             )
           }
         />
       )}
-      {purge && (
-        <Confirmation
-          title={t("cdn.purgeCloudflare")}
-          description={t("cloudflare:purgeHint", {
-            host: cloudflare?.hostname,
-          })}
-          pending={purgeCloudflare.isPending}
-          error={purgeCloudflare.error}
+      {purge && cloudflare?.hostname && (
+        <PurgeDialog
+          appId={appId}
+          host={cloudflare.hostname}
           onClose={() => setPurge(false)}
-          onConfirm={() =>
-            purgeCloudflare.mutate(undefined, {
-              onSuccess: () => setPurge(false),
-            })
-          }
         />
       )}
       <CloudflareGuideAside open={guideOpen} onOpenChange={setGuideOpen} />
@@ -723,8 +735,8 @@ function CloudflareGuideAside({
         aria-hidden={!open}
         inert={!open}
         className={[
-          "fixed inset-y-0 right-0 z-50 flex w-full max-w-[520px] flex-col border-l border-border bg-background shadow-2xl transition-transform duration-200 ease-out",
-          open ? "translate-x-0" : "translate-x-full",
+          "fixed inset-y-0 right-0 z-50 flex w-full max-w-[520px] flex-col border-l border-border bg-background transition-transform duration-200 ease-out",
+          open ? "translate-x-0 shadow-2xl" : "translate-x-full",
         ].join(" ")}
       >
         <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
@@ -1081,53 +1093,26 @@ function PermissionLine({
   )
 }
 
-function Metric({
-  icon,
-  label,
-  value,
-}: {
-  icon: React.ReactNode
-  label: string
-  value: string
-}): React.JSX.Element {
-  return (
-    <div className="rounded-lg border border-border bg-muted/30 p-3">
-      <div className="mb-2 flex size-7 items-center justify-center rounded-md border border-border bg-background text-muted-foreground">
-        {icon}
-      </div>
-      <p className="text-xs font-medium">{label}</p>
-      <p className="mt-0.5 text-[11px] text-muted-foreground">{value}</p>
-    </div>
-  )
-}
-
 function ToggleRow({
   id,
   title,
   description,
   checked,
-  disabled,
   onCheckedChange,
 }: {
   id: string
   title: string
   description: string
   checked: boolean
-  disabled?: boolean
   onCheckedChange: (checked: boolean) => void
 }): React.JSX.Element {
   return (
-    <div className="flex min-h-20 items-center justify-between gap-4 rounded-lg border border-border px-3 py-2">
+    <div className="flex items-center justify-between gap-4 py-3">
       <div className="space-y-1">
         <Label htmlFor={id}>{title}</Label>
         <p className="text-xs text-muted-foreground">{description}</p>
       </div>
-      <Switch
-        id={id}
-        checked={checked}
-        disabled={disabled}
-        onCheckedChange={onCheckedChange}
-      />
+      <Switch id={id} checked={checked} onCheckedChange={onCheckedChange} />
     </div>
   )
 }

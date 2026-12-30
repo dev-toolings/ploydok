@@ -183,13 +183,6 @@ describe("resolveTopbarBreadcrumb", () => {
     ])
   })
 
-  it("builds the marketplace breadcrumb under Workspace", () => {
-    expect(resolveTopbarBreadcrumb("/orgs/acme/marketplace", null)).toEqual([
-      { label: "Workspace" },
-      { label: "Marketplace" },
-    ])
-  })
-
   it("builds new workspace-group breadcrumbs", () => {
     expect(resolveTopbarBreadcrumb("/orgs/acme/deployments", null)).toEqual([
       { label: "Workspace" },
@@ -210,9 +203,9 @@ describe("resolveTopbarBreadcrumb", () => {
       { label: "Platform" },
       { label: "Shared env" },
     ])
-    expect(resolveTopbarBreadcrumb("/scheduled-jobs", null)).toEqual([
-      { label: "Platform" },
-      { label: "Scheduled jobs" },
+    expect(resolveTopbarBreadcrumb("/crons", null)).toEqual([
+      { label: "Workspace" },
+      { label: "Crons" },
     ])
     expect(resolveTopbarBreadcrumb("/event-webhooks", null)).toEqual([
       { label: "Platform" },

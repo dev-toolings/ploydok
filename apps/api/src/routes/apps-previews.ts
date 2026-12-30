@@ -9,6 +9,7 @@ import {
 import { enqueuePreviewIntent } from "../worker/preview-intents"
 import { previewTeardown } from "../worker/queues"
 import type { AuthUser } from "../auth/middleware"
+import { requireScope } from "../auth/require-scope"
 import { childLogger } from "../logger"
 
 const log = childLogger("route:apps-previews")
@@ -23,7 +24,7 @@ export function createPreviewsRoute(db: Db): Hono {
   /**
    * GET /apps/:appId/previews — list preview deployments for an app
    */
-  router.get("/:appId/previews", async (c) => {
+  router.get("/:appId/previews", requireScope("apps:read"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("appId")
 
@@ -39,7 +40,7 @@ export function createPreviewsRoute(db: Db): Hono {
   /**
    * GET /apps/:appId/previews/:prNumber — get a specific preview deployment
    */
-  router.get("/:appId/previews/:prNumber", async (c) => {
+  router.get("/:appId/previews/:prNumber", requireScope("apps:read"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("appId")
     const prNumber = parseInt(c.req.param("prNumber"), 10)
@@ -60,7 +61,7 @@ export function createPreviewsRoute(db: Db): Hono {
   /**
    * POST /apps/:appId/previews/:prNumber/teardown — manually teardown a preview
    */
-  router.post("/:appId/previews/:prNumber/teardown", async (c) => {
+  router.post("/:appId/previews/:prNumber/teardown", requireScope("apps:deploy"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("appId")
     const prNumber = parseInt(c.req.param("prNumber"), 10)

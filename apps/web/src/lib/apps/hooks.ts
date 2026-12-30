@@ -25,6 +25,7 @@ import type {
   CdnConfig,
   CloudflareManagedCdn,
   CloudflareManagedCdnStatus,
+  CloudflarePurge,
 } from "@ploydok/shared"
 import type {
   AppDetail,
@@ -496,6 +497,7 @@ export function useUpdateAppCaddyExtra() {
 export type AppCdnConfig = CdnConfig & {
   ready?: boolean
   warning?: string
+  remote_rule_may_remain?: boolean
 }
 
 export function useAppCdn(appId: string) {
@@ -512,19 +514,22 @@ export function useUpdateAppCdn() {
   return useMutation<
     AppCdnConfig,
     ApiError,
-    { appId: string; config: CdnConfig }
+    { appId: string; config: CdnConfig; disableLocally?: boolean }
   >({
-    mutationFn: ({ appId, config }) =>
+    mutationFn: ({ appId, config, disableLocally }) =>
       apiFetch<AppCdnConfig>(`/apps/${appId}/cdn`, {
         method: "PUT",
-        body: config,
+        body: disableLocally ? { ...config, disable_locally: true } : config,
         headers: { "content-type": "application/json" },
       }),
     onSuccess: (data, { appId }) => {
       if (data.ready === false) {
         toast.warning(i18n.t("apps:toasts.cdnSavedPending"))
-      } else {
+      } else if (!data.remote_rule_may_remain) {
         toast.success(i18n.t("apps:toasts.cdnUpdated"))
+      }
+      if (data.remote_rule_may_remain) {
+        toast.warning(i18n.t("cloudflare:disabledLocally"))
       }
       qc.setQueryData(["apps", appId, "cdn"], data)
       invalidateGetCache(`/apps/${appId}`)
@@ -549,7 +554,11 @@ export function useAppCloudflareCdn(appId: string) {
 export function usePreviewCloudflareCdn(appId: string) {
   return useMutation({
     mutationFn: (config: CloudflareManagedCdn) =>
-      apiFetch<{ type: string; action: "keep" | "create" | "update" }>(
+      apiFetch<{
+        type: string
+        origin: string
+        action: "keep" | "create" | "update"
+      }>(
         `/apps/${appId}/cdn/cloudflare/preview`,
         { method: "POST", body: config }
       ),
@@ -589,10 +598,11 @@ export function useUpdateAppCloudflareCdn() {
 
 export function usePurgeAppCloudflareCdn(appId: string) {
   const qc = useQueryClient()
-  return useMutation<{ ok: true }, ApiError, void>({
-    mutationFn: () =>
+  return useMutation<{ ok: true }, ApiError, CloudflarePurge>({
+    mutationFn: (body) =>
       apiFetch<{ ok: true }>(`/apps/${appId}/cdn/cloudflare/purge`, {
         method: "POST",
+        body,
       }),
     onSuccess: () => {
       toast.success(i18n.t("apps:toasts.cachePurgeRequested"))

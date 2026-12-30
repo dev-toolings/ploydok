@@ -25,6 +25,8 @@ export type ChannelEvent =
   | "backup.succeeded"
   | "backup.failed"
   | "backup.stale"
+  | "cron.failed"
+  | "cron.recovered"
   | "app.autohealed"
   | "app.autoheal_failed"
   | "image.auto_updated"
@@ -260,12 +262,11 @@ export const ALL_EVENTS: ReadonlyArray<ChannelEvent> = [
   "build.failed",
   "deploy.succeeded",
   "deploy.failed",
-  "webhook.rotated",
   "backup.succeeded",
   "backup.failed",
   "backup.stale",
-  "app.autohealed",
-  "app.autoheal_failed",
+  "cron.failed",
+  "cron.recovered",
   "image.auto_updated",
 ]
 

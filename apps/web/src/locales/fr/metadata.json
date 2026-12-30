@@ -1,7 +1,7 @@
 {
   "cloudflare": {
     "title": "Cloudflare",
-    "description": "Gérez vos zones DNS, vos tunnels et le stockage R2."
+    "description": "Gérez la connexion Cloudflare, le DNS, le cache et les tunnels."
   },
   "product": {
     "title": "Ploydok",
@@ -115,10 +115,6 @@
     "title": "Déploiements",
     "description": "Consultez l’historique et la progression des déploiements."
   },
-  "marketplace": {
-    "title": "Marketplace",
-    "description": "Parcourez les modèles pour déployer des services."
-  },
   "services": {
     "title": "Services",
     "description": "Consultez et gérez vos services Compose."
@@ -151,9 +147,13 @@
     "title": "Stockage",
     "description": "Gérez les destinations de sauvegarde réutilisables."
   },
-  "scheduledJobs": {
-    "title": "Tâches planifiées",
-    "description": "Gérez les tâches planifiées de vos ressources."
+  "crons": {
+    "title": "Crons",
+    "description": "Planifiez des commandes, suivez leurs exécutions et soyez alerté quand l’une échoue ou ne démarre pas."
+  },
+  "cron": {
+    "title": "Cron",
+    "description": "Planifiez des commandes, suivez leurs exécutions et soyez alerté quand l’une échoue ou ne démarre pas."
   },
   "billing": {
     "title": "Facturation",
@@ -220,8 +220,8 @@
     "description": "Explorez l’aperçu de l’interface OpenShip."
   },
   "apiTokens": {
-    "title": "Jetons MCP et API",
-    "description": "Connectez des agents IA à Ploydok via MCP."
+    "title": "Jetons d’accès",
+    "description": "Connectez Ploydok CLI via l’API REST ou un agent IA via MCP."
   },
   "notificationHistory": {
     "title": "Notifications",

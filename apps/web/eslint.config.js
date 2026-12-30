@@ -31,6 +31,20 @@ export default [
     },
   },
   {
+    files: ["src/**/*.tsx"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "JSXElement[openingElement.name.name='table']:not(JSXElement[openingElement.name.name='TableFrame'] > JSXElement)",
+          message:
+            "Wrap <table> in TableFrame (packages/ui) or use DataTable: a bare table shows the gray of its card instead of BoardUI's white rows.",
+        },
+      ],
+    },
+  },
+  {
     files: ["src/lib/clipboard.ts"],
     rules: {
       "no-restricted-properties": "off",

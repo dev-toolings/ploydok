@@ -196,7 +196,7 @@ function RecordDialog({
               <div className="grid gap-3 sm:grid-cols-2">
                 <TextField
                   label={t("ttl")}
-                  type="number"
+                  numeric
                   value={proxied ? "1" : ttl}
                   onChange={(e) => setTtl(e.target.value)}
                   disabled={proxied}
@@ -208,7 +208,7 @@ function RecordDialog({
                 {type === "MX" && (
                   <TextField
                     label={t("priority")}
-                    type="number"
+                    numeric
                     value={priority}
                     min={0}
                     max={65535}

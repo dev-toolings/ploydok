@@ -641,9 +641,13 @@ export function RecentDeploymentsCard({
           <h2 className="text-sm font-medium text-neutral-400 dark:text-neutral-500">
             {t("dashboard.recent.title")}
           </h2>
-          <p className="text-sm font-medium text-foreground">
-            {t("dashboard.recent.count", { count: total })}
-          </p>
+          {query.isLoading ? (
+            <Skeleton className="my-0.5 h-4 w-28" />
+          ) : (
+            <p className="text-sm font-medium text-foreground">
+              {t("dashboard.recent.count", { count: total })}
+            </p>
+          )}
         </div>
         <Button variant="outline" size="sm" asChild>
           <Link to={organizationPath(orgSlug, "deployments") as never}>

@@ -15,6 +15,10 @@ import {
   formatBytes,
   readContainerFile,
 } from "../../lib/container-files"
+import { useTheme } from "../theme/ThemeToggle"
+
+// Browser only, like the env editor.
+const MonacoEditor = React.lazy(() => import("@monaco-editor/react"))
 
 interface FileViewerProps {
   appId: string
@@ -47,6 +51,7 @@ export function FileViewer({
 }: FileViewerProps): React.JSX.Element {
   const { t } = useTranslation("apps")
   const [state, setState] = React.useState<ViewerState>(INITIAL)
+  const { resolved: theme } = useTheme()
 
   React.useEffect(() => {
     if (!path) return
@@ -95,6 +100,12 @@ export function FileViewer({
   }, [appId, path, t])
 
   const open = path !== null
+  // Shown until the editor is ready, and kept if it cannot load.
+  const plainText = (
+    <pre className="scrollbar-thin m-0 h-full w-full overflow-auto p-4 font-mono text-[12px] leading-relaxed whitespace-pre text-foreground">
+      {state.text}
+    </pre>
+  )
   const basename = path?.split("/").filter(Boolean).pop() ?? ""
 
   return (
@@ -105,7 +116,7 @@ export function FileViewer({
       }}
     >
       <DialogContent className="flex h-[85vh] max-h-[85vh] w-[95vw] max-w-[95vw] flex-col gap-0 overflow-hidden p-0 sm:h-[60vh] sm:max-h-[60vh] sm:w-[50vw] sm:max-w-[50vw]">
-        <DialogHeader className="border-b border-border bg-muted/30 px-4 py-3">
+        <DialogHeader className="border-b border-border bg-muted/30 py-3 pr-12 pl-4">
           <div className="flex items-center gap-2">
             <RiFileLine
               size={16}
@@ -115,7 +126,7 @@ export function FileViewer({
             <DialogTitle className="min-w-0 truncate text-sm font-medium">
               {basename}
             </DialogTitle>
-            <div className="ml-auto flex items-center gap-2">
+            <div className="ml-auto flex shrink-0 items-center gap-2">
               {state.truncated && (
                 <Badge variant="outline" className="text-[10px]">
                   {t("files.truncated")}
@@ -165,9 +176,27 @@ export function FileViewer({
           )}
 
           {!state.loading && !state.error && state.text !== null && (
-            <pre className="m-0 min-h-full p-4 font-mono text-[12px] leading-relaxed whitespace-pre text-foreground">
-              {state.text}
-            </pre>
+            <React.Suspense fallback={plainText}>
+              {/* Monaco picks the language from the file name in `path`. */}
+              <MonacoEditor
+                height="100%"
+                path={path ?? undefined}
+                value={state.text}
+                theme={theme === "dark" ? "vs-dark" : "light"}
+                loading={plainText}
+                options={{
+                  readOnly: true,
+                  domReadOnly: true,
+                  minimap: { enabled: false },
+                  fontFamily: "var(--font-mono)",
+                  fontSize: 12,
+                  scrollBeyondLastLine: false,
+                  renderLineHighlight: "none",
+                  renderValidationDecorations: "off",
+                  padding: { top: 12, bottom: 12 },
+                }}
+              />
+            </React.Suspense>
           )}
         </div>
       </DialogContent>

@@ -92,8 +92,8 @@ export {
   SegTabs,
   Menu,
   PagerButton,
-  BoardUICheckbox,
 } from "@workspace/ui/components/boardui"
+export { Checkbox } from "@workspace/ui/components/checkbox"
 export {
   Avatar,
   AvatarImage,

@@ -1,72 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
+import { useTranslation } from "react-i18next"
 import { Button } from "@workspace/ui/components/button"
-import { DECISION_LABELS, listDeliveries } from "../../lib/webhooks"
+import { TableFrame } from "@workspace/ui/components/table-frame"
+import { listDeliveries } from "../../lib/webhooks"
+import { DecisionBadge } from "./DecisionBadge"
 import { DeliveryDetailsDialog } from "./DeliveryDetailsDialog"
-import type { DeliveryDecision, WebhookDelivery } from "../../lib/webhooks"
-
-// ---------------------------------------------------------------------------
-// Decision badge
-// ---------------------------------------------------------------------------
-
-const SKIPPED_CLASS = "bg-muted text-muted-foreground"
-const FAILED_CLASS = "bg-neg-100 dark:bg-[#4d0218]/60 text-neg-700 dark:text-[#ff637e]"
-
-const DECISION_CLASS: Record<DeliveryDecision, string> = {
-  enqueued: "bg-pos-100 dark:bg-[#192e03]/60 text-pos-700 dark:text-[#9ae600]",
-  coalesced: "bg-warn-100 dark:bg-[#432004]/60 text-warn-700 dark:text-[#fdc700]",
-  retried: "bg-brand-100 dark:bg-[#162456]/60 text-brand-700 dark:text-[#51a2ff]",
-  skipped_disabled: SKIPPED_CLASS,
-  skipped_branch: SKIPPED_CLASS,
-  skipped_path: SKIPPED_CLASS,
-  skipped_directive: SKIPPED_CLASS,
-  skipped_unknown_app: SKIPPED_CLASS,
-  skipped_tag_disabled: SKIPPED_CLASS,
-  skipped_tag_pattern: SKIPPED_CLASS,
-  invalid_signature: FAILED_CLASS,
-  error: FAILED_CLASS,
-}
-
-function DecisionBadge({
-  decision,
-  reason,
-}: {
-  decision: DeliveryDecision
-  reason?: string | null
-}): React.JSX.Element {
-  const className = DECISION_CLASS[decision]
-  const label = DECISION_LABELS[decision]
-
-  return (
-    <span
-      title={reason ?? label}
-      className={[
-        "inline-flex shrink-0 items-center rounded-md px-2 py-0.5 text-xs font-medium",
-        className,
-      ].join(" ")}
-    >
-      {label}
-    </span>
-  )
-}
+import type { WebhookDelivery } from "../../lib/webhooks"
 
 // ---------------------------------------------------------------------------
 // Relative time helper
 // ---------------------------------------------------------------------------
 
-function relativeTime(isoDate: string | null | undefined): string {
-  if (!isoDate) return "—"
-  const ts = new Date(isoDate).getTime()
-  if (Number.isNaN(ts)) return "—"
-  const diff = Date.now() - ts
-  const secs = Math.floor(diff / 1000)
-  if (secs < 60) return `${secs}s ago`
-  const mins = Math.floor(secs / 60)
-  if (mins < 60) return `${mins}m ago`
-  const hours = Math.floor(mins / 60)
-  if (hours < 24) return `${hours}h ago`
-  const days = Math.floor(hours / 24)
-  return `${days}d ago`
+function relativeTime(isoDate: string, locale: string | undefined): string {
+  const seconds = Math.round((new Date(isoDate).getTime() - Date.now()) / 1000)
+  if (Number.isNaN(seconds)) return ""
+  const formatter = new Intl.RelativeTimeFormat(locale, { numeric: "auto" })
+  const units = [
+    ["day", 86_400],
+    ["hour", 3_600],
+    ["minute", 60],
+  ] as const
+  for (const [unit, size] of units) {
+    if (Math.abs(seconds) >= size)
+      return formatter.format(Math.round(seconds / size), unit)
+  }
+  return formatter.format(seconds, "second")
 }
 
 function safeIso(isoDate: string | null | undefined): string {
@@ -96,6 +55,7 @@ interface WebhookDeliveriesTableProps {
 export function WebhookDeliveriesTable({
   appId,
 }: WebhookDeliveriesTableProps): React.JSX.Element {
+  const { t, i18n } = useTranslation()
   const [deliveries, setDeliveries] = React.useState<Array<WebhookDelivery>>([])
   const [nextCursor, setNextCursor] = React.useState<string | undefined>(
     undefined
@@ -119,7 +79,9 @@ export function WebhookDeliveriesTable({
       .catch((err: unknown) => {
         if (cancelled) return
         setError(
-          err instanceof Error ? err.message : "Failed to load deliveries"
+          err instanceof Error
+            ? err.message
+            : t("workspace:deliveries.loadFailed")
         )
       })
       .finally(() => {
@@ -138,7 +100,11 @@ export function WebhookDeliveriesTable({
       setDeliveries((prev) => [...prev, ...page.deliveries])
       setNextCursor(page.nextCursor)
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load more")
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("workspace:deliveries.loadMoreFailed")
+      )
     } finally {
       setLoadingMore(false)
     }
@@ -160,7 +126,9 @@ export function WebhookDeliveriesTable({
       })
       .catch((err: unknown) => {
         setError(
-          err instanceof Error ? err.message : "Failed to reload deliveries"
+          err instanceof Error
+            ? err.message
+            : t("workspace:deliveries.reloadFailed")
         )
       })
       .finally(() => setLoading(false))
@@ -171,7 +139,7 @@ export function WebhookDeliveriesTable({
       <div
         className="space-y-2"
         aria-busy="true"
-        aria-label="Loading webhook deliveries"
+        aria-label={t("workspace:deliveries.loading")}
       >
         {[...Array<null>(5)].map((_, i) => (
           <div key={i} className="h-10 skeleton-surface rounded-md" />
@@ -207,10 +175,9 @@ export function WebhookDeliveriesTable({
             />
           </svg>
         </div>
-        <p className="text-sm font-medium">No deliveries yet</p>
+        <p className="text-sm font-medium">{t("workspace:deliveries.empty")}</p>
         <p className="mt-1 max-w-sm text-xs text-muted-foreground">
-          Nothing has reached this app yet. Check the signing secret below, then
-          the webhook URL on your provider, then the tracked branch.
+          {t("workspace:deliveries.emptyHint")}
         </p>
       </div>
     )
@@ -218,42 +185,42 @@ export function WebhookDeliveriesTable({
 
   return (
     <>
-      <div className="overflow-x-auto rounded-lg border border-border">
+      <TableFrame>
         <table className="w-full text-sm">
           <thead>
-            <tr className="border-b border-border bg-muted/50">
+            <tr>
               <th
                 scope="col"
-                className="px-3 py-2 text-left font-medium text-muted-foreground"
+                className="px-3 py-2.5 text-left font-medium text-muted-foreground"
               >
-                Time
+                {t("workspace:deliveries.time")}
               </th>
               <th
                 scope="col"
-                className="px-3 py-2 text-left font-medium text-muted-foreground"
+                className="px-3 py-2.5 text-left font-medium text-muted-foreground"
               >
-                Event
+                {t("workspace:deliveries.event")}
               </th>
               <th
                 scope="col"
-                className="px-3 py-2 text-left font-medium text-muted-foreground"
+                className="px-3 py-2.5 text-left font-medium text-muted-foreground"
               >
-                Branch / Ref
+                {t("workspace:deliveries.branch")}
               </th>
               <th
                 scope="col"
-                className="px-3 py-2 text-left font-medium text-muted-foreground"
+                className="px-3 py-2.5 text-left font-medium text-muted-foreground"
               >
-                Commit
+                {t("workspace:deliveries.commit")}
               </th>
               <th
                 scope="col"
-                className="px-3 py-2 text-left font-medium text-muted-foreground"
+                className="px-3 py-2.5 text-left font-medium text-muted-foreground"
               >
-                Decision
+                {t("workspace:deliveries.decision")}
               </th>
               <th scope="col" className="px-3 py-2">
-                <span className="sr-only">Actions</span>
+                <span className="sr-only">{t("common:actions")}</span>
               </th>
             </tr>
           </thead>
@@ -261,17 +228,17 @@ export function WebhookDeliveriesTable({
             {deliveries.map((d) => (
               <tr
                 key={d.id}
-                className="border-b border-border transition-colors last:border-0 hover:bg-muted/50"
+                className="border-b border-[#ebebeb] transition-colors last:border-0 hover:bg-muted/50 dark:border-neutral-800"
               >
                 <td className="px-3 py-2 whitespace-nowrap text-muted-foreground">
                   <time dateTime={d.receivedAt} title={safeIso(d.receivedAt)}>
-                    {relativeTime(d.receivedAt)}
+                    {relativeTime(d.receivedAt, i18n.resolvedLanguage)}
                   </time>
                 </td>
                 <td className="px-3 py-2 font-mono whitespace-nowrap">
                   {d.event}
                 </td>
-                <td className="max-w-[120px] truncate px-3 py-2">
+                <td className="max-w-[280px] truncate px-3 py-2">
                   {d.ref ? (
                     refToBranch(d.ref)
                   ) : (
@@ -283,9 +250,8 @@ export function WebhookDeliveriesTable({
                     <span className="font-mono">{d.commitSha.slice(0, 7)}</span>
                   ) : null}
                   {d.commitMessage && (
-                    <span className="ml-1.5 inline-block max-w-[120px] truncate align-bottom text-muted-foreground">
-                      {d.commitMessage.slice(0, 40)}
-                      {d.commitMessage.length > 40 ? "…" : ""}
+                    <span className="ml-1.5 inline-block max-w-[280px] truncate align-bottom text-muted-foreground">
+                      {d.commitMessage.split("\n")[0]}
                     </span>
                   )}
                   {!d.commitSha && !d.commitMessage && (
@@ -303,7 +269,7 @@ export function WebhookDeliveriesTable({
                     type="button"
                     variant="ghost"
                     size="icon-xs"
-                    aria-label="Show delivery details"
+                    aria-label={t("workspace:deliveries.showDetails")}
                     onClick={() => handleOpenDelivery(d)}
                     className="text-muted-foreground"
                   >
@@ -314,7 +280,7 @@ export function WebhookDeliveriesTable({
             ))}
           </tbody>
         </table>
-      </div>
+      </TableFrame>
 
       {nextCursor && (
         <div className="mt-3 flex justify-center">
@@ -322,9 +288,9 @@ export function WebhookDeliveriesTable({
             size="sm"
             variant="outline"
             onClick={() => void handleLoadMore()}
-            disabled={loadingMore}
+            loading={loadingMore}
           >
-            {loadingMore ? "Loading…" : "Load more"}
+            {t("workspace:deliveries.loadMore")}
           </Button>
         </div>
       )}

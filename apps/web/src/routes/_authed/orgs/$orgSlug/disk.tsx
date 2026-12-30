@@ -153,7 +153,10 @@ function AdminDiskPage(): React.JSX.Element {
       return status === "pending" || status === "running" ? 1_000 : false
     },
   })
-  const { data: history = [] } = useQuery<Array<DiskJobStatus>, ApiError>({
+  const { data: history = [], isLoading: historyLoading } = useQuery<
+    Array<DiskJobStatus>,
+    ApiError
+  >({
     queryKey: ["admin", "disk", "jobs"],
     queryFn: getDiskJobs,
     refetchInterval: 10_000,
@@ -319,6 +322,11 @@ function AdminDiskPage(): React.JSX.Element {
                 bytes: formatBytes(data.layersSizeBytes),
               })}
             </span>
+          ) : isLoading ? (
+            <span
+              aria-hidden="true"
+              className="h-[18px] w-36 rounded skeleton-surface"
+            />
           ) : null}
         </div>
 
@@ -407,9 +415,9 @@ function AdminDiskPage(): React.JSX.Element {
         </div>
       </section>
 
-      <DiskInsightsPanel usage={data} />
+      <DiskInsightsPanel usage={data} usageLoading={isLoading} />
 
-      <CleanupHistory jobs={history} />
+      <CleanupHistory jobs={history} loading={historyLoading} />
     </ShellPage>
   )
 }
@@ -434,7 +442,7 @@ function HostUsageCard({
   const first = insights.data?.history[0]
   // Why the trend has no number yet, in the tile's place.
   const trendPending = insights.isLoading
-    ? t("common:loading")
+    ? null
     : insights.error
       ? t("adminDisk.kpi.historyError")
       : t(
@@ -538,8 +546,11 @@ function TrendTile({
   label: string
   /** null while the figure cannot be computed yet. */
   value: string | null
-  /** Shown in place of the figure, in body size: a state is not a metric. */
-  pending: string
+  /**
+   * Shown in place of the figure, in body size: a state is not a metric.
+   * null while loading.
+   */
+  pending: string | null
   hint: string
 }): React.JSX.Element {
   return (
@@ -554,7 +565,12 @@ function TrendTile({
             : "py-[7px] text-sm leading-5 font-medium text-muted-foreground"
         }
       >
-        {value ?? pending}
+        {value ?? pending ?? (
+          <span
+            aria-busy="true"
+            className="block h-5 w-20 rounded skeleton-surface"
+          />
+        )}
       </dd>
       <p className="text-[11px] leading-4 text-muted-foreground">{hint}</p>
     </div>
@@ -595,8 +611,10 @@ function CategoryCard({
 
 function CleanupHistory({
   jobs,
+  loading,
 }: {
   jobs: Array<DiskJobStatus>
+  loading: boolean
 }): React.JSX.Element {
   const { t, i18n } = useTranslation("monitoring")
   return (
@@ -610,7 +628,12 @@ function CleanupHistory({
       >
         {t("adminDisk.history")}
       </h2>
-      {jobs.length === 0 ? (
+      {loading ? (
+        <div aria-busy="true" className="space-y-3">
+          <div className="h-5 rounded skeleton-surface" />
+          <div className="h-5 rounded skeleton-surface" />
+        </div>
+      ) : jobs.length === 0 ? (
         <p className="text-[13px] leading-[18px] font-medium text-muted-foreground">
           {t("adminDisk.historyEmpty")}
         </p>

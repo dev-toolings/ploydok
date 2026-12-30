@@ -139,9 +139,14 @@ export function ProjectResources({
                   <span className="text-lg font-semibold tabular-nums">
                     {key === "writableBytes" &&
                     overview.diskPending &&
-                    usage?.writableBytes == null
-                      ? t("common:loading")
-                      : format(key, usage?.[key])}
+                    usage?.writableBytes == null ? (
+                      <span
+                        aria-busy="true"
+                        className="block h-7 w-20 rounded skeleton-surface"
+                      />
+                    ) : (
+                      format(key, usage?.[key])
+                    )}
                   </span>
                 </>
               )

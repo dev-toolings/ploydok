@@ -314,7 +314,7 @@ function DeployHooksCard({
           {editing ? (
             <Input
               id="hook-timeout"
-              type="number"
+              numeric
               min={10}
               max={3600}
               value={timeoutS}

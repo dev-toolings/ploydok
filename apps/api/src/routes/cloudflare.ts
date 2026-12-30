@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Hono } from "hono"
+import { Hono, type Context } from "hono"
 import { z } from "zod"
-import { eq } from "drizzle-orm"
-import { cloudflare_connections, type Db } from "@ploydok/db"
+import type { Db } from "@ploydok/db"
+import { insertAuditEntry } from "@ploydok/db/queries"
 import {
   CloudflareConnectionSchema,
   CloudflareDnsTypeSchema,
   CloudflareIdSchema,
+  CloudflareOAuthStartSchema,
   CloudflareRecordSchema,
   type CloudflareDnsRecord,
 } from "@ploydok/shared"
 import { requireRole } from "../auth/require-role"
 import { requireScope } from "../auth/require-scope"
+import { isInstanceAdmin, requireAdminSession } from "../auth/instance-admin"
 import type { AuthUser } from "../auth/middleware"
+import { listCloudflareApplications } from "../cloudflare/applications"
 import {
   CloudflareClient,
   CloudflareError,
@@ -22,11 +25,18 @@ import {
   assertZoneHost,
   checkConnection,
   cloudflareInput,
-  connectionUsage,
-  getOrgCloudflareConnection,
+  describeConnection,
+  removeCredentials,
   saveConnection,
   workspaceClient,
 } from "../cloudflare/connection"
+import {
+  getOAuthClientRow,
+  redisAuthorizationStore,
+  startAuthorization,
+  type AuthorizationStore,
+} from "../cloudflare/oauth"
+import { childLogger } from "../logger"
 import { createTunnelRouter, type TunnelRuntime } from "./cloudflare-tunnels"
 
 export type CloudflareEnv = {
@@ -37,11 +47,34 @@ export type CloudflareEnv = {
   }
 }
 
+const log = childLogger("cloudflare")
+
+export function cloudflareErrorResponse(error: Error, c: Context) {
+  if (error instanceof CloudflareError) {
+    return c.json(
+      { error: { code: error.code, message: error.code } },
+      error.status
+    )
+  }
+  // The message of a database or network error can quote its parameters.
+  log.error({ path: c.req.path, errorType: error.name }, "Unexpected error")
+  return c.json(
+    {
+      error: {
+        code: "CF_UNAVAILABLE",
+        message: "Cloudflare operation failed",
+      },
+    },
+    502
+  )
+}
+
 export function createCloudflareRouter(
   db: Db,
   options: {
     fetchFn?: CloudflareFetch
     runtime?: TunnelRuntime
+    store?: AuthorizationStore
   } = {}
 ) {
   const router = new Hono<CloudflareEnv>()
@@ -52,31 +85,49 @@ export function createCloudflareRouter(
     c.header("Cache-Control", "no-store")
     await next()
   })
-  router.onError((error, c) => {
-    if (error instanceof CloudflareError) {
-      return c.json(
-        { error: { code: error.code, message: error.code } },
-        error.status
-      )
-    }
-    return c.json(
-      {
-        error: {
-          code: "CF_UNAVAILABLE",
-          message: "Cloudflare operation failed",
-        },
-      },
-      502
-    )
-  })
+  router.onError(cloudflareErrorResponse)
+
+  const audit = (
+    c: Context<CloudflareEnv>,
+    action: string,
+    metadata: Record<string, unknown>
+  ) =>
+    insertAuditEntry(db, {
+      user_id: c.get("user").id,
+      action,
+      target_type: "cloudflare_connection",
+      target_id: c.get("org_id"),
+      org_id: c.get("org_id"),
+      metadata,
+      created_at: new Date(),
+    })
 
   router.get(base + "/connection", async (c) => {
-    const row = await getOrgCloudflareConnection(db, c.get("org_id"))
-    return c.json({
-      connected: !!row,
-      accountId: row?.account_id ?? null,
-      updatedAt: row?.updated_at.toISOString() ?? null,
+    const admin = await isInstanceAdmin(db, c.get("user").id)
+    return c.json(await describeConnection(db, c.get("org_id"), admin))
+  })
+
+  router.get(base + "/applications", async (c) =>
+    c.json({
+      applications: await listCloudflareApplications(db, c.get("org_id")),
     })
+  )
+
+  router.post(base + "/connection/oauth", requireAdminSession, async (c) => {
+    const { features } = cloudflareInput(
+      CloudflareOAuthStartSchema,
+      await c.req.json().catch(() => null)
+    )
+    const client = await getOAuthClientRow(db)
+    if (!client) throw new CloudflareError("CF_OAUTH_NOT_CONFIGURED", 409)
+    const user = c.get("user")
+    const url = await startAuthorization(
+      { id: client.client_id },
+      options.store ?? redisAuthorizationStore,
+      { userId: user.id, sessionId: user.session_id, orgId: c.get("org_id") },
+      features
+    )
+    return c.json({ url })
   })
 
   router.on(["POST", "PUT"], base + "/connection", async (c) => {
@@ -96,22 +147,26 @@ export function createCloudflareRouter(
         input.api_token,
         result
       )
+      await audit(c, "cloudflare.connected", { method: "token" })
     }
     return c.json(result)
   })
 
-  router.delete(base + "/connection", async (c) => {
-    const connection = await getOrgCloudflareConnection(db, c.get("org_id"))
-    if (connection) {
-      const usage = await connectionUsage(db, connection.id)
-      if (usage.sites.length || usage.tunnels.length)
-        throw new CloudflareError("CF_IN_USE", 409)
-      await db
-        .delete(cloudflare_connections)
-        .where(eq(cloudflare_connections.id, connection.id))
+  const remove =
+    (target: "oauth" | "token" | "all") =>
+    async (c: Context<CloudflareEnv>) => {
+      const { revoked } = await removeCredentials(
+        db,
+        c.get("org_id"),
+        target,
+        fetchFn
+      )
+      await audit(c, "cloudflare.disconnected", { target, revoked })
+      return c.json({ ok: true, ...(revoked ? {} : { warning: "CF_REVOKE" }) })
     }
-    return c.json({ ok: true })
-  })
+  router.delete(base + "/connection", remove("all"))
+  router.delete(base + "/connection/oauth", remove("oauth"))
+  router.delete(base + "/connection/token", remove("token"))
 
   router.get(base + "/zones", async (c) => {
     const { client, connection } = await workspaceClient(

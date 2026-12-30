@@ -14,6 +14,7 @@ import {
 import { createDb } from "@ploydok/db"
 import {
   deleteGitHubAppLocalState,
+  insertAuditEntry,
   deleteGitHubInstallationUser,
   deleteGitHubInstallationUserForUser,
   assignGitHubInstallationToUser,
@@ -41,7 +42,6 @@ import {
 } from "@ploydok/db/queries"
 import type { GitHubAppRow, ProviderRepoRow } from "@ploydok/db/queries"
 import {
-  audit_log,
   memberships,
   projects,
   provider_credentials,
@@ -162,7 +162,7 @@ const githubOwnerSession: MiddlewareHandler<GithubRouterEnv> = async (c, next) =
 }
 
 async function writeGitHubInstallationAudit(
-  transactionDb: Pick<Db, "insert">,
+  transactionDb: Pick<Db, "transaction">,
   input: {
     action:
       | "github.installation.claimed"
@@ -173,7 +173,7 @@ async function writeGitHubInstallationAudit(
     actorUserId: string
   }
 ): Promise<void> {
-  await transactionDb.insert(audit_log).values({
+  await insertAuditEntry(transactionDb, {
     user_id: input.actorUserId,
     action: input.action,
     target_type: "github_installation",
@@ -931,7 +931,7 @@ function dbRowToWire(row: ProviderRepoRow, accountLogin?: string) {
 // GET /github/repos?page=1&per_page=30&search=  (auth required)
 // ---------------------------------------------------------------------------
 
-githubRouter.get("/repos", async (c) => {
+githubRouter.get("/repos", requireScope("apps:read"), async (c) => {
   const userId = getUserId(c)
   if (!userId) return c.json({ error: "unauthenticated" }, 401)
   if (!hasOrganizationQuery(c)) {
@@ -1191,7 +1191,7 @@ githubRouter.post("/installations/sync", githubWriteScope, async (c) => {
 
 const STALE_THRESHOLD_MS = 10 * 60 * 1000
 
-githubRouter.get("/installations/cache-status", async (c) => {
+githubRouter.get("/installations/cache-status", requireScope("apps:read"), async (c) => {
   const userId = getUserId(c)
   if (!userId) return c.json({ error: "unauthenticated" }, 401)
   let installationIds: string[]
@@ -1238,7 +1238,7 @@ githubRouter.get("/installations/cache-status", async (c) => {
 // GET /github/repos/:owner/:repo/branches  (auth required)
 // ---------------------------------------------------------------------------
 
-githubRouter.get("/repos/:owner/:repo/branches", async (c) => {
+githubRouter.get("/repos/:owner/:repo/branches", requireScope("apps:read"), async (c) => {
   const userId = getUserId(c)
   if (!userId) return c.json({ error: "unauthenticated" }, 401)
   if (!hasOrganizationQuery(c)) {
@@ -1300,7 +1300,7 @@ githubRouter.get("/repos/:owner/:repo/branches", async (c) => {
 // Used by the create-app wizard to auto-detect a Dockerfile.
 // ---------------------------------------------------------------------------
 
-githubRouter.get("/repos/:owner/:repo/file-exists", async (c) => {
+githubRouter.get("/repos/:owner/:repo/file-exists", requireScope("apps:read"), async (c) => {
   const userId = getUserId(c)
   if (!userId) return c.json({ error: "unauthenticated" }, 401)
   if (!hasOrganizationQuery(c)) {
@@ -1363,7 +1363,7 @@ githubRouter.get("/repos/:owner/:repo/file-exists", async (c) => {
 // Batch variant used by the create-app wizard stack classifier.
 // ---------------------------------------------------------------------------
 
-githubRouter.get("/repos/:owner/:repo/files-exist", async (c) => {
+githubRouter.get("/repos/:owner/:repo/files-exist", requireScope("apps:read"), async (c) => {
   const userId = getUserId(c)
   if (!userId) return c.json({ error: "unauthenticated" }, 401)
   if (!hasOrganizationQuery(c)) {
@@ -1429,7 +1429,7 @@ githubRouter.get("/repos/:owner/:repo/files-exist", async (c) => {
 })
 
 // Uses the same installation visibility as file probes; returns classifications only.
-githubRouter.get("/repos/:owner/:repo/deployment-targets", async (c) => {
+githubRouter.get("/repos/:owner/:repo/deployment-targets", requireScope("apps:read"), async (c) => {
   const userId = getUserId(c)
   if (!userId) return c.json({ error: "unauthenticated" }, 401)
   if (!hasOrganizationQuery(c)) {
@@ -1474,7 +1474,7 @@ githubRouter.get("/repos/:owner/:repo/deployment-targets", async (c) => {
   return c.json({ error: "repository_detection_unavailable" }, 502)
 })
 
-githubRouter.get("/repos/:owner/:repo/env-file", async (c) => {
+githubRouter.get("/repos/:owner/:repo/env-file", requireScope("secrets:read"), async (c) => {
   const userId = getUserId(c)
   if (!userId) return c.json({ error: "unauthenticated" }, 401)
   if (!hasOrganizationQuery(c)) {
@@ -1528,7 +1528,7 @@ githubRouter.get("/repos/:owner/:repo/env-file", async (c) => {
   return c.json({ error: "repo_not_accessible", detail: fullName }, 404)
 })
 
-githubRouter.get("/repos/:owner/:repo/manifest-file", async (c) => {
+githubRouter.get("/repos/:owner/:repo/manifest-file", requireScope("apps:read"), async (c) => {
   const userId = getUserId(c)
   if (!userId) return c.json({ error: "unauthenticated" }, 401)
   if (!hasOrganizationQuery(c)) {
@@ -1593,7 +1593,7 @@ githubRouter.get("/repos/:owner/:repo/manifest-file", async (c) => {
 // install flow and are never catalogued here.
 // ---------------------------------------------------------------------------
 
-githubRouter.get("/installations", async (c) => {
+githubRouter.get("/installations", requireScope("apps:read"), async (c) => {
   const userId = getUserId(c)
   if (!userId) return c.json({ error: "unauthenticated" }, 401)
   const config = await getGitHubAppConfig(db)

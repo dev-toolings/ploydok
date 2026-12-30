@@ -12,7 +12,7 @@ Use only the `usecase-e2e-…` app created in AP-01.
 
 | # | Action | Expected result |
 |---|---|---|
-| 1 | Open the app page and `click` `Delete app`. | The `Delete <name>?` dialog lists containers, images, artifacts, the Caddy route and the database row. `Delete app` is disabled. |
+| 1 | Open the app page, `click` the `Application actions` button at the bottom right, then `Delete app`. | The `Delete <name>?` dialog lists containers, images, artifacts, the Caddy route and the database row. `Delete app` is disabled. |
 | 2 | Use `type` to enter the exact app name in the confirmation field. | The button becomes available. |
 | 3 | `click` `Delete app`. | The browser returns to `/orgs/<org>/apps`. The app shows `Deleting` and `Deletion in progress`. |
 | 4 | Reload after one minute. | The app is gone from the list. |

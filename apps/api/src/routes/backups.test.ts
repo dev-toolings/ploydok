@@ -29,6 +29,10 @@ mock.module("@ploydok/db/queries", () => ({
     project_id: "proj-1",
     name: "demo-app",
   })),
+  insertAuditEntry: async (
+    db: { insert: (table: unknown) => { values: (row: unknown) => unknown } },
+    entry: unknown
+  ) => db.insert(audit_log).values(entry),
   getMembership: mock(async () => null),
   listEventWebhooks: mock(async () => []),
   getEventWebhook: mock(async () => null),

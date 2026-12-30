@@ -23,6 +23,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../i18n/dialog"
+import { CdnRemovalAlert } from "../domains/CdnRemovalAlert"
 import { Choice, Confirmation, Problem, TextField } from "./Controls"
 import type {
   CloudflareTunnel,
@@ -43,7 +44,7 @@ type TunnelProps = {
   zones: Array<CloudflareZone>
 }
 
-function TunnelDialog({
+export function TunnelDialog({
   org,
   accountId,
   zones,
@@ -89,20 +90,25 @@ function TunnelDialog({
         pending={active}
         error={mutate.error}
         destructive
-        confirm={t("removeRoute")}
+        confirm={t(route.cdn ? "removeRouteCdn" : "removeRoute")}
         onClose={close}
         onConfirm={() =>
           mutate.mutate(
             {
               method: "DELETE",
               path: path + "/routes/" + route.hostname,
-              body: { confirm: route.hostname, deleteDns },
+              body: {
+                confirm: route.hostname,
+                deleteDns,
+                removeCdn: route.cdn,
+              },
               success: deleteDns ? "routeDeleted" : "routeKeptDns",
             },
             config
           )
         }
       >
+        {route.cdn && <CdnRemovalAlert hostname={route.hostname} />}
         {route.dnsRecordId ? (
           <div className="flex items-center gap-3">
             <Switch

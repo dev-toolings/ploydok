@@ -5,6 +5,7 @@ import { apiFetch } from "./api"
 import i18n from "./i18n"
 import type {
   CreateServiceFromTemplateBody,
+  ServiceUpdatePreview,
   ServiceDetail as SharedServiceDetail,
   ServiceSummary as SharedServiceSummary,
 } from "@ploydok/shared"
@@ -20,7 +21,13 @@ export const servicesKeys = {
   list: (projectId?: string) =>
     ["services", "list", projectId ?? "all"] as const,
   detail: (id: string) => ["services", "detail", id] as const,
+  update: (id: string) => ["services", "update", id] as const,
 }
+
+// Installation and deletion finish in a worker: read again until they settle.
+const settling = (status: string | null | undefined) =>
+  status === "pending" || status === "created" || status === "deleting"
+const SETTLING_POLL_MS = 2_000
 
 export function useServices(projectId?: string, enabled = true) {
   return useQuery({
@@ -31,6 +38,10 @@ export function useServices(projectId?: string, enabled = true) {
       const res = await apiFetch<{ services: Array<ServiceSummary> }>(url)
       return res.services
     },
+    refetchInterval: ({ state }) =>
+      state.data?.some((service) => settling(service.status))
+        ? SETTLING_POLL_MS
+        : false,
   })
 }
 
@@ -42,6 +53,23 @@ export function useService(id: string | undefined) {
       return res.service
     },
     enabled: Boolean(id),
+    refetchInterval: ({ state }) =>
+      settling(state.data?.status) ? SETTLING_POLL_MS : false,
+  })
+}
+
+/** The values stay with the caller: they never enter the query cache. */
+export function useRevealServiceSecrets(id: string) {
+  return useMutation({
+    gcTime: 0,
+    mutationFn: async () => {
+      const res = await apiFetch<{ secrets: Record<string, string> }>(
+        `/services/${id}/secrets/reveal`,
+        { method: "POST" }
+      )
+      return res.secrets
+    },
+    onError: () => toast.error(i18n.t("services:revealFailed")),
   })
 }
 
@@ -93,6 +121,32 @@ export function useStopService() {
   return useServiceAction("stop", i18n.t("services:toasts.stopped"))
 }
 
+export function useServiceUpdate(id: string) {
+  return useQuery({
+    queryKey: servicesKeys.update(id),
+    staleTime: 10 * 60_000,
+    queryFn: async () => {
+      const res = await apiFetch<{ update: ServiceUpdatePreview }>(
+        `/services/${id}/update`
+      )
+      return res.update
+    },
+  })
+}
+
+export function useUpdateService(id: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () =>
+      apiFetch<{ ok: boolean }>(`/services/${id}/update`, { method: "POST" }),
+    onSuccess: () => {
+      toast.success(i18n.t("services:toasts.updated"))
+    },
+    // A failed update can also change the state: the old version restarts.
+    onSettled: () => qc.invalidateQueries({ queryKey: servicesKeys.all }),
+  })
+}
+
 export function useDeleteService() {
   const qc = useQueryClient()
   return useMutation({
@@ -108,6 +162,7 @@ export function useDeleteService() {
       toast.success(i18n.t("services:toasts.deleted"))
     },
     onError: (err: Error) => {
+      qc.invalidateQueries({ queryKey: servicesKeys.all })
       toast.error(err.message)
     },
   })

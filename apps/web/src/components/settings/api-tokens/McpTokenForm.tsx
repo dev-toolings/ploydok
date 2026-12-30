@@ -14,20 +14,24 @@ import {
 } from "@workspace/ui/components/select"
 import { useOrganizations } from "../../../lib/organizations"
 import { useApps } from "../../../lib/apps"
-import { useCreateMcpToken } from "../../../lib/api-tokens"
+import { DialogFooter } from "../../i18n/dialog"
+import type { useCreateMcpToken } from "../../../lib/api-tokens"
 
 const EXPIRY_DAYS = [7, 30, 90] as const
 
 export function McpTokenForm({
+  name,
+  onNameChange,
+  create,
   onCancel,
-  onCreated,
 }: {
+  name: string
+  onNameChange: (name: string) => void
+  create: ReturnType<typeof useCreateMcpToken>
   onCancel: () => void
-  onCreated: (token: string) => void
 }): React.JSX.Element {
   const { t } = useTranslation("settings")
   const { data: orgs = [] } = useOrganizations()
-  const [name, setName] = React.useState("")
   const [orgId, setOrgId] = React.useState("")
   const [allApps, setAllApps] = React.useState(true)
   const [appIds, setAppIds] = React.useState<Array<string>>([])
@@ -35,7 +39,6 @@ export function McpTokenForm({
   const [allowConfig, setAllowConfig] = React.useState(false)
   const [expiresInDays, setExpiresInDays] = React.useState("30")
   const [error, setError] = React.useState<string | null>(null)
-  const create = useCreateMcpToken()
 
   const selectedOrg = orgId || orgs.find((o) => o.is_default)?.id || ""
   const { data: apps = [] } = useApps(selectedOrg || undefined)
@@ -44,7 +47,7 @@ export function McpTokenForm({
     setAppIds((cur) => (on ? [...cur, id] : cur.filter((x) => x !== id)))
   }
 
-  const handleSubmit = async (e: React.FormEvent): Promise<void> => {
+  const handleSubmit = (e: React.FormEvent): void => {
     e.preventDefault()
     setError(null)
     if (!name.trim() || !selectedOrg) {
@@ -55,33 +58,21 @@ export function McpTokenForm({
       setError(t("apiTokens.form.pickApps"))
       return
     }
-    try {
-      const created = await create.mutateAsync({
-        name: name.trim(),
-        orgId: selectedOrg,
-        allowDeploy,
-        allowConfig,
-        expiresInDays: Number(expiresInDays),
-        ...(allApps ? {} : { appIds }),
-      })
-      onCreated(created.token)
-    } catch {
-      // The mutation already reported the API error.
-    }
+    create.mutate({
+      name: name.trim(),
+      orgId: selectedOrg,
+      allowDeploy,
+      allowConfig,
+      expiresInDays: Number(expiresInDays),
+      ...(allApps ? {} : { appIds }),
+    })
   }
 
   return (
-    <form
-      onSubmit={handleSubmit}
-      noValidate
-      className="space-y-4 rounded-2xl bg-panel p-5"
-    >
-      <div>
-        <p className="text-sm font-medium">{t("apiTokens.form.title")}</p>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          {t("apiTokens.form.hint")}
-        </p>
-      </div>
+    <form onSubmit={handleSubmit} noValidate className="space-y-4">
+      <p className="text-xs text-muted-foreground">
+        {t("apiTokens.form.hint")}
+      </p>
 
       <div className="grid gap-3 md:grid-cols-2">
         <div className="space-y-1.5">
@@ -89,9 +80,11 @@ export function McpTokenForm({
           <Input
             id="mcp-name"
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            maxLength={255}
+            autoComplete="off"
+            disabled={create.isPending}
+            onChange={(e) => onNameChange(e.target.value)}
             placeholder={t("apiTokens.form.namePlaceholder")}
-            autoFocus
           />
         </div>
         <div className="space-y-1.5">
@@ -176,21 +169,26 @@ export function McpTokenForm({
       />
 
       {error ? (
-        <p className="text-xs text-destructive" role="alert">
+        <p className="text-sm text-destructive" role="alert">
           {error}
         </p>
       ) : null}
 
-      <div className="flex items-center justify-end gap-2">
-        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+      <DialogFooter>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={create.isPending}
+          onClick={onCancel}
+        >
           {t("common:cancel")}
         </Button>
-        <Button type="submit" size="sm" loading={create.isPending}>
+        <Button type="submit" loading={create.isPending}>
           {create.isPending
             ? t("apiTokens.form.creating")
             : t("apiTokens.form.create")}
         </Button>
-      </div>
+      </DialogFooter>
     </form>
   )
 }

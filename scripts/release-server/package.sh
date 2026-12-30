@@ -64,7 +64,7 @@ mapfile -t templates < <(git -C "$root" ls-files -- installer/templates)
 [[ "${#templates[@]}" -gt 0 ]] || die 'missing installer templates'
 COPYFILE_DISABLE=1 tar -czf "$stage/package.tar.gz" \
   -C "$stage" VERSION ARCH COMMIT image-ids.env images.tar \
-  -C "$root" installer/{install.sh,server-release,get-ploydok.sh,quickstart.sh,server-updates,ploydok-cli,ploydok-dr,migrate-stack-descriptor,ingress-handoff,verify-restored-platform,verify-release-images} \
+  -C "$root" installer/{install.sh,server-release,get-ploydok.sh,quickstart.sh,docker-engine,server-updates,ploydok-cli,ploydok-dr,migrate-stack-descriptor,ingress-handoff,verify-restored-platform,verify-release-images} \
   "${templates[@]}"
 ln "$stage/package.tar.gz" "$bundle"
 echo "Prepared $bundle"

@@ -18,6 +18,7 @@ import {
   secrets,
   app_delete_jobs,
   app_deploy_leases,
+  app_volumes,
   github_app,
   github_installation_users,
   org_github_installations,
@@ -28,6 +29,7 @@ import {
 } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { makeTestDb as makePgTestDb, TEST_PG_URL } from "../test/db-helpers"
+import { imageRepoForApp } from "../services/runtime-containers"
 import {
   buildDefaultAppDomain,
   createAppsRouter,
@@ -44,6 +46,7 @@ import { decryptSecret, encryptSecret } from "../secrets/crypto"
 import { deployQueue } from "../worker/queues"
 import { buildPublicOrigin } from "../domains/app-domain"
 import { eventBus, type NotificationEvent } from "../worker/event-bus"
+import * as swarmRunner from "../worker/swarm-runner"
 
 // ---------------------------------------------------------------------------
 // Test DB helper — in-memory SQLite with all required tables
@@ -1602,6 +1605,33 @@ describe.skipIf(skip)("PATCH /apps/:id", () => {
     })
   }
 
+  for (const suffix of ["", "/runtime"]) {
+    it(`refuses replicas next to a writable volume and the removed Docker runtime on PATCH /apps/:id${suffix}`, async () => {
+      const { id } = await createTestApp(db, { userId, projectId })
+      const now = new Date()
+      await db.insert(app_volumes).values({
+        id: nanoid(), app_id: id, name: "data", mount_path: "/data",
+        created_at: now,
+      })
+      const client = buildTestApp(db, fakeUser(userId, "u@t.com"))
+      const change = async (runtime: object) => {
+        const res = await client.request(`/apps/${id}${suffix}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(suffix ? runtime : { runtime }),
+        })
+        const body = (await res.json()) as { error?: { code: string } }
+        return [res.status, body.error?.code]
+      }
+
+      expect(await change({ replicas: 2 })).toEqual([409, "VOLUME_SINGLE_REPLICA"])
+      expect(await change({ runtimeMode: "docker" })).toEqual([409, "DOCKER_RUNTIME_REMOVED"])
+      expect(await change({ replicas: 1 })).toEqual([200, undefined])
+      const [saved] = await db.select().from(apps).where(eq(apps.id, id))
+      expect(saved).toMatchObject({ replicas: 1, runtime_mode: "swarm" })
+    })
+  }
+
   it("preserves omitted healthcheck settings when changing retries", async () => {
     const { id } = await createTestApp(db, { userId, projectId })
     const settings = {
@@ -1944,7 +1974,7 @@ async function createTestBuild(
     app_id: appId,
     status,
     build_method: "docker",
-    image_tag: opts.imageTag ?? `registry/app:${id}`,
+    image_tag: opts.imageTag ?? `registry/${imageRepoForApp(appId)}:${id}`,
     container_id: null,
     commit_sha: opts.commitSha ?? null,
     commit_message: opts.commitMessage ?? null,
@@ -2351,24 +2381,15 @@ describe.skipIf(skip)("POST /apps/:id/rollback", () => {
   let userId: string
   let projectId: string
 
-  // Mock the runner module so lifecycle ops don't try to connect to Docker/agent.
-  // All public exports must be listed here to avoid breaking other test files
-  // that import from this module in the same bun test run.
-  mock.module("../worker/runner.js", () => ({
-    rollbackApp: async () => {
+  let deploy: ReturnType<typeof spyOn<typeof swarmRunner, "runSwarmDeploy">>
+  beforeAll(() => {
+    deploy = spyOn(swarmRunner, "runSwarmDeploy").mockImplementation(async () => {
       rollbackCalls++
       if (rollbackFailure) throw rollbackFailure
-    },
-    restartApp: async () => undefined,
-    stopApp: async () => undefined,
-    runBlueGreen: async () => ({ containerId: "mock-ctr", color: "blue" }),
-    DeployFailedError: class DeployFailedError extends Error {
-      constructor(appId: string, reason: string) {
-        super(`DeployFailedError[${appId}]: ${reason}`)
-        this.name = "DeployFailedError"
-      }
-    },
-  }))
+      return { serviceName: "svc", runtimeRef: "svc", routeApplied: true }
+    })
+  })
+  afterAll(() => deploy.mockRestore())
 
   beforeEach(async () => {
     db = await makeTestDb()
@@ -2499,18 +2520,18 @@ describe.skipIf(skip)("POST /apps/:id/rollback", () => {
     expect(body.error.code).toBe("INVALID_BUILD_STATUS")
   })
 
-  it("rollback without buildId (legacy) — calls runner and returns 200", async () => {
+  it("rollback without buildId applies the previous version", async () => {
     const { id: appId } = await createTestApp(db, {
       userId,
       projectId,
       runtimeMode: "docker",
     })
 
+    const { id: previous } = await createTestBuild(db, appId, "succeeded")
     await createTestBuild(db, appId, "succeeded")
-    await createTestBuild(db, appId, "succeeded")
+    await db.update(builds).set({ created_at: new Date(Date.now() - 60_000) }).where(eq(builds.id, previous))
 
     const honoApp = buildTestApp(db, fakeUser(userId, `u@t.com`))
-    // No body — legacy behaviour
     const res = await honoApp.request(`/apps/${appId}/rollback`, {
       method: "POST",
     })
@@ -2520,6 +2541,57 @@ describe.skipIf(skip)("POST /apps/:id/rollback", () => {
     expect(body.ok).toBe(true)
     await rollbackEvent(userId, appId)
     expect(rollbackCalls).toBe(1)
+    expect(deploy.mock.lastCall?.[0].imageRef).toBe(`registry/${imageRepoForApp(appId)}:${previous}`)
+    // The next restart re-applies this build.
+    const [saved] = await db.select({ current: apps.current_build_id }).from(apps).where(eq(apps.id, appId))
+    expect(saved?.current).toBe(previous)
+  })
+
+  it("restart answers 202, then reports a failure and restores the status", async () => {
+    const { id: appId } = await createTestApp(db, { userId, projectId })
+    await createTestBuild(db, appId, "succeeded")
+    await db.update(apps).set({ status: "running" }).where(eq(apps.id, appId))
+    rollbackFailure = new Error("task never became healthy")
+    const failed = new Promise<NotificationEvent>((resolve) => {
+      const unsubscribe = eventBus.subscribe(`user:${userId}`, (event) => {
+        if (event.data?.status !== "failed") return
+        unsubscribe()
+        resolve(event)
+      })
+    })
+
+    const honoApp = buildTestApp(db, fakeUser(userId, `u@t.com`))
+    const res = await honoApp.request(`/apps/${appId}/restart`, { method: "POST" })
+    expect(res.status, await res.clone().text()).toBe(202)
+    expect(await res.json()).toEqual({ ok: true })
+    expect((await failed).message).toContain("task never became healthy")
+    const [saved] = await db.select({ status: apps.status }).from(apps).where(eq(apps.id, appId))
+    expect(saved?.status).toBe("running")
+  })
+
+  it("settles a restart that the API did not finish, unless it is still leased", async () => {
+    const { settleInterruptedRestarts } = await import("../worker/app-lifecycle")
+    const { id: lost } = await createTestApp(db, { userId, projectId })
+    const { id: active } = await createTestApp(db, { userId, projectId })
+    const { id: buildId } = await createTestBuild(db, active, "succeeded")
+    for (const id of [lost, active]) {
+      await db.update(apps).set({ status: "restarting" }).where(eq(apps.id, id))
+    }
+    const now = new Date()
+    await db.insert(app_deploy_leases).values({
+      app_id: active, build_id: buildId, lease_token: nanoid(), heartbeat_at: now,
+      lease_until: new Date(now.getTime() + 60_000), created_at: now,
+    })
+    try {
+      expect(await settleInterruptedRestarts(db)).toBeGreaterThanOrEqual(1)
+      const status = async (id: string) =>
+        (await db.select({ status: apps.status }).from(apps).where(eq(apps.id, id)))[0]?.status
+      expect(await status(lost)).toBe("running")
+      expect(await status(active)).toBe("restarting")
+    } finally {
+      await db.delete(app_deploy_leases).where(eq(app_deploy_leases.app_id, active))
+      await db.update(apps).set({ status: "stopped" }).where(eq(apps.id, active))
+    }
   })
 
   it("rollback with non-existent buildId → 404", async () => {

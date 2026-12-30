@@ -30,6 +30,8 @@ export interface AdvisoryRow {
     modified_at: string | null
     withdrawn_at: string | null
   }
+  /** Lowest version that fixes the advisory, null when none is published. */
+  fixed_version: string | null
   app_name?: string | null
   app_slug?: string | null
   org_slug?: string | null
@@ -40,10 +42,33 @@ export interface AdvisoriesResponse {
   matches: Array<AdvisoryRow>
 }
 
+export interface StackComponent {
+  ecosystem: "platform" | "engine" | "npm" | "crates.io"
+  name: string
+  current: string
+  latest: string | null
+  updateAvailable: boolean
+  eol: string | null
+  /** Open advisories, null when OSV.dev does not cover the component. */
+  advisories: number | null
+}
+
+export interface PlatformStack {
+  checkedAt: string
+  components: Array<StackComponent>
+}
+
+export interface AdminAdvisoriesResponse extends AdvisoriesResponse {
+  stack?: PlatformStack | null
+  refreshing?: boolean
+}
+
 export function useAdminAdvisories() {
   return useQuery({
     queryKey: ["admin", "advisories"],
-    queryFn: () => apiFetch<AdvisoriesResponse>("/admin/advisories"),
+    queryFn: () => apiFetch<AdminAdvisoriesResponse>("/admin/advisories"),
+    // A refresh runs in the worker: follow it until its results are stored.
+    refetchInterval: ({ state }) => (state.data?.refreshing ? 2000 : false),
   })
 }
 

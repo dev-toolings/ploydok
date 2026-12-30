@@ -3,7 +3,7 @@ import { belongsToOrganization } from "../services/application-projects"
 import { getRequestLogs, runtimeLogSource } from "../services/request-logs"
 import { readFile, stat } from "node:fs/promises"
 import * as nodePath from "node:path"
-import { createHash, randomBytes } from "node:crypto"
+import { createHash } from "node:crypto"
 import { Hono } from "hono"
 import type { Handler, MiddlewareHandler } from "hono"
 import { streamSSE } from "hono/streaming"
@@ -63,7 +63,6 @@ import {
   insertApp,
   listAppsForUser,
   listBuildsForApp,
-  rotateAppWebhookSecret,
   uniqueSlug,
   updateApp,
   type AppRow,
@@ -109,17 +108,21 @@ import { requireSecondFactor } from "../auth/middleware"
 import { requireTotpVerified } from "../auth/second-factor"
 import { requireScope } from "../auth/require-scope"
 import { resumeApplicationConfiguration } from "../services/application-creation-saga"
-import { encryptField, decryptField } from "../github/app-credentials"
+import { decryptField } from "../github/app-credentials"
+import {
+  readGitHubSourceStatus,
+  redeliverGitHubWebhook,
+} from "../github/app-webhook"
 import { ghProvider } from "./github"
 import { getSharedAgent } from "../debug/singletons"
 import { isNotFound, toAgentError } from "../agent/errors"
 import { appLogSource } from "../services/log-provenance"
 import { createRunningBuildLookup } from "../services/runtime-build"
+import { releaseSettings } from "../services/release"
 import {
   reconcileAppStatus,
   reconcileAppStatusList,
 } from "../services/app-status-reconciler"
-import { dispatch as notifyDispatch } from "../notify/index"
 import { createRedis } from "@ploydok/db"
 import { ensureDefaultOrganizationForUser } from "../services/organizations"
 import {
@@ -154,9 +157,23 @@ import {
   publishHealthyAppRoute,
   syncAppDomainAliases,
 } from "../domains/routing"
+import { appRouteMiddlewares } from "../caddy/app-middlewares"
 import { CaddyClient } from "../caddy/client"
 import { ContainerHealthStatus } from "@ploydok/agent-proto"
-import { listSwarmTasks, taskIsHealthy } from "../worker/swarm-runner"
+import {
+  assertReplicasAllowed,
+  listSwarmTasks,
+  SingleReplicaVolumeError,
+  taskIsHealthy,
+} from "../worker/swarm-runner"
+import {
+  LifecycleError,
+  restartRelease,
+  rollbackToBuild,
+  scaleRelease,
+  stopRelease,
+  type LifecycleOptions,
+} from "../worker/app-lifecycle"
 import {
   caddyStaticRootForApp,
   staticRootForApp,
@@ -991,6 +1008,66 @@ function serializeBuild(row: BuildRow) {
   }
 }
 
+/** 409 for a refused change of runtime settings, or null when it is allowed. */
+async function runtimeSettingsRefusal(
+  db: Db,
+  app: Pick<AppRow, "id" | "runtime_mode">,
+  runtime: { runtimeMode?: string | undefined; replicas?: number | undefined }
+): Promise<{ code: string; message: string } | null> {
+  if (runtime.runtimeMode === "docker" && app.runtime_mode !== "docker") {
+    return DOCKER_RUNTIME_REMOVED
+  }
+  try {
+    await assertReplicasAllowed(db, app.id, runtime.replicas ?? 1)
+  } catch (error) {
+    if (!(error instanceof SingleReplicaVolumeError)) throw error
+    return { code: error.code, message: error.message }
+  }
+  return null
+}
+
+const DOCKER_RUNTIME_REMOVED = {
+  code: "DOCKER_RUNTIME_REMOVED",
+  message: "Apps run as Swarm services. The standalone Docker runtime is gone.",
+}
+
+/**
+ * Resolves once a lifecycle operation passed its checks and started, so the
+ * route can answer 202. The outcome then goes to `settled`: a client waiting
+ * for a full rollout would hit its own timeout first.
+ */
+function startInBackground(
+  run: (opts: LifecycleOptions) => Promise<void>,
+  settled: { completed: () => void; failed: (error: unknown) => void }
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let started = false
+    run({
+      onStart: () => {
+        started = true
+        resolve()
+      },
+    }).then(settled.completed, (error: unknown) =>
+      started ? settled.failed(error) : reject(error)
+    )
+  })
+}
+
+function lifecycleFailure(
+  error: unknown,
+  codes: { busy: string; failed: string }
+): { body: { error: { code: string; message: string } }; status: 404 | 409 | 500 } {
+  const message = error instanceof Error ? error.message : String(error)
+  if (error instanceof SingleReplicaVolumeError) {
+    return { body: { error: { code: error.code, message } }, status: 409 }
+  }
+  if (error instanceof LifecycleError) {
+    const code = error.code === "APP_BUSY" ? codes.busy : error.code
+    return { body: { error: { code, message } }, status: error.status }
+  }
+  return { body: { error: { code: codes.failed, message } }, status: 500 }
+}
+
 type RecheckTarget =
   | { kind: "proxy"; upstream: { host: string; port: number } }
   | { kind: "static"; root: string; spaFallback: boolean }
@@ -1089,11 +1166,19 @@ async function cleanupRetainedDockerSlot(
   }
 }
 
+/** The app as it runs now: its row may hold settings for the next deployment. */
+async function onlineSettings(db: Db, app: AppRow): Promise<AppRow> {
+  const build = await createRunningBuildLookup(db)(app)
+  return releaseSettings(app, build?.release)
+}
+
 export async function resolveHealthyRecheckTarget(
   db: Db,
   app: AppRow
 ): Promise<RecheckTarget> {
   if (app.build_method === "static" || app.status === "serving") {
+    // The files outlive a stop: publishing them would put the site back online.
+    if (app.status !== "serving") throw new Error("Static site is not online")
     const root = caddyStaticRootForApp(app.id)
     const artifact = await stat(staticRootForApp(app.id)).catch(() => null)
     if (!artifact?.isDirectory()) {
@@ -1168,6 +1253,44 @@ export function createAppsRouter(db: Db): Hono {
       )
     }
     await next()
+  }
+
+  /** The rollout continues in background and reports on the user channel. */
+  const startRestart = (appId: string, userId: string): Promise<void> => {
+    const publish = (status: string, message: string) => {
+      try {
+        eventBus.publish(`user:${userId}`, {
+          type: "deploy.status_change",
+          appId,
+          message,
+          data: { status },
+        })
+      } catch (pubErr) {
+        childLogger("apps-restart").warn(
+          { pubErr, appId },
+          "eventBus publish restart status failed (non-fatal)"
+        )
+      }
+    }
+    return startInBackground(
+      ({ onStart }) =>
+        restartRelease(db, appId, {
+          onStart: () => {
+            publish("restarting", "Redémarrage en cours")
+            onStart?.()
+          },
+        }),
+      {
+        completed: () => publish("running", "Redémarrage terminé"),
+        failed: (err) => {
+          childLogger("apps-restart").error({ err, appId }, "restart failed")
+          publish(
+            "failed",
+            `Redémarrage échoué: ${err instanceof Error ? err.message : String(err)}`
+          )
+        },
+      }
+    )
   }
 
   // Preview the final host before an app exists. DNS is checked against the
@@ -1279,7 +1402,7 @@ export function createAppsRouter(db: Db): Hono {
 
     let target: RecheckTarget
     try {
-      target = await resolveHealthyRecheckTarget(db, app)
+      target = await resolveHealthyRecheckTarget(db, await onlineSettings(db, app))
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       await db
@@ -1328,7 +1451,10 @@ export function createAppsRouter(db: Db): Hono {
           return null
         }
         try {
-          target = await resolveHealthyRecheckTarget(db, currentApp)
+          target = await resolveHealthyRecheckTarget(
+            db,
+            await onlineSettings(db, currentApp)
+          )
         } catch {
           return null
         }
@@ -1351,14 +1477,17 @@ export function createAppsRouter(db: Db): Hono {
                 host: app.domain!,
                 root: target.root,
                 spaFallback: target.spaFallback,
-                cdn: app,
+                middlewares: await appRouteMiddlewares(db, appId),
               })
               return
             }
             await fenceDeploySideEffect()
-            await caddy.setUpstream(appId, app.domain!, target.upstream, {
-              cdn: app,
-            })
+            await caddy.setUpstream(
+              appId,
+              app.domain!,
+              target.upstream,
+              await appRouteMiddlewares(db, appId)
+            )
           },
           afterRoute: async () => {
             const aliases =
@@ -1441,6 +1570,10 @@ export function createAppsRouter(db: Db): Hono {
         { error: { code: "VALIDATION_ERROR", message: String(err) } },
         400
       )
+    }
+
+    if (body.runtime?.runtimeMode === "docker") {
+      return c.json({ error: DOCKER_RUNTIME_REMOVED }, 409)
     }
 
     // Per-source-type field requirements (Phase 1.A/1.B).
@@ -2148,6 +2281,9 @@ export function createAppsRouter(db: Db): Hono {
         400
       )
     }
+    const refusal =
+      body.runtime && (await runtimeSettingsRefusal(db, existing, body.runtime))
+    if (refusal) return c.json({ error: refusal }, 409)
     if (
       body.preview_enabled &&
       (body.gitProvider ?? existing.git_provider) !== "github"
@@ -2471,16 +2607,20 @@ export function createAppsRouter(db: Db): Hono {
       await teardownAppPreviews(db, appId, user.id)
     }
 
-    // Docker only applies restart policy at container creation time.
-    // If a running app changes policy, immediately recreate the runtime so the
-    // new policy from the DB becomes effective right away.
+    // The restart policy belongs to the service definition, so a running app
+    // needs its release applied again. When that is refused (a deployment is in
+    // progress, a static site), the next deployment applies the saved policy.
     let restartTriggered = false
     if (restartPolicyChanged && existing.status === "running") {
-      const { restartApp } = await import("../worker/runner.js")
-      // Background restart so the PATCH response (and the toast tied to it)
-      // doesn't block on runBlueGreen — the badge transitions via SSE.
-      await restartApp(appId, db, user.id, { background: true })
-      restartTriggered = true
+      try {
+        await startRestart(appId, user.id)
+        restartTriggered = true
+      } catch (err) {
+        childLogger("apps-restart").warn(
+          { err, appId },
+          "restart policy saved without a restart"
+        )
+      }
     }
 
     return c.json({ app: serializeApp(updated), restartTriggered })
@@ -3055,6 +3195,8 @@ export function createAppsRouter(db: Db): Hono {
         400
       )
     }
+    const refusal = await runtimeSettingsRefusal(db, app, body)
+    if (refusal) return c.json({ error: refusal }, 409)
     const patch: Record<string, unknown> = { updated_at: new Date() }
     if (body.runtimeMode !== undefined) patch.runtime_mode = body.runtimeMode
     if (body.replicas !== undefined) patch.replicas = body.replicas
@@ -3094,35 +3236,28 @@ export function createAppsRouter(db: Db): Hono {
       )
     }
     try {
-      const { scaleSwarmApp } = await import("../worker/swarm-runner.js")
       if (app.runtime_mode !== "swarm") {
+        await assertReplicasAllowed(db, appId, body.replicas)
         await db
           .update(apps)
           .set({ replicas: body.replicas, updated_at: new Date() })
           .where(eq(apps.id, appId))
         return c.json({ ok: true, pendingDeploy: true })
       }
-      const scaled = await withRoutingDeployLease({
-        db,
-        app,
-        task: async () => {
-          await scaleSwarmApp(appId, body.replicas, db)
-          return true
-        },
-      })
-      if (!scaled) {
-        throw new Error("Cannot scale while the running deployment is busy or unavailable")
-      }
+      await scaleRelease(db, appId, body.replicas)
       return c.json({ ok: true })
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      return c.json({ error: { code: "SCALE_FAILED", message } }, 500)
+      const failure = lifecycleFailure(err, {
+        busy: "SCALE_FAILED",
+        failed: "SCALE_FAILED",
+      })
+      return c.json(failure.body, failure.status)
     }
   })
 
-  // POST /apps/:id/rollback — roll back to the previous succeeded build
-  // POST /apps/:id/stop    — stop both containers + remove Caddy route
-  // POST /apps/:id/restart — stop + re-deploy from last succeeded build image
+  // POST /apps/:id/rollback: put a past successful build back online
+  // POST /apps/:id/stop:     remove the runtime and its routes
+  // POST /apps/:id/restart:  re-apply the release that is online
   // All routes require auth + ownership.
 
   const RollbackBody = z.object({
@@ -3141,7 +3276,7 @@ export function createAppsRouter(db: Db): Hono {
       )
     }
 
-    // Parse optional body — empty body is also valid (legacy behaviour)
+    // An empty body rolls back to the previous version.
     let body: z.infer<typeof RollbackBody> = {}
     try {
       const raw = await c.req.text()
@@ -3184,23 +3319,7 @@ export function createAppsRouter(db: Db): Hono {
       }
     }
 
-    // The response only confirms that the rollback started under the app
-    // lease. The runtime switch itself (Swarm update monitor, health gate)
-    // continues afterwards and reports through the event bus, like deploy,
-    // stop and restart: a client waiting for completion would hit its own
-    // timeout before Swarm finishes.
-    type RollbackStart = { kind: "ok" | "conflict" | "invalid_target" }
     const rollbackLogger = childLogger("apps-rollback")
-    let settleStart!: (start: RollbackStart | null) => void
-    let failStart!: (error: unknown) => void
-    let started = false
-    const startPromise = new Promise<RollbackStart | null>((resolve, reject) => {
-      settleStart = (start) => {
-        started = true
-        resolve(start)
-      }
-      failStart = reject
-    })
     const publishRollback = (status: "completed" | "failed", message: string, error?: string) => {
       try {
         eventBus.publish(`user:${user.id}`, {
@@ -3213,107 +3332,28 @@ export function createAppsRouter(db: Db): Hono {
         rollbackLogger.warn({ pubErr, appId }, "eventBus publish rollback status failed (non-fatal)")
       }
     }
-    void withRoutingDeployLease({
-      db,
-      app,
-      task: async () => {
-        const currentApp = await getAppForUser(db, appId, user.id)
-        if (
-          !currentApp ||
-          currentApp.container_id !== app.container_id ||
-          currentApp.domain !== app.domain ||
-          currentApp.status !== app.status ||
-          currentApp.updated_at?.getTime() !== app.updated_at?.getTime()
-        ) {
-          settleStart({ kind: "conflict" })
-          return false
-        }
-        if (body.buildId) {
-          const targetBuild = await getBuildForApp(db, body.buildId, appId)
-          if (
-            !targetBuild ||
-            (targetBuild.status !== "succeeded" &&
-              targetBuild.status !== "succeeded_with_warning")
-          ) {
-            settleStart({ kind: "invalid_target" })
-            return false
-          }
-        }
-        settleStart({ kind: "ok" })
-        if (currentApp.runtime_mode === "swarm") {
-          const { rollbackSwarmApp } =
-            await import("../worker/swarm-runner.js")
-          await rollbackSwarmApp(appId, db, body.buildId)
-        } else {
-          const { rollbackApp } = await import("../worker/runner.js")
-          await rollbackApp(appId, db, body.buildId, undefined)
-        }
-        return true
-      },
-    })
-      .then((completed) => {
-        if (!started) {
-          settleStart(null)
-          return
-        }
-        if (completed) {
-          publishRollback("completed", "Rollback applied")
-          return
-        }
-        // The lease was lost after the switch began: the runtime may hold
-        // either build. Reconciliation restores the route from the database.
-        rollbackLogger.warn({ appId }, "rollback lost its deploy lease")
-        publishRollback("failed", "Rollback interrupted", "deploy lease lost")
-      })
-      .catch((error: unknown) => {
-        if (!started) {
-          failStart(error)
-          return
-        }
-        const message = error instanceof Error ? error.message : String(error)
-        rollbackLogger.error({ err: error, appId }, "rollback failed after start")
-        publishRollback("failed", "Rollback failed", message)
-      })
-
     try {
-      const rollbackResult = await startPromise
-      if (!rollbackResult) {
-        return c.json(
-          {
-            error: {
-              code: "ROLLBACK_CONFLICT",
-              message: "The app changed or a deployment is in progress",
-            },
+      await startInBackground(
+        (opts) => rollbackToBuild(db, appId, body.buildId, opts),
+        {
+          completed: () => publishRollback("completed", "Rollback applied"),
+          failed: (error) => {
+            rollbackLogger.error({ err: error, appId }, "rollback failed after start")
+            publishRollback(
+              "failed",
+              "Rollback failed",
+              error instanceof Error ? error.message : String(error)
+            )
           },
-          409
-        )
-      }
-      if (rollbackResult.kind === "conflict") {
-        return c.json(
-          {
-            error: {
-              code: "ROLLBACK_CONFLICT",
-              message: "The app changed while rollback was starting",
-            },
-          },
-          409
-        )
-      }
-      if (rollbackResult.kind === "invalid_target") {
-        return c.json(
-          {
-            error: {
-              code: "INVALID_BUILD_STATUS",
-              message: "The rollback target is no longer successful",
-            },
-          },
-          409
-        )
-      }
+        }
+      )
       return c.json({ ok: true, accepted: true }, 202)
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      return c.json({ error: { code: "ROLLBACK_FAILED", message } }, 500)
+      const failure = lifecycleFailure(err, {
+        busy: "ROLLBACK_CONFLICT",
+        failed: "ROLLBACK_FAILED",
+      })
+      return c.json(failure.body, failure.status)
     }
   })
 
@@ -3329,80 +3369,57 @@ export function createAppsRouter(db: Db): Hono {
       )
     }
 
-    try {
-      const { stopApp } = await import("../worker/runner.js")
-      const { stopSwarmApp } = await import("../worker/swarm-runner.js")
+    const publish = (
+      type: "app.stop.queued" | "app.stopped" | "app.stop.failed" | "deploy.status_change",
+      message: string,
+      status: string
+    ) => {
       try {
         eventBus.publish(`user:${user.id}`, {
-          type: "app.stop.queued",
+          type,
           appId,
-          message: "Arrêt de l'app en cours",
-          data: { status: app.status },
+          message,
+          data: { status },
         })
       } catch (pubErr) {
         childLogger("apps-stop").warn(
           { pubErr, appId, userId: user.id },
-          "eventBus publish app.stop.queued failed (non-fatal)"
+          `eventBus publish ${type} failed (non-fatal)`
         )
       }
-
-      const stopPromise =
-        app.runtime_mode === "swarm"
-          ? stopSwarmApp(appId, db)
-          : stopApp(appId, db)
-      void stopPromise
-        .then(() => {
-          try {
-            eventBus.publish(`user:${user.id}`, {
-              type: "deploy.status_change",
-              appId,
-              message: "App arrêtée",
-              data: { status: "stopped" },
-            })
-            eventBus.publish(`user:${user.id}`, {
-              type: "app.stopped",
-              appId,
-              message: "App arrêtée",
-              data: { status: "stopped" },
-            })
-          } catch (pubErr) {
-            childLogger("apps-stop").warn(
-              { pubErr, appId, userId: user.id },
-              "eventBus publish app.stopped failed (non-fatal)"
+    }
+    try {
+      await startInBackground(
+        ({ onStart }) =>
+          stopRelease(db, appId, {
+            onStart: () => {
+              publish("app.stop.queued", "Arrêt de l'app en cours", app.status)
+              onStart?.()
+            },
+          }),
+        {
+          completed: () => {
+            publish("deploy.status_change", "App arrêtée", "stopped")
+            publish("app.stopped", "App arrêtée", "stopped")
+          },
+          failed: (err) => {
+            childLogger("apps-stop").error(
+              { err, appId, userId: user.id },
+              "background app stop failed"
             )
-          }
-        })
-        .catch((err) => {
-          const message = err instanceof Error ? err.message : String(err)
-          childLogger("apps-stop").error(
-            { err, appId, userId: user.id },
-            "background app stop failed"
-          )
-          try {
-            eventBus.publish(`user:${user.id}`, {
-              type: "deploy.status_change",
-              appId,
-              message: `Arrêt échoué: ${message}`,
-              data: { status: "failed" },
-            })
-            eventBus.publish(`user:${user.id}`, {
-              type: "app.stop.failed",
-              appId,
-              message: `Arrêt échoué: ${message}`,
-              data: { status: "failed" },
-            })
-          } catch (pubErr) {
-            childLogger("apps-stop").warn(
-              { pubErr, appId, userId: user.id },
-              "eventBus publish app.stop.failed failed (non-fatal)"
-            )
-          }
-        })
-
+            const message = `Arrêt échoué: ${err instanceof Error ? err.message : String(err)}`
+            publish("deploy.status_change", message, "failed")
+            publish("app.stop.failed", message, "failed")
+          },
+        }
+      )
       return c.json({ ok: true }, 202)
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      return c.json({ error: { code: "STOP_FAILED", message } }, 500)
+      const failure = lifecycleFailure(err, {
+        busy: "STOP_CONFLICT",
+        failed: "STOP_FAILED",
+      })
+      return c.json(failure.body, failure.status)
     }
   })
 
@@ -3419,17 +3436,14 @@ export function createAppsRouter(db: Db): Hono {
     }
 
     try {
-      const { restartApp } = await import("../worker/runner.js")
-      // Await only the prelude (build precheck + DB write to "restarting" +
-      // SSE event); stop + redeploy run in the background so the response
-      // returns before runBlueGreen's onLive emits the "running" event.
-      // Otherwise the front sees the SSE flip status to "running" before the
-      // mutation promise resolves, inverting toast/badge ordering.
-      await restartApp(appId, db, user.id, { background: true })
+      await startRestart(appId, user.id)
       return c.json({ ok: true }, 202)
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      return c.json({ error: { code: "RESTART_FAILED", message } }, 500)
+      const failure = lifecycleFailure(err, {
+        busy: "RESTART_CONFLICT",
+        failed: "RESTART_FAILED",
+      })
+      return c.json(failure.body, failure.status)
     }
   })
   // [M3.3 lifecycle — END]
@@ -3548,97 +3562,7 @@ export function createAppsRouter(db: Db): Hono {
     return c.json({ delivery })
   })
 
-  // -------------------------------------------------------------------------
-  // POST /apps/:id/webhook-secret/rotate — rotate per-app webhook secret
-  // Protected by requireTotpVerified. Anti-abuse: 409 if rotated < 24h ago.
-  // -------------------------------------------------------------------------
-
   const totpMw = requireTotpVerified(db)
-
-  router.post(
-    "/:id/webhook-secret/rotate",
-    appsWrite,
-    ownerOnly,
-    totpMw,
-    async (c) => {
-      const user = getUser(c)
-      const appId = c.req.param("id")!
-
-      const app = await getAppForUser(db, appId, user.id)
-      if (!app) {
-        return c.json(
-          { error: { code: "NOT_FOUND", message: "App not found" } },
-          404
-        )
-      }
-
-      // Anti-abuse: reject if the existing old secret hasn't expired yet (< 24h since last rotation)
-      const now = new Date()
-      if (
-        app.webhook_secret_old_expires_at &&
-        app.webhook_secret_old_expires_at > now
-      ) {
-        return c.json(
-          {
-            code: "rotation_cooldown",
-            message: "A rotation already happened in the last 24h",
-          },
-          409
-        )
-      }
-
-      const newSecretPlain = randomBytes(32).toString("hex")
-      const { enc, nonce } = await encryptField(newSecretPlain)
-      // Store as nonce (12 bytes) || enc concatenated in a single bytea
-      const newSecretBlob = Buffer.concat([nonce, enc])
-
-      // Move current secret → old before overwriting
-      await rotateAppWebhookSecret(
-        db,
-        appId,
-        app.webhook_secret ?? null,
-        newSecretBlob,
-        now
-      )
-
-      // Audit
-      await insertAuditLog(db, {
-        user_id: user.id,
-        action: "webhook.secret.rotated",
-        target_type: "app",
-        target_id: appId,
-        created_at: now,
-      })
-
-      childLogger("apps-webhook-secret").info(
-        { appId, userId: user.id },
-        "webhook secret rotated"
-      )
-
-      // Notification dispatch — webhook.rotated (best-effort, non-fatal)
-      const redisForNotify = createRedis(env.REDIS_URL)
-      notifyDispatch(
-        db,
-        redisForNotify,
-        "webhook.rotated",
-        {
-          appId: app.id,
-          appName: app.name,
-        },
-        { userId: user.id, projectId: app.project_id ?? undefined }
-      )
-        .catch((err) =>
-          childLogger("apps-webhook-secret").warn(
-            { err, appId },
-            "dispatch webhook.rotated failed (non-fatal)"
-          )
-        )
-        .finally(() => redisForNotify.disconnect())
-
-      // Return plain secret once — caller must copy it to GitHub/GitLab
-      return c.json({ secret: newSecretPlain })
-    }
-  )
 
   // -------------------------------------------------------------------------
   // POST /apps/:id/webhook-deliveries/:deliveryId/replay — replay a delivery
@@ -3700,6 +3624,68 @@ export function createAppsRouter(db: Db): Hono {
         }
         throw err
       }
+    }
+  )
+
+  // GET /apps/:id/github: repository access and webhook state, read live
+
+  router.get("/:id/github", appsRead, async (c) => {
+    const app = await getAppForUser(db, c.req.param("id")!, getUser(c).id)
+    if (!app || app.git_provider !== "github") {
+      return c.json(
+        { error: { code: "NOT_FOUND", message: "GitHub app not found" } },
+        404
+      )
+    }
+    try {
+      return c.json(await readGitHubSourceStatus(db, app))
+    } catch (err) {
+      childLogger("apps-github").warn({ err, appId: app.id }, "status failed")
+      return c.json(
+        { error: { code: "GITHUB_UNAVAILABLE", message: "GitHub did not answer" } },
+        502
+      )
+    }
+  })
+
+  // POST /apps/:id/github/deliveries/:deliveryId/redeliver: sent by GitHub
+
+  router.post(
+    "/:id/github/deliveries/:deliveryId/redeliver",
+    appsDeploy,
+    ownerOnly,
+    async (c) => {
+      const user = getUser(c)
+      const deliveryId = c.req.param("deliveryId")!
+      const app = await getAppForUser(db, c.req.param("id")!, user.id)
+      const notFound = () =>
+        c.json(
+          { error: { code: "NOT_FOUND", message: "Delivery not found" } },
+          404
+        )
+      if (!app || app.git_provider !== "github" || !/^\d+$/.test(deliveryId))
+        return notFound()
+      try {
+        if (!(await redeliverGitHubWebhook(db, app, deliveryId)))
+          return notFound()
+      } catch (err) {
+        childLogger("apps-github").warn(
+          { err, appId: app.id, deliveryId },
+          "redelivery failed"
+        )
+        return c.json(
+          { error: { code: "GITHUB_UNAVAILABLE", message: "GitHub refused the redelivery" } },
+          502
+        )
+      }
+      await insertAuditLog(db, {
+        user_id: user.id,
+        action: "webhook.redelivered",
+        target_type: "app",
+        target_id: app.id,
+        metadata: JSON.stringify({ delivery_id: deliveryId }),
+      })
+      return c.json({ ok: true }, 202)
     }
   )
 

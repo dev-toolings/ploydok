@@ -7,7 +7,7 @@ import { nanoid } from "nanoid"
 import { createDb, tls_certificates, domains } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { env } from "../env"
-import { getAppForUser } from "@ploydok/db/queries"
+import { getAppForOwner, getAppForUser } from "@ploydok/db/queries"
 import {
   listDomainsForApp,
   addDomain,
@@ -22,7 +22,27 @@ import { domainVerifyQueue } from "../worker/queues"
 import { childLogger } from "../logger"
 import type { AuthUser } from "../auth/middleware"
 import { requireSecondFactor } from "../auth/middleware"
+import { requireScope } from "../auth/require-scope"
 import { encryptField, decryptField } from "../github/app-credentials"
+import { listDomainAccess } from "../domains/access"
+import { resolveCertificateValidation } from "../domains/caddy-tls"
+import {
+  CloudflareError,
+  cloudflareFailure,
+  type CloudflareFetch,
+} from "../cloudflare/client"
+import {
+  getOrgCloudflareConnection,
+  workspaceClient,
+} from "../cloudflare/connection"
+import {
+  hasPublicAddress,
+  removeDomainRecords,
+  type DomainDnsResult,
+} from "../cloudflare/domain-records"
+import { hostnameCdn, removeHostnameCdn } from "../cloudflare/hostname-cdn"
+import { tunnelPublisher } from "../cloudflare/publications"
+import { productionTunnelRuntime } from "../cloudflare/runtime"
 import { parseAndValidateCert } from "../domains/cert-parser"
 import {
   assertDomainAvailable,
@@ -60,25 +80,29 @@ const log = childLogger("domains")
 // Validation schemas
 // ---------------------------------------------------------------------------
 
-const Dns01ProviderEnum = z.enum([
-  "cloudflare",
-  "route53",
-  "ovh",
-  "digitalocean",
-])
+// Only providers whose credentials getCaddyTlsOptionsForDomain can supply.
+const Dns01ProviderEnum = z.enum(["cloudflare"])
+
+// "auto" is resolved on write: the stored mode is always http01 or dns01.
+const TlsModeEnum = z.enum(["auto", "http01", "dns01"])
 
 const AddDomainBody = z.object({
   hostname: z
     .string()
     .min(4, "Hostname too short")
     .max(255, "Hostname too long"),
-  tls_mode: z.enum(["http01", "dns01"]).optional().default("http01"),
+  tls_mode: TlsModeEnum.optional().default("http01"),
   dns01_provider: Dns01ProviderEnum.optional(),
   wildcard: z.boolean().optional().default(false),
+  /** Also create the DNS records when Cloudflare manages the domain. */
+  create_dns: z.boolean().optional().default(false),
+  /** Confirms that a CDN set on this hostname is removed first. */
+  remove_cdn: z.boolean().optional().default(false),
 })
+const RecheckBody = AddDomainBody.pick({ create_dns: true })
 
 const SwitchTlsModeBody = z.object({
-  tls_mode: z.enum(["http01", "dns01"]),
+  tls_mode: TlsModeEnum,
   dns01_provider: Dns01ProviderEnum.optional(),
 })
 
@@ -178,8 +202,101 @@ async function tryCaddyRemoveDomain(
 // Router factory
 // ---------------------------------------------------------------------------
 
-export function createAppsDomainsRouter(db: Db): Hono {
+export function createAppsDomainsRouter(
+  db: Db,
+  cloudflareFetch?: CloudflareFetch
+): Hono {
   const router = new Hono()
+
+  async function resolveTls(
+    appId: string,
+    hostname: string,
+    body: z.infer<typeof SwitchTlsModeBody>
+  ) {
+    if (body.tls_mode !== "auto")
+      return {
+        tls_mode: body.tls_mode,
+        dns01_provider: body.dns01_provider ?? null,
+      }
+    return resolveCertificateValidation(db, appId, hostname, cloudflareFetch)
+  }
+
+  // Writing to the workspace's Cloudflare account takes the same rights as the
+  // Cloudflare page: an owner, and the management scope for an API token.
+  async function canWriteCloudflare(user: AuthUser, appId: string) {
+    return (
+      (!user.token_scopes || user.token_scopes.includes("admin:*")) &&
+      !!(await getAppForOwner(db, appId, user.id))
+    )
+  }
+
+  async function createDns(
+    user: AuthUser,
+    app: { id: string; project_id: string },
+    domain: { id: string; hostname: string; verify_token: string | null }
+  ): Promise<DomainDnsResult> {
+    if (!(await canWriteCloudflare(user, app.id))) return "skipped"
+    return tunnelPublisher(
+      db,
+      productionTunnelRuntime(db),
+      cloudflareFetch
+    ).serveDirectly(app.project_id, app.id, domain)
+  }
+
+  /** The error to answer with, or null once no CDN uses the hostname. */
+  async function removeCdn(
+    user: AuthUser,
+    app: { id: string; project_id: string },
+    hostname: string,
+    confirmed: boolean
+  ) {
+    try {
+      const sites = (
+        await hostnameCdn(db, app.project_id, hostname, confirmed)
+      ).filter((site) => site.app_id === app.id && site.status !== "disabled")
+      if (!sites.length) return null
+      if (!(await canWriteCloudflare(user, app.id)))
+        throw new CloudflareError("CF_PERMISSION", 403)
+      const { client } = await workspaceClient(
+        db,
+        app.project_id,
+        cloudflareFetch
+      )
+      await removeHostnameCdn(db, client, sites)
+      return null
+    } catch (error) {
+      if (!(error instanceof CloudflareError)) throw error
+      return {
+        status: error.status,
+        body: { error: { code: error.code, message: error.code } },
+      }
+    }
+  }
+
+  // Best effort, like the Caddy cleanup: the domain is already gone here.
+  async function tryRemoveRecords(
+    orgId: string,
+    domain: { id: string; hostname: string }
+  ): Promise<void> {
+    try {
+      if (!(await getOrgCloudflareConnection(db, orgId))) return
+      const { client } = await workspaceClient(db, orgId, cloudflareFetch)
+      await removeDomainRecords(client, domain)
+    } catch (err) {
+      log.warn(
+        { domainId: domain.id, reason: cloudflareFailure(err) },
+        "cloudflare: domain records could not be removed"
+      )
+    }
+  }
+
+  const wildcardZoneError = {
+    error: {
+      code: "WILDCARD_ZONE_REQUIRED",
+      message:
+        "Wildcard domains need an active Cloudflare zone connected to this workspace and a Cloudflare API token saved in the Cloudflare page, Connection tab. An OAuth connection alone is not enough",
+    },
+  }
 
   const sf = requireSecondFactor(db)
 
@@ -187,7 +304,7 @@ export function createAppsDomainsRouter(db: Db): Hono {
   // GET /:id/domains — List custom domains for an app
   // -------------------------------------------------------------------------
 
-  router.get("/:id/domains", async (c) => {
+  router.get("/:id/domains", requireScope("apps:read"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")
 
@@ -205,10 +322,36 @@ export function createAppsDomainsRouter(db: Db): Hono {
   })
 
   // -------------------------------------------------------------------------
+  // GET /:id/domains/access: How visitors reach each hostname (live DNS)
+  // -------------------------------------------------------------------------
+
+  router.get("/:id/domains/access", requireScope("apps:read"), async (c) => {
+    const user = getUser(c)
+    const appId = c.req.param("id")
+
+    const app = await getAppForUser(db, appId, user.id)
+    if (!app) {
+      return c.json(
+        { error: { code: "NOT_FOUND", message: "App not found" } },
+        404
+      )
+    }
+
+    const rows = await listDomainsForApp(db, appId)
+    const hostnames = rows.map((row) => row.hostname)
+    if (app.domain) hostnames.push(app.domain)
+
+    return c.json({
+      access: await listDomainAccess(db, appId, hostnames),
+      directAccess: hasPublicAddress(),
+    })
+  })
+
+  // -------------------------------------------------------------------------
   // POST /:id/domains — Add a custom domain
   // -------------------------------------------------------------------------
 
-  router.post("/:id/domains", sf, async (c) => {
+  router.post("/:id/domains", requireScope("apps:write"), sf, async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
 
@@ -243,7 +386,7 @@ export function createAppsDomainsRouter(db: Db): Hono {
       )
     }
 
-    if (normalized.isWildcard && body.tls_mode !== "dns01") {
+    if (normalized.isWildcard && body.tls_mode === "http01") {
       return c.json(
         {
           error: {
@@ -268,6 +411,12 @@ export function createAppsDomainsRouter(db: Db): Hono {
     }
 
     const hostname = normalized.hostname
+    const tls = await resolveTls(appId, hostname, body)
+    if (!tls) return c.json(wildcardZoneError, 400)
+
+    // A CDN here points to the tunnel that the hostname is leaving.
+    const refusal = await removeCdn(user, app, hostname, body.remove_cdn)
+    if (refusal) return c.json(refusal.body, refusal.status)
 
     const verifyToken = randomBytes(16).toString("hex")
     let row: Awaited<ReturnType<typeof addDomain>>
@@ -277,8 +426,7 @@ export function createAppsDomainsRouter(db: Db): Hono {
         await lockDomain(txDb, hostname)
         await assertDomainAvailable(txDb, hostname)
         return addDomain(txDb, appId, hostname, {
-          tls_mode: body.tls_mode,
-          dns01_provider: body.dns01_provider ?? null,
+          ...tls,
           verify_token: verifyToken,
           requested_by_user_id: user.id,
           verify_source: "api",
@@ -300,6 +448,8 @@ export function createAppsDomainsRouter(db: Db): Hono {
       throw err
     }
 
+    const dns = body.create_dns ? await createDns(user, app, row) : undefined
+
     // Enqueue DNS verification job
     await domainVerifyQueue.add(
       "domain.verify",
@@ -307,14 +457,14 @@ export function createAppsDomainsRouter(db: Db): Hono {
       { jobId: `verify-${row.id}-0` }
     )
 
-    return c.json({ domain: serializeDomain(row) }, 201)
+    return c.json({ domain: serializeDomain(row), ...(dns && { dns }) }, 201)
   })
 
   // -------------------------------------------------------------------------
   // DELETE /:id/domains/:domainId — Remove a custom domain
   // -------------------------------------------------------------------------
 
-  router.delete("/:id/domains/:domainId", sf, async (c) => {
+  router.delete("/:id/domains/:domainId", requireScope("apps:write"), sf, async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
     const domainId = c.req.param("domainId")!
@@ -335,7 +485,16 @@ export function createAppsDomainsRouter(db: Db): Hono {
       )
     }
 
+    const refusal = await removeCdn(
+      user,
+      app,
+      domain.hostname,
+      c.req.query("remove_cdn") === "true"
+    )
+    if (refusal) return c.json(refusal.body, refusal.status)
+
     await deleteDomain(db, domainId)
+    void tryRemoveRecords(app.project_id, domain)
 
     // Best-effort Caddy cleanup.
     void tryCaddyRemoveDomain(domainId, domain.hostname)
@@ -347,7 +506,7 @@ export function createAppsDomainsRouter(db: Db): Hono {
   // POST /:id/domains/:domainId/recheck — Re-check TLS certificate status
   // -------------------------------------------------------------------------
 
-  router.post("/:id/domains/:domainId/recheck", sf, async (c) => {
+  router.post("/:id/domains/:domainId/recheck", requireScope("apps:write"), sf, async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
     const domainId = c.req.param("domainId")!
@@ -380,6 +539,11 @@ export function createAppsDomainsRouter(db: Db): Hono {
       })
       .where(eq(domains.id, domainId))
     const updated = await getDomain(db, domainId)
+    const body = RecheckBody.safeParse(await c.req.json().catch(() => ({})))
+    const dns =
+      body.success && body.data.create_dns
+        ? await createDns(user, app, domain)
+        : undefined
 
     await domainVerifyQueue.add(
       "domain.verify",
@@ -387,14 +551,17 @@ export function createAppsDomainsRouter(db: Db): Hono {
       { jobId: `verify-${domainId}-recheck-${Date.now()}` }
     )
 
-    return c.json({ domain: serializeDomain(updated ?? domain) })
+    return c.json({
+      domain: serializeDomain(updated ?? domain),
+      ...(dns && { dns }),
+    })
   })
 
   // -------------------------------------------------------------------------
   // POST /:id/domains/:domainId/tls/mode — Switch TLS provisioning mode
   // -------------------------------------------------------------------------
 
-  router.post("/:id/domains/:domainId/tls/mode", sf, async (c) => {
+  router.post("/:id/domains/:domainId/tls/mode", requireScope("apps:write"), sf, async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
     const domainId = c.req.param("domainId")!
@@ -425,7 +592,7 @@ export function createAppsDomainsRouter(db: Db): Hono {
       )
     }
 
-    if (domain.hostname.startsWith("*.") && body.tls_mode !== "dns01") {
+    if (domain.hostname.startsWith("*.") && body.tls_mode === "http01") {
       return c.json(
         {
           error: {
@@ -449,10 +616,10 @@ export function createAppsDomainsRouter(db: Db): Hono {
       )
     }
 
-    const updated = await updateDomainDns01(db, domainId, {
-      tls_mode: body.tls_mode,
-      dns01_provider: body.dns01_provider ?? null,
-    })
+    const tls = await resolveTls(appId, domain.hostname, body)
+    if (!tls) return c.json(wildcardZoneError, 400)
+
+    const updated = await updateDomainDns01(db, domainId, tls)
     let domainForResponse = updated ?? domain
 
     // Re-enqueue verification on mode switch
@@ -488,7 +655,7 @@ export function createAppsDomainsRouter(db: Db): Hono {
     key: z.string().min(10, "key is required"),
   })
 
-  router.post("/:id/domains/:domainHostname/tls/upload", sf, async (c) => {
+  router.post("/:id/domains/:domainHostname/tls/upload", requireScope("apps:write"), sf, async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
     const domainHostname = c.req.param("domainHostname")!
@@ -585,7 +752,7 @@ export function createAppsDomainsRouter(db: Db): Hono {
   // DELETE /:id/domains/:domain/tls/custom — remove manual cert, revert to ACME
   // -------------------------------------------------------------------------
 
-  router.delete("/:id/domains/:domainHostname/tls/custom", sf, async (c) => {
+  router.delete("/:id/domains/:domainHostname/tls/custom", requireScope("apps:write"), sf, async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
     const domainHostname = c.req.param("domainHostname")!

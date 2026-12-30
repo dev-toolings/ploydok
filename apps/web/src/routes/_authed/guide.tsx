@@ -6,6 +6,7 @@ import {
   RiArrowRightLine,
   RiExternalLinkLine,
 } from "@remixicon/react"
+import { Skeleton } from "@workspace/ui/components/skeleton"
 import { createPageHead } from "../../lib/page-metadata"
 import { ShellPage } from "../../components/layout/AppShell"
 import {
@@ -13,7 +14,7 @@ import {
   GitHubUrls,
   installationTopic,
 } from "../../components/settings/providers/GitHubSetupHelp"
-import { useMe } from "../../lib/auth"
+import { useSessionMe } from "../../lib/auth"
 import { useGitProviderStatus } from "../../lib/git-providers"
 import {
   useGitHubAppCredentialsStatus,
@@ -28,7 +29,7 @@ export const Route = createFileRoute("/_authed/guide")({
 
 function GuidePage(): React.JSX.Element {
   const { t } = useTranslation("onboarding")
-  const { data: me, isError: meError } = useMe()
+  const me = useSessionMe()
   const provider = useGitProviderStatus()
   const github = provider.data?.github
   const admin = me?.is_instance_admin === true
@@ -48,7 +49,6 @@ function GuidePage(): React.JSX.Element {
       : undefined
   const active = visible?.filter((item) => !item.suspendedAt)
   const unavailable =
-    meError ||
     provider.isError ||
     (github?.configured &&
       (installations.isError || (admin && credentials.isError)))
@@ -81,9 +81,16 @@ function GuidePage(): React.JSX.Element {
                 className="text-xl leading-[26px] font-medium text-foreground"
                 aria-live="polite"
               >
-                {next
-                  ? t(`guide.${next}.title`)
-                  : t(unavailable ? "guide.unavailable" : "guide.loading")}
+                {next ? (
+                  t(`guide.${next}.title`)
+                ) : unavailable ? (
+                  t("guide.unavailable")
+                ) : (
+                  <>
+                    <span className="sr-only">{t("guide.loading")}</span>
+                    <Skeleton className="h-[26px] w-64 max-w-full" />
+                  </>
+                )}
               </h1>
               <p className="text-sm leading-6 text-muted-foreground">
                 {next === "waiting" ||
@@ -104,6 +111,7 @@ function GuidePage(): React.JSX.Element {
             <div className="grid gap-2 sm:grid-cols-2 lg:min-w-64 lg:grid-cols-1">
               <StatusRow
                 label={t("guide.appCreated")}
+                loading={provider.isLoading}
                 value={
                   github && !provider.isError
                     ? t(github.configured ? "guide.yes" : "guide.no")
@@ -112,6 +120,11 @@ function GuidePage(): React.JSX.Element {
               />
               <StatusRow
                 label={t("guide.activeInstalls")}
+                loading={
+                  provider.isLoading ||
+                  installations.isLoading ||
+                  credentials.isLoading
+                }
                 value={
                   active && !unavailable && github?.configured
                     ? String(active.length)
@@ -204,14 +217,20 @@ function GuideSection({
 function StatusRow({
   label,
   value,
+  loading,
 }: {
   label: string
   value: string
+  loading: boolean
 }): React.JSX.Element {
   return (
     <div className="flex flex-col gap-1 rounded-lg border border-border/70 bg-card px-3 py-2">
       <span className="text-xs text-muted-foreground">{label}</span>
-      <span className="text-sm font-medium">{value}</span>
+      {loading ? (
+        <Skeleton className="my-0.5 h-4 w-16" />
+      ) : (
+        <span className="text-sm font-medium">{value}</span>
+      )}
     </div>
   )
 }

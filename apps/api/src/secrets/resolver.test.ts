@@ -1,5 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, it, expect } from "bun:test"
+import type { Db } from "@ploydok/db"
+import { FatalDeployError } from "../worker/errors"
+import { encryptSecret } from "./crypto"
+import { buildEnvForDeploy } from "./resolver"
+
+function dbWithSecret(value_ciphertext: Uint8Array, nonce: Uint8Array): Db {
+  const row = { key: "SITE_URL", scope: "shared", value_ciphertext, nonce }
+  let calls = 0
+  return {
+    select: () => ({
+      // The secrets are read first, then the plain env vars.
+      from: () => ({ where: async () => (calls++ === 0 ? [row] : []) }),
+    }),
+  } as unknown as Db
+}
+
+describe("a variable saved with another master key", () => {
+  it("fails for good and names the variable", async () => {
+    const { enc, nonce } = await encryptSecret("https://example.com")
+    expect(
+      await buildEnvForDeploy(dbWithSecret(enc, nonce), "a", "prod", "build")
+    ).toEqual({ SITE_URL: "https://example.com" })
+
+    // AES-GCM rejects altered data exactly like data from another key.
+    const unreadable = Uint8Array.from(enc)
+    unreadable[0]! ^= 1
+    const error = await buildEnvForDeploy(
+      dbWithSecret(unreadable, nonce),
+      "a",
+      "prod",
+      "build"
+    ).catch((err) => err)
+    expect(error).toBeInstanceOf(FatalDeployError)
+    expect(error.message).toContain("SITE_URL")
+    expect(error.message).not.toContain("example.com")
+  })
+})
 
 // ---------------------------------------------------------------------------
 // Merge logic — tested without real DB or crypto

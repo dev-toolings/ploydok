@@ -13,6 +13,7 @@ import {
 import { encryptField, decryptField } from "../github/app-credentials"
 import type { AuthUser } from "../auth/middleware"
 import { requireSecondFactor } from "../auth/middleware"
+import { requireScope } from "../auth/require-scope"
 import { getProjectForOwner, getProjectForUser } from "@ploydok/db/queries"
 
 const SECRET_MASK = "***"
@@ -88,7 +89,7 @@ export function createProjectEnvRouter(db: Db): Hono {
   // GET /orgs/:orgSlug/shared-env — List project env vars (secrets masked)
   // -------------------------------------------------------------------------
 
-  router.get("/:projectId/env", async (c) => {
+  router.get("/:projectId/env", requireScope("secrets:read"), async (c) => {
     const user = getUser(c)
     const projectId = c.req.param("projectId")!
 
@@ -109,7 +110,7 @@ export function createProjectEnvRouter(db: Db): Hono {
   // GET /:projectId/env/reveal/:key — Reveal a secret env var (requires 2FA)
   // -------------------------------------------------------------------------
 
-  router.get("/:projectId/env/reveal/:key", ownerOnly, sf, async (c) => {
+  router.get("/:projectId/env/reveal/:key", requireScope("secrets:read"), ownerOnly, sf, async (c) => {
     const projectId = c.req.param("projectId")!
     const key = c.req.param("key")!
 
@@ -136,7 +137,7 @@ export function createProjectEnvRouter(db: Db): Hono {
   // PUT /orgs/:orgSlug/shared-env — Upsert/replace project env vars
   // -------------------------------------------------------------------------
 
-  router.put("/:projectId/env", ownerOnly, sf, async (c) => {
+  router.put("/:projectId/env", requireScope("secrets:write"), ownerOnly, sf, async (c) => {
     const projectId = c.req.param("projectId")!
 
     let body: z.infer<typeof PutProjectEnvBody>
@@ -187,7 +188,7 @@ export function createProjectEnvRouter(db: Db): Hono {
   // DELETE /:projectId/env/:key — Delete a project env var
   // -------------------------------------------------------------------------
 
-  router.delete("/:projectId/env/:key", ownerOnly, sf, async (c) => {
+  router.delete("/:projectId/env/:key", requireScope("secrets:write"), ownerOnly, sf, async (c) => {
     const projectId = c.req.param("projectId")!
     const key = c.req.param("key")!
 

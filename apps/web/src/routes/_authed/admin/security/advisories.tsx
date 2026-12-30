@@ -3,9 +3,17 @@ import * as React from "react"
 import { createFileRoute } from "@tanstack/react-router"
 import { RiRefreshLine, RiShieldCheckLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
+import { TableFrame } from "@workspace/ui/components/table-frame"
 import { Button } from "@workspace/ui/components/button"
 import { Badge } from "@workspace/ui/components/badge"
 import { Skeleton } from "@workspace/ui/components/skeleton"
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@workspace/ui/components/tabs"
+import { PlatformStackTable } from "../../../../components/monitoring/PlatformStack"
 import { createPageHead } from "../../../../lib/page-metadata"
 import {
   useAcknowledgeAdvisory,
@@ -15,6 +23,8 @@ import {
 import type { AdvisoryRow } from "../../../../lib/advisories"
 
 export const Route = createFileRoute("/_authed/admin/security/advisories")({
+  validateSearch: (search: Record<string, unknown>): { tab?: "stack" } =>
+    search.tab === "stack" ? { tab: "stack" } : {},
   head: createPageHead("advisories"),
   component: AdminAdvisoriesPage,
 })
@@ -23,6 +33,9 @@ function AdminAdvisoriesPage(): React.JSX.Element {
   const { t } = useTranslation("monitoring")
   const { data, isLoading, error } = useAdminAdvisories()
   const refresh = useRefreshAdvisories()
+  const { tab = "advisories" } = Route.useSearch()
+  const navigate = Route.useNavigate()
+  const ready = Boolean(data && !data.disabled)
 
   return (
     <div className="w-full space-y-5 px-4 py-6 md:px-8">
@@ -40,7 +53,7 @@ function AdminAdvisoriesPage(): React.JSX.Element {
           variant="outline"
           className="gap-2"
           onClick={() => refresh.mutate()}
-          loading={refresh.isPending}
+          loading={refresh.isPending || Boolean(data?.refreshing)}
         >
           <RiRefreshLine className="size-4" />
           {t("common:refresh")}
@@ -54,12 +67,43 @@ function AdminAdvisoriesPage(): React.JSX.Element {
       ) : null}
 
       {error ? (
-        <div className="rounded-md border border-destructive/30 bg-neg-100 dark:bg-[#4d0218]/60 p-4 text-sm text-neg-700 dark:text-[#ff637e]">
+        <div className="rounded-md border border-destructive/30 bg-neg-100 p-4 text-sm text-neg-700 dark:bg-[#4d0218]/60 dark:text-[#ff637e]">
           {t("advisories.loadFailed")}
         </div>
       ) : null}
 
-      <AdvisoryTable rows={data?.matches ?? []} loading={isLoading} />
+      {isLoading || ready ? (
+        <Tabs
+          value={tab}
+          onValueChange={(value) =>
+            void navigate({ search: value === "stack" ? { tab: "stack" } : {} })
+          }
+          className="flex min-w-0 flex-col gap-4"
+        >
+          <TabsList aria-label={t("advisories.title")}>
+            <TabsTrigger value="advisories">
+              {t("advisories.tabs.advisories")}
+              {ready ? ` (${data?.matches.length ?? 0})` : null}
+            </TabsTrigger>
+            <TabsTrigger value="stack">
+              {t("advisories.tabs.stack")}
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="advisories">
+            <AdvisoryTable rows={data?.matches ?? []} loading={isLoading} />
+          </TabsContent>
+          <TabsContent value="stack">
+            {isLoading ? (
+              <Skeleton className="h-48 w-full rounded-md" />
+            ) : (
+              <PlatformStackTable
+                stack={data?.stack ?? null}
+                refreshing={Boolean(data?.refreshing)}
+              />
+            )}
+          </TabsContent>
+        </Tabs>
+      ) : null}
     </div>
   )
 }
@@ -76,7 +120,11 @@ export function AdvisoryTable({
 
   if (loading) {
     return (
-      <div className="rounded-md border border-border p-4" aria-busy="true" aria-label={t("advisories.loading")}>
+      <div
+        className="rounded-md border border-border p-4"
+        aria-busy="true"
+        aria-label={t("advisories.loading")}
+      >
         <Skeleton className="h-16 w-full rounded-md" />
       </div>
     )
@@ -94,9 +142,9 @@ export function AdvisoryTable({
   }
 
   return (
-    <div className="overflow-hidden rounded-md border border-border">
+    <TableFrame>
       <table className="w-full text-left text-sm">
-        <thead className="border-b border-border bg-muted/40 text-xs text-muted-foreground">
+        <thead className="text-xs text-muted-foreground">
           <tr>
             <th className="px-3 py-2">{t("advisories.severity")}</th>
             <th className="px-3 py-2">{t("advisories.package")}</th>
@@ -107,7 +155,10 @@ export function AdvisoryTable({
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.match.id} className="border-b border-border last:border-b-0">
+            <tr
+              key={row.match.id}
+              className="border-b border-border last:border-b-0"
+            >
               <td className="px-3 py-3">
                 <SeverityBadge severity={row.match.severity_level} />
               </td>
@@ -115,6 +166,11 @@ export function AdvisoryTable({
                 {row.match.package_name}@{row.match.current_version}
                 <div className="mt-1 text-muted-foreground">
                   {row.match.ecosystem} · {row.match.manifest_path}
+                </div>
+                <div className="mt-1 font-sans text-foreground">
+                  {row.fixed_version
+                    ? t("advisories.fixedIn", { version: row.fixed_version })
+                    : t("advisories.noFix")}
                 </div>
               </td>
               <td className="px-3 py-3">
@@ -151,7 +207,7 @@ export function AdvisoryTable({
           ))}
         </tbody>
       </table>
-    </div>
+    </TableFrame>
   )
 }
 

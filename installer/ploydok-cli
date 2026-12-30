@@ -337,6 +337,9 @@ migrate_stack_descriptor() {
   svc == "caddy:" && /^      replicas: [1-9][0-9]*$/ { print }
   svc == "buildkitd:" && /^      replicas: 1$/ { print }
   (svc == "agent:" || svc == "caddy-admin:") && /^        order: stop-first$/ { print }
+  svc == "caddy:" && /^        published: 443$/ { https = 1 }
+  svc == "caddy:" && /^        protocol: udp$/ { http3 = 1 }
+  END { if (https && !http3) print "http3" }
 ' "$descriptor")"
   if [[ -z "$legacy_services" ]] && ! grep -qE "^    tmpfs:[[:space:]]*$|^        condition: on-failure[[:space:]]*$|127\.0\.0\.1:3335/health/ready'" "$descriptor"; then return 0; fi
   if [[ "$DRY_RUN" == "1" ]]; then
@@ -372,7 +375,7 @@ prepare_rollout_agent() {
   [[ "$current" == "$target" && -n "$task" && "$task" != *$'\n'* ]] &&
     container="$(docker inspect --type task --format '{{.Status.ContainerStatus.ContainerID}}' "$task")" &&
     [[ -n "$container" && "$(docker inspect --format '{{.Config.Image}} {{.State.Running}} {{.State.Health.Status}}' "$container")" == "$target true healthy" ]] || {
-    echo "staging agent did not reach the requested healthy image" >&2
+    echo "the agent did not reach the requested healthy image" >&2
     return 1
   }
 }
@@ -397,9 +400,19 @@ check_rollout_buildkit() {
     workers="$(timeout 10 docker exec "$task" buildctl --addr tcp://127.0.0.1:1234 \
       debug workers --format '{{range .}}{{println .ID}}{{end}}')" &&
     [[ -n "$workers" ]] || {
-      echo "staging requires the active rootless BuildKit image and a responsive worker" >&2
+      echo "the upgrade requires the active rootless BuildKit image and a responsive worker" >&2
       return 1
     }
+}
+
+# A full stack deploy resets the worker to zero replicas. The agent restores
+# its profile and first replica on its next reconciliation, every 30 seconds.
+wait_rollout_buildkit() {
+  for _ in $(seq 1 90); do
+    if check_rollout_buildkit "$1" 2>/dev/null; then return 0; fi
+    sleep 1
+  done
+  check_rollout_buildkit "$1"
 }
 
 deploy_stack() {
@@ -413,26 +426,93 @@ deploy_stack() {
   fi
 }
 
+restore_active_stack() {
+  echo "$1; restoring previous stack descriptor" >&2
+  run cp "$backup_descriptor" "$descriptor"
+  deploy_stack "$descriptor"
+  exit 1
+}
+
+# The agent publishes the replacement Caddy on the ports of this descriptor.
+# coexist and bootstrap-http installations do not use 80 and 443. Port 443 can
+# also be published over UDP for HTTP/3: only read the TCP entry.
+caddy_published_port() {
+  local port
+  port="$(awk -v target="$2" '
+    function flush() { if (port != "" && protocol != "udp") print port; port = protocol = "" }
+    /^(  )?[^[:space:]#]/ { flush(); caddy = ($0 ~ /^  caddy:/); wanted = 0 }
+    caddy && $1 == "-" { flush(); wanted = ($2 == "target:" && $3 == target) }
+    wanted && $1 == "published:" { port = $2 }
+    wanted && $1 == "protocol:" { protocol = $2 }
+    END { flush() }
+  ' "$1")"
+  [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || {
+    echo "missing or invalid published Caddy port for container port $2 in $1" >&2
+    return 1
+  }
+  printf '%s\n' "$port"
+}
+
 prepare_rollout_ingress() {
-  local target="$1" admin helper
+  local target="$1" admin helper http https
   previous_ingress="$(docker inspect --format '{{.Config.Image}}' ploydok-caddy)"
   [[ "$previous_ingress" != "$target" ]] || return 0
   [[ "$previous_ingress" =~ ^127\.0\.0\.1:5000/ploydok-caddy@sha256:[a-f0-9]{64}$ &&
      "$(docker inspect --format '{{index .Config.Labels "ploydok.kind"}} {{index .Config.Labels "ploydok.component"}} {{.State.Running}}' ploydok-caddy)" == "infra caddy true" ]] || return 1
+  http="$(caddy_published_port "$descriptor" 80)" || return 1
+  https="$(caddy_published_port "$descriptor" 443)" || return 1
   admin="$(docker volume inspect -f '{{.Mountpoint}}' ploydok_caddy-admin-socket)"
   helper="$(real_path /usr/local/lib/ploydok/ingress-handoff)"
   [[ -f "$helper" && ! -L "$helper" ]] || { echo "missing ingress helper" >&2; return 1; }
   # shellcheck source=installer/ingress-handoff
   source "$helper"
   if [[ "${2:-}" == preflight ]]; then
-    handoff_preflight ploydok-caddy "$admin" 80 443 || {
-      echo "Caddy handoff unavailable. Check public ports 80/443, relay ports, firewall and admin socket." >&2
+    handoff_preflight ploydok-caddy "$admin" "$http" "$https" || {
+      echo "Caddy handoff unavailable. Check public ports $http/$https, relay ports, firewall and admin socket." >&2
       return 1
     }
     return
   fi
   handoff_bridge "$target"
-  handoff_start "$target" ploydok-caddy "$admin" 80 443
+  handoff_start "$target" ploydok-caddy "$admin" "$http" "$https"
+}
+
+# Migrations are not reversible. Keep a restorable dump of the state before
+# each one. A retry must not replace the dump taken by the first attempt.
+snapshot_database() {
+  local dir partial snapshot postgres_id
+  local -a dump
+  dir="$(real_path "$DATA_DIR/backups")"
+  snapshot="$dir/pre-upgrade-$VERSION-$(date -u +%Y%m%dT%H%M%SZ).sql"
+  partial="$dir/.pre-upgrade.partial"
+  if [[ "${PLOYDOK_SKIP_DB_SNAPSHOT:-0}" == "1" ]]; then
+    echo "[ploydok-cli] WARN: pre-upgrade DB snapshot skipped by PLOYDOK_SKIP_DB_SNAPSHOT=1" >&2
+    return
+  fi
+  if [[ "$DRY_RUN" == "1" ]]; then
+    if [[ "$runtime" == "swarm" ]]; then
+      echo "[ploydok-cli] dry-run: docker exec <ploydok_postgres-task> pg_dump -U ploydok ploydok > $snapshot"
+    else
+      echo "[ploydok-cli] dry-run: docker compose --env-file $env_file -f $descriptor exec -T postgres pg_dump -U ploydok ploydok > $snapshot"
+    fi
+    return
+  fi
+  if [[ "$runtime" == "swarm" ]]; then
+    postgres_id="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_postgres | head -n1)"
+    [[ -n "$postgres_id" ]] || { echo "running ploydok_postgres task not found" >&2; exit 1; }
+    dump=(docker exec "$postgres_id" pg_dump -U ploydok ploydok)
+  else
+    dump=(docker compose --env-file "$env_file" -f "$descriptor" exec -T postgres pg_dump -U ploydok ploydok)
+  fi
+  rm -f -- "$partial"
+  if ! (umask 077 && "${dump[@]}" >"$partial") || [[ ! -s "$partial" ]] || ! mv -f -- "$partial" "$snapshot"; then
+    rm -f -- "$partial"
+    echo "database snapshot failed; upgrade stopped before migration" >&2
+    exit 1
+  fi
+  # Automatic updates would otherwise accumulate dumps. Keep the newest five.
+  find "$dir" -maxdepth 1 -type f -name 'pre-upgrade-*.sql' -printf '%T@ %p\n' |
+    sort -rn | tail -n +6 | cut -d' ' -f2- | while IFS= read -r snapshot; do rm -f -- "$snapshot"; done
 }
 
 finish_rollout_upgrade() {
@@ -606,6 +686,7 @@ EOF
       if [[ -f "$(real_path /etc/systemd/system/ploydok-updates.socket)" ]]; then
         run systemctl disable --now ploydok-refresh.timer ploydok-updates.socket
       fi
+      run rm -f "$(real_path /etc/sudoers.d/ploydok-docker)"
       run systemctl disable --now ploydok.service
       # Also clean a stack deployed while the systemd unit was inactive.
       run bash "$(real_path /usr/local/lib/ploydok/stop-stack.sh)"
@@ -810,28 +891,12 @@ EOF
       "$(real_path "$DATA_DIR/secrets/metrics-token")" \
       "$(real_path "$DATA_DIR/secrets/alert-webhook-url")"
 
+    install -d -m 0750 "$(real_path "$DATA_DIR/backups")"
     if [[ "$STAGED_UPGRADE" == 0 ]]; then
       backup_descriptor="$(real_path "$DATA_DIR/backups/$(basename "$descriptor").pre-upgrade-$VERSION.yml")"
-      snapshot="$(real_path "$DATA_DIR/backups/pre-upgrade-$VERSION.sql")"
-      install -d -m 0750 "$(dirname "$snapshot")"
       run cp "$descriptor" "$backup_descriptor"
-
-      if [[ "${PLOYDOK_SKIP_DB_SNAPSHOT:-0}" == "1" ]]; then
-        echo "[ploydok-cli] WARN: pre-upgrade DB snapshot skipped by PLOYDOK_SKIP_DB_SNAPSHOT=1" >&2
-      elif [[ "$DRY_RUN" == "1" ]]; then
-        if [[ "$runtime" == "swarm" ]]; then
-          echo "[ploydok-cli] dry-run: docker exec <ploydok_postgres-task> pg_dump -U ploydok ploydok > $snapshot"
-        else
-          echo "[ploydok-cli] dry-run: docker compose --env-file $env_file -f $descriptor exec -T postgres pg_dump -U ploydok ploydok > $snapshot"
-        fi
-      elif [[ "$runtime" == "swarm" ]]; then
-        postgres_id="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_postgres | head -n1)"
-        [[ -n "$postgres_id" ]] || { echo "running ploydok_postgres task not found" >&2; exit 1; }
-        docker exec "$postgres_id" pg_dump -U ploydok ploydok >"$snapshot"
-      else
-        docker compose --env-file "$env_file" -f "$descriptor" exec -T postgres pg_dump -U ploydok ploydok >"$snapshot"
-      fi
     fi
+    snapshot_database
 
     if [[ "$DRY_RUN" == "1" ]]; then
       if [[ "$INCLUDE_DATA_PLANE" == "1" ]]; then
@@ -903,13 +968,13 @@ EOF
         if [[ "$SERVER_UPGRADE" == 1 ]]; then
           prepare_rollout_ingress "${resolved_images[caddy]}"
         fi
+      elif [[ "$DRY_RUN" != 1 ]] && ! prepare_rollout_agent "${resolved_images[agent]}"; then
+        # An older agent relaxes the worker profile without starting it.
+        restore_active_stack "agent update failed"
       fi
       if ! deploy_stack "$descriptor"; then
         [[ "$STAGED_UPGRADE" == 0 ]] || exit 1
-        echo "stack deploy failed; restoring previous stack descriptor" >&2
-        run cp "$backup_descriptor" "$descriptor"
-        deploy_stack "$descriptor"
-        exit 1
+        restore_active_stack "stack deploy failed"
       fi
       if [[ -n "${handoff_dir:-}" ]]; then
         handoff_wait handoff_rollout_ready "${resolved_images[caddy]}" >/dev/null
@@ -918,10 +983,10 @@ EOF
       run docker service update --force ploydok_alertmanager
       if ! swarm_healthcheck; then
         [[ "$STAGED_UPGRADE" == 0 ]] || exit 1
-        echo "post-upgrade healthcheck failed; restoring previous stack descriptor" >&2
-        run cp "$backup_descriptor" "$descriptor"
-        deploy_stack "$descriptor"
-        exit 1
+        restore_active_stack "post-upgrade healthcheck failed"
+      fi
+      if [[ "$STAGED_UPGRADE" == 0 && "$DRY_RUN" != 1 ]] && ! wait_rollout_buildkit "$descriptor"; then
+        restore_active_stack "BuildKit did not recover"
       fi
     else
       if ! run docker compose --env-file "$env_file" -f "$descriptor" up -d --no-deps "${services[@]}"; then

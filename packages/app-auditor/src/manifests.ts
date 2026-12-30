@@ -152,11 +152,14 @@ function parseBunLock(manifestPath: string, text: string): FoundDependency[] {
   const packageLine = /^\s*"([^"]+)":\s*\[\s*"([^"]+)"/gm
 
   for (const match of text.matchAll(packageLine)) {
-    const name = match[1]
-    const spec = match[2]
-    if (!name || !spec || !spec.startsWith(`${name}@`)) continue
+    // The key of a nested or aliased copy is a path; only the spec names the
+    // package ("vite/esbuild": ["esbuild@0.25.0"]).
+    const spec = match[2] ?? ""
+    const at = spec.indexOf("@", 1)
+    if (at < 0) continue
 
-    const version = spec.slice(name.length + 1)
+    const name = spec.slice(0, at)
+    const version = spec.slice(at + 1)
     if (!isConcreteVersion(version)) continue
     dependencies.push(makeDependency("npm", name, version, manifestPath, "bun-lock", false))
   }

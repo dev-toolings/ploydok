@@ -26,6 +26,7 @@ import { appsDomainsRouter } from "./routes/apps-domains"
 import { appsVolumesRouter } from "./routes/apps-volumes"
 import { createCdnRouter } from "./routes/apps-cdn"
 import { createCloudflareRouter } from "./routes/cloudflare"
+import { createCloudflareOAuthRouter } from "./routes/cloudflare-oauth"
 import { createPreviewsRoute } from "./routes/apps-previews"
 import { githubRouter } from "./routes/github"
 import { gitlabRouter } from "./routes/gitlab"
@@ -84,6 +85,8 @@ import {
   isStripeWebhookRequest,
 } from "./security/csrf-exemptions"
 import { getMcpPrincipal } from "./auth/mcp-principal"
+import { ALL_SCOPES } from "@ploydok/shared"
+import { requireAnyScope } from "./auth/require-scope"
 import {
   invitationOwnerRateLimit,
   invitationRegisterRateLimit,
@@ -558,6 +561,10 @@ app.use("/orgs/:orgId/members/invite", invitationOwnerRateLimit)
 app.route("/orgs", createMembershipsRouter(db))
 app.route("/orgs", createCloudflareRouter(db))
 
+// Cloudflare sends the browser back to the web app, which posts the code here.
+app.use("/cloudflare/*", requireAuth(db))
+app.route("/cloudflare", createCloudflareOAuthRouter(db))
+
 // Invitations — preview/register are public; acceptance requires the session
 // whose verified account email matches the invitation.
 app.use("/invitations/register", invitationRegisterRateLimit)
@@ -649,7 +656,7 @@ app.route("/", createAdvisoriesRouter(db))
 app.route("/instance", auditPubkeyRouter)
 
 // /me — requires auth
-app.get("/me", requireAuth(db), async (c) => {
+app.get("/me", requireAuth(db), requireAnyScope(ALL_SCOPES), async (c) => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const user = (c as any).get("user") as AuthUser
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

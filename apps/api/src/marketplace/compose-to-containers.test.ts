@@ -238,6 +238,29 @@ services:
     expect(result[0]!.volumes[0]!.readOnly).toBe(false)
   })
 
+  it("treats an explicit local driver as the default volume, and refuses any other definition", () => {
+    const compose = (definition: string) => `
+volumes:
+  data: ${definition}
+services:
+  app:
+    image: alpine
+    volumes:
+      - data:/data
+`
+    expect(run(compose("{ driver: local }"))).toEqual(run(compose("{}")))
+    for (const definition of [
+      "{ driver: nfs }",
+      "{ driver: local, driver_opts: { type: nfs } }",
+      "{ external: true }",
+      "{ name: shared }",
+      "nfs",
+    ])
+      expect(() => run(compose(definition))).toThrow(
+        'Volume "data": driver/external/options definitions are not supported'
+      )
+  })
+
   it("relative bind volume ./data → mapped under volumes root", () => {
     const result = run(`
 services:
@@ -560,3 +583,111 @@ describe("volume source containment", () => {
     expect(container!.volumes[0]).toEqual({ hostPath: expected, containerPath: "/data", readOnly: true });
   });
 });
+
+describe("Compose runtime options", () => {
+  const service = (body: string, extra = "") =>
+    run(`services:\n  app:\n    image: alpine\n${body}${extra}`)[0]!
+
+  it("maps each option to the agent contract", () => {
+    const container = service(`    entrypoint: sh -c "echo hi"
+    command: ["a", "b"]
+    working_dir: /srv
+    hostname: node-1
+    init: true
+    tty: true
+    stdin_open: true
+    read_only: true
+    stop_signal: SIGINT
+    stop_grace_period: 1m30s
+    tmpfs: ["/tmp:size=64m,mode=1777", "/run"]
+    shm_size: 1gb
+    ulimits: { nproc: 65535, nofile: { soft: 10, hard: 20 }, memlock: -1 }
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pull_policy: always
+`)
+    expect(container.command).toEqual(["a", "b"])
+    expect(container.stopGracePeriodSeconds).toBe(90)
+    expect(container.runtime).toEqual({
+      entrypoint: ["sh", "-c", "echo hi"],
+      workingDir: "/srv",
+      hostname: "node-1",
+      init: true,
+      tty: true,
+      openStdin: true,
+      readOnly: true,
+      stopSignal: "SIGINT",
+      tmpfs: [
+        { containerPath: "/tmp", sizeBytes: 64 * 1024 ** 2, mode: 0o1777 },
+        { containerPath: "/run", sizeBytes: 0, mode: 0 },
+        { containerPath: "/dev/shm", sizeBytes: 1024 ** 3, mode: 0 },
+      ],
+      ulimits: [
+        { name: "nproc", soft: 65535, hard: 65535 },
+        { name: "nofile", soft: 10, hard: 20 },
+        { name: "memlock", soft: -1, hard: -1 },
+      ],
+      capDrop: ["ALL"],
+      noNewPrivileges: true,
+      files: [],
+      namedVolumePaths: [],
+      stackNetwork: "",
+      stackAlias: "",
+    })
+  })
+
+  it.each([
+    'entrypoint: ""',
+    "entrypoint: []",
+    "pull_policy: never",
+    'security_opt: ["seccomp:unconfined"]',
+    'tmpfs: ["/tmp:uid=1000"]',
+    "shm_size: big",
+    "read_only: maybe",
+    "ulimits: { nofile: { soft: 20, hard: 10 } }",
+    "stop_grace_period: soon",
+    "cap_add: [NET_ADMIN]",
+  ])("refuses %s", (line) => {
+    expect(() => service(`    ${line}\n`)).toThrow(UnsupportedComposeFeatureError)
+  })
+
+  it("gives each service the template files it mounts", () => {
+    const root = `/var/lib/ploydok/volumes/${PREFIX}`
+    const container = service(`    volumes:
+      - ../files/app.ini:/etc/app.ini:ro,z
+      - ../files/conf.d:/etc/conf.d:Z
+      - data:/data
+`, `x-ploydok-files:
+  app.ini: "a=$b"
+  conf.d/one.conf: one
+  conf.d-other/two.conf: two
+  README.md: unused
+`)
+    expect(container.volumes.map((volume) => [volume.hostPath, volume.readOnly])).toEqual([
+      [`${root}/.files/app.ini`, true],
+      [`${root}/.files/conf.d`, false],
+      [`${root}/data`, false],
+    ])
+    expect(container.runtime.files).toEqual([
+      { hostPath: `${root}/.files/app.ini`, content: "a=$b" },
+      { hostPath: `${root}/.files/conf.d/one.conf`, content: "one" },
+    ])
+    expect(container.runtime.namedVolumePaths).toEqual(["/data"])
+  })
+
+  it("gives the services of a stack a network where they answer to their name", () => {
+    const [one, two] = run("services: { my_db: { image: redis }, web: { image: nginx } }")
+    expect([one!.runtime.stackAlias, two!.runtime.stackAlias]).toEqual(["my_db", "web"])
+    expect(one!.runtime.stackNetwork).toMatch(/^ploydok-stack-[0-9a-f]{16}$/)
+    expect(two!.runtime.stackNetwork).toBe(one!.runtime.stackNetwork)
+  })
+
+  it("keeps template paths inside the files directory", () => {
+    const files = "x-ploydok-files: {}\n"
+    for (const source of ["../files/../other", "../filesystem/a", "../other/a"])
+      expect(() => service(`    volumes: ["${source}:/a"]\n`, files)).toThrow("escapes the service volume directory")
+    // A repository Compose file ships no template files.
+    expect(() => service('    volumes: ["../files/a:/a"]\n')).toThrow("escapes the service volume directory")
+    expect(() => service("", 'x-ploydok-files: { "../a": x }\n')).toThrow("Invalid template file path")
+  })
+})

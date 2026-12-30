@@ -162,7 +162,7 @@
       },
       "signature": {
         "title": "GitHub receives a 401 response",
-        "body": "Check that the signing secret matches in the GitHub App and Ploydok. The deployed application has a separate secret. If you use a relay, make sure it forwards the request body and X-Hub-Signature-256 header unchanged."
+        "body": "Check that the signing secret matches in the GitHub App and Ploydok. If you use a relay, make sure it forwards the request body and X-Hub-Signature-256 header unchanged."
       },
       "unconfigured": {
         "title": "GitHub receives a 503 response",

@@ -26,6 +26,7 @@ import type { Db, Redis } from "@ploydok/db"
 import { env } from "../env"
 import { childLogger } from "../logger"
 import { dispatch } from "../notify"
+import { severityFromDetail, type SeverityInfo } from "./severity"
 
 const log = childLogger("advisories")
 const PLATFORM_TARGET_ID = "platform"
@@ -65,6 +66,21 @@ export async function capturePlatformManifests(db: Db): Promise<number> {
       }))
     )
   }
+  // The runtime executing this process is in no lock file.
+  snapshots.push({
+    path: "runtime",
+    kind: "package-json",
+    dependencies: [
+      {
+        ecosystem: "npm",
+        name: "bun",
+        version: Bun.version,
+        manifestPath: "runtime",
+        manifestKind: "package-json",
+        dev: false,
+      },
+    ],
+  })
   return persistManifestSnapshots(db, {
     scope: "platform",
     appId: null,
@@ -277,7 +293,7 @@ function stableId(parts: unknown[]): string {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex")
 }
 
-function findRepoRoot(): string {
+export function findRepoRoot(): string {
   let current = process.cwd()
   for (let i = 0; i < 6; i++) {
     const pkg = path.join(current, "package.json")
@@ -294,25 +310,6 @@ function findRepoRoot(): string {
     current = next
   }
   return path.resolve(process.cwd(), "../..")
-}
-
-interface SeverityInfo {
-  level: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" | "UNKNOWN"
-  type: string | null
-  score: string | null
-}
-
-function severityFromDetail(detail: OsvVulnerabilityDetail): SeverityInfo {
-  const first = detail.severity?.[0]
-  if (!first) return { level: "UNKNOWN", type: null, score: null }
-  const numeric = Number(first.score.match(/(?:^|:)(\d+(?:\.\d+)?)(?:\/|$)/)?.[1])
-  if (Number.isFinite(numeric)) {
-    if (numeric >= 9) return { level: "CRITICAL", type: first.type, score: first.score }
-    if (numeric >= 7) return { level: "HIGH", type: first.type, score: first.score }
-    if (numeric >= 4) return { level: "MEDIUM", type: first.type, score: first.score }
-    if (numeric > 0) return { level: "LOW", type: first.type, score: first.score }
-  }
-  return { level: "UNKNOWN", type: first.type, score: first.score }
 }
 
 async function upsertAdvisory(

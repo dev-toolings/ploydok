@@ -71,6 +71,26 @@ const baseApp = {
 // Tag push — accepted
 // ---------------------------------------------------------------------------
 
+describe("handlePushGeneric: deleted ref", () => {
+  it("does not deploy when a tag is deleted", async () => {
+    addMock.mockClear()
+    await handlePushGeneric(
+      makeDb([baseApp]),
+      {
+        provider: "github",
+        repoFullName: "owner/repo",
+        branch: "refs/tags/v1.0.0",
+        ref: "refs/tags/v1.0.0",
+        commitSha: "0".repeat(40),
+        commitMessage: "",
+        authRef: "1",
+      },
+      "delivery"
+    )
+    expect(addMock).not.toHaveBeenCalled()
+  })
+})
+
 describe("handlePushGeneric — tag push", () => {
   beforeEach(() => {
     addMock.mockClear()

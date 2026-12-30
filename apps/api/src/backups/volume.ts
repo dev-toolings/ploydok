@@ -16,6 +16,7 @@ import type { Db } from "@ploydok/db"
 import { childLogger } from "../logger"
 import { env } from "../env"
 import { isRemoteLocation } from "../storage/object-store"
+import { withBackupOwnership } from "./ownership"
 import {
   buildBackupFilename,
   buildBackupLocation,
@@ -49,6 +50,7 @@ interface ArchiveSource {
 
 async function prepareVolumeBackup(
   db: Db,
+  backupId: string,
   appId: string,
   volumeId: string,
   scheduledAt?: Date
@@ -107,7 +109,6 @@ async function prepareVolumeBackup(
     rawConfig
   )) as typeof volume_backup_configs.$inferSelect
 
-  const backupId = nanoid()
   const startedAt = new Date()
   const ageEncrypted = Boolean(config.age_recipient_public_key)
   const filename = buildBackupFilename(
@@ -159,10 +160,31 @@ export async function runVolumeBackupOnce(
   volumeId: string,
   scheduledAt?: Date
 ): Promise<VolumeBackupRunResult> {
-  const prepared = await db.transaction((tx) =>
-    prepareVolumeBackup(tx as unknown as Db, appId, volumeId, scheduledAt)
+  // A scheduled run is one transaction: a crash rolls its row back.
+  if (scheduledAt)
+    return executeVolumeBackup(db, nanoid(), appId, volumeId, scheduledAt)
+  return withBackupOwnership(db, (backupId) =>
+    executeVolumeBackup(db, backupId, appId, volumeId)
   )
-  const { volumeName, config, backupId, location } = prepared
+}
+
+async function executeVolumeBackup(
+  db: Db,
+  backupId: string,
+  appId: string,
+  volumeId: string,
+  scheduledAt?: Date
+): Promise<VolumeBackupRunResult> {
+  const prepared = await db.transaction((tx) =>
+    prepareVolumeBackup(
+      tx as unknown as Db,
+      backupId,
+      appId,
+      volumeId,
+      scheduledAt
+    )
+  )
+  const { volumeName, config, location } = prepared
   const volumeLog = log.child({ appId, volumeId, backupId })
 
   let sizeBytes = 0

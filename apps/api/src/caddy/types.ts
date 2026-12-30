@@ -3,7 +3,7 @@
 
 export interface CaddyTlsOptions {
   mode: "http01" | "dns01"
-  // DNS-01 specific: provider module name (e.g. "cloudflare", "route53")
+  // DNS-01 specific: provider module name ("cloudflare")
   provider?: string
   // Arbitrary provider credentials passed as-is into Caddy TLS policy
   providerConfig?: Record<string, string>
@@ -50,6 +50,8 @@ export interface CaddyServer {
     disable?: boolean
     skip?: string[]
   }
+  trusted_proxies?: { source: "static"; ranges: string[] }
+  client_ip_headers?: string[]
 }
 
 export interface CaddyLayer4Server {
@@ -86,9 +88,11 @@ export interface CaddyMatch {
   host?: string[]
   path?: string[]
   query?: Record<string, string[]>
-  remote_ip?: {
+  /** The visitor behind a trusted proxy, else the peer itself. */
+  client_ip?: {
     ranges: string[]
   }
+  not?: CaddyMatch[]
   file?: {
     root: string
     try_files: string[]

@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Hono } from "hono"
 import { serviceLogSource } from "../services/log-provenance"
-import type { MiddlewareHandler } from "hono"
-import { audit_log } from "@ploydok/db"
+import type { Context, MiddlewareHandler } from "hono"
+import {
+  previewServiceUpdate,
+  updateServiceImages,
+  withServiceLock,
+} from "../services/service-update"
+import { UpstreamUnavailableError } from "../marketplace/catalog"
 import { maskServiceSecrets, revealServiceSecrets } from "../services/service-secrets"
 import { createDb } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
@@ -12,6 +17,7 @@ import {
   getServiceForUser,
   getServiceForOwner,
   hasRole,
+  insertAuditEntry,
 } from "@ploydok/db/queries"
 import { CreateServiceFromTemplateBody } from "@ploydok/shared"
 import { env } from "../env"
@@ -56,6 +62,34 @@ function serializeService<
     ...maskServiceSecrets(service),
     publicUrl: servicePublicUrl(service.domain),
   }
+}
+
+function serviceUpdateError(c: Context, err: unknown): Response {
+  const code = (err as { code?: string }).code
+  const message = err instanceof Error ? err.message : String(err)
+  if (err instanceof UpstreamUnavailableError) {
+    return c.json(
+      {
+        error: {
+          code: "UPSTREAM_UNAVAILABLE",
+          message: "Template registry is unreachable",
+        },
+      },
+      503
+    )
+  }
+  if (code === "NOT_FOUND") return c.json({ error: { code, message } }, 404)
+  if (code === "CONFLICT" || code === "UPDATE_BLOCKED") {
+    return c.json({ error: { code, message } }, 409)
+  }
+  log.error({ err }, "update service failed")
+  if (code === "UPDATE_ROLLED_BACK" || code === "UPDATE_FAILED") {
+    return c.json({ error: { code, message } }, 500)
+  }
+  return c.json(
+    { error: { code: "UPDATE_FAILED", message: "Update failed" } },
+    500
+  )
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -179,7 +213,7 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
       )
     }
     const values = await revealServiceSecrets(svc)
-    await db.insert(audit_log).values({
+    await insertAuditEntry(db, {
       user_id: user.id, action: "service.secrets.revealed", target_type: "service",
       target_id: svc.id, metadata: "{}", created_at: new Date(),
     })
@@ -193,7 +227,9 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
     const serviceId = c.req.param("id")!
 
     try {
-      await startService({ agent: getSharedAgent(), db }, user.id, serviceId)
+      await withServiceLock(serviceId, () =>
+        startService({ agent: getSharedAgent(), db }, user.id, serviceId)
+      )
       return c.json({ ok: true })
     } catch (err) {
       const code = (err as { code?: string }).code
@@ -223,7 +259,9 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
     const serviceId = c.req.param("id")!
 
     try {
-      await stopService({ agent: getSharedAgent(), db }, user.id, serviceId)
+      await withServiceLock(serviceId, () =>
+        stopService({ agent: getSharedAgent(), db }, user.id, serviceId)
+      )
       return c.json({ ok: true })
     } catch (err) {
       const code = (err as { code?: string }).code
@@ -244,6 +282,37 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
         { error: { code: "STOP_FAILED", message: "Stop failed" } },
         500
       )
+    }
+  })
+
+  // GET /services/:id/update - compare the installed images with the catalog
+  router.get("/:id/update", requireScope("services:read"), ownerOnly, async (c) => {
+    try {
+      const svc = await getServiceForUser(db, c.req.param("id")!, getUser(c).id)
+      if (!svc) {
+        return c.json(
+          { error: { code: "NOT_FOUND", message: "Service not found" } },
+          404
+        )
+      }
+      return c.json({ update: await previewServiceUpdate(svc) })
+    } catch (err) {
+      return serviceUpdateError(c, err)
+    }
+  })
+
+  // POST /services/:id/update - new images, same configuration and volumes
+  router.post("/:id/update", requireScope("services:write"), ownerOnly, async (c) => {
+    const serviceId = c.req.param("id")!
+    try {
+      await updateServiceImages(
+        { agent: getSharedAgent(), db },
+        getUser(c).id,
+        serviceId
+      )
+      return c.json({ ok: true })
+    } catch (err) {
+      return serviceUpdateError(c, err)
     }
   })
 
@@ -275,7 +344,9 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
     }
 
     try {
-      await deleteService({ agent: getSharedAgent(), db }, user.id, serviceId)
+      await withServiceLock(serviceId, () =>
+        deleteService({ agent: getSharedAgent(), db }, user.id, serviceId)
+      )
       return c.json({ ok: true })
     } catch (err) {
       const code = (err as { code?: string }).code
@@ -285,10 +356,22 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
           404
         )
       }
+      if (code === "CONFLICT") {
+        return c.json(
+          { error: { code: "CONFLICT", message: (err as Error).message } },
+          409
+        )
+      }
       log.error({ err, serviceId }, "delete service failed")
       return c.json(
-        { error: { code: "DELETE_FAILED", message: "Delete failed" } },
-        500
+        {
+          error: {
+            code: "SERVICE_DELETE_FAILED",
+            message: "The service was not fully deleted. It stays listed: try again.",
+          },
+        },
+        // Not a 5xx: the interface would hide what to do next.
+        409
       )
     }
   })

@@ -71,6 +71,8 @@ ploydok update                          Check and prepare the latest stable pack
 ploydok upgrade [--version=X.Y.Z]       Verify and apply a newer release
 ploydok rollback                        Reinstall the previous signed version
 ploydok auto on|off                     Allow or disable installation when idle
+ploydok docker status                   Compare Docker with the version tested with Ploydok
+ploydok docker upgrade [--yes]          Upgrade Docker. No password for the docker group
 HELP
 }
 
@@ -81,6 +83,11 @@ case "${1:-}" in
     [[ -x /usr/local/lib/ploydok/server-updates ]] || die 'run ploydok install first'
     if (( EUID != 0 )); then exec sudo /usr/local/lib/ploydok/server-updates "$@"; fi
     exec /usr/local/lib/ploydok/server-updates "$@"
+    ;;
+  docker)
+    shift
+    [[ -x /usr/local/lib/ploydok/docker-engine ]] || die 'Docker upgrades are not set up. Run once: sudo bash installer/docker-engine setup'
+    exec /usr/local/lib/ploydok/docker-engine "${@:-status}"
     ;;
   '') if [[ "${0##*/}" == ploydok ]]; then usage; else quickstart; fi ;;
   --*) quickstart "$@" ;;

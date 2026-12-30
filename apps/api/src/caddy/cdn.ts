@@ -37,7 +37,8 @@ function buildHeadersHandler(headers: Record<string, string>): CaddyHandler {
   for (const [name, value] of Object.entries(headers)) {
     set[name] = [value]
   }
-  return { handler: "headers", response: { set } }
+  // Deferred: replaces the header the app sends instead of adding a second one.
+  return { handler: "headers", response: { deferred: true, set } }
 }
 
 function buildCacheHandler(config: CdnAppConfig): CaddyHandler {

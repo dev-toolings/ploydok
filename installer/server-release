@@ -9,15 +9,20 @@ declare -A configs=() server_images=()
 loaded=() local_tags=() seed='' volume_created=0
 registry=127.0.0.1:5000
 volume=ploydok_registry-data
+install_root=/opt/ploydok
+data_root=/var/lib/ploydok
+# Present from the first persistent write until the receipt is recorded.
+unfinished="$install_root/.installing"
+resume=0
 
 fail() { echo "Ploydok release: $*" >&2; exit 2; }
 
 check_contents() {
   local key value component tag saved file
   for file in VERSION COMMIT ARCH images.tar image-ids.env \
-    installer/{install.sh,get-ploydok.sh,quickstart.sh,server-updates,ploydok-cli,ploydok-dr,migrate-stack-descriptor,ingress-handoff,verify-release-images,verify-restored-platform} \
+    installer/{install.sh,get-ploydok.sh,quickstart.sh,docker-engine,server-updates,ploydok-cli,ploydok-dr,migrate-stack-descriptor,ingress-handoff,verify-release-images,verify-restored-platform} \
     installer/templates/{docker-stack.yml,ploydok-stop-stack.sh} \
-    installer/templates/ploydok-{updates.socket,updates@.service,check.service,refresh.timer,refresh.service,apply@.service}; do
+    installer/templates/ploydok-{updates.socket,updates@.service,check.service,refresh.timer,refresh.service,apply@.service,ingress-recovery.service}; do
     [[ -s "$file" && ! -L "$file" ]] || fail "missing $file"
   done
   commit="$(<COMMIT)"
@@ -69,11 +74,15 @@ start_seed() {
   image="$(awk '$1 == "image:" && $2 ~ /^registry:2@sha256:/ {print $2}' installer/templates/docker-stack.yml)"
   [[ "$image" =~ ^registry:2@sha256:[a-f0-9]{64}$ ]] || fail 'expected a pinned registry image'
   existing="$(docker volume ls -q --filter "name=^$volume$")"
-  [[ -z "$existing" ]] || fail 'registry volume already exists'
+  [[ -z "$existing" || "$resume" == 1 ]] || fail 'registry volume already exists'
   listeners="$(ss -lntH 'sport = :5000')"
   [[ -z "$listeners" ]] || fail 'port 5000 is already occupied'
-  docker volume create --label com.docker.stack.namespace=ploydok "$volume" >/dev/null
-  volume_created=1
+  if [[ -z "$existing" ]]; then
+    install -d -m 0750 "$install_root"
+    touch "$unfinished"
+    docker volume create --label com.docker.stack.namespace=ploydok "$volume" >/dev/null
+    volume_created=1
+  fi
   # The permanent Swarm registry mounts this same volume after the seed
   # process exits. No published port or temporary firewall rule is needed.
   seed="$(docker run --rm -d --network host --env REGISTRY_HTTP_ADDR="$registry" \
@@ -125,6 +134,28 @@ stage_server_images() {
   volume_created=0
 }
 
+# Only the marker proves that existing data comes from an install that never
+# completed. Without it, or with a receipt, the data belongs to someone.
+check_install() {
+  local swarm services
+  if [[ -s "$install_root/updates/release" ]] ||
+     [[ ! -e "$unfinished" && ( -e "$install_root/docker-stack.yml" || -e "$install_root/docker-compose.yml" ||
+        -e "$data_root/.env" || -e "$data_root/master.key" ) ]]; then
+    fail 'existing installation preserved. Use ploydok-cli upgrade --version=X.Y.Z'
+  fi
+  [[ -e "$unfinished" ]] || return 0
+  if command -v docker >/dev/null; then
+    swarm="$(docker info --format '{{.Swarm.LocalNodeState}}')"
+    if [[ "$swarm" == active ]]; then
+      services="$(docker service ls -q --filter label=com.docker.stack.namespace=ploydok)"
+      [[ -z "$services" ]] ||
+        fail 'an unfinished installation still runs services. Run ploydok-cli uninstall --yes, then retry'
+    fi
+  fi
+  resume=1
+  echo 'Resuming the unfinished installation with its existing secrets'
+}
+
 server_release() {
   [[ "$EUID" == 0 ]] || fail 'run the verified installer as root'
   [[ ( "${1:-}" == install || "${1:-}" == upgrade ) && "${2:-}" == --version=* ]] ||
@@ -144,12 +175,10 @@ server_release() {
     fail 'test overrides are not supported for server packages'
   for cmd in flock curl; do command -v "$cmd" >/dev/null || fail "install $cmd first"; done
   exec 9>/var/lock/ploydok-upgrade.lock
-  flock -n 9 || fail 'a Ploydok installation or upgrade is already running'
+  # server-updates defers a scheduled upgrade on this exit code.
+  flock -n 9 || { echo 'Ploydok release: a Ploydok installation or upgrade is already running' >&2; exit 75; }
   if [[ "$action" == install ]]; then
-    if [[ -e /opt/ploydok/docker-stack.yml || -e /opt/ploydok/docker-compose.yml ||
-          -e /var/lib/ploydok/.env || -e /var/lib/ploydok/master.key ]]; then
-      fail 'existing installation preserved. Use ploydok-cli upgrade --version=X.Y.Z'
-    fi
+    check_install
     for option in "$@"; do
       case "$option" in
         --mode=coexist|--mode=bootstrap-http|--public-host=*|--public-scheme=http|--public-scheme=https|--public-port=*|--domain-base=*|--skip-docker-install) ;;
@@ -180,7 +209,7 @@ server_release() {
   # Use the same binaries and templates for local staging and signed releases.
   # shellcheck source=installer/install.sh
   source installer/install.sh --version="$version" --yes "$@"
-  SERVER_INSTALL=1 INSTALL_OWNER=root IMAGE_REGISTRY="$registry" SETUP_TOKEN_REQUIRED=1 RUNTIME=swarm
+  SERVER_INSTALL=1 INSTALL_OWNER=root IMAGE_REGISTRY="$registry" SETUP_TOKEN_REQUIRED=1 RUNTIME=swarm RESUME_INSTALL="$resume"
   manifest="$(mktemp)"
   trap cleanup_release EXIT
   if [[ "$action" == install ]]; then
@@ -191,6 +220,9 @@ server_release() {
   else
     stage_server_images
     install_cli
+    # Hosts left behind by an older helper would fail the handoff preflight.
+    # shellcheck source=installer/ingress-handoff
+    (source installer/ingress-handoff; handoff_recover)
     # Keep errexit active. The rollout trap lives in the subshell only.
     # shellcheck source=installer/ploydok-cli
     (source installer/ploydok-cli upgrade "--version=$version" "--image-manifest=$manifest" --include-data-plane)
@@ -198,6 +230,7 @@ server_release() {
   # Every completed package needs a receipt for status and diagnostics.
   # Only stable versions can use the signed update channel.
   bash installer/server-updates record "$version" "$commit" "$previous"
+  rm -f -- "$unfinished"
   if [[ "$version" != *-* ]]; then
     systemctl daemon-reload
     systemctl enable --now ploydok-updates.socket ploydok-refresh.timer

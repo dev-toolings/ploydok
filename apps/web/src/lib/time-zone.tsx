@@ -6,6 +6,12 @@ import { useTranslation } from "react-i18next"
 const COOKIE = "ploydok-tz"
 const FALLBACK = "UTC"
 
+/** Every IANA zone. The runtime lists the cities but leaves UTC out. */
+export const TIME_ZONES: ReadonlyArray<string> = [
+  "UTC",
+  ...Intl.supportedValuesOf("timeZone").filter((zone) => zone !== "UTC"),
+]
+
 function isTimeZone(value: string | undefined): value is string {
   if (!value) return false
   try {

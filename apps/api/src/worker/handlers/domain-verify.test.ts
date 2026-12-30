@@ -30,6 +30,9 @@ function createMockDb() {
   const updates: Array<Record<string, unknown>> = []
   return {
     _updates: updates,
+    select: () => ({
+      from: () => ({ where: () => ({ limit: () => Promise.resolve([]) }) }),
+    }),
     update: mock(() => ({
       set: mock((values: Record<string, unknown>) => {
         updates.push(values)

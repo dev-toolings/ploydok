@@ -14,6 +14,8 @@
   Signature: vertical-gradient primary button (180deg #3080ff → #155dfc)
 */
 @theme inline {
+  /* Cloudflare brand orange. Dark text only: white fails contrast on it. */
+  --color-cloudflare: #f6821f;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-panel: var(--panel);

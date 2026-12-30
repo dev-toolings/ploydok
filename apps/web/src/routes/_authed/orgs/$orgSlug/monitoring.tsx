@@ -197,9 +197,16 @@ function OrgMonitoringPage(): React.JSX.Element {
       eyebrow={t("workspace:eyebrow")}
       actions={
         <>
-          <Badge variant={liveTone} role="status">
-            {t(liveStatus)} · {ageLabel}
-          </Badge>
+          {isLoading ? (
+            <div
+              aria-hidden="true"
+              className="h-6 w-24 rounded-full skeleton-surface"
+            />
+          ) : (
+            <Badge variant={liveTone} role="status">
+              {t(liveStatus)} · {ageLabel}
+            </Badge>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -243,6 +250,7 @@ function OrgMonitoringPage(): React.JSX.Element {
           onHealthChange={setHealthFilter}
           stats={stats}
           healthHint={healthHint}
+          loading={isLoading}
         />
 
         {isLoading ? (
@@ -327,6 +335,7 @@ interface RuntimesHeaderProps {
     memLimitSum: number
   }
   healthHint?: string
+  loading: boolean
 }
 
 function withCount(label: string, count: number): React.ReactNode {
@@ -349,6 +358,7 @@ function RuntimesHeader({
   onHealthChange,
   stats,
   healthHint,
+  loading,
 }: RuntimesHeaderProps): React.JSX.Element {
   const { t } = useTranslation("monitoring")
   const hasRuntimes = stats.total > 0
@@ -399,9 +409,19 @@ function RuntimesHeader({
               </dd>
             </div>
           </dl>
+        ) : loading ? (
+          <div
+            aria-hidden="true"
+            className="h-[18px] w-56 max-w-full rounded skeleton-surface"
+          />
         ) : null}
       </div>
-      {hasRuntimes ? (
+      {loading ? (
+        <div
+          aria-hidden="true"
+          className="h-9 w-full rounded-[10px] skeleton-surface"
+        />
+      ) : hasRuntimes ? (
         <RuntimeFilters
           query={query}
           onQueryChange={onQueryChange}
@@ -424,7 +444,7 @@ function RuntimeFilters({
   health,
   onHealthChange,
   stats,
-}: Omit<RuntimesHeaderProps, "healthHint">): React.JSX.Element {
+}: Omit<RuntimesHeaderProps, "healthHint" | "loading">): React.JSX.Element {
   const { t } = useTranslation("monitoring")
   return (
     <div className="flex flex-wrap items-center gap-2">

@@ -9,9 +9,15 @@ mock.module("../caddy/client", () => ({
       return { host: "app", port: 3000 }
     }
 
-    async upsertRoute() {}
+    async setUpstream() {
+      steps.push("route")
+    }
   },
 }))
+mock.module("../cloudflare/purge", () => ({
+  purgeCloudflareForApp: async () => void steps.push("purge"),
+}))
+const steps: string[] = []
 
 const { createAppsProtectionRouter } = await import("./apps-protection.js")
 
@@ -71,6 +77,20 @@ function makeDb(appOverride?: Partial<typeof fakeApp>): Db {
   } as unknown as Db
 }
 
+// The route sync also lists aliases, a query without a limit.
+function aliasFreeDb(): Db {
+  const db = makeDb()
+  const select = db.select.bind(db)
+  db.select = ((...args: []) => {
+    const from = select(...args).from({} as never)
+    const rows = Object.assign(Promise.resolve([]), {
+      limit: () => Promise.resolve([]),
+    })
+    return { from: () => ({ ...from, where: () => rows }) }
+  }) as unknown as typeof db.select
+  return db
+}
+
 function makeApp(db: Db): Hono {
   const app = new Hono()
   // Inject fake auth user
@@ -120,6 +140,18 @@ describe("GET /apps/:id/protection", () => {
 })
 
 describe("PATCH /apps/:id/protection", () => {
+  test("purges pages cached before the protection existed", async () => {
+    steps.length = 0
+    const app = makeApp(aliasFreeDb())
+    await app.request("/apps/app-1/protection", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ rateLimitRps: 3 }),
+    })
+    await Bun.sleep(10)
+    expect(steps).toEqual(["route", "purge"])
+  })
+
   test("returns 400 on invalid CIDR", async () => {
     const app = makeApp(makeDb())
     const res = await app.request("/apps/app-1/protection", {

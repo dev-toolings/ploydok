@@ -11,7 +11,7 @@ import { ShellPage } from "../../../components/layout/AppShell"
 import { SettingsTabs } from "../../../components/settings/SettingsTabs"
 import { WorkspacesSection } from "../../../components/settings/WorkspacesSection"
 import { AppearancePanel } from "../../../components/theme/AppearancePanel"
-import { useMe } from "../../../lib/auth"
+import { useSessionMe } from "../../../lib/auth"
 
 export const Route = createFileRoute("/_authed/settings/")({
   head: createPageHead("settings"),
@@ -37,7 +37,7 @@ const SECTIONS: ReadonlyArray<SectionCard> = [
 ]
 
 function SettingsOverviewPage(): React.JSX.Element {
-  const { data: me } = useMe()
+  const me = useSessionMe()
 
   return (
     <ShellPage

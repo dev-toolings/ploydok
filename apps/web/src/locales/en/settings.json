@@ -287,7 +287,7 @@
     "title": "Registry credentials",
     "credentials": "Credentials",
     "new": "New registry credential",
-    "empty": "No credentials yet",
+    "empty": "Connect a private registry",
     "label": "Label",
     "host": "Registry host",
     "username": "Username",
@@ -296,7 +296,73 @@
     "deleted": "Credential deleted",
     "description": "Authentication to pull images from a private Docker registry (Docker Hub, GHCR, GitLab, registry.example.com…).",
     "passwordHint": "The password is encrypted AES-256-GCM on the server.",
-    "emptyHint": "Add your private registry credentials to deploy an app from"
+    "emptyHint": "Public images work without credentials. To deploy a private image, choose where it is hosted.",
+    "savedUnverified": "Credentials saved, but the registry could not confirm them. Check the host if a deployment fails to pull the image.",
+    "chooseProvider": "Choose where your private images are hosted.",
+    "formHint": "Ploydok tests the login before saving it.",
+    "changeProvider": "Change registry",
+    "testAndSave": "Test and save",
+    "testing": "Testing…",
+    "deleteNamed": "Delete {{name}}",
+    "confirmDeleteNamed": "Confirm deletion of {{name}}",
+    "errors": {
+      "required": "Fill in every field.",
+      "rejected": "The registry rejected this username or token. Check both, and that the token can read images.",
+      "host": "This registry host is not valid. Example: registry.example.com:5000",
+      "generic": "The credentials could not be saved. Try again.",
+      "load": "The credentials could not be loaded.",
+      "passwordRequired": "Enter the password or token again to change the registry host."
+    },
+    "providers": {
+      "dockerhub": {
+        "name": "Docker Hub",
+        "short": "docker.io",
+        "usernameHint": "Your Docker ID, not your email address.",
+        "tokenHint": "Use an access token with the Read-only permission.",
+        "tokenLink": "Create a Docker Hub token"
+      },
+      "ghcr": {
+        "name": "GitHub",
+        "short": "ghcr.io",
+        "usernameHint": "Your GitHub username.",
+        "tokenHint": "Use a classic token with the read:packages scope.",
+        "tokenLink": "Create a GitHub token"
+      },
+      "gitlab": {
+        "name": "GitLab",
+        "short": "GitLab.com or self-hosted",
+        "hostHint": "For a self-hosted GitLab, enter the host of its registry.",
+        "usernameHint": "Your GitLab username, or the deploy token username.",
+        "tokenHint": "Use a token with the read_registry scope.",
+        "tokenLink": "Create a GitLab.com token"
+      },
+      "quay": {
+        "name": "Quay",
+        "short": "quay.io",
+        "usernameHint": "A robot account, for example team+ploydok.",
+        "tokenHint": "Use the robot account token, with Read access to the repository.",
+        "tokenLink": "How to create a robot account"
+      },
+      "other": {
+        "name": "Other registry",
+        "short": "Harbor, Nexus, private registry…",
+        "hostHint": "Host only, with the port if there is one.",
+        "usernameHint": "The account that can pull the images.",
+        "tokenHint": "Prefer a read-only token over your password."
+      }
+    },
+    "edit": "Edit registry credential",
+    "editNamed": "Edit {{name}}",
+    "test": "Test",
+    "testNamed": "Test the login of {{name}}",
+    "keepPassword": "Leave empty to keep the current one",
+    "testResult": {
+      "accepted": "Login works",
+      "rejected": "Login rejected: the token may have expired",
+      "not_required": "This registry does not ask for a login",
+      "unreachable": "Registry unreachable from this server"
+    },
+    "editHint": "A new host, username or token is tested before saving."
   },
   "notifications": {
     "title": "Notifications",
@@ -317,6 +383,10 @@
         "succeeded": "Backup succeeded",
         "failed": "Backup failed",
         "stale": "Backup is stale"
+      },
+      "cron": {
+        "failed": "Cron failing",
+        "recovered": "Cron recovered"
       },
       "app": {
         "autohealed": "App auto-healed",
@@ -624,15 +694,19 @@
     "sessionsWeak": "Review other devices and revoke anything unfamiliar."
   },
   "apiTokens": {
-    "title": "MCP & API tokens",
+    "title": "Access tokens",
     "description": "Connect Ploydok CLI through the REST API or an AI agent through MCP.",
-    "new": "New MCP token",
+    "new": "New token",
+    "newHint": "Choose what will use this token.",
+    "kind": {
+      "label": "Token use",
+      "mcp": "AI agent (MCP)",
+      "cli": "Ploydok CLI"
+    },
     "empty": "No tokens yet",
-    "emptyHint": "Create a personal CLI token or an MCP token for an AI agent.",
+    "emptyHint": "Create a token for an AI agent or for Ploydok CLI.",
     "revoked": "Token revoked",
     "cli": {
-      "new": "New CLI token",
-      "title": "Personal Ploydok CLI token",
       "access": "For 24 hours, this REST token can read and modify apps, services and databases and deploy apps in every workspace you can access.",
       "consent": "I authorize these actions in all my accessible workspaces.",
       "create": "Create 24-hour token",
@@ -643,8 +717,7 @@
       "failed": "Could not create the CLI token."
     },
     "form": {
-      "title": "New MCP token",
-      "hint": "The token only works on the MCP endpoint and only for the chosen organization.",
+      "hint": "For Claude Code, Codex or Cursor. The token only works on the MCP endpoint and only for the chosen organization.",
       "name": "Name",
       "namePlaceholder": "Claude Code on my laptop",
       "organization": "Organization",

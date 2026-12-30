@@ -18,6 +18,7 @@ DOMAIN_BASE="${PLOYDOK_DOMAIN_BASE:-}"
 PUBLIC_ORIGIN=""
 SETUP_TOKEN_REQUIRED="${PLOYDOK_SETUP_TOKEN_REQUIRED:-}"
 SERVER_INSTALL=0
+RESUME_INSTALL=0
 ALERT_WEBHOOK_URL="${PLOYDOK_ALERT_WEBHOOK_URL:-}"
 SKIP_DOCKER_INSTALL=0
 MANAGE_FIREWALL=0
@@ -219,6 +220,15 @@ render_template() {
     *) control_plane_hosts="$control_plane_hosts $public_host" ;;
   esac
   printf -v control_plane_site '%s://%s {\n\timport control_plane\n}' "${PUBLIC_SCHEME:-https}" "$public_host"
+  # Loopback-only modes keep HTTPS behind another proxy, or private. Their
+  # isolation rules cover TCP, so never publish UDP there.
+  local http3_stack='' http3_compose=''
+  if [[ "$HTTPS_PUBLISHED_PORT" == 443 ]]; then
+    http3_stack=$'\n      - target: 443\n        published: 443\n        protocol: udp\n        mode: host'
+    http3_compose=$'\n      - "443:443/udp"'
+  fi
+  PLOYDOK_HTTP3_STACK_PORT="$http3_stack" \
+  PLOYDOK_HTTP3_COMPOSE_PORT="$http3_compose" \
   PLOYDOK_VERSION="$VERSION" \
   PLOYDOK_MODE="$MODE" \
   PLOYDOK_IMAGE_REGISTRY="$IMAGE_REGISTRY" \
@@ -241,7 +251,7 @@ render_template() {
   PLOYDOK_CADDY_IMAGE="${PLOYDOK_CADDY_IMAGE:-$IMAGE_REGISTRY/ploydok-caddy:$VERSION}" \
   PLOYDOK_CONTROL_PLANE_SITE="$control_plane_site" \
   PLOYDOK_CONTROL_PLANE_HOSTS="$control_plane_hosts" \
-  envsubst '$PLOYDOK_VERSION $PLOYDOK_MODE $PLOYDOK_IMAGE_REGISTRY $PLOYDOK_API_IMAGE $PLOYDOK_WEB_IMAGE $PLOYDOK_AGENT_IMAGE $PLOYDOK_ADMINER_IMAGE $PLOYDOK_CADDY_IMAGE $PLOYDOK_INSTALL_DIR $PLOYDOK_DATA_DIR $PLOYDOK_HTTP_PORT $PLOYDOK_HTTPS_PORT $PLOYDOK_HTTP_PUBLISHED_PORT $PLOYDOK_HTTPS_PUBLISHED_PORT $PLOYDOK_HTTP_BIND $PLOYDOK_HTTPS_BIND $PLOYDOK_PUBLIC_HOST $PLOYDOK_PUBLIC_SCHEME $PLOYDOK_CADDY_ADMIN_ADDRESS $PLOYDOK_CADDY_DEFAULT_SNI $PLOYDOK_CONTROL_PLANE_SITE $PLOYDOK_CONTROL_PLANE_HOSTS' <"$(install_dir)/templates/$template"
+  envsubst '$PLOYDOK_VERSION $PLOYDOK_MODE $PLOYDOK_IMAGE_REGISTRY $PLOYDOK_API_IMAGE $PLOYDOK_WEB_IMAGE $PLOYDOK_AGENT_IMAGE $PLOYDOK_ADMINER_IMAGE $PLOYDOK_CADDY_IMAGE $PLOYDOK_INSTALL_DIR $PLOYDOK_DATA_DIR $PLOYDOK_HTTP_PORT $PLOYDOK_HTTPS_PORT $PLOYDOK_HTTP_PUBLISHED_PORT $PLOYDOK_HTTPS_PUBLISHED_PORT $PLOYDOK_HTTP_BIND $PLOYDOK_HTTPS_BIND $PLOYDOK_HTTP3_STACK_PORT $PLOYDOK_HTTP3_COMPOSE_PORT $PLOYDOK_PUBLIC_HOST $PLOYDOK_PUBLIC_SCHEME $PLOYDOK_CADDY_ADMIN_ADDRESS $PLOYDOK_CADDY_DEFAULT_SNI $PLOYDOK_CONTROL_PLANE_SITE $PLOYDOK_CONTROL_PLANE_HOSTS' <"$(install_dir)/templates/$template"
 }
 
 detect_public_host() {
@@ -350,6 +360,7 @@ replace_env_if_equals() {
 list_port_listeners() {
   if command -v ss >/dev/null 2>&1; then
     ss -tlnp 2>/dev/null | awk '$4 ~ /:(80|443)$/ {print}'
+    ss -ulnp 2>/dev/null | awk '$4 ~ /:443$/ {print}'
   else
     true
   fi
@@ -643,6 +654,11 @@ EOF
 generate_mtls() {
   local cert_dir
   cert_dir="$(real_path "$DATA_DIR/certs")"
+  # The agent certificate is written last, so it proves a complete set.
+  if [[ -s "$cert_dir/agent.crt" ]]; then
+    log "existing $cert_dir preserved"
+    return
+  fi
   if [[ "$DRY_RUN" == "1" ]]; then
     log "dry-run: generate mTLS certs in $cert_dir"
     return
@@ -837,12 +853,15 @@ install_cli() {
     install -D -m 0755 "$(install_dir)/get-ploydok.sh" "$(real_path /usr/local/lib/ploydok/get-ploydok.sh)"
     # Keep the cache-aware launcher available across a rollback to v0.1.0.
     install -D -m 0755 "$(install_dir)/get-ploydok.sh" "$(real_path /usr/local/lib/ploydok/update-package)"
-    install -D -m 0755 "$(install_dir)/quickstart.sh" "$(real_path /usr/local/bin/ploydok)"
+    # Installs the ploydok command too.
+    bash "$(install_dir)/docker-engine" setup "--root=$ROOT_PREFIX"
     install -D -m 0755 "$(install_dir)/server-updates" "$(real_path /usr/local/lib/ploydok/server-updates)"
     local unit
-    for unit in ploydok-{updates.socket,updates@.service,check.service,refresh.timer,refresh.service,apply@.service}; do
+    for unit in ploydok-{updates.socket,updates@.service,check.service,refresh.timer,refresh.service,apply@.service,ingress-recovery.service}; do
       install -D -m 0644 "$(install_dir)/templates/$unit" "$(real_path "/etc/systemd/system/$unit")"
     done
+    run systemctl daemon-reload
+    run systemctl enable ploydok-ingress-recovery.service
   fi
 }
 
@@ -933,6 +952,7 @@ configure_firewall() {
     else
       run ufw allow 80/tcp
       run ufw allow 443/tcp
+      run ufw allow 443/udp
     fi
     run ufw deny 2019 || true
     run ufw deny 5000 || true
@@ -944,6 +964,7 @@ configure_firewall() {
     else
       run firewall-cmd --permanent --add-service=http
       run firewall-cmd --permanent --add-service=https
+      run firewall-cmd --permanent --add-port=443/udp
     fi
     run firewall-cmd --reload
   else
@@ -1227,24 +1248,36 @@ main() {
     if [[ "$MODE" != coexist ]] && { has_port_conflict || [[ -n "$(active_proxy_services)" ]]; }; then
       die "a proxy is already present. Configure --mode=coexist" 4
     fi
+    # An unsupported Swarm must fail before the first persistent write.
+    ensure_swarm
     stage_server_images
   else
+    # This installer writes no receipt. Its data must never look resumable.
+    run rm -f -- "$(real_path "$INSTALL_DIR/.installing")"
     takeover_proxy
   fi
   create_system_user
   create_directories
+  if [[ "$RESUME_INSTALL" == 1 && -f "$(real_path "$DATA_DIR/.env")" ]]; then
+    # Keep every secret, but let the retry correct the public address.
+    sed -i -E '/^(WEB_ORIGIN|GITHUB_APP_CALLBACK_URL|GITLAB_OAUTH_CALLBACK_URL|PLOYDOK_PUBLIC_SCHEME|PLOYDOK_PUBLIC_HOST|PLOYDOK_PUBLIC_PORT|PLOYDOK_DOMAIN_BASE)=/d' \
+      "$(real_path "$DATA_DIR/.env")"
+  fi
   generate_secrets
   if [[ "$SERVER_INSTALL" == 1 ]]; then
     local code
-    code="$(openssl rand -hex 32)"
+    code="$(read_env_value "$(real_path "$DATA_DIR/.env")" PLOYDOK_SETUP_TOKEN)"
+    [[ -n "$code" ]] || code="$(openssl rand -hex 32)"
     write_file "$DATA_DIR/secrets/setup-token" 0400 root:root <<<"$code"
     append_env_if_missing "$(real_path "$DATA_DIR/.env")" PLOYDOK_SETUP_TOKEN "$code"
   fi
   generate_mtls
   generate_agent_pki
   prepare_runtime_transition
-  ensure_swarm
-  if [[ "$SERVER_INSTALL" == 0 ]]; then verify_or_pull_images; fi
+  if [[ "$SERVER_INSTALL" == 0 ]]; then
+    ensure_swarm
+    verify_or_pull_images
+  fi
   write_templates
   configure_firewall
   install_cli

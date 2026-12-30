@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from "node:crypto"
-import { desc, eq } from "drizzle-orm"
+import { desc, eq, is, isNotNull, sql } from "drizzle-orm"
+import { PgTransaction } from "drizzle-orm/pg-core"
 import { audit_log, audit_anchors } from "../schema"
 import type { Db } from "../client"
 
@@ -49,52 +50,45 @@ function computeHash(prev_hash: string | null, canonical: string): string {
   return createHash("sha256").update(canonical).digest("hex")
 }
 
-/**
- * Insert an audit log entry with optional Ed25519 signature.
- * Performs a 2-phase atomic operation:
- * 1. INSERT with prev_hash + hash, signature=NULL → get serial id
- * 2. Build canonical payload using returned id
- * 3. Call signFn → get signature + keyId or null
- * 4. UPDATE signature + key_id WHERE id=X
- * All in one transaction.
- *
- * If signFn returns null or throws, the row is inserted with signature=NULL, key_id=NULL.
- */
-export async function insertAuditLogSigned(
-  db: Db,
-  entry: {
-    user_id: string | null
-    action: string
-    target_type: string
-    target_id: string
-    metadata?: Record<string, unknown> | string
-    created_at: Date
-    org_id?: string | null
-  },
-  signFn?: (
-    canonical: Uint8Array
-  ) => Promise<{ signature: string; keyId: string } | null>
-): Promise<AuditLogSignedRow | null> {
-  const metadata =
-    typeof entry.metadata === "string"
-      ? entry.metadata
-      : JSON.stringify(entry.metadata || {})
+export interface AuditEntryInput {
+  user_id: string | null
+  action: string
+  target_type: string
+  target_id: string
+  metadata?: Record<string, unknown> | string
+  created_at: Date
+  org_id?: string | null
+}
 
-  const tailResult = await db
-    .select({ hash: audit_log.hash })
-    .from(audit_log)
-    .orderBy(desc(audit_log.id))
-    .limit(1)
-
-  const prev_hash = tailResult[0]?.hash ?? null
-  const canonical = `${entry.action}|${entry.target_type}|${entry.target_id}|${metadata}`
-  const hash = computeHash(prev_hash, canonical)
-
+/** Appends entries in order, in one transaction and one lock acquisition. */
+async function appendToChain(
+  db: Pick<Db, "transaction">,
+  entries: AuditEntryInput[]
+): Promise<AuditLogSignedRow[]> {
   return await db.transaction(async (tx) => {
-    // Phase 1: INSERT with null signature, get id back
-    const insertResult = await tx
-      .insert(audit_log)
-      .values({
+    // The lock must be its own statement: under READ COMMITTED the tail read
+    // then takes a snapshot that includes the previous writer's commit.
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended('ploydok:audit_log:chain', 0))`
+    )
+    // Historical rows without a hash stay as they are. The chain resumes from
+    // the last hashed row.
+    const [tail] = await tx
+      .select({ hash: audit_log.hash })
+      .from(audit_log)
+      .where(isNotNull(audit_log.hash))
+      .orderBy(desc(audit_log.id))
+      .limit(1)
+
+    let prev_hash = tail?.hash ?? null
+    const values = entries.map((entry) => {
+      const metadata =
+        typeof entry.metadata === "string"
+          ? entry.metadata
+          : JSON.stringify(entry.metadata || {})
+      const canonical = `${entry.action}|${entry.target_type}|${entry.target_id}|${metadata}`
+      const hash = computeHash(prev_hash, canonical)
+      const row = {
         user_id: entry.user_id,
         action: entry.action,
         target_type: entry.target_type,
@@ -103,44 +97,126 @@ export async function insertAuditLogSigned(
         created_at: entry.created_at,
         prev_hash,
         hash,
-        signature: null,
-        key_id: null,
         org_id: entry.org_id || null,
-      })
-      .returning()
-
-    const inserted = insertResult[0]
-    if (!inserted) {
-      return null
-    }
-
-    // Phase 2: Sign if signFn provided
-    if (signFn) {
-      try {
-        const canonical_payload = buildCanonicalPayload(inserted)
-        const result = await signFn(canonical_payload)
-
-        if (result) {
-          // Phase 3: UPDATE signature + key_id
-          const updated = await tx
-            .update(audit_log)
-            .set({
-              signature: result.signature,
-              key_id: result.keyId,
-            })
-            .where(eq(audit_log.id, inserted.id))
-            .returning()
-
-          return updated[0] || inserted
-        }
-      } catch (err) {
-        // Log and continue with unsigned entry
-        console.warn("Failed to sign audit log entry:", err)
       }
-    }
-
-    return inserted
+      prev_hash = hash
+      return row
+    })
+    return await tx.insert(audit_log).values(values).returning()
   })
+}
+
+interface PendingAppend {
+  entry: AuditEntryInput
+  resolve: (row: AuditLogSignedRow) => void
+  reject: (err: unknown) => void
+}
+
+const MAX_BATCH = 100
+const pendingByDb = new WeakMap<object, PendingAppend[]>()
+
+/** True when Postgres refused the data itself (SQLSTATE classes 22 and 23). */
+function isRejectedData(err: unknown): boolean {
+  const cause = (err as { cause?: unknown } | null)?.cause ?? err
+  const code = (cause as { code?: unknown } | null)?.code
+  return typeof code === "string" && /^2[23]/.test(code)
+}
+
+async function appendPending(
+  db: Pick<Db, "transaction">,
+  batch: PendingAppend[]
+): Promise<void> {
+  try {
+    const rows = await appendToChain(
+      db,
+      batch.map((item) => item.entry)
+    )
+    batch.forEach((item, index) => item.resolve(rows[index]!))
+  } catch (err) {
+    if (batch.length > 1 && isRejectedData(err)) {
+      // One invalid entry must not cost the others their row.
+      for (const item of batch) await appendPending(db, [item])
+      return
+    }
+    for (const item of batch) item.reject(err)
+  }
+}
+
+async function drainPending(
+  db: Pick<Db, "transaction">,
+  pending: PendingAppend[]
+): Promise<void> {
+  while (pending.length > 0) {
+    await appendPending(db, pending.splice(0, MAX_BATCH))
+  }
+  pendingByDb.delete(db)
+}
+
+/**
+ * The only way to add a row to audit_log: every entry extends the hash chain.
+ * Resolves once the row is committed, rejects if it could not be written.
+ *
+ * Appends are serialized across processes by a transaction scoped advisory
+ * lock. Entries that arrive while one is being written share the next
+ * transaction, so a burst uses one pool connection and few commits.
+ *
+ * Given a transaction, the row commits or rolls back with it and the lock is
+ * held until it ends: insert the audit row last, do no network call after it,
+ * and never write another audit row through the pool meanwhile.
+ */
+export async function insertAuditEntry(
+  db: Pick<Db, "transaction">,
+  entry: AuditEntryInput
+): Promise<AuditLogSignedRow> {
+  if (is(db, PgTransaction)) {
+    const [row] = await appendToChain(db, [entry])
+    return row!
+  }
+
+  return await new Promise<AuditLogSignedRow>((resolve, reject) => {
+    const item = { entry, resolve, reject }
+    const pending = pendingByDb.get(db)
+    if (pending) {
+      pending.push(item)
+      return
+    }
+    const started = [item]
+    pendingByDb.set(db, started)
+    void drainPending(db, started)
+  })
+}
+
+/**
+ * Insert an audit log entry with an optional Ed25519 signature.
+ *
+ * The signature covers the row id, so it is requested once the row is committed
+ * and the chain lock released: a slow agent never blocks other writers. If
+ * signFn returns null or throws, the row stays with signature=NULL, key_id=NULL.
+ */
+export async function insertAuditLogSigned(
+  db: Db,
+  entry: AuditEntryInput,
+  signFn?: (
+    canonical: Uint8Array
+  ) => Promise<{ signature: string; keyId: string } | null>
+): Promise<AuditLogSignedRow | null> {
+  const inserted = await insertAuditEntry(db, entry)
+  if (!signFn) return inserted
+
+  try {
+    const result = await signFn(buildCanonicalPayload(inserted))
+    if (!result) return inserted
+    const updated = await db
+      .update(audit_log)
+      .set({ signature: result.signature, key_id: result.keyId })
+      .where(eq(audit_log.id, inserted.id))
+      .returning()
+    return updated[0] || inserted
+  } catch (err) {
+    // Log and continue with unsigned entry
+    console.warn("Failed to sign audit log entry:", err)
+    return inserted
+  }
 }
 
 /**

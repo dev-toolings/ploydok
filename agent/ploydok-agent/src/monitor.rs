@@ -7,10 +7,12 @@
 //   - for each, sample CPU%/mem via bollard stats (1 sample, non-streaming)
 //   - cache snapshot in Arc<RwLock<HashMap<String, Snapshot>>>
 //
-// On ListContainers() RPC: return current cache (optionally filtered by kind).
+// On ListContainers() RPC: return current cache (optionally filtered by kind),
+// scanning first when the last scan failed or none ran yet.
 // On PingContainer() RPC: do an HTTP GET against the container network IP + port + path.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -54,6 +56,9 @@ pub struct Snapshot {
 
 pub struct Monitor {
     cache: Arc<RwLock<HashMap<String, Snapshot>>>,
+    /// False until a scan succeeds, and again once one fails: the cache then
+    /// proves nothing.
+    scanned: AtomicBool,
     docker: Arc<bollard::Docker>,
 }
 
@@ -61,6 +66,7 @@ impl Monitor {
     pub fn new(docker: bollard::Docker) -> Arc<Self> {
         Arc::new(Self {
             cache: Arc::new(RwLock::new(HashMap::new())),
+            scanned: AtomicBool::new(false),
             docker: Arc::new(docker),
         })
     }
@@ -70,14 +76,17 @@ impl Monitor {
     pub fn spawn_poll_task(self: Arc<Self>) {
         tokio::spawn(async move {
             loop {
-                self.poll_once().await;
+                if let Err(e) = self.poll_once().await {
+                    self.scanned.store(false, Ordering::Release);
+                    tracing::warn!(error = %e, "poll_once: list_containers failed");
+                }
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
         });
     }
 
     /// Single poll iteration — collect all ploydok-labelled containers + sample stats.
-    async fn poll_once(&self) {
+    async fn poll_once(&self) -> Result<(), bollard::errors::Error> {
         // List containers with label "ploydok.kind" (any value).
         let options = ListContainersOptions {
             all: true,
@@ -88,13 +97,7 @@ impl Monitor {
             ..Default::default()
         };
 
-        let containers = match self.docker.list_containers(Some(options)).await {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!(error = %e, "poll_once: list_containers failed");
-                return;
-            }
-        };
+        let containers = self.docker.list_containers(Some(options)).await?;
 
         let now_ms = unix_now_ms();
 
@@ -114,6 +117,8 @@ impl Monitor {
         // Replace (not merge) so containers that have been `docker rm`'d
         // disappear from the snapshot — sinon ils restent "tracked" à vie.
         apply_snapshots(&mut cache, snapshots);
+        self.scanned.store(true, Ordering::Release);
+        Ok(())
     }
 
     async fn build_snapshot(
@@ -213,7 +218,15 @@ impl Monitor {
     }
 
     /// Return a list of proto `ContainerSnapshot`, optionally filtered by kind.
-    pub async fn list(&self, req: &ListContainersRequest) -> ListContainersResponse {
+    /// Deletion erases files once this list is empty, so it never answers from a
+    /// cache that Docker did not confirm.
+    pub async fn list(
+        &self,
+        req: &ListContainersRequest,
+    ) -> Result<ListContainersResponse, bollard::errors::Error> {
+        if !self.scanned.load(Ordering::Acquire) {
+            self.poll_once().await?;
+        }
         let guard = self.cache.read().await;
         let kind_filter = req.kind_filter.as_str();
 
@@ -223,7 +236,7 @@ impl Monitor {
             .map(snapshot_to_proto)
             .collect();
 
-        ListContainersResponse { containers }
+        Ok(ListContainersResponse { containers })
     }
 
     /// Saga recovery needs an authoritative Docker listing, including stopped

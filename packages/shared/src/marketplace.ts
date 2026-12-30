@@ -67,6 +67,33 @@ export const ServiceDetail = ServiceSummary.extend({
 })
 export type ServiceDetail = z.infer<typeof ServiceDetail>
 
+/** Why a service cannot be updated in place. */
+export type ServiceUpdateBlock =
+  | "templateMissing"
+  | "incompatible"
+  | "runtime"
+  | "services"
+  | "storage"
+
+/** Why one image stays on its installed version. */
+export type ServiceImageHold = "dataMajor" | "older" | "floating" | "digest"
+
+export interface ServiceImageUpdate {
+  service: string
+  current: string
+  next: string
+  held?: ServiceImageHold
+}
+
+export interface ServiceUpdatePreview {
+  currentVersion: string | null
+  templateVersion: string | null
+  /** At least one image moves to another version. */
+  available: boolean
+  blockedBy?: ServiceUpdateBlock
+  images: Array<ServiceImageUpdate>
+}
+
 export const CreateServiceFromTemplateBody = z.object({
   applicationProjectId: z.string().min(1).optional(),
   applicationEnvironmentId: z.string().min(1).optional(),

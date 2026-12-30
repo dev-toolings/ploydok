@@ -287,7 +287,7 @@
     "title": "Identifiants de registre",
     "credentials": "Identifiants",
     "new": "Nouvel identifiant de registre",
-    "empty": "Aucun identifiant",
+    "empty": "Connecter un registre privé",
     "label": "Libellé",
     "host": "Hôte du registre",
     "username": "Nom d'utilisateur",
@@ -296,7 +296,73 @@
     "deleted": "Identifiant supprimé",
     "description": "Authentification pour tirer des images depuis un registre Docker privé (Docker Hub, GHCR, GitLab, registry.example.com…).",
     "passwordHint": "Le mot de passe est chiffré AES-256-GCM côté serveur.",
-    "emptyHint": "Ajoutez vos identifiants de registre privé pour déployer une application depuis"
+    "emptyHint": "Les images publiques fonctionnent sans identifiant. Pour déployer une image privée, choisissez où elle est hébergée.",
+    "savedUnverified": "Identifiant enregistré, mais le registre n'a pas pu le confirmer. Vérifiez l'hôte si un déploiement n'arrive pas à télécharger l'image.",
+    "chooseProvider": "Choisissez où sont hébergées vos images privées.",
+    "formHint": "Ploydok teste la connexion avant d'enregistrer.",
+    "changeProvider": "Changer de registre",
+    "testAndSave": "Tester et enregistrer",
+    "testing": "Test en cours…",
+    "deleteNamed": "Supprimer {{name}}",
+    "confirmDeleteNamed": "Confirmer la suppression de {{name}}",
+    "errors": {
+      "required": "Remplissez tous les champs.",
+      "rejected": "Le registre a refusé ce nom d'utilisateur ou ce jeton. Vérifiez les deux, et que le jeton peut lire les images.",
+      "host": "Cet hôte de registre n'est pas valide. Exemple : registry.example.com:5000",
+      "generic": "L'identifiant n'a pas pu être enregistré. Réessayez.",
+      "load": "Les identifiants n'ont pas pu être chargés.",
+      "passwordRequired": "Saisissez à nouveau le mot de passe ou le jeton pour changer l'hôte du registre."
+    },
+    "providers": {
+      "dockerhub": {
+        "name": "Docker Hub",
+        "short": "docker.io",
+        "usernameHint": "Votre Docker ID, pas votre adresse e-mail.",
+        "tokenHint": "Utilisez un jeton d'accès avec la permission Read-only.",
+        "tokenLink": "Créer un jeton Docker Hub"
+      },
+      "ghcr": {
+        "name": "GitHub",
+        "short": "ghcr.io",
+        "usernameHint": "Votre nom d'utilisateur GitHub.",
+        "tokenHint": "Utilisez un jeton classique avec le droit read:packages.",
+        "tokenLink": "Créer un jeton GitHub"
+      },
+      "gitlab": {
+        "name": "GitLab",
+        "short": "GitLab.com ou auto-hébergé",
+        "hostHint": "Pour un GitLab auto-hébergé, indiquez l'hôte de son registre.",
+        "usernameHint": "Votre nom d'utilisateur GitLab, ou celui du jeton de déploiement.",
+        "tokenHint": "Utilisez un jeton avec le droit read_registry.",
+        "tokenLink": "Créer un jeton GitLab.com"
+      },
+      "quay": {
+        "name": "Quay",
+        "short": "quay.io",
+        "usernameHint": "Un compte robot, par exemple equipe+ploydok.",
+        "tokenHint": "Utilisez le jeton du compte robot, avec l'accès Read au dépôt.",
+        "tokenLink": "Comment créer un compte robot"
+      },
+      "other": {
+        "name": "Autre registre",
+        "short": "Harbor, Nexus, registre privé…",
+        "hostHint": "L'hôte seul, avec le port s'il y en a un.",
+        "usernameHint": "Le compte autorisé à télécharger les images.",
+        "tokenHint": "Préférez un jeton en lecture seule à votre mot de passe."
+      }
+    },
+    "edit": "Modifier l'identifiant de registre",
+    "editNamed": "Modifier {{name}}",
+    "test": "Tester",
+    "testNamed": "Tester la connexion de {{name}}",
+    "keepPassword": "Laisser vide pour garder l'actuel",
+    "testResult": {
+      "accepted": "Connexion valide",
+      "rejected": "Connexion refusée : le jeton a peut-être expiré",
+      "not_required": "Ce registre ne demande pas de connexion",
+      "unreachable": "Registre injoignable depuis ce serveur"
+    },
+    "editHint": "Un nouvel hôte, nom d'utilisateur ou jeton est testé avant l'enregistrement."
   },
   "notifications": {
     "title": "Notifications",
@@ -317,6 +383,10 @@
         "succeeded": "Sauvegarde réussie",
         "failed": "Sauvegarde échouée",
         "stale": "Sauvegarde obsolète"
+      },
+      "cron": {
+        "failed": "Cron en échec",
+        "recovered": "Cron rétabli"
       },
       "app": {
         "autohealed": "Application auto-réparée",
@@ -624,15 +694,19 @@
     "sessionsWeak": "Vérifiez les autres appareils et révoquez tout ce qui est inconnu."
   },
   "apiTokens": {
-    "title": "Jetons MCP et API",
+    "title": "Jetons d’accès",
     "description": "Connectez Ploydok CLI via l’API REST ou un agent IA via MCP.",
-    "new": "Nouveau jeton MCP",
+    "new": "Nouveau jeton",
+    "newHint": "Choisissez ce qui utilisera ce jeton.",
+    "kind": {
+      "label": "Usage du jeton",
+      "mcp": "Agent IA (MCP)",
+      "cli": "Ploydok CLI"
+    },
     "empty": "Aucun jeton",
-    "emptyHint": "Créez un jeton CLI personnel ou un jeton MCP pour un agent IA.",
+    "emptyHint": "Créez un jeton pour un agent IA ou pour Ploydok CLI.",
     "revoked": "Jeton révoqué",
     "cli": {
-      "new": "Nouveau jeton CLI",
-      "title": "Jeton personnel pour Ploydok CLI",
       "access": "Pendant 24 h, ce jeton REST permet de lire et modifier les applications, services et bases de données et de déployer les applications dans tous les espaces de travail auxquels vous avez accès.",
       "consent": "J’autorise ces actions dans tous mes espaces de travail accessibles.",
       "create": "Créer un jeton de 24 h",
@@ -643,8 +717,7 @@
       "failed": "Impossible de créer le jeton CLI."
     },
     "form": {
-      "title": "Nouveau jeton MCP",
-      "hint": "Le jeton ne fonctionne que sur l'endpoint MCP et uniquement pour l'organisation choisie.",
+      "hint": "Pour Claude Code, Codex ou Cursor. Le jeton ne fonctionne que sur l'endpoint MCP et uniquement pour l'organisation choisie.",
       "name": "Nom",
       "namePlaceholder": "Claude Code sur mon portable",
       "organization": "Organisation",

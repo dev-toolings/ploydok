@@ -95,9 +95,9 @@ rm ran
 echo "$version" >data/VERSION
 
 cd data
-for file in install.sh get-ploydok.sh quickstart.sh server-updates ploydok-cli ploydok-dr migrate-stack-descriptor \
+for file in install.sh get-ploydok.sh quickstart.sh docker-engine server-updates ploydok-cli ploydok-dr migrate-stack-descriptor \
   ingress-handoff verify-release-images verify-restored-platform templates/docker-stack.yml templates/ploydok-stop-stack.sh \
-  templates/ploydok-{updates.socket,updates@.service,check.service,refresh.timer,refresh.service,apply@.service}; do
+  templates/ploydok-{updates.socket,updates@.service,check.service,refresh.timer,refresh.service,apply@.service,ingress-recovery.service}; do
   echo fixture >"installer/$file"
 done
 printf '%040d\n' 1 >COMMIT
@@ -128,7 +128,118 @@ tar -cf images.tar manifest.json
 sed 's/^PLOYDOK_AGENT_IMAGE=.*/PLOYDOK_AGENT_IMAGE=invalid/' image-ids.env >bad
 mv bad image-ids.env
 reject check
+rm installer/templates/ploydok-ingress-recovery.service
+sed 's/^PLOYDOK_AGENT_IMAGE=.*/PLOYDOK_AGENT_IMAGE=sha256:'"$(printf '%064d' 2)"'/' image-ids.env >valid
+mv valid image-ids.env
+reject check
+echo fixture >installer/templates/ploydok-ingress-recovery.service
+check
 echo 'Verified launcher and package refusal tests OK'
+
+# The lock is tested on a copy: only the root check and the lock path change.
+sed -e 's/"$EUID" == 0/1 == 1/' -e "s#/var/lock/ploydok-upgrade.lock#$tmp/upgrade.lock#" \
+  "$root/installer/server-release" >installer/server-release-copy
+(
+  source installer/server-release-copy
+  grep() { :; }
+  flock() { return 1; }
+  server_release install --version=1.2.3
+) 2>/dev/null && rc=0 || rc=$?
+[[ "$rc" == 75 ]]
+echo 'Upgrade lock contention exit code OK'
+
+# An install that never completed can be retried with its own data. Data of
+# a completed installation is refused, whatever else is present.
+(
+  # shellcheck source=installer/server-release
+  source "$root/installer/server-release"
+  install_root="$tmp/opt" data_root="$tmp/lib" unfinished="$tmp/opt/.installing"
+  mkdir -p "$data_root" installer/templates
+  printf '    image: registry:2@sha256:%064d\n' 4 >installer/templates/docker-stack.yml
+  swarm_state=active stack_services='' volume_present=''
+  ss() { :; }
+  curl() { :; }
+  docker() {
+    case "$*" in
+      'info --format '*LocalNodeState*) echo "$swarm_state" ;;
+      'service ls -q '*) echo "$stack_services" ;;
+      'volume ls -q '*) echo "$volume_present" ;;
+      'volume create '*) echo created >>"$tmp/volumes" ;;
+      'run --rm -d '*) echo seed ;;
+      *) return 2 ;;
+    esac
+  }
+  refused() { if ("$@") >/dev/null 2>&1; then echo "accepted $*" >&2; exit 1; fi; }
+  check_install
+  [[ "$resume" == 0 && ! -e "$unfinished" ]]
+  # An orphan volume without a marker has an unknown owner. Never adopt it.
+  volume_present="$volume"
+  refused start_seed
+  [[ ! -e "$unfinished" ]]
+  volume_present=''
+  start_seed
+  [[ -e "$unfinished" && "$volume_created" == 1 && "$(wc -l <"$tmp/volumes")" == 1 ]]
+  for file in "$data_root/.env" "$data_root/master.key" "$install_root/docker-stack.yml"; do
+    touch "$file"
+    (check_install >/dev/null; [[ "$resume" == 1 ]])
+    rm "$unfinished"
+    refused check_install
+    touch "$unfinished"
+    rm "$file"
+  done
+  stack_services=api refused check_install
+  mkdir "$install_root/updates"
+  echo '{}' >"$install_root/updates/release"
+  refused check_install
+  rm "$install_root/updates/release"
+  # The retry adopts the volume, and must not delete it if it fails too.
+  check_install >/dev/null
+  volume_present="$volume" volume_created=0
+  start_seed
+  [[ "$volume_created" == 0 && "$(wc -l <"$tmp/volumes")" == 1 ]]
+)
+echo 'Unfinished installation resume OK'
+
+# The retry keeps every secret and certificate, and accepts a corrected host.
+(
+  export PLOYDOK_INSTALL_ROOT="$tmp/host"
+  first="$tmp/first.env" env="$tmp/host/var/lib/ploydok/.env"
+  attempt() (
+    host="$1" resume="$2" fail_at="$3"
+    # shellcheck source=installer/install.sh
+    source "$root/installer/install.sh" --version=0.1.0-rc.2 --mode=coexist --yes "--public-host=$host"
+    SERVER_INSTALL=1 SETUP_TOKEN_REQUIRED=1 IMAGE_REGISTRY=127.0.0.1:5000 RESUME_INSTALL="$resume"
+    preflight() { :; }
+    create_system_user() { :; }
+    write_file() { local tmp_file; tmp_file="$(mktemp)"; cat >"$tmp_file"; install -D -m 0600 "$tmp_file" "$(real_path "$1")"; rm "$tmp_file"; }
+    generate_agent_pki() { :; }
+    prepare_runtime_transition() { :; }
+    ensure_swarm() { if [[ "$fail_at" == swarm ]]; then die 'several nodes' 3; fi; }
+    stage_server_images() { touch "$tmp/staged"; }
+    write_templates() { die 'interrupted' 1; }
+    openssl() {
+      if [[ "$1" == rand ]]; then od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; return; fi
+      echo "$1" >>"$tmp/openssl"
+      while [[ $# -gt 0 ]]; do if [[ "$1" == -out ]]; then echo cert >"$2"; fi; shift; done
+    }
+    main
+  )
+  if (attempt wrong.test 0 swarm) >/dev/null 2>&1; then exit 1; fi
+  [[ ! -e "$tmp/staged" && ! -e "$env" ]]
+  if (attempt wrong.test 0 templates) >/dev/null 2>&1; then exit 1; fi
+  [[ -e "$tmp/staged" ]]
+  cp "$env" "$first"
+  calls="$(wc -l <"$tmp/openssl")"
+  if (attempt right.test 1 templates) >/dev/null 2>&1; then exit 1; fi
+  secrets='^(MASTER_KEY|SESSION_SECRET|DATABASE_URL|REDIS_URL|PLOYDOK_(PG_PASSWORD|REDIS_PASSWORD|METRICS_TOKEN|SETUP_TOKEN))='
+  [[ "$(grep -cE "$secrets" "$first")" == 8 ]]
+  cmp <(grep -E "$secrets" "$first" | sort) <(grep -E "$secrets" "$env" | sort)
+  [[ "$(sed -n 's/^PLOYDOK_SETUP_TOKEN=//p' "$env")" == "$(<"$tmp/host/var/lib/ploydok/secrets/setup-token")" ]]
+  grep -Fxq 'WEB_ORIGIN=https://right.test' "$env"
+  if grep -Fq wrong.test "$env"; then exit 1; fi
+  [[ "$(wc -l <"$tmp/openssl")" == "$calls" ]]
+)
+echo 'Resumed secrets and public address OK'
 
 # Docker with containerd drops a repository's digest when its last tag is
 # removed. A running task then prevents removal of the final bundle tag.

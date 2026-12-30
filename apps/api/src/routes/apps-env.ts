@@ -8,6 +8,7 @@ import { getAppForUser } from "@ploydok/db/queries"
 import { listEnvForApp, upsertEnvVars } from "@ploydok/db/queries"
 import type { AuthUser } from "../auth/middleware"
 import { requireSecondFactor } from "../auth/middleware"
+import { requireScope } from "../auth/require-scope"
 import type { EnvVarRow } from "@ploydok/db/queries"
 
 // ---------------------------------------------------------------------------
@@ -82,7 +83,7 @@ export function createAppsEnvRouter(db: Db): Hono {
   // GET /:id/env — List env vars for an app (secrets masked)
   // -------------------------------------------------------------------------
 
-  router.get("/:id/env", async (c) => {
+  router.get("/:id/env", requireScope("secrets:read"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")
 
@@ -102,7 +103,7 @@ export function createAppsEnvRouter(db: Db): Hono {
   // PATCH /:id/env — Replace the entire env var set for an app
   // -------------------------------------------------------------------------
 
-  router.patch("/:id/env", sf, async (c) => {
+  router.patch("/:id/env", requireScope("secrets:write"), sf, async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
 

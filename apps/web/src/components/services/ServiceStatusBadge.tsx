@@ -6,9 +6,9 @@ import type { ServiceStatus } from "../../lib/services"
 
 const STATUS_VARIANTS: Record<
   string,
-  "default" | "secondary" | "destructive" | "outline"
+  "success" | "secondary" | "destructive" | "outline"
 > = {
-  running: "default",
+  running: "success",
   pending: "secondary",
   created: "secondary",
   stopped: "outline",
@@ -26,5 +26,14 @@ export function ServiceStatusBadge({
   const { t } = useTranslation("services")
   const key = status ?? "unknown"
   const label = t(`statuses.${key}`, { defaultValue: key })
-  return <Badge variant={STATUS_VARIANTS[key] ?? "outline"}>{label}</Badge>
+  const settling = key === "pending" || key === "created" || key === "deleting"
+  return (
+    <Badge variant={STATUS_VARIANTS[key] ?? "outline"} role="status">
+      <span
+        aria-hidden="true"
+        className={`size-1.5 rounded-full bg-current ${settling ? "motion-safe:animate-pulse" : ""}`}
+      />
+      {label}
+    </Badge>
+  )
 }

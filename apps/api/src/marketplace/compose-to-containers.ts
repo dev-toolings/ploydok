@@ -3,6 +3,7 @@ import { posix } from "node:path"
 import { parse } from "yaml"
 import { isIP } from "node:net"
 import { createHash } from "node:crypto"
+import type { ComposeRuntime } from "@ploydok/agent-proto"
 import { normalizeRuntimeContainerSlug } from "../services/runtime-containers"
 
 export function composeContainerName(servicePrefix: string, serviceName: string): string {
@@ -42,6 +43,7 @@ export interface ComposeContainer {
   }>
   restartPolicy: "no" | "always" | "unless-stopped" | "on-failure"
   command: string[]
+  stopGracePeriodSeconds?: number
   user?: string
   dependsOn: string[]
   /** Conditions are keyed by the Compose service named in dependsOn. */
@@ -55,6 +57,8 @@ export interface ComposeContainer {
     startPeriodSeconds?: number
   }
   exposedPort?: number
+  /** Compose options applied by the agent, for both runtimes. */
+  runtime: ComposeRuntime
 }
 
 export class UnsupportedComposeFeatureError extends Error {
@@ -69,7 +73,9 @@ const SWARM_RESTART_EQUIVALENT = ["always", "unless-stopped"]
 
 export const ACCEPTED_COMPOSE_SUBSET = Object.freeze({
   topLevel: ["services", "volumes", "version"],
-  service: ["image", "environment", "labels", "volumes", "command", "user", "healthcheck", "expose"],
+  service: ["image", "environment", "labels", "volumes", "command", "user", "healthcheck", "expose",
+    "entrypoint", "working_dir", "hostname", "init", "tty", "stdin_open", "read_only", "stop_signal", "stop_grace_period",
+    "tmpfs", "shm_size", "ulimits", "cap_drop", "security_opt", "pull_policy"],
   // Swarm: ports are internal only (never published on the host, ingress is
   // Caddy); an explicit host IP selects the Docker runtime. Restart is
   // always/unless-stopped except one-shot completion dependencies.
@@ -87,6 +93,35 @@ function assertFields(raw: Record<string, unknown>, allowed: readonly string[], 
 }
 
 const PLOYDOK_VOLUMES_ROOT = "/var/lib/ploydok/volumes"
+
+export function composeVolumeRoot(servicePrefix: string): string {
+  return posix.join(PLOYDOK_VOLUMES_ROOT, servicePrefix)
+}
+
+/**
+ * Files shipped with a template, by path. They travel inside the stored Compose
+ * file, so they share its lifecycle and the encryption of its secrets.
+ */
+export const COMPOSE_FILES_KEY = "x-ploydok-files"
+// A leading dot cannot collide with a named volume.
+const COMPOSE_FILES_DIRECTORY = ".files"
+
+/** Path of a template file relative to its files directory. */
+export function templateFilePath(raw: string): string {
+  const normalized = posix.normalize(raw.replace(/^\/+/, ""))
+  if (!raw || raw.includes("\0") || normalized === "." || normalized.endsWith("/") || normalized.split("/").includes(".."))
+    throw new UnsupportedComposeFeatureError(`Invalid template file path "${raw}"`)
+  return normalized
+}
+
+function parseFiles(raw: unknown): Map<string, string> | undefined {
+  if (raw === undefined) return undefined
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new UnsupportedComposeFeatureError(`${COMPOSE_FILES_KEY} must be a map`)
+  return new Map(Object.entries(raw).map(([path, content]) => {
+    if (typeof content !== "string") throw new UnsupportedComposeFeatureError(`Template file "${path}" must be text`)
+    return [templateFilePath(path), content]
+  }))
+}
 
 function parseDuration(value: unknown): number | undefined {
   if (value === undefined || value === null) return undefined
@@ -165,14 +200,16 @@ function parseLabels(raw: unknown): Record<string, string> {
 function parseVolumes(
   raw: unknown,
   serviceName: string,
-  servicePrefix: string
-): Array<{ hostPath: string; containerPath: string; readOnly: boolean }> {
+  servicePrefix: string,
+  hasFiles: boolean
+): Array<{ hostPath: string; containerPath: string; readOnly: boolean; named: boolean }> {
   if (raw === undefined) return []
   if (!Array.isArray(raw)) throw new UnsupportedComposeFeatureError(`Service "${serviceName}": volumes must be a list`)
   const result: Array<{
     hostPath: string
     containerPath: string
     readOnly: boolean
+    named: boolean
   }> = []
 
   for (const item of raw) {
@@ -185,15 +222,17 @@ function parseVolumes(
       }
       const src = parts[0] ?? ""
       const dst = parts[1] ?? ""
-      if (parts.length > 3 || (parts[2] !== undefined && !["ro", "rw"].includes(parts[2]))) throw new UnsupportedComposeFeatureError(`Service "${serviceName}": unsupported volume options`)
-      const mode = parts[2]
-      const readOnly = mode === "ro"
+      // z and Z only relabel the source for SELinux hosts.
+      const options = parts[2]?.split(",") ?? []
+      if (parts.length > 3 || options.some((option) => !["ro", "rw", "z", "Z"].includes(option))) throw new UnsupportedComposeFeatureError(`Service "${serviceName}": unsupported volume options`)
+      const readOnly = options.includes("ro")
       const hostPath = resolveHostPath(
         src,
         servicePrefix,
-        serviceName
+        serviceName,
+        hasFiles
       )
-      result.push({ hostPath, containerPath: dst, readOnly })
+      result.push({ hostPath, containerPath: dst, readOnly, named: /^[^./~]/.test(src) })
     } else if (typeof item === "object" && item !== null) {
       const v = item as Record<string, unknown>
       assertFields(v, ["source", "target", "read_only", "type"], `Service "${serviceName}" volume`)
@@ -204,9 +243,10 @@ function parseVolumes(
       const hostPath = resolveHostPath(
         src,
         servicePrefix,
-        serviceName
+        serviceName,
+        hasFiles
       )
-      result.push({ hostPath, containerPath: dst, readOnly })
+      result.push({ hostPath, containerPath: dst, readOnly, named: v.type !== "bind" && /^[^./~]/.test(src) })
     }
   }
 
@@ -216,9 +256,13 @@ function parseVolumes(
 function resolveHostPath(
   src: string,
   servicePrefix: string,
-  serviceName: string
+  serviceName: string,
+  hasFiles: boolean
 ): string {
-  const serviceRoot = posix.join(PLOYDOK_VOLUMES_ROOT, servicePrefix)
+  const serviceRoot = composeVolumeRoot(servicePrefix)
+  // Catalog templates keep their files next to the Compose directory.
+  const file = hasFiles ? /^\.\.\/files(\/.*)?$/.exec(posix.normalize(src)) : null
+  if (file) return posix.join(serviceRoot, COMPOSE_FILES_DIRECTORY, file[1] ?? "").replace(/\/$/, "")
   if (src.startsWith("/")) {
     const normalized = posix.normalize(src).replace(/\/+$/, "") || "/"
     if (normalized === serviceRoot || !normalized.startsWith(`${serviceRoot}/`)) {
@@ -349,17 +393,17 @@ function parsePorts(
   return result
 }
 
-function parseCommand(raw: unknown): string[] {
+function parseCommand(raw: unknown, field = "command"): string[] {
   if (raw === undefined || raw === null || raw === "") return []
   if (Array.isArray(raw) && raw.every(value => typeof value === "string")) return raw
-  if (typeof raw !== "string") throw new UnsupportedComposeFeatureError("command must be a string or string list")
+  if (typeof raw !== "string") throw new UnsupportedComposeFeatureError(`${field} must be a string or string list`)
   const args: string[] = []
   let value = "", quote = "", started = false
   for (let i = 0; i < raw.length; i++) {
     const char = raw[i]!
     if (char === "\\" && quote !== "'") {
       const next = raw[++i]
-      if (next === undefined) throw new UnsupportedComposeFeatureError("command has an unfinished escape")
+      if (next === undefined) throw new UnsupportedComposeFeatureError(`${field} has an unfinished escape`)
       // Within double quotes only shell-special characters lose their backslash.
       value += quote === '"' && !['$', '`', '"', "\\", "\n"].includes(next) ? "\\" + next : next
       started = true
@@ -372,9 +416,118 @@ function parseCommand(raw: unknown): string[] {
       if (started) { args.push(value); value = ""; started = false }
     } else { value += char; started = true }
   }
-  if (quote) throw new UnsupportedComposeFeatureError("command has an unterminated quote")
+  if (quote) throw new UnsupportedComposeFeatureError(`${field} has an unterminated quote`)
   if (started) args.push(value)
   return args
+}
+
+function parseBytes(raw: unknown, context: string): number {
+  const match = /^(\d+(?:\.\d+)?)([bkmg]?)b?$/i.exec(String(raw).trim())
+  if (!match || Number(match[1]) <= 0) throw new UnsupportedComposeFeatureError(`${context}: invalid size "${String(raw)}"`)
+  return Math.round(Number(match[1]) * 1024 ** "bkmg".indexOf(match[2]!.toLowerCase() || "b"))
+}
+
+function stringList(raw: unknown, context: string): string[] {
+  const values = typeof raw === "string" ? [raw] : raw
+  if (!Array.isArray(values) || values.some((value) => typeof value !== "string"))
+    throw new UnsupportedComposeFeatureError(`${context} must be a string or string list`)
+  return values
+}
+
+function parseTmpfs(raw: unknown, context: string): ComposeRuntime["tmpfs"][number] {
+  const [containerPath = "", options = "", ...rest] = String(raw).split(":")
+  if (!containerPath.startsWith("/") || rest.length) throw new UnsupportedComposeFeatureError(`${context}: invalid mount "${String(raw)}"`)
+  const mount = { containerPath, sizeBytes: 0, mode: 0 }
+  for (const option of options.split(",").filter(Boolean)) {
+    const [name, value] = option.split("=")
+    if (name === "size" && value) mount.sizeBytes = parseBytes(value, context)
+    else if (name === "mode" && /^[0-7]{3,4}$/.test(value ?? "")) mount.mode = Number.parseInt(value!, 8)
+    // Docker already applies these to every tmpfs mount.
+    else if (!["rw", "noexec", "nosuid", "nodev"].includes(option))
+      throw new UnsupportedComposeFeatureError(`${context}: option "${option}" is not supported`)
+  }
+  return mount
+}
+
+function parseRuntime(
+  svc: Record<string, unknown>,
+  name: string,
+  files: ComposeRuntime["files"],
+  namedVolumePaths: string[],
+  stackNetwork: string,
+  runtime: ComposeToContainersInput["runtime"]
+): ComposeRuntime {
+  const context = (field: string) => `Service "${name}": ${field}`
+  const flag = (field: string): boolean | undefined => {
+    const value = svc[field]
+    if (value === undefined || value === null) return undefined
+    if (typeof value !== "boolean") throw new UnsupportedComposeFeatureError(`${context(field)} must be true or false`)
+    return value
+  }
+  const word = (field: string, pattern: RegExp): string => {
+    const value = svc[field]
+    if (value === undefined || value === null) return ""
+    if (!pattern.test(String(value))) throw new UnsupportedComposeFeatureError(`${context(field)} "${String(value)}" is invalid`)
+    return String(value)
+  }
+
+  const entrypoint = parseCommand(svc.entrypoint, context("entrypoint"))
+  if (svc.entrypoint !== undefined && svc.entrypoint !== null && !entrypoint[0])
+    throw new UnsupportedComposeFeatureError(`${context("entrypoint")} cannot be empty`)
+  // The runtime looks for a missing or newer image before each start.
+  if (svc.pull_policy !== undefined && !["always", "missing", "if_not_present"].includes(String(svc.pull_policy)))
+    throw new UnsupportedComposeFeatureError(`${context("pull_policy")} "${String(svc.pull_policy)}" is not supported`)
+  const securityOptions = svc.security_opt === undefined ? [] : stringList(svc.security_opt, context("security_opt"))
+  const refused = securityOptions.find((option) => !/^no-new-privileges([:=]true)?$/.test(option))
+  if (refused !== undefined)
+    throw new UnsupportedComposeFeatureError(`${context("security_opt")} "${refused}" is not supported`)
+  const gracePeriod = parseGracePeriod(svc.stop_grace_period, context("stop_grace_period"))
+  if (runtime === "docker" && gracePeriod > 10)
+    throw new UnsupportedComposeFeatureError(`${context("stop_grace_period")} above 10s is not supported with an address-specific port`)
+
+  const tmpfs = svc.tmpfs === undefined || svc.tmpfs === null
+    ? []
+    : stringList(svc.tmpfs, context("tmpfs")).map((mount) => parseTmpfs(mount, context("tmpfs")))
+  if (svc.shm_size !== undefined)
+    tmpfs.push({ containerPath: "/dev/shm", sizeBytes: parseBytes(svc.shm_size, context("shm_size")), mode: 0 })
+
+  const rawLimits = svc.ulimits ?? {}
+  if (typeof rawLimits !== "object" || Array.isArray(rawLimits)) throw new UnsupportedComposeFeatureError(`${context("ulimits")} must be a map`)
+  const ulimits = Object.entries(rawLimits).map(([limit, value]) => {
+    const both = value && typeof value === "object" ? (value as Record<string, unknown>) : { soft: value, hard: value }
+    const soft = Number(both.soft), hard = Number(both.hard)
+    if (![soft, hard].every((bound) => Number.isSafeInteger(bound) && bound >= -1) || (hard !== -1 && (soft === -1 || soft > hard)))
+      throw new UnsupportedComposeFeatureError(`${context("ulimits")}.${limit} needs a soft limit no higher than its hard limit`)
+    return { name: limit, soft, hard }
+  })
+
+  const init = flag("init")
+  return {
+    entrypoint,
+    workingDir: word("working_dir", /^\//),
+    hostname: word("hostname", /^[a-zA-Z0-9]([a-zA-Z0-9.-]{0,62})$/),
+    ...(init !== undefined ? { init } : {}),
+    tty: flag("tty") ?? false,
+    openStdin: flag("stdin_open") ?? false,
+    readOnly: flag("read_only") ?? false,
+    stopSignal: word("stop_signal", /^(SIG)?[A-Z0-9+]+$/),
+    tmpfs,
+    ulimits,
+    capDrop: svc.cap_drop === undefined ? [] : stringList(svc.cap_drop, context("cap_drop")),
+    noNewPrivileges: securityOptions.length > 0,
+    files,
+    namedVolumePaths,
+    stackNetwork,
+    stackAlias: stackNetwork ? name : "",
+  }
+}
+
+function parseGracePeriod(raw: unknown, context: string): number {
+  if (raw === undefined || raw === null) return 0
+  const match = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(String(raw))
+  const seconds = match ? Number(match[1] ?? 0) * 3600 + Number(match[2] ?? 0) * 60 + Number(match[3] ?? 0) : 0
+  if (seconds < 1) throw new UnsupportedComposeFeatureError(`${context} "${String(raw)}" must be a duration of at least one second`)
+  return seconds
 }
 
 /**
@@ -628,9 +781,17 @@ export function composeToContainers(
   if (doc.volumes && typeof doc.volumes === "object") {
     for (const key of Object.keys(doc.volumes as Record<string, unknown>)) {
       const definition = (doc.volumes as Record<string, unknown>)[key]
-      if (definition && Object.keys(definition as object).length) throw new UnsupportedComposeFeatureError(`Volume "${key}": driver/external/options definitions are not supported`)
+      // `driver: local` spells out the Compose default: same as an empty definition.
+      const custom = Object.entries(definition ?? {}).some(([field, value]) => field !== "driver" || value !== "local")
+      if (custom) throw new UnsupportedComposeFeatureError(`Volume "${key}": driver/external/options definitions are not supported`)
     }
   }
+
+  const files = parseFiles(doc[COMPOSE_FILES_KEY])
+  // Services find each other by Compose name on a network of their own.
+  const stackNetwork = Object.keys(services).length > 1
+    ? `ploydok-stack-${createHash("sha256").update(servicePrefix).digest("hex").slice(0, 16)}`
+    : ""
 
   // First pass: parse each service into intermediate shape
   const parsed: Record<string, ComposeContainer & { _composeName: string }> = {}
@@ -654,13 +815,28 @@ export function composeToContainers(
     const mergedLabels = {
       ...userLabels,
       ...extraLabels,
-      "ploydok.volume_root": posix.join(PLOYDOK_VOLUMES_ROOT, servicePrefix),
+      "ploydok.volume_root": composeVolumeRoot(servicePrefix),
     }
-    const volumes = parseVolumes(
+    const mounts = parseVolumes(
       svc.volumes,
       svcName,
-      servicePrefix
+      servicePrefix,
+      files !== undefined
     )
+    const volumes = mounts.map(({ named: _named, ...volume }) => volume)
+    const filesRoot = posix.join(composeVolumeRoot(servicePrefix), COMPOSE_FILES_DIRECTORY)
+    const runtime = parseRuntime(
+      svc,
+      svcName,
+      // Each service writes the files it mounts, alone or through a directory.
+      [...(files ?? [])]
+        .map(([path, content]) => ({ hostPath: posix.join(filesRoot, path), content }))
+        .filter(({ hostPath }) => volumes.some((volume) => `${hostPath}/`.startsWith(`${volume.hostPath}/`))),
+      mounts.filter(({ named }) => named).map(({ containerPath }) => containerPath),
+      stackNetwork,
+      input.runtime
+    )
+    const stopGracePeriodSeconds = parseGracePeriod(svc.stop_grace_period, `Service "${svcName}": stop_grace_period`)
     const ports = parsePorts(svc.ports, svcName)
     const command = parseCommand(svc.command)
     const dependsOn = parseDependsOn(svc.depends_on)
@@ -683,6 +859,8 @@ export function composeToContainers(
       ports,
       restartPolicy,
       command,
+      runtime,
+      ...(stopGracePeriodSeconds ? { stopGracePeriodSeconds } : {}),
       ...(svc.user !== undefined ? { user: String(svc.user) } : {}),
       dependsOn: dependsOn.names,
       ...(dependsOn.names.length

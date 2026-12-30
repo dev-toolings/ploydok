@@ -10,16 +10,18 @@ mock.module("../secrets/crypto", () => ({
   }),
 }))
 
+mock.module("@ploydok/db/queries", () => ({
+  insertAuditEntry: async (
+    db: ReturnType<typeof fakeDb>,
+    row: Record<string, unknown>
+  ) => {
+    db.inserts.push(row)
+  },
+}))
+
 function fakeDb() {
   const inserts: Array<Record<string, unknown>> = []
-  return {
-    inserts,
-    insert: () => ({
-      values: async (row: Record<string, unknown>) => {
-        inserts.push(row)
-      },
-    }),
-  }
+  return { inserts }
 }
 
 const ctx = {

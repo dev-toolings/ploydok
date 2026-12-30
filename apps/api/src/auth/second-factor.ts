@@ -4,9 +4,10 @@ import type { Context, Next } from "hono"
 import { and, desc, eq, sql } from "drizzle-orm"
 import { totp_secrets, audit_log } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
+import { insertAuditEntry } from "@ploydok/db/queries"
 import { env } from "../env"
 import { shouldUseSecureCookies } from "./jwt"
-import { getTotpSecret } from "./totp-storage"
+import { getTotpSecret, TotpSecretUnreadableError } from "./totp-storage"
 import { verifyCodeDetailed } from "./totp"
 import type { AuthUser } from "./middleware"
 import { recordTotpFailure, resetTotpFailures } from "./totp-throttle"
@@ -151,7 +152,7 @@ async function consumeTotpStep(
       }
     }
 
-    await tx.insert(audit_log).values({
+    await insertAuditEntry(tx, {
       user_id: userId,
       action: "2fa.verified",
       target_type: "user",
@@ -174,6 +175,20 @@ function buildReplayResponse(c: Context) {
   )
 }
 
+// No code can match, so this must not count as a failed attempt.
+function buildUnreadableResponse(c: Context) {
+  return c.json(
+    {
+      error: {
+        code: "TOTP_SECRET_UNREADABLE",
+        message:
+          "The stored TOTP secret cannot be decrypted. Disable TOTP, then enable it again.",
+      },
+    },
+    409
+  )
+}
+
 function buildUnavailableResponse(c: Context) {
   return c.json(
     {
@@ -191,7 +206,7 @@ async function logTotpLocked(
   userId: string,
   source: "middleware" | "enrollment",
 ): Promise<void> {
-  await db.insert(audit_log).values({
+  await insertAuditEntry(db, {
     user_id: userId,
     action: "totp.locked",
     target_type: "user",
@@ -279,7 +294,14 @@ export function requireTotpVerified(db: Db) {
     const totpCode = c.req.raw.headers.get("X-TOTP-Code")
     if (totpCode) {
       // User must have TOTP enrolled and verified
-      const totpRow = await getTotpSecret(db, user.id)
+      let totpRow: Awaited<ReturnType<typeof getTotpSecret>>
+      try {
+        totpRow = await getTotpSecret(db, user.id)
+      } catch (err) {
+        if (err instanceof TotpSecretUnreadableError)
+          return buildUnreadableResponse(c)
+        throw err
+      }
       if (totpRow && totpRow.verifiedAt !== null) {
         const verification = verifyCodeDetailed(totpRow.secret, totpCode)
         if (verification.ok && verification.matchedStep !== undefined) {

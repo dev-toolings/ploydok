@@ -71,7 +71,9 @@ describe("CloudflareClient", () => {
       rules: Array<{
         ref: string
         expression: string
-        action_parameters: { edge_ttl: { default: number } }
+        action_parameters: {
+          edge_ttl: { default: number; status_code_ttl: unknown }
+        }
       }>
     }
     expect(body.rules[0]?.ref).toBe("ploydok-app-app-1")
@@ -82,6 +84,27 @@ describe("CloudflareClient", () => {
       'starts_with(http.request.uri.path, "/assets/")'
     )
     expect(body.rules[0]?.action_parameters.edge_ttl.default).toBe(600)
+    expect(body.rules[0]?.action_parameters.edge_ttl.status_code_ttl).toEqual([
+      { status_code_range: { from: 400 }, value: -1 },
+    ])
+  })
+
+  test("purges exact paths and prefixes separately", async () => {
+    const bodies: unknown[] = []
+    const client = new CloudflareClient("cf-token", async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)))
+      return json({ success: true, result: { id: "purge-1" } })
+    })
+    await client.purgeHostname("zone-1", "app.example.com", ["/a.png", "/assets/*"])
+    expect(bodies).toEqual([
+      { prefixes: ["app.example.com/assets/"] },
+      {
+        files: [
+          "https://app.example.com/a.png",
+          "http://app.example.com/a.png",
+        ],
+      },
+    ])
   })
 
   test("purges cache by hostname", async () => {

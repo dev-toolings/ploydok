@@ -5,6 +5,8 @@ import * as grpc from "@grpc/grpc-js"
 import {
   ContainerHealthStatus,
   type AgentClient,
+  type ComposeRuntime,
+  type ServiceCreateResponse,
 } from "@ploydok/agent-proto"
 import { singleNodeSwarmRequest } from "../agent/swarm-init.js"
 import {
@@ -16,11 +18,14 @@ import {
 /** Maximum wait for each dependency edge, in milliseconds. */
 export const DEFAULT_DEPENDENCY_WAIT_TIMEOUT_MS = 300_000
 const DEFAULT_DEPENDENCY_POLL_MS = 500
+/** An older agent ignores Compose options instead of refusing them. */
+export const COMPOSE_AGENT_TOO_OLD =
+  "The Ploydok agent is too old for this Compose file. Update the agent, then try again."
 const DEFAULT_AGENT_RPC_TIMEOUT_MS = 30_000
 const DEFAULT_AGENT_PROBE_TIMEOUT_MS = 5_000
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function grpcUnary<Res>(
+export function grpcUnary<Res>(
   fn: (...args: any[]) => grpc.ClientUnaryCall,
   req: unknown,
   timeoutMs = DEFAULT_AGENT_RPC_TIMEOUT_MS
@@ -42,7 +47,20 @@ export function swarmAgentFromGrpc(client: AgentClient): ComposeSwarmAgent {
   return {
     swarmEnsureSingleNode: () =>
       grpcUnary(client.swarmEnsureSingleNode.bind(client), singleNodeSwarmRequest()),
-    serviceCreate: (req) => grpcUnary(client.serviceCreate.bind(client), req, 330_000),
+    serviceCreate: async (req) => {
+      const created = await grpcUnary<ServiceCreateResponse>(
+        client.serviceCreate.bind(client),
+        req,
+        330_000
+      )
+      if (req.spec.compose && !created.composeApplied) {
+        await grpcUnary(client.serviceRemove.bind(client), {
+          serviceName: req.spec.name,
+        })
+        throw new Error(COMPOSE_AGENT_TOO_OLD)
+      }
+      return created
+    },
     serviceRemove: (req) => grpcUnary(client.serviceRemove.bind(client), req),
     listServiceTasks: (req, timeoutMs) =>
       grpcUnary(client.listServiceTasks.bind(client), req, timeoutMs),
@@ -68,6 +86,8 @@ export type PlannedSwarmService = {
   mounts: Array<{ hostPath: string; containerPath: string; readOnly: boolean }>
   user?: string
   command: string[]
+  compose: ComposeRuntime
+  stopGracePeriodSeconds?: number
   restartPolicy: ComposeContainer["restartPolicy"]
   dependsOn: string[]
   dependsOnConditions?: Record<string, ComposeDependencyCondition>
@@ -95,6 +115,7 @@ export function swarmComposeServiceName(
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 20)
+    .replace(/-+$/, "")
   const name = `ploydok-app-${token || "svc"}-${svc || "web"}`
   if (!SERVICE_NAME_RE.test(name)) {
     throw new Error(`invalid Swarm service name: ${name}`)
@@ -114,6 +135,10 @@ export function pickComposeEntrypoint(
   return null
 }
 
+export function composeSwarmPrefix(kindToken: string): string {
+  return `tmp-${kindToken}`
+}
+
 export function planComposeSwarmDeploy(input: {
   compose: string
   kindToken: string
@@ -126,7 +151,7 @@ export function planComposeSwarmDeploy(input: {
   const containers = composeToContainers({
     compose: input.compose,
     runtime: "swarm",
-    servicePrefix: `tmp-${input.kindToken}`,
+    servicePrefix: composeSwarmPrefix(input.kindToken),
     network: input.network,
     labels: input.labels,
   })
@@ -168,6 +193,10 @@ export function planComposeSwarmDeploy(input: {
       })),
       ...(container.user !== undefined ? { user: container.user } : {}),
       command: container.command,
+      compose: container.runtime,
+      ...(container.stopGracePeriodSeconds
+        ? { stopGracePeriodSeconds: container.stopGracePeriodSeconds }
+        : {}),
       restartPolicy: container.restartPolicy,
       dependsOn: container.dependsOn,
       ...(container.dependsOnConditions
@@ -219,6 +248,7 @@ export type ComposeSwarmAgent = {
       exitCode?: number | undefined
       healthStatus?: string | undefined
       state?: string | undefined
+      matchesServiceSpec?: boolean | undefined
     }>
   }>
 }
@@ -307,6 +337,8 @@ export async function waitForSwarmServiceCondition(
     restartPolicy?: ComposeContainer["restartPolicy"]
     timeoutMs?: number
     pollMs?: number
+    /** Ignore tasks of the previous definition while a service is updated. */
+    currentSpecOnly?: boolean
     onPoll?: () => void | Promise<void>
   }
 ): Promise<void> {
@@ -344,6 +376,9 @@ export async function waitForSwarmServiceCondition(
         "inspect Swarm tasks",
         error
       )
+    }
+    if (input.currentSpecOnly) {
+      result = { tasks: result.tasks.filter((task) => task.matchesServiceSpec === true) }
     }
     lastTasks = result.tasks
     await input.onPoll?.()
@@ -509,6 +544,7 @@ export function plannedServiceToSpec(
     mounts: service.mounts,
     resourceLimits: { cpu: 0, memoryBytes: 0, pidsLimit: 0 },
     command: service.command,
+    compose: service.compose,
     user: service.user ?? "",
     healthcheck: service.healthcheck
       ? {
@@ -526,7 +562,7 @@ export function plannedServiceToSpec(
     updateMonitorSeconds: 30,
     updateOrder: "start-first",
     failureAction: "rollback",
-    stopGracePeriodSeconds: 10,
+    stopGracePeriodSeconds: service.stopGracePeriodSeconds ?? 10,
     restartCondition:
       service.restartPolicy === "no"
         ? "none"

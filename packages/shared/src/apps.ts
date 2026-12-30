@@ -116,7 +116,7 @@ export const HealthcheckConfigSchema = z.object({
   intervalS: HealthcheckIntervalSchema.default(5),
   timeoutS: HealthcheckTimeoutSchema.default(3),
   retries: HealthcheckRetriesSchema.default(6),
-  startPeriodS: HealthcheckStartPeriodSchema.default(0),
+  startPeriodS: HealthcheckStartPeriodSchema.default(30),
 })
 export type HealthcheckConfig = z.infer<typeof HealthcheckConfigSchema>
 

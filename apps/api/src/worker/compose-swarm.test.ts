@@ -40,6 +40,21 @@ it("sends the single-node address over gRPC when Compose initializes Swarm", asy
   )
 })
 
+it("removes a service created by an agent that ignored its Compose options", async () => {
+  const serviceRemove = mock((_req, _metadata, _options, done) => done(null, {}))
+  const client = (composeApplied: boolean) =>
+    ({
+      serviceCreate: (_req: unknown, _metadata: unknown, _options: unknown, done: (error: null, result: object) => void) =>
+        done(null, { serviceId: "id", composeApplied }),
+      serviceRemove,
+    }) as unknown as AgentClient
+  const spec = { name: "ploydok-app-web", compose: {} }
+  await swarmAgentFromGrpc(client(true)).serviceCreate({ spec })
+  expect(serviceRemove).not.toHaveBeenCalled()
+  await expect(swarmAgentFromGrpc(client(false)).serviceCreate({ spec })).rejects.toThrow("agent is too old")
+  expect(serviceRemove.mock.calls[0]![0]).toEqual({ serviceName: "ploydok-app-web" })
+})
+
 type PlannedServiceDependencies = Pick<
   PlannedSwarmService,
   "composeName"
@@ -205,7 +220,7 @@ describe("faithful Swarm Compose contract", () => {
       '    ports: ["127.0.0.1:8080:80"]',
       '    ports: [{host_ip: "127.0.0.1", published: 8080, target: 80}]',
       '    depends_on: {db: {condition: service_ready}}',
-      '    restart: "no"', '    restart: on-failure', '    mem_limit: 512m', '    entrypoint: sh',
+      '    restart: "no"', '    restart: on-failure', '    mem_limit: 512m', '    links: [db]',
       '    healthcheck: {test: ["CMD", "true"], disable: true}',
       '    volumes: [{source: data, target: /data, volume: {nocopy: true}}]',
       '    command: ""',

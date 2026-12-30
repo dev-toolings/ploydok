@@ -117,6 +117,8 @@ export const apps = pgTable("apps", {
   runtime_mode: text("runtime_mode", { enum: ["docker", "swarm"] })
     .notNull()
     .default("swarm"),
+  // Build that is online. Null for apps deployed before this column existed.
+  current_build_id: text("current_build_id"),
   container_id: text("container_id"),
   swarm_service_name: text("swarm_service_name"),
   swarm_service_names: text("swarm_service_names").array(),
@@ -184,7 +186,8 @@ export const apps = pgTable("apps", {
   coalesce_pushes: boolean("coalesce_pushes").notNull().default(true),
   deploy_on_tag: boolean("deploy_on_tag").notNull().default(false),
   tag_pattern: text("tag_pattern"),
-  // Per-app webhook secret (encrypted, distinct from the GitHub App global secret)
+  // Unused: deliveries are verified with the provider-level secret. Kept so an
+  // API of the previous release still reads this table during an update.
   webhook_secret: bytea("webhook_secret"),
   webhook_secret_old: bytea("webhook_secret_old"),
   webhook_secret_old_expires_at: timestamp("webhook_secret_old_expires_at", {

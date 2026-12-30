@@ -17,6 +17,7 @@ mock.module("@ploydok/db/queries", () => ({
     display_name: "Dev",
   }),
   updateTokenLastUsed: async () => {},
+  insertAuditEntry: async () => {},
 }))
 
 const { authenticatePat } = await import("./pat")
@@ -32,7 +33,7 @@ function ctx(path: string) {
   } as never
 }
 
-const db = { insert: () => ({ values: async () => {} }) } as never
+const db = {} as never
 
 describe("authenticatePat with an MCP token", () => {
   it("is rejected outside /mcp", async () => {

@@ -299,6 +299,7 @@ bash "$ROOT/installer/install.sh" \
 
 assert_contains "$TMP/takeover-root/opt/ploydok/docker-compose.yml" '"80:80"'
 assert_contains "$TMP/takeover-root/opt/ploydok/docker-compose.yml" '"443:443"'
+assert_contains "$TMP/takeover-root/opt/ploydok/docker-compose.yml" '"443:443/udp"'
 
 # Unattended defaults never override an explicit mode, in either argument order.
 for scenario in mode-first unattended-first unattended-only; do
@@ -316,9 +317,11 @@ for scenario in mode-first unattended-first unattended-only; do
   if [[ "$expected_mode" == takeover ]]; then
     assert_contains "$TMP/$scenario-root/opt/ploydok/docker-stack.yml" "published: 80"
     assert_contains "$TMP/$scenario-root/opt/ploydok/docker-stack.yml" "published: 443"
+    assert_contains "$TMP/$scenario-root/opt/ploydok/docker-stack.yml" "protocol: udp"
   else
     assert_contains "$TMP/$scenario-root/opt/ploydok/docker-stack.yml" "published: 8080"
     assert_contains "$TMP/$scenario-root/opt/ploydok/docker-stack.yml" "published: 8443"
+    assert_text_not_contains "$(cat "$TMP/$scenario-root/opt/ploydok/docker-stack.yml")" "protocol: udp"
   fi
 done
 
@@ -337,6 +340,7 @@ bash "$ROOT/installer/install.sh" \
 
 assert_contains "$TMP/bootstrap-root/opt/ploydok/docker-compose.yml" '"0.0.0.0:18080:80"'
 assert_contains "$TMP/bootstrap-root/opt/ploydok/docker-compose.yml" '"127.0.0.1:18443:443"'
+assert_text_not_contains "$(cat "$TMP/bootstrap-root/opt/ploydok/docker-compose.yml")" "/udp"
 assert_contains "$TMP/bootstrap-root/opt/ploydok/Caddyfile" "http://212.47.249.36"
 assert_text_not_contains "$(cat "$TMP/bootstrap-root/opt/ploydok/Caddyfile")" "default_sni"
 for runtime in swarm compose; do
@@ -673,6 +677,7 @@ fi
 assert_file "$TMP/server-root/usr/local/lib/ploydok/get-ploydok.sh"
 assert_file "$TMP/server-root/usr/local/bin/ploydok"
 assert_file "$TMP/server-root/usr/local/lib/ploydok/server-updates"
+assert_file "$TMP/server-root/usr/local/lib/ploydok/docker-engine"
 assert_file "$TMP/server-root/etc/systemd/system/ploydok-updates.socket"
 [[ "$(grep -c 'image: 127.0.0.1:5000/ploydok-.*@sha256:' "$TMP/server-root/opt/ploydok/docker-stack.yml")" == 6 ]]
 
@@ -684,6 +689,7 @@ bash "$ROOT/installer/tests/release-promotion.sh"
 bash "$ROOT/installer/tests/server-package.sh"
 bash "$ROOT/installer/tests/server-release.sh"
 bash "$ROOT/installer/tests/server-updates.sh"
+bash "$ROOT/installer/tests/docker-engine.sh"
 bash "$ROOT/installer/tests/rollout.sh"
 bash "$ROOT/installer/tests/server-upgrade.sh"
 bash "$ROOT/installer/tests/swarm-first-readiness.sh"

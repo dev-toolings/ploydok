@@ -75,11 +75,11 @@ function useTrackAppRestart(appId: string): () => void {
 const DELETE_APP_TOAST_TIMEOUT_MS = 10 * 60 * 1000
 const STOP_APP_TOAST_TIMEOUT_MS = 3 * 60 * 1000
 
-function useTrackAppDelete(appId: string): (jobId: string) => void {
+export function useTrackAppDelete(): (appId: string, jobId: string) => void {
   const subscribe = useEventsSubscribeFn()
   const qc = useQueryClient()
   return React.useCallback(
-    (jobId: string) => {
+    (appId: string, jobId: string) => {
       const toastId = `delete-app:${appId}`
 
       if (typeof window === "undefined") return
@@ -166,7 +166,7 @@ function useTrackAppDelete(appId: string): (jobId: string) => void {
           )
       )
     },
-    [appId, subscribe, qc]
+    [subscribe, qc]
   )
 }
 
@@ -496,7 +496,7 @@ function restoreAppListCaches(
 
 export function useDeleteApp(appId: string) {
   const qc = useQueryClient()
-  const trackDelete = useTrackAppDelete(appId)
+  const trackDelete = useTrackAppDelete()
   return useMutation<
     { ok: boolean; jobId: string; status: string },
     ApiError,
@@ -526,7 +526,7 @@ export function useDeleteApp(appId: string) {
       // fetch is replayed and the deleted app reappears until hard refresh.
       // Note: the cascade is async on the server (job queue). Keep the app in
       // the list until the persisted job status or SSE confirms completion.
-      trackDelete(result.jobId)
+      trackDelete(appId, result.jobId)
       invalidateGetCache()
       void qc.invalidateQueries({ queryKey: ["apps"] })
     },
@@ -579,16 +579,29 @@ export function useUpdateAppSettings(appId: string) {
     { toastId: string }
   >({
     mutationFn: async (body) => {
-      const { healthcheckPath, healthcheckPort, restartPolicy, ...rest } = body
+      const {
+        healthcheckPath,
+        healthcheckPort,
+        healthcheckIntervalS,
+        healthcheckTimeoutS,
+        healthcheckRetries,
+        healthcheckStartPeriodS,
+        restartPolicy,
+        ...rest
+      } = body
       const payload: Record<string, unknown> = { ...rest }
       if (restartPolicy !== undefined) payload.restartPolicy = restartPolicy
-      if (healthcheckPath !== undefined || healthcheckPort !== undefined) {
-        const healthcheck: Record<string, unknown> = {}
-        if (healthcheckPath !== undefined) healthcheck.path = healthcheckPath
-        if (healthcheckPort !== undefined)
-          healthcheck.port = healthcheckPort
-        payload.healthcheck = healthcheck
-      }
+      const healthcheck = Object.fromEntries(
+        Object.entries({
+          path: healthcheckPath,
+          port: healthcheckPort,
+          intervalS: healthcheckIntervalS,
+          timeoutS: healthcheckTimeoutS,
+          retries: healthcheckRetries,
+          startPeriodS: healthcheckStartPeriodS,
+        }).filter(([, value]) => value !== undefined)
+      )
+      if (Object.keys(healthcheck).length > 0) payload.healthcheck = healthcheck
       const { app, restartTriggered } = await apiFetch<{
         app: RawAppDetail
         restartTriggered?: boolean

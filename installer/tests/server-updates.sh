@@ -106,6 +106,37 @@ fi
 [[ "$(status_json)" == "$before" ]]
 run_change refresh
 assert_state '.phase=="idle" and .current=="0.2.0"'
+
+# Lock contention installs nothing. A scheduled run waits for its next tick,
+# a manual one reports busy. Only a real failure turns automatic updates off.
+(
+  tag=v0.3.0
+  set_auto on
+  reject_install() { echo "$*" >>"$tmp/actions"; [[ "$1" != upgrade ]] || return "$install_status"; }
+  launcher=reject_install
+  install_status=75
+  : >"$tmp/actions"
+  run_change refresh >"$tmp/deferred"
+  grep -Fq 'Deferred v0.3.0' "$tmp/deferred"
+  assert_state '.auto and .phase=="ready" and .target=="0.3.0" and .reason==null and .current=="0.2.0"'
+  run_change refresh >/dev/null
+  # The next tick retries the upgrade without preparing the package again.
+  [[ "$(grep -c '^prepare' "$tmp/actions")" == 1 && "$(grep -c '^upgrade' "$tmp/actions")" == 2 ]]
+  set +e
+  ( set -e; change apply 0.3.0 ) 2>/dev/null
+  rc=$?
+  set -e
+  [[ "$rc" == 75 ]]
+  assert_state '.auto and .phase=="failed" and .reason=="busy"'
+  install_status=1
+  set +e
+  ( set -e; change refresh ) >/dev/null 2>&1
+  rc=$?
+  set -e
+  [[ "$rc" == 1 ]]
+  assert_state '(.auto|not) and .phase=="failed" and .reason=="install"'
+)
+echo 'Deferred automatic update OK'
 echo 'Server updates, idle policy and rollback OK'
 
 # The PVE playbook uses one prerelease version across incremental packages.

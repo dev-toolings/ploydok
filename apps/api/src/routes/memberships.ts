@@ -18,6 +18,7 @@ import {
 } from "@ploydok/shared"
 import type { AuthUser } from "../auth/middleware"
 import { requireRole } from "../auth/require-role"
+import { requireScope } from "../auth/require-scope"
 import { renderInvitationEmail } from "../mailer"
 import { env } from "../env"
 import {
@@ -55,6 +56,7 @@ export function createMembershipsRouter(db: Db): Hono {
   // GET /orgs/:slug/members — list members and pending invitations
   router.get(
     "/:orgId/members",
+    requireScope("admin:*"),
     requireRole(db, ["owner", "member"]),
     async (c) => {
       const user = getUser(c)
@@ -77,6 +79,7 @@ export function createMembershipsRouter(db: Db): Hono {
   // POST /orgs/:slug/members/invite — invite a member (owner only)
   router.post(
     "/:orgId/members/invite",
+    requireScope("admin:*"),
     requireRole(db, ["owner"]),
     async (c) => {
       const user = getUser(c)
@@ -255,6 +258,7 @@ export function createMembershipsRouter(db: Db): Hono {
   // DELETE /orgs/:slug/members/:userId — remove member (owner only)
   router.delete(
     "/:orgId/members/:userId",
+    requireScope("admin:*"),
     requireRole(db, ["owner"]),
     async (c) => {
       const user = getUser(c)
@@ -285,6 +289,7 @@ export function createMembershipsRouter(db: Db): Hono {
   // PATCH /orgs/:slug/members/:userId/role — update member role (owner only)
   router.patch(
     "/:orgId/members/:userId/role",
+    requireScope("admin:*"),
     requireRole(db, ["owner"]),
     async (c) => {
       const orgId = getOrgId(c)
@@ -331,6 +336,7 @@ export function createMembershipsRouter(db: Db): Hono {
   // DELETE /orgs/:slug/invitations/:invitationId — cancel invitation (owner only)
   router.delete(
     "/:orgId/invitations/:invitationId",
+    requireScope("admin:*"),
     requireRole(db, ["owner"]),
     async (c) => {
       const orgId = getOrgId(c)

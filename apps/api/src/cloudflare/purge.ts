@@ -19,7 +19,11 @@ const log = childLogger("cloudflare")
 export async function purgeCloudflareForApp(
   db: Db,
   appId: string,
-  opts: { fetchFn?: CloudflareFetch | undefined; reportError?: boolean } = {}
+  opts: {
+    fetchFn?: CloudflareFetch | undefined
+    reportError?: boolean
+    paths?: string[] | undefined
+  } = {}
 ): Promise<boolean> {
   try {
     const rows = await db
@@ -42,9 +46,13 @@ export async function purgeCloudflareForApp(
     const row = rows[0]
     if (!row || row.cdn.status !== "configured") return false
 
-    const { client } = await workspaceClient(db, row.orgId, opts.fetchFn)
     try {
-      await client.purgeHostname(row.cdn.zone_id, row.cdn.hostname)
+      const { client } = await workspaceClient(db, row.orgId, opts.fetchFn)
+      await client.purgeHostname(
+        row.cdn.zone_id,
+        row.cdn.hostname,
+        opts.paths
+      )
     } catch (error) {
       await db
         .update(app_cloudflare_cdn)

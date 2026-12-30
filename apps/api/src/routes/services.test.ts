@@ -17,6 +17,10 @@ const mockListServicesForOwner = mock(async () => [] as unknown[])
 const mockHasRole = mock(async () => false)
 
 mock.module("@ploydok/db/queries", () => ({
+  insertAuditEntry: async (
+    db: { insert: (table: unknown) => { values: (row: unknown) => unknown } },
+    entry: unknown
+  ) => db.insert("audit_log").values(entry),
   getServiceForUser: mockGetServiceForUser,
   getServiceForOwner: mockGetServiceForOwner,
   listServicesForProject: mockListServicesForProject,
@@ -30,7 +34,6 @@ mock.module("@ploydok/db/queries", () => ({
 }))
 
 mock.module("@ploydok/db", () => ({
-  audit_log: {},
   services: {},
   projects: {},
   createDb: mock(() => ({})),
@@ -41,7 +44,7 @@ mock.module("@ploydok/db", () => ({
 mock.module("../debug/singletons", () => ({
   getSharedAgent: () => ({
     imagePull: async function* () {},
-    containerCreate: async () => ({ containerId: "ctr-1" }),
+    containerCreate: async () => ({ containerId: "ctr-1", composeApplied: true }),
     containerStart: async () => ({}),
     containerStop: async () => ({}),
     containerRemove: async () => ({}),
@@ -90,6 +93,8 @@ mock.module("../services/marketplace-orchestrator", () => ({
   startService: mock(async () => {}),
   stopService: mock(async () => {}),
   deleteService: mock(async () => {}),
+  planServiceStack: mock(() => ({ services: [] })),
+  serviceRuntimeMode: mock(() => "swarm"),
 }))
 
 // ---------------------------------------------------------------------------

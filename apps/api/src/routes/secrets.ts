@@ -7,16 +7,17 @@ import { z } from "zod"
 import { and, eq, isNull, notInArray } from "drizzle-orm"
 import type { SQL } from "drizzle-orm"
 import { nanoid } from "nanoid"
-import { secrets, audit_log, databases, users } from "@ploydok/db"
+import { secrets, databases, users } from "@ploydok/db"
 import { createDb } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { env } from "../env"
-import { getAppForUser } from "@ploydok/db/queries"
+import { getAppForUser, insertAuditEntry } from "@ploydok/db/queries"
 import { encryptSecret, decryptSecret } from "../secrets/crypto"
 import { requireTotpVerified } from "../auth/second-factor"
 import { childLogger } from "../logger"
 import { sanitizeFrameworkEnvValues } from "../services/framework-env"
 import type { AuthUser } from "../auth/middleware"
+import { requireScope } from "../auth/require-scope"
 
 const execFileAsync = promisify(execFile)
 const log = childLogger("secrets.routes")
@@ -69,7 +70,7 @@ async function insertAuditLog(
   appId: string,
   keyHash: string
 ): Promise<void> {
-  await db.insert(audit_log).values({
+  await insertAuditEntry(db, {
     user_id: userId,
     action,
     target_type: "secret",
@@ -104,7 +105,7 @@ export function createSecretsRouter(db: Db): Hono<any, any, any> {
   }
 
   // GET /:id/secrets?scope=shared|prod|preview|dev
-  router.get("/:id/secrets", async (c) => {
+  router.get("/:id/secrets", requireScope("secrets:read"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")
     const scopeParam = c.req.query("scope") as Scope | undefined
@@ -170,7 +171,7 @@ export function createSecretsRouter(db: Db): Hono<any, any, any> {
   })
 
   // POST /:id/secrets — upsert (create or update by key+scope)
-  router.post("/:id/secrets", async (c) => {
+  router.post("/:id/secrets", requireScope("secrets:write"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")
 
@@ -262,7 +263,7 @@ export function createSecretsRouter(db: Db): Hono<any, any, any> {
   // PATCH /:id/secrets/:key?scope=&phase= — update the value and/or move the
   // secret to another phase. The phase is part of the secret identity, so a
   // move is refused when the target phase already holds the same key.
-  router.patch("/:id/secrets/:key", async (c) => {
+  router.patch("/:id/secrets/:key", requireScope("secrets:write"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")
     const key = c.req.param("key")
@@ -411,7 +412,7 @@ export function createSecretsRouter(db: Db): Hono<any, any, any> {
   })
 
   // DELETE /:id/secrets/:key?scope=
-  router.delete("/:id/secrets/:key", async (c) => {
+  router.delete("/:id/secrets/:key", requireScope("secrets:write"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")
     const key = c.req.param("key")
@@ -498,7 +499,7 @@ export function createSecretsRouter(db: Db): Hono<any, any, any> {
   })
 
   // POST /:id/secrets/:key/reveal — TOTP required unless disabled by user preference.
-  router.post("/:id/secrets/:key/reveal", maybeTotpMiddleware, async (c) => {
+  router.post("/:id/secrets/:key/reveal", requireScope("secrets:read"), maybeTotpMiddleware, async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")
     const key = c.req.param("key")
@@ -572,7 +573,7 @@ export function createSecretsRouter(db: Db): Hono<any, any, any> {
   })
 
   // POST /:id/secrets/import — multipart .env file
-  router.post("/:id/secrets/import", async (c) => {
+  router.post("/:id/secrets/import", requireScope("secrets:write"), async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")
 
@@ -771,7 +772,7 @@ export function createSecretsRouter(db: Db): Hono<any, any, any> {
   })
 
   // GET /:id/secrets/export?scope=&age_recipient=
-  router.get("/:id/secrets/export", maybeTotpMiddleware, async (c) => {
+  router.get("/:id/secrets/export", requireScope("secrets:read"), maybeTotpMiddleware, async (c) => {
     const user = getUser(c)
     const appId = c.req.param("id")!
 

@@ -29,6 +29,8 @@ beforeEach(() => {
   fetchCalls = []
   checkRunAccepted = false
   checkRunCalls = []
+  deploymentCalls = []
+  deploymentError = null
   redisSetCalls = []
   redisSetReturn = "OK"
   redisMock.set.mockClear()
@@ -65,6 +67,17 @@ mock.module("../github/check-runs", () => ({
     async (_access: unknown, input: Record<string, unknown>) => {
       checkRunCalls.push(input)
       return checkRunAccepted
+    }
+  ),
+}))
+
+let deploymentCalls: Array<Record<string, unknown>> = []
+let deploymentError: Error | null = null
+mock.module("../github/deployments", () => ({
+  syncGitHubDeployment: mock(
+    async (_access: unknown, input: Record<string, unknown>) => {
+      deploymentCalls.push(input)
+      if (deploymentError) throw deploymentError
     }
   ),
 }))
@@ -171,6 +184,7 @@ describe("postCommitStatusForApp", () => {
     overrides: Partial<AppForCommitStatus> = {}
   ): AppForCommitStatus {
     return {
+      name: "my-app",
       id: "app1",
       git_provider: "github",
       repo_full_name: "myorg/myrepo",
@@ -185,6 +199,7 @@ describe("postCommitStatusForApp", () => {
     overrides: Partial<AppForCommitStatus> = {}
   ): AppForCommitStatus {
     return {
+      name: "my-app",
       id: "app2",
       git_provider: "gitlab",
       repo_full_name: "myorg/myrepo",
@@ -216,6 +231,23 @@ describe("postCommitStatusForApp", () => {
       }),
     ])
     expect(fetchCalls.some((c) => c.url.includes("/statuses/"))).toBe(false)
+  })
+
+  it("records the deployment, whose failure keeps the build result", async () => {
+    checkRunAccepted = true
+    deploymentError = new Error("GitHub down")
+    const { postCommitStatusForApp } = await import("./commit-status")
+    await postCommitStatusForApp(
+      dbMock,
+      redisMock as unknown as import("@ploydok/db").Redis,
+      makeGitHubApp(),
+      { sha: shaFixture, state: "success", buildId: "build-9" }
+    )
+
+    expect(deploymentCalls).toMatchObject([
+      { environment: "my-app", buildId: "build-9", state: "success" },
+    ])
+    expect(checkRunCalls).toHaveLength(1)
   })
 
   it("falls back to the commit status when checks are refused", async () => {

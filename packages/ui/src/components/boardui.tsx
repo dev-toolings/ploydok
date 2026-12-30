@@ -20,14 +20,6 @@ function CheckIcon({ className }: { className?: string }) {
   )
 }
 
-function MinusIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden>
-      <path d="M5 11h14v2H5z" />
-    </svg>
-  )
-}
-
 export function Card({
   className,
   children,
@@ -228,38 +220,6 @@ export function PagerButton({
       className="inline-flex h-[38px] items-center justify-center gap-1.5 rounded-[10px] border border-border bg-background px-3 text-sm font-medium text-foreground transition-colors hover:border-input hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
     >
       {children}
-    </button>
-  )
-}
-
-export function BoardUICheckbox({
-  checked,
-  indeterminate,
-  onChange,
-}: {
-  checked: boolean
-  indeterminate?: boolean
-  onChange: () => void
-}) {
-  const on = checked || indeterminate
-  return (
-    <button
-      type="button"
-      role="checkbox"
-      aria-checked={indeterminate ? "mixed" : checked}
-      onClick={onChange}
-      className={cn(
-        "flex size-4 items-center justify-center rounded-[5px] border transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[#3080ff] focus-visible:ring-offset-1",
-        on
-          ? "border-[#155dfc] bg-[image:var(--gradient-primary)] shadow-[inset_0_1px_0_0_#ffffff40]"
-          : "border-input bg-background hover:border-ring"
-      )}
-    >
-      {indeterminate ? (
-        <MinusIcon className="size-3 text-white" />
-      ) : checked ? (
-        <CheckIcon className="size-3 text-white" />
-      ) : null}
     </button>
   )
 }

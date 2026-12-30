@@ -22,6 +22,7 @@ import { makeTestDb, TEST_PG_URL } from "../test/db-helpers"
 
 const events: string[] = []
 let failRemove = false
+let failPurge = false
 
 // Exercise the real transaction, role check, inventory and cleanup sequence.
 // Never contact a real agent, registry, queue or cloud provider from this test.
@@ -38,6 +39,8 @@ mock.module("../debug/singletons", () => ({
       if (failRemove) throw new Error("offline")
       events.push("remove:" + containerId)
     },
+    servicePurge: async ({ serviceId }: { serviceId: string }) =>
+      events.push("erase:" + serviceId),
   }),
   getSharedCaddy: () => ({
     removeRoute: async (id: string) => events.push("route:" + id),
@@ -46,6 +49,10 @@ mock.module("../debug/singletons", () => ({
 mock.module("../worker/handlers/delete-app", () => ({
   removeAppRuntime: async (_db: Db, { appId }: { appId: string }) =>
     events.push("app:" + appId),
+  purgeAppStorage: async (appId: string) => {
+    events.push("purge:" + appId)
+    return { staticArtifacts: { ok: true }, appVolumes: { ok: !failPurge } }
+  },
   failedDeleteSteps: () => [],
 }))
 mock.module("../worker/handlers/preview-teardown", () => ({
@@ -63,6 +70,7 @@ describe.skipIf(!TEST_PG_URL)("workspace removal on PostgreSQL", () => {
     ;({ db, cleanup } = await makeTestDb())
     events.length = 0
     failRemove = false
+    failPurge = false
     id = "delete-" + crypto.randomUUID().slice(0, 10)
     other = id + "-other"
     owner = id + "-owner"
@@ -257,10 +265,13 @@ describe.skipIf(!TEST_PG_URL)("workspace removal on PostgreSQL", () => {
       "preview:" + id,
       "app:" + id,
       "stop:" + id + "-service",
-      "remove:" + id + "-service",
       "route:" + id,
       "stop:" + id + "-managed",
       "remove:" + id + "-managed",
+      // Volumes go last, once nothing else can fail.
+      "remove:" + id + "-service",
+      "erase:" + id,
+      "purge:" + id,
     ])
     expect(
       await db.select().from(projects).where(eq(projects.id, id))
@@ -318,6 +329,23 @@ describe.skipIf(!TEST_PG_URL)("workspace removal on PostgreSQL", () => {
       await db.select().from(services).where(eq(services.project_id, id))
     ).toHaveLength(1)
     expect(events).toContain("stop:" + id + "-service")
-    expect(events).not.toContain("stop:" + id + "-managed")
+    expect(events).not.toContain("remove:" + id + "-service")
+    expect(events).not.toContain("purge:" + id)
+    failRemove = false
+    expect(
+      await deleteOrganizationForUser(db, owner, id, challenge, allowed)
+    ).toEqual({ ok: true })
+  })
+  it("keeps the records after a failed purge so that a retry finishes", async () => {
+    const { challenge } = await review()
+    failPurge = true
+    expect(
+      await deleteOrganizationForUser(db, owner, id, challenge, allowed)
+    ).toEqual({ ok: false, reason: "cleanup_failed" })
+    failPurge = false
+    expect(
+      await deleteOrganizationForUser(db, owner, id, challenge, allowed)
+    ).toEqual({ ok: true })
+    expect(events.filter((event) => event === "purge:" + id)).toHaveLength(2)
   })
 })

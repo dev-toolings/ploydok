@@ -47,8 +47,8 @@ export function BasicAuthForm({ appId }: BasicAuthFormProps): React.JSX.Element 
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between">
+    <div className="flex flex-col gap-3 py-3">
+      <div className="flex items-center justify-between gap-4">
         <div>
           <p className="text-sm font-medium">{t("protection.basicAuth")}</p>
           <p className="text-xs text-muted-foreground">
@@ -56,6 +56,7 @@ export function BasicAuthForm({ appId }: BasicAuthFormProps): React.JSX.Element 
           </p>
         </div>
         <Switch
+          aria-label={t("protection.basicAuth")}
           checked={enabled}
           onCheckedChange={(v) => {
             setEnabled(v)
@@ -65,8 +66,8 @@ export function BasicAuthForm({ appId }: BasicAuthFormProps): React.JSX.Element 
       </div>
 
       {enabled && (
-        <div className="flex flex-col gap-3 rounded-md border border-border p-4">
-          <div className="grid grid-cols-2 gap-3">
+        <div className="flex flex-col gap-3 rounded-lg bg-panel p-3">
+          <div className="grid gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="ba-user">{t("protection.username")}</Label>
               <Input

@@ -102,28 +102,24 @@ export function FileBrowser({ appId }: FileBrowserProps): React.JSX.Element {
 
   const toggleDir = React.useCallback(
     (path: string) => {
-      let needsFetch = false
+      // Decide here, not inside the setDirs updater: React may run the updater
+      // after this handler, and the fetch would then be skipped.
+      const cur = dirs.get(path)
+      const expanded = !cur?.expanded
       setDirs((prev) => {
         const next = new Map(prev)
-        const cur = next.get(path)
-        if (!cur) {
-          needsFetch = true
-          next.set(path, {
-            entries: null,
-            loading: false,
-            error: null,
-            expanded: true,
-          })
-          return next
-        }
-        const willExpand = !cur.expanded
-        if (willExpand && !cur.entries && !cur.loading) needsFetch = true
-        next.set(path, { ...cur, expanded: willExpand })
+        next.set(path, {
+          entries: null,
+          loading: false,
+          error: null,
+          ...prev.get(path),
+          expanded,
+        })
         return next
       })
-      if (needsFetch) void fetchDir(path)
+      if (expanded && !cur?.entries && !cur?.loading) void fetchDir(path)
     },
-    [fetchDir]
+    [dirs, fetchDir]
   )
 
   const refresh = React.useCallback(() => {

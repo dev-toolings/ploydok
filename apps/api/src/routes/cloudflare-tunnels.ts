@@ -1,35 +1,33 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Hono } from "hono"
-import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm"
+import { and, eq, inArray, isNotNull, ne } from "drizzle-orm"
 import { z } from "zod"
 import {
   apps,
   services,
   cloudflare_tunnels,
   cloudflare_tunnel_routes,
+  app_cloudflare_cdn,
   type Db,
 } from "@ploydok/db"
 import {
   CloudflareIdSchema,
   CloudflareHostnameSchema,
+  CloudflarePublicationSchema,
   CloudflareTunnelCreateSchema,
   CloudflareTunnelRouteSchema,
   type CloudflareTunnel,
   type CloudflareTunnelRoute,
 } from "@ploydok/shared"
 import { CloudflareError, type CloudflareFetch } from "../cloudflare/client"
+import { cloudflareInput, workspaceClient } from "../cloudflare/connection"
+import { hostnameCdn, removeHostnameCdn } from "../cloudflare/hostname-cdn"
+import { tunnelPublisher } from "../cloudflare/publications"
 import {
-  assertZoneHost,
-  cloudflareInput,
-  workspaceClient,
-} from "../cloudflare/connection"
-import {
-  changeIngress,
   connectionCounts,
   connectorToken,
+  removeTunnelRoute,
   TunnelClient,
-  type TunnelConfig,
-  type TunnelIngress,
 } from "../cloudflare/tunnel-client"
 import {
   productionTunnelRuntime,
@@ -38,7 +36,6 @@ import {
 import type { CloudflareEnv } from "./cloudflare"
 
 export type { TunnelRuntime }
-const fallback = { service: "http_status:404" }
 const confirmName = z.object({ confirm: z.string().min(1) })
 const manualConnector = z
   .object({
@@ -56,6 +53,7 @@ export function createTunnelRouter(
 ) {
   const router = new Hono<CloudflareEnv>()
   const runtime = options.runtime ?? productionTunnelRuntime(db)
+  const publisher = tunnelPublisher(db, runtime, options.fetchFn)
 
   async function forAccount(org: string, accountId: string) {
     const { client, connection } = await workspaceClient(
@@ -153,6 +151,14 @@ export function createTunnelRouter(
             )
           )
       : []
+    const sites = await db
+      .select({ hostname: app_cloudflare_cdn.hostname })
+      .from(app_cloudflare_cdn)
+      .innerJoin(apps, eq(apps.id, app_cloudflare_cdn.app_id))
+      .where(
+        and(eq(apps.project_id, org), ne(app_cloudflare_cdn.status, "disabled"))
+      )
+    const cached = new Set(sites.map((site) => site.hostname))
     const byId = new Map(cloud.map((row) => [row.id, row]))
     const ids = new Set([...byId.keys(), ...local.map((t) => t.tunnel.id)])
     const tunnels = await Promise.all(
@@ -167,15 +173,13 @@ export function createTunnelRouter(
             .map(async (r): Promise<CloudflareTunnelRoute> => {
               const app = targets.find((a) => a.id === r.app_id)
               const ready =
-                app &&
-                ["running", "serving"].includes(app.status) &&
-                app.domain === r.origin_host
+                app && ["running", "serving"].includes(app.status)
               const route = config?.ingress.find(
                 (x) => x.hostname === r.hostname
               )
               const published =
                 ready &&
-                (await runtime.routeHost(app.id).catch(() => undefined))
+                (await runtime.tunnelHosts(app.id).catch(() => undefined))
               return {
                 hostname: r.hostname,
                 appId: r.app_id,
@@ -183,16 +187,17 @@ export function createTunnelRouter(
                 origin: r.origin_host,
                 dnsRecordId: r.dns_record_id,
                 requireAccess: !!route?.originRequest?.access?.required,
+                cdn: cached.has(r.hostname),
                 status:
                   config &&
                   r.status === "configured" &&
-                  route?.originRequest?.httpHostHeader !== r.origin_host
+                  route?.originRequest?.httpHostHeader !== r.hostname
                     ? "drift"
                     : r.status,
                 originStatus:
                   published === undefined
                     ? "unknown"
-                    : published === r.origin_host
+                    : published && published.includes(r.hostname)
                       ? "ready"
                       : "unavailable",
               }
@@ -218,32 +223,6 @@ export function createTunnelRouter(
     })
   })
 
-  async function install(
-    id: string,
-    user: string,
-    org: string,
-    name: string,
-    remote: TunnelClient
-  ) {
-    const token = await remote.token(id)
-    const serviceId = await runtime.install(org, user, name, token)
-    const saved = await db
-      .update(cloudflare_tunnels)
-      .set({ service_id: serviceId })
-      .where(
-        and(
-          eq(cloudflare_tunnels.id, id),
-          isNull(cloudflare_tunnels.service_id)
-        )
-      )
-      .returning({ id: cloudflare_tunnels.id })
-    if (!saved.length) {
-      await runtime.action(user, serviceId, "delete")
-      throw new CloudflareError("CF_CHANGED", 409)
-    }
-    return serviceId
-  }
-
   router.post("/tunnels", async (c) => {
     const input = cloudflareInput(
       CloudflareTunnelCreateSchema,
@@ -253,25 +232,16 @@ export function createTunnelRouter(
     const { connection, remote } = await forAccount(org, input.accountId)
     if ((await remote.list()).some((t) => t.name === input.name))
       throw new CloudflareError("CF_CONFLICT", 409)
-    const id = await remote.create(input.name)
-    try {
-      await remote.configure(id, { ingress: [fallback] })
-      await db.insert(cloudflare_tunnels).values({
-        id,
-        connection_id: connection.id,
-        account_id: input.accountId,
-        name: input.name,
-      })
-    } catch (error) {
-      await remote.remove(id).catch(() => {
-        throw new CloudflareError("CF_PARTIAL", 502)
-      })
-      throw error
-    }
+    const { id } = await publisher.createTunnel(
+      remote,
+      connection.id,
+      input.accountId,
+      input.name
+    )
     if (!input.install) return c.json({ id, serviceId: null }, 201)
     // A failed local installation leaves the tunnel visible and retryable.
     try {
-      const serviceId = await install(
+      const serviceId = await publisher.install(
         id,
         c.get("user").id,
         org,
@@ -294,7 +264,7 @@ export function createTunnelRouter(
     const user = c.get("user").id
     if (action === "install") {
       if (row.service_id) throw new CloudflareError("CF_CONFLICT", 409)
-      await install(row.id, user, org, row.name, remote)
+      await publisher.install(row.id, user, org, row.name, remote)
     } else {
       if (!row.service_id) throw new CloudflareError("CF_NOT_FOUND", 404)
       await runtime.action(user, row.service_id, action)
@@ -344,108 +314,32 @@ export function createTunnelRouter(
     )
     const org = c.get("org_id")
     const { row, client, remote } = await owned(org, c.req.param("id"))
-    const [target] = await db
-      .select({ domain: apps.domain, status: apps.status })
-      .from(apps)
-      .where(and(eq(apps.project_id, org), eq(apps.id, input.appId)))
-      .limit(1)
-    if (
-      !target?.domain ||
-      !["running", "serving"].includes(target.status) ||
-      (await runtime.routeHost(input.appId)) !== target.domain
-    ) {
-      throw new CloudflareError("CF_ORIGIN", 409)
-    }
     const zone = await client.getZone(input.zoneId, row.account_id)
-    assertZoneHost(zone, input.hostname)
-    const [existing] = await db
-      .select()
-      .from(cloudflare_tunnel_routes)
-      .where(eq(cloudflare_tunnel_routes.hostname, input.hostname))
-      .limit(1)
-    if (
-      existing?.origin_host !== input.previousOrigin ||
-      (existing &&
-        (existing.tunnel_id !== row.id || existing.zone_id !== zone.id))
-    ) {
-      throw new CloudflareError("CF_ROUTE_CONFLICT", 409)
-    }
-    const origin = await runtime.origin()
-    const route: TunnelIngress = {
-      hostname: input.hostname,
-      service: origin,
-      originRequest: {
-        httpHostHeader: target.domain,
-        ...(origin.startsWith("https:")
-          ? { originServerName: target.domain }
-          : {}),
-        ...(input.requireAccess
-          ? { access: await remote.accessFor(input.hostname) }
-          : {}),
-      },
-    }
-    const dns = {
-      zoneId: zone.id,
-      hostname: input.hostname,
-      origin: row.id + ".cfargotunnel.com",
-      ownedId: existing?.dns_record_id ?? null,
-    }
-    const plan = await client.planProxy(dns)
-    const config = await remote.config(row.id)
-    const desired = changeIngress(
-      config,
-      input.hostname,
-      existing?.origin_host ?? null,
-      route
+    await publisher.publishRoute(org, row.id, { client, remote, zone }, input)
+    return c.json({ ok: true })
+  })
+
+  // One step for an app: finds the zone, prepares the workspace tunnel and its
+  // connector when they are missing, then publishes the hostname and its DNS.
+  router.post("/publications", async (c) => {
+    const input = cloudflareInput(
+      CloudflarePublicationSchema,
+      await c.req.json().catch(() => null)
     )
-    const where = and(
-      eq(cloudflare_tunnel_routes.hostname, input.hostname),
-      eq(cloudflare_tunnel_routes.tunnel_id, row.id)
+    return c.json(
+      await publisher.publish(c.get("org_id"), c.get("user").id, input)
     )
-    if (!existing) {
-      const added = await db
-        .insert(cloudflare_tunnel_routes)
-        .values({
-          hostname: input.hostname,
-          tunnel_id: row.id,
-          app_id: input.appId,
-          zone_id: zone.id,
-          origin_host: target.domain,
-          status: "pending",
-        })
-        .onConflictDoNothing()
-        .returning()
-      if (!added.length) throw new CloudflareError("CF_ROUTE_CONFLICT", 409)
-    }
-    try {
-      await remote.configure(row.id, desired)
-      await db
-        .update(cloudflare_tunnel_routes)
-        .set({
-          app_id: input.appId,
-          origin_host: target.domain,
-          status: "pending",
-        })
-        .where(where)
-      const id =
-        plan.action === "keep"
-          ? (existing?.dns_record_id ?? null)
-          : await client.upsertProxiedDnsRecord(dns)
-      await db
-        .update(cloudflare_tunnel_routes)
-        .set({
-          dns_record_id: id,
-          status: "configured",
-        })
-        .where(where)
-      return c.json({ ok: true })
-    } catch (error) {
-      await db
-        .update(cloudflare_tunnel_routes)
-        .set({ status: "failed" })
-        .where(where)
-      throw error
-    }
+  })
+
+  router.delete("/publications/:hostname", async (c) => {
+    const hostname = cloudflareInput(
+      CloudflareHostnameSchema,
+      c.req.param("hostname")
+    )
+    const removeCdn = c.req.query("remove_cdn") === "true"
+    if (!(await publisher.unpublish(c.get("org_id"), hostname, { removeCdn })))
+      throw new CloudflareError("CF_NOT_FOUND", 404)
+    return c.json({ ok: true })
   })
 
   router.delete("/tunnels/:id/routes/:hostname", async (c) => {
@@ -458,7 +352,10 @@ export function createTunnelRouter(
       c.req.param("id")
     )
     const input = cloudflareInput(
-      confirmName.extend({ deleteDns: z.boolean().default(false) }),
+      confirmName.extend({
+        deleteDns: z.boolean().default(false),
+        removeCdn: z.boolean().default(false),
+      }),
       await c.req.json().catch(() => null)
     )
     if (input.confirm !== hostname) throw new CloudflareError("CF_CHANGED", 409)
@@ -472,25 +369,14 @@ export function createTunnelRouter(
       .where(where)
       .limit(1)
     if (!route) throw new CloudflareError("CF_NOT_FOUND", 404)
-    const config: TunnelConfig = await remote.config(row.id)
-    const next = changeIngress(config, hostname, route.origin_host, null)
-    if (input.deleteDns) {
-      if (!route.dns_record_id)
-        throw new CloudflareError("CF_DNS_CONFLICT", 409)
-      const records = await client.listRecords(route.zone_id, hostname)
-      const record = records.find((r) => r.id === route.dns_record_id)
-      if (
-        record &&
-        (record.type !== "CNAME" ||
-          record.content !== row.id + ".cfargotunnel.com")
-      ) {
-        throw new CloudflareError("CF_CHANGED", 409)
-      }
-      if (record) await client.deleteRecord(route.zone_id, record.id)
-    }
-    if (next.ingress.length !== config.ingress.length)
-      await remote.configure(row.id, next)
+    await removeHostnameCdn(
+      db,
+      client,
+      await hostnameCdn(db, c.get("org_id"), hostname, input.removeCdn)
+    )
+    await removeTunnelRoute(client, remote, route, input.deleteDns)
     await db.delete(cloudflare_tunnel_routes).where(where)
+    if (route.app_id) await runtime.publish(route.app_id)
     return c.json({ ok: true, dnsRetained: !input.deleteDns })
   })
   return router

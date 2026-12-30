@@ -14,6 +14,11 @@ import { requireInstanceAdmin } from "../auth/instance-admin"
 import { requireScope } from "../auth/require-scope"
 import { cveRefreshQueue } from "../worker/queues"
 import { cveScanEnabled } from "../advisories/service"
+import {
+  fixedVersion,
+  STACK_KEY,
+  type PlatformStack,
+} from "../advisories/stack"
 
 type AppEnv = { Variables: { user?: AuthUser } }
 
@@ -46,6 +51,64 @@ async function canAccessOrgApp(
     )
     .limit(1)
   return rows.length > 0
+}
+
+function withFix<
+  T extends {
+    match: typeof cve_matches.$inferSelect
+    advisory: typeof cve_advisories.$inferSelect
+  },
+>(rows: T[]) {
+  return rows.map((row) => ({
+    ...row,
+    fixed_version: fixedVersion(
+      row.advisory.raw,
+      row.match.package_name,
+      row.match.current_version
+    ),
+  }))
+}
+
+/** Last measured stack, with the open advisories of each component. */
+async function readStack(db: Db) {
+  const raw = await (await cveRefreshQueue.client).get(STACK_KEY)
+  if (!raw) return null
+  const stack = JSON.parse(raw) as PlatformStack
+  const open = await db
+    .select({
+      ecosystem: cve_matches.ecosystem,
+      name: cve_matches.package_name,
+      version: cve_matches.current_version,
+      advisory: cve_matches.advisory_id,
+    })
+    .from(cve_matches)
+    .where(
+      and(
+        eq(cve_matches.scope, "platform"),
+        isNull(cve_matches.acknowledged_at),
+        isNull(cve_matches.fixed_at)
+      )
+    )
+  return {
+    ...stack,
+    components: stack.components.map((component) => ({
+      ...component,
+      // OSV.dev only covers the package ecosystems.
+      advisories:
+        component.ecosystem === "npm" || component.ecosystem === "crates.io"
+          ? new Set(
+              open
+                .filter(
+                  (match) =>
+                    match.ecosystem === component.ecosystem &&
+                    match.name === component.name &&
+                    match.version === component.current
+                )
+                .map((match) => match.advisory)
+            ).size
+          : null,
+    })),
+  }
 }
 
 export function createAdvisoriesRouter(db: Db): Hono<AppEnv> {
@@ -82,7 +145,13 @@ export function createAdvisoriesRouter(db: Db): Hono<AppEnv> {
       .orderBy(desc(cve_matches.last_seen_at))
       .limit(250)
 
-    return c.json({ disabled: false, matches: rows })
+    const jobs = await cveRefreshQueue.getJobCounts("active", "waiting")
+    return c.json({
+      disabled: false,
+      matches: withFix(rows),
+      stack: await readStack(db),
+      refreshing: Object.values(jobs).some((count) => count > 0),
+    })
   })
 
   router.post("/admin/advisories/refresh", adminScope, instanceAdmin, async (c) => {
@@ -121,7 +190,7 @@ export function createAdvisoriesRouter(db: Db): Hono<AppEnv> {
     }
   )
 
-  router.get("/organizations/:orgSlug/apps/:appId/advisories", async (c) => {
+  router.get("/organizations/:orgSlug/apps/:appId/advisories", requireScope("apps:read"), async (c) => {
     const user = getUser(c)
     if (!user) return c.json({ error: "Unauthorized" }, 401)
     const orgSlug = param(c, "orgSlug")
@@ -148,7 +217,7 @@ export function createAdvisoriesRouter(db: Db): Hono<AppEnv> {
       .orderBy(desc(cve_matches.last_seen_at))
       .limit(250)
 
-    return c.json({ disabled: false, matches: rows })
+    return c.json({ disabled: false, matches: withFix(rows) })
   })
 
   return router

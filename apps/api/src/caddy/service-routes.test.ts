@@ -34,6 +34,10 @@ function makeContainer(
     command: [],
     dependsOn: [],
     composeName: "app",
+    runtime: {
+      entrypoint: [], workingDir: "", hostname: "", tty: false, openStdin: false, readOnly: false, stopSignal: "",
+      tmpfs: [], ulimits: [], capDrop: [], noNewPrivileges: false, files: [], namedVolumePaths: [], stackNetwork: "", stackAlias: "",
+    },
     ...overrides,
   }
 }

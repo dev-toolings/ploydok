@@ -39,11 +39,23 @@ async function encryptSecret(plaintext: string): Promise<string> {
   return JSON.stringify(payload)
 }
 
+/** The stored secret was written with another MASTER_KEY, or is corrupt. */
+export class TotpSecretUnreadableError extends Error {
+  constructor(cause: unknown) {
+    super("Stored TOTP secret cannot be decrypted", { cause })
+    this.name = "TotpSecretUnreadableError"
+  }
+}
+
 async function decryptSecret(stored: string): Promise<string> {
-  const payload: EncryptedPayload = JSON.parse(stored) as EncryptedPayload
-  const enc = Buffer.from(payload.enc, "base64")
-  const nonce = Buffer.from(payload.nonce, "base64")
-  return decryptField(enc, nonce)
+  try {
+    const payload: EncryptedPayload = JSON.parse(stored) as EncryptedPayload
+    const enc = Buffer.from(payload.enc, "base64")
+    const nonce = Buffer.from(payload.nonce, "base64")
+    return await decryptField(enc, nonce)
+  } catch (err) {
+    throw new TotpSecretUnreadableError(err)
+  }
 }
 
 // ---------------------------------------------------------------------------

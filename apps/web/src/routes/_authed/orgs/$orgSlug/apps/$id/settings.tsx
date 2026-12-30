@@ -21,6 +21,7 @@ import {
 import { Button } from "@workspace/ui/components/button"
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardFooter,
@@ -34,6 +35,10 @@ import { Switch } from "@workspace/ui/components/switch"
 import { cn } from "@workspace/ui/lib/utils"
 import { createPageHead } from "../../../../../../lib/page-metadata"
 import { ChannelList } from "../../../../../../components/notifications/ChannelList"
+import {
+  ChangeGitHubSourceDialog,
+  GitHubAccessAlert,
+} from "../../../../../../components/apps/GitHubSource"
 import { AppIcon } from "../../../../../../components/apps/AppIcon"
 import { BackendUnavailableError } from "../../../../../../lib/api"
 import { useApp } from "../../../../../../lib/apps"
@@ -308,8 +313,18 @@ function SourceCard({ app }: { app: AppDetail }): React.JSX.Element {
       <CardHeader>
         <CardTitle>{t("settings.sourceDomain")}</CardTitle>
         <CardDescription>{t("settings.sourceDomainDesc")}</CardDescription>
+        {app.gitProvider === "github" ? (
+          <CardAction>
+            <ChangeGitHubSourceDialog app={app} />
+          </CardAction>
+        ) : null}
       </CardHeader>
 
+      {app.gitProvider === "github" ? (
+        <CardContent className="empty:hidden">
+          <GitHubAccessAlert appId={app.id} />
+        </CardContent>
+      ) : null}
       <CardContent className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <InfoTile
           label={t("settings.repository")}

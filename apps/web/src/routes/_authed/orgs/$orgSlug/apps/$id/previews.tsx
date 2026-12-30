@@ -340,8 +340,7 @@ function PreviewSettings({
               <Input
                 id={`${ids}-days`}
                 name="preview-ttl-days"
-                type="number"
-                inputMode="numeric"
+                numeric
                 min={1}
                 max={30}
                 value={days}

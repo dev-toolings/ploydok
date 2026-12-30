@@ -94,6 +94,63 @@ export interface VolumeMount {
   readOnly: boolean;
 }
 
+/**
+ * What a Compose file asks for beyond the fields shared with other workloads.
+ * When a request carries it, `command` is the Compose command: it is passed to
+ * the image entrypoint as arguments. The agent also creates the missing bind
+ * sources and confirms with `compose_applied`, which an older agent leaves false.
+ */
+export interface ComposeRuntime {
+  /** Replaces the image entrypoint. Empty keeps it. */
+  entrypoint: string[];
+  workingDir: string;
+  hostname: string;
+  init?: boolean | undefined;
+  tty: boolean;
+  openStdin: boolean;
+  readOnly: boolean;
+  stopSignal: string;
+  tmpfs: ComposeTmpfs[];
+  ulimits: ComposeUlimit[];
+  capDrop: string[];
+  noNewPrivileges: boolean;
+  /** Written before the first start, never over an existing file. */
+  files: ComposeFile[];
+  /**
+   * Container paths of named volumes. Like Docker does, a new one starts with
+   * the content and the owner of that path in the image.
+   */
+  namedVolumePaths: string[];
+  /**
+   * Private network of a stack with several services, where each one answers to
+   * its Compose name. The project network is shared, so two stacks with a
+   * `postgres` service would reach each other there. The agent creates it and
+   * removes it once nothing uses it.
+   */
+  stackNetwork: string;
+  stackAlias: string;
+}
+
+export interface ComposeTmpfs {
+  containerPath: string;
+  /** 0 means no limit. */
+  sizeBytes: number;
+  /** 0 means 1777. */
+  mode: number;
+}
+
+export interface ComposeUlimit {
+  name: string;
+  soft: number;
+  hard: number;
+}
+
+export interface ComposeFile {
+  /** Under the volume root declared by the `ploydok.volume_root` label. */
+  hostPath: string;
+  content: string;
+}
+
 /** Port mapping. */
 export interface PortMapping {
   containerPort: number;
@@ -171,6 +228,7 @@ export interface ContainerCreateRequest {
   networks: string[];
   /** Optional Docker healthcheck. */
   healthcheck?: HealthcheckConfig | undefined;
+  compose?: ComposeRuntime | undefined;
 }
 
 export interface ContainerCreateRequest_EnvEntry {
@@ -185,6 +243,7 @@ export interface ContainerCreateRequest_LabelsEntry {
 
 export interface ContainerCreateResponse {
   containerId: string;
+  composeApplied: boolean;
 }
 
 export interface ContainerStartRequest {
@@ -635,6 +694,7 @@ export interface ImageDfResponse {
   categories: DiskUsageCategory[];
   /** Total on-disk size of all image layers. */
   layersSizeBytes: number;
+  /** Every measured consumer, largest first. Older agents send only five. */
   topConsumers: DiskUsageConsumer[];
   /**
    * Conservative estimate: unused exclusive image layers and non-shared
@@ -869,6 +929,7 @@ export interface SwarmServiceSpec {
   stopGracePeriodSeconds: number;
   /** "none", "on-failure", or "any". */
   restartCondition: string;
+  compose?: ComposeRuntime | undefined;
 }
 
 export interface SwarmServiceSpec_EnvEntry {
@@ -888,6 +949,7 @@ export interface ServiceCreateRequest {
 
 export interface ServiceCreateResponse {
   serviceId: string;
+  composeApplied: boolean;
 }
 
 export interface ServiceUpdateImageRequest {
@@ -927,6 +989,22 @@ export interface ServiceRemoveRequest {
 }
 
 export interface ServiceRemoveResponse {
+}
+
+/**
+ * Erases what a deleted marketplace service leaves on the host. Refused while
+ * one of its containers runs. Repeating it is safe.
+ */
+export interface ServicePurgeRequest {
+  serviceId: string;
+  /** Directory holding every volume and configuration file of the service. */
+  volumeRoot: string;
+  /** Removed only when no container uses them. */
+  images: string[];
+}
+
+export interface ServicePurgeResponse {
+  removedImages: string[];
 }
 
 export interface SwarmTaskSnapshot {
@@ -1134,6 +1212,639 @@ export const VolumeMount: MessageFns<VolumeMount> = {
     message.hostPath = object.hostPath ?? "";
     message.containerPath = object.containerPath ?? "";
     message.readOnly = object.readOnly ?? false;
+    return message;
+  },
+};
+
+function createBaseComposeRuntime(): ComposeRuntime {
+  return {
+    entrypoint: [],
+    workingDir: "",
+    hostname: "",
+    init: undefined,
+    tty: false,
+    openStdin: false,
+    readOnly: false,
+    stopSignal: "",
+    tmpfs: [],
+    ulimits: [],
+    capDrop: [],
+    noNewPrivileges: false,
+    files: [],
+    namedVolumePaths: [],
+    stackNetwork: "",
+    stackAlias: "",
+  };
+}
+
+export const ComposeRuntime: MessageFns<ComposeRuntime> = {
+  encode(message: ComposeRuntime, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.entrypoint) {
+      writer.uint32(10).string(v!);
+    }
+    if (message.workingDir !== "") {
+      writer.uint32(18).string(message.workingDir);
+    }
+    if (message.hostname !== "") {
+      writer.uint32(26).string(message.hostname);
+    }
+    if (message.init !== undefined) {
+      writer.uint32(32).bool(message.init);
+    }
+    if (message.tty !== false) {
+      writer.uint32(40).bool(message.tty);
+    }
+    if (message.openStdin !== false) {
+      writer.uint32(48).bool(message.openStdin);
+    }
+    if (message.readOnly !== false) {
+      writer.uint32(56).bool(message.readOnly);
+    }
+    if (message.stopSignal !== "") {
+      writer.uint32(66).string(message.stopSignal);
+    }
+    for (const v of message.tmpfs) {
+      ComposeTmpfs.encode(v!, writer.uint32(74).fork()).join();
+    }
+    for (const v of message.ulimits) {
+      ComposeUlimit.encode(v!, writer.uint32(82).fork()).join();
+    }
+    for (const v of message.capDrop) {
+      writer.uint32(90).string(v!);
+    }
+    if (message.noNewPrivileges !== false) {
+      writer.uint32(96).bool(message.noNewPrivileges);
+    }
+    for (const v of message.files) {
+      ComposeFile.encode(v!, writer.uint32(106).fork()).join();
+    }
+    for (const v of message.namedVolumePaths) {
+      writer.uint32(114).string(v!);
+    }
+    if (message.stackNetwork !== "") {
+      writer.uint32(122).string(message.stackNetwork);
+    }
+    if (message.stackAlias !== "") {
+      writer.uint32(130).string(message.stackAlias);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ComposeRuntime {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseComposeRuntime();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.entrypoint.push(reader.string());
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.workingDir = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.hostname = reader.string();
+          continue;
+        }
+        case 4: {
+          if (tag !== 32) {
+            break;
+          }
+
+          message.init = reader.bool();
+          continue;
+        }
+        case 5: {
+          if (tag !== 40) {
+            break;
+          }
+
+          message.tty = reader.bool();
+          continue;
+        }
+        case 6: {
+          if (tag !== 48) {
+            break;
+          }
+
+          message.openStdin = reader.bool();
+          continue;
+        }
+        case 7: {
+          if (tag !== 56) {
+            break;
+          }
+
+          message.readOnly = reader.bool();
+          continue;
+        }
+        case 8: {
+          if (tag !== 66) {
+            break;
+          }
+
+          message.stopSignal = reader.string();
+          continue;
+        }
+        case 9: {
+          if (tag !== 74) {
+            break;
+          }
+
+          message.tmpfs.push(ComposeTmpfs.decode(reader, reader.uint32()));
+          continue;
+        }
+        case 10: {
+          if (tag !== 82) {
+            break;
+          }
+
+          message.ulimits.push(ComposeUlimit.decode(reader, reader.uint32()));
+          continue;
+        }
+        case 11: {
+          if (tag !== 90) {
+            break;
+          }
+
+          message.capDrop.push(reader.string());
+          continue;
+        }
+        case 12: {
+          if (tag !== 96) {
+            break;
+          }
+
+          message.noNewPrivileges = reader.bool();
+          continue;
+        }
+        case 13: {
+          if (tag !== 106) {
+            break;
+          }
+
+          message.files.push(ComposeFile.decode(reader, reader.uint32()));
+          continue;
+        }
+        case 14: {
+          if (tag !== 114) {
+            break;
+          }
+
+          message.namedVolumePaths.push(reader.string());
+          continue;
+        }
+        case 15: {
+          if (tag !== 122) {
+            break;
+          }
+
+          message.stackNetwork = reader.string();
+          continue;
+        }
+        case 16: {
+          if (tag !== 130) {
+            break;
+          }
+
+          message.stackAlias = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): ComposeRuntime {
+    return {
+      entrypoint: globalThis.Array.isArray(object?.entrypoint)
+        ? object.entrypoint.map((e: any) => globalThis.String(e))
+        : [],
+      workingDir: isSet(object.workingDir)
+        ? globalThis.String(object.workingDir)
+        : isSet(object.working_dir)
+        ? globalThis.String(object.working_dir)
+        : "",
+      hostname: isSet(object.hostname) ? globalThis.String(object.hostname) : "",
+      init: isSet(object.init) ? globalThis.Boolean(object.init) : undefined,
+      tty: isSet(object.tty) ? globalThis.Boolean(object.tty) : false,
+      openStdin: isSet(object.openStdin)
+        ? globalThis.Boolean(object.openStdin)
+        : isSet(object.open_stdin)
+        ? globalThis.Boolean(object.open_stdin)
+        : false,
+      readOnly: isSet(object.readOnly)
+        ? globalThis.Boolean(object.readOnly)
+        : isSet(object.read_only)
+        ? globalThis.Boolean(object.read_only)
+        : false,
+      stopSignal: isSet(object.stopSignal)
+        ? globalThis.String(object.stopSignal)
+        : isSet(object.stop_signal)
+        ? globalThis.String(object.stop_signal)
+        : "",
+      tmpfs: globalThis.Array.isArray(object?.tmpfs)
+        ? object.tmpfs.map((e: any) => ComposeTmpfs.fromJSON(e))
+        : [],
+      ulimits: globalThis.Array.isArray(object?.ulimits)
+        ? object.ulimits.map((e: any) => ComposeUlimit.fromJSON(e))
+        : [],
+      capDrop: globalThis.Array.isArray(object?.capDrop)
+        ? object.capDrop.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.cap_drop)
+        ? object.cap_drop.map((e: any) => globalThis.String(e))
+        : [],
+      noNewPrivileges: isSet(object.noNewPrivileges)
+        ? globalThis.Boolean(object.noNewPrivileges)
+        : isSet(object.no_new_privileges)
+        ? globalThis.Boolean(object.no_new_privileges)
+        : false,
+      files: globalThis.Array.isArray(object?.files)
+        ? object.files.map((e: any) => ComposeFile.fromJSON(e))
+        : [],
+      namedVolumePaths: globalThis.Array.isArray(object?.namedVolumePaths)
+        ? object.namedVolumePaths.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.named_volume_paths)
+        ? object.named_volume_paths.map((e: any) => globalThis.String(e))
+        : [],
+      stackNetwork: isSet(object.stackNetwork)
+        ? globalThis.String(object.stackNetwork)
+        : isSet(object.stack_network)
+        ? globalThis.String(object.stack_network)
+        : "",
+      stackAlias: isSet(object.stackAlias)
+        ? globalThis.String(object.stackAlias)
+        : isSet(object.stack_alias)
+        ? globalThis.String(object.stack_alias)
+        : "",
+    };
+  },
+
+  toJSON(message: ComposeRuntime): unknown {
+    const obj: any = {};
+    if (message.entrypoint?.length) {
+      obj.entrypoint = message.entrypoint;
+    }
+    if (message.workingDir !== "") {
+      obj.workingDir = message.workingDir;
+    }
+    if (message.hostname !== "") {
+      obj.hostname = message.hostname;
+    }
+    if (message.init !== undefined) {
+      obj.init = message.init;
+    }
+    if (message.tty !== false) {
+      obj.tty = message.tty;
+    }
+    if (message.openStdin !== false) {
+      obj.openStdin = message.openStdin;
+    }
+    if (message.readOnly !== false) {
+      obj.readOnly = message.readOnly;
+    }
+    if (message.stopSignal !== "") {
+      obj.stopSignal = message.stopSignal;
+    }
+    if (message.tmpfs?.length) {
+      obj.tmpfs = message.tmpfs.map((e) => ComposeTmpfs.toJSON(e));
+    }
+    if (message.ulimits?.length) {
+      obj.ulimits = message.ulimits.map((e) => ComposeUlimit.toJSON(e));
+    }
+    if (message.capDrop?.length) {
+      obj.capDrop = message.capDrop;
+    }
+    if (message.noNewPrivileges !== false) {
+      obj.noNewPrivileges = message.noNewPrivileges;
+    }
+    if (message.files?.length) {
+      obj.files = message.files.map((e) => ComposeFile.toJSON(e));
+    }
+    if (message.namedVolumePaths?.length) {
+      obj.namedVolumePaths = message.namedVolumePaths;
+    }
+    if (message.stackNetwork !== "") {
+      obj.stackNetwork = message.stackNetwork;
+    }
+    if (message.stackAlias !== "") {
+      obj.stackAlias = message.stackAlias;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<ComposeRuntime>): ComposeRuntime {
+    return ComposeRuntime.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<ComposeRuntime>): ComposeRuntime {
+    const message = createBaseComposeRuntime();
+    message.entrypoint = object.entrypoint?.map((e) => e) || [];
+    message.workingDir = object.workingDir ?? "";
+    message.hostname = object.hostname ?? "";
+    message.init = object.init ?? undefined;
+    message.tty = object.tty ?? false;
+    message.openStdin = object.openStdin ?? false;
+    message.readOnly = object.readOnly ?? false;
+    message.stopSignal = object.stopSignal ?? "";
+    message.tmpfs = object.tmpfs?.map((e) => ComposeTmpfs.fromPartial(e)) || [];
+    message.ulimits = object.ulimits?.map((e) => ComposeUlimit.fromPartial(e)) || [];
+    message.capDrop = object.capDrop?.map((e) => e) || [];
+    message.noNewPrivileges = object.noNewPrivileges ?? false;
+    message.files = object.files?.map((e) => ComposeFile.fromPartial(e)) || [];
+    message.namedVolumePaths = object.namedVolumePaths?.map((e) => e) || [];
+    message.stackNetwork = object.stackNetwork ?? "";
+    message.stackAlias = object.stackAlias ?? "";
+    return message;
+  },
+};
+
+function createBaseComposeTmpfs(): ComposeTmpfs {
+  return { containerPath: "", sizeBytes: 0, mode: 0 };
+}
+
+export const ComposeTmpfs: MessageFns<ComposeTmpfs> = {
+  encode(message: ComposeTmpfs, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.containerPath !== "") {
+      writer.uint32(10).string(message.containerPath);
+    }
+    if (message.sizeBytes !== 0) {
+      writer.uint32(16).int64(message.sizeBytes);
+    }
+    if (message.mode !== 0) {
+      writer.uint32(24).uint32(message.mode);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ComposeTmpfs {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseComposeTmpfs();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.containerPath = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.sizeBytes = longToNumber(reader.int64());
+          continue;
+        }
+        case 3: {
+          if (tag !== 24) {
+            break;
+          }
+
+          message.mode = reader.uint32();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): ComposeTmpfs {
+    return {
+      containerPath: isSet(object.containerPath)
+        ? globalThis.String(object.containerPath)
+        : isSet(object.container_path)
+        ? globalThis.String(object.container_path)
+        : "",
+      sizeBytes: isSet(object.sizeBytes)
+        ? globalThis.Number(object.sizeBytes)
+        : isSet(object.size_bytes)
+        ? globalThis.Number(object.size_bytes)
+        : 0,
+      mode: isSet(object.mode) ? globalThis.Number(object.mode) : 0,
+    };
+  },
+
+  toJSON(message: ComposeTmpfs): unknown {
+    const obj: any = {};
+    if (message.containerPath !== "") {
+      obj.containerPath = message.containerPath;
+    }
+    if (message.sizeBytes !== 0) {
+      obj.sizeBytes = Math.round(message.sizeBytes);
+    }
+    if (message.mode !== 0) {
+      obj.mode = Math.round(message.mode);
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<ComposeTmpfs>): ComposeTmpfs {
+    return ComposeTmpfs.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<ComposeTmpfs>): ComposeTmpfs {
+    const message = createBaseComposeTmpfs();
+    message.containerPath = object.containerPath ?? "";
+    message.sizeBytes = object.sizeBytes ?? 0;
+    message.mode = object.mode ?? 0;
+    return message;
+  },
+};
+
+function createBaseComposeUlimit(): ComposeUlimit {
+  return { name: "", soft: 0, hard: 0 };
+}
+
+export const ComposeUlimit: MessageFns<ComposeUlimit> = {
+  encode(message: ComposeUlimit, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.name !== "") {
+      writer.uint32(10).string(message.name);
+    }
+    if (message.soft !== 0) {
+      writer.uint32(16).int64(message.soft);
+    }
+    if (message.hard !== 0) {
+      writer.uint32(24).int64(message.hard);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ComposeUlimit {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseComposeUlimit();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.name = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.soft = longToNumber(reader.int64());
+          continue;
+        }
+        case 3: {
+          if (tag !== 24) {
+            break;
+          }
+
+          message.hard = longToNumber(reader.int64());
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): ComposeUlimit {
+    return {
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      soft: isSet(object.soft) ? globalThis.Number(object.soft) : 0,
+      hard: isSet(object.hard) ? globalThis.Number(object.hard) : 0,
+    };
+  },
+
+  toJSON(message: ComposeUlimit): unknown {
+    const obj: any = {};
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.soft !== 0) {
+      obj.soft = Math.round(message.soft);
+    }
+    if (message.hard !== 0) {
+      obj.hard = Math.round(message.hard);
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<ComposeUlimit>): ComposeUlimit {
+    return ComposeUlimit.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<ComposeUlimit>): ComposeUlimit {
+    const message = createBaseComposeUlimit();
+    message.name = object.name ?? "";
+    message.soft = object.soft ?? 0;
+    message.hard = object.hard ?? 0;
+    return message;
+  },
+};
+
+function createBaseComposeFile(): ComposeFile {
+  return { hostPath: "", content: "" };
+}
+
+export const ComposeFile: MessageFns<ComposeFile> = {
+  encode(message: ComposeFile, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.hostPath !== "") {
+      writer.uint32(10).string(message.hostPath);
+    }
+    if (message.content !== "") {
+      writer.uint32(18).string(message.content);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ComposeFile {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseComposeFile();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.hostPath = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.content = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): ComposeFile {
+    return {
+      hostPath: isSet(object.hostPath)
+        ? globalThis.String(object.hostPath)
+        : isSet(object.host_path)
+        ? globalThis.String(object.host_path)
+        : "",
+      content: isSet(object.content) ? globalThis.String(object.content) : "",
+    };
+  },
+
+  toJSON(message: ComposeFile): unknown {
+    const obj: any = {};
+    if (message.hostPath !== "") {
+      obj.hostPath = message.hostPath;
+    }
+    if (message.content !== "") {
+      obj.content = message.content;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<ComposeFile>): ComposeFile {
+    return ComposeFile.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<ComposeFile>): ComposeFile {
+    const message = createBaseComposeFile();
+    message.hostPath = object.hostPath ?? "";
+    message.content = object.content ?? "";
     return message;
   },
 };
@@ -1509,6 +2220,7 @@ function createBaseContainerCreateRequest(): ContainerCreateRequest {
     user: "",
     networks: [],
     healthcheck: undefined,
+    compose: undefined,
   };
 }
 
@@ -1552,6 +2264,9 @@ export const ContainerCreateRequest: MessageFns<ContainerCreateRequest> = {
     }
     if (message.healthcheck !== undefined) {
       HealthcheckConfig.encode(message.healthcheck, writer.uint32(106).fork()).join();
+    }
+    if (message.compose !== undefined) {
+      ComposeRuntime.encode(message.compose, writer.uint32(114).fork()).join();
     }
     return writer;
   },
@@ -1673,6 +2388,14 @@ export const ContainerCreateRequest: MessageFns<ContainerCreateRequest> = {
           message.healthcheck = HealthcheckConfig.decode(reader, reader.uint32());
           continue;
         }
+        case 14: {
+          if (tag !== 114) {
+            break;
+          }
+
+          message.compose = ComposeRuntime.decode(reader, reader.uint32());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -1725,6 +2448,7 @@ export const ContainerCreateRequest: MessageFns<ContainerCreateRequest> = {
         ? object.networks.map((e: any) => globalThis.String(e))
         : [],
       healthcheck: isSet(object.healthcheck) ? HealthcheckConfig.fromJSON(object.healthcheck) : undefined,
+      compose: isSet(object.compose) ? ComposeRuntime.fromJSON(object.compose) : undefined,
     };
   },
 
@@ -1781,6 +2505,9 @@ export const ContainerCreateRequest: MessageFns<ContainerCreateRequest> = {
     if (message.healthcheck !== undefined) {
       obj.healthcheck = HealthcheckConfig.toJSON(message.healthcheck);
     }
+    if (message.compose !== undefined) {
+      obj.compose = ComposeRuntime.toJSON(message.compose);
+    }
     return obj;
   },
 
@@ -1821,6 +2548,9 @@ export const ContainerCreateRequest: MessageFns<ContainerCreateRequest> = {
     message.networks = object.networks?.map((e) => e) || [];
     message.healthcheck = (object.healthcheck !== undefined && object.healthcheck !== null)
       ? HealthcheckConfig.fromPartial(object.healthcheck)
+      : undefined;
+    message.compose = (object.compose !== undefined && object.compose !== null)
+      ? ComposeRuntime.fromPartial(object.compose)
       : undefined;
     return message;
   },
@@ -1979,13 +2709,16 @@ export const ContainerCreateRequest_LabelsEntry: MessageFns<ContainerCreateReque
 };
 
 function createBaseContainerCreateResponse(): ContainerCreateResponse {
-  return { containerId: "" };
+  return { containerId: "", composeApplied: false };
 }
 
 export const ContainerCreateResponse: MessageFns<ContainerCreateResponse> = {
   encode(message: ContainerCreateResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
     if (message.containerId !== "") {
       writer.uint32(10).string(message.containerId);
+    }
+    if (message.composeApplied !== false) {
+      writer.uint32(16).bool(message.composeApplied);
     }
     return writer;
   },
@@ -2005,6 +2738,14 @@ export const ContainerCreateResponse: MessageFns<ContainerCreateResponse> = {
           message.containerId = reader.string();
           continue;
         }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.composeApplied = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -2021,6 +2762,11 @@ export const ContainerCreateResponse: MessageFns<ContainerCreateResponse> = {
         : isSet(object.container_id)
         ? globalThis.String(object.container_id)
         : "",
+      composeApplied: isSet(object.composeApplied)
+        ? globalThis.Boolean(object.composeApplied)
+        : isSet(object.compose_applied)
+        ? globalThis.Boolean(object.compose_applied)
+        : false,
     };
   },
 
@@ -2028,6 +2774,9 @@ export const ContainerCreateResponse: MessageFns<ContainerCreateResponse> = {
     const obj: any = {};
     if (message.containerId !== "") {
       obj.containerId = message.containerId;
+    }
+    if (message.composeApplied !== false) {
+      obj.composeApplied = message.composeApplied;
     }
     return obj;
   },
@@ -2038,6 +2787,7 @@ export const ContainerCreateResponse: MessageFns<ContainerCreateResponse> = {
   fromPartial(object: DeepPartial<ContainerCreateResponse>): ContainerCreateResponse {
     const message = createBaseContainerCreateResponse();
     message.containerId = object.containerId ?? "";
+    message.composeApplied = object.composeApplied ?? false;
     return message;
   },
 };
@@ -10090,6 +10840,7 @@ function createBaseSwarmServiceSpec(): SwarmServiceSpec {
     failureAction: "",
     stopGracePeriodSeconds: 0,
     restartCondition: "",
+    compose: undefined,
   };
 }
 
@@ -10151,6 +10902,9 @@ export const SwarmServiceSpec: MessageFns<SwarmServiceSpec> = {
     }
     if (message.restartCondition !== "") {
       writer.uint32(154).string(message.restartCondition);
+    }
+    if (message.compose !== undefined) {
+      ComposeRuntime.encode(message.compose, writer.uint32(162).fork()).join();
     }
     return writer;
   },
@@ -10320,6 +11074,14 @@ export const SwarmServiceSpec: MessageFns<SwarmServiceSpec> = {
           message.restartCondition = reader.string();
           continue;
         }
+        case 20: {
+          if (tag !== 162) {
+            break;
+          }
+
+          message.compose = ComposeRuntime.decode(reader, reader.uint32());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -10406,6 +11168,7 @@ export const SwarmServiceSpec: MessageFns<SwarmServiceSpec> = {
         : isSet(object.restart_condition)
         ? globalThis.String(object.restart_condition)
         : "",
+      compose: isSet(object.compose) ? ComposeRuntime.fromJSON(object.compose) : undefined,
     };
   },
 
@@ -10480,6 +11243,9 @@ export const SwarmServiceSpec: MessageFns<SwarmServiceSpec> = {
     if (message.restartCondition !== "") {
       obj.restartCondition = message.restartCondition;
     }
+    if (message.compose !== undefined) {
+      obj.compose = ComposeRuntime.toJSON(message.compose);
+    }
     return obj;
   },
 
@@ -10527,6 +11293,9 @@ export const SwarmServiceSpec: MessageFns<SwarmServiceSpec> = {
     message.failureAction = object.failureAction ?? "";
     message.stopGracePeriodSeconds = object.stopGracePeriodSeconds ?? 0;
     message.restartCondition = object.restartCondition ?? "";
+    message.compose = (object.compose !== undefined && object.compose !== null)
+      ? ComposeRuntime.fromPartial(object.compose)
+      : undefined;
     return message;
   },
 };
@@ -10768,13 +11537,16 @@ export const ServiceCreateRequest: MessageFns<ServiceCreateRequest> = {
 };
 
 function createBaseServiceCreateResponse(): ServiceCreateResponse {
-  return { serviceId: "" };
+  return { serviceId: "", composeApplied: false };
 }
 
 export const ServiceCreateResponse: MessageFns<ServiceCreateResponse> = {
   encode(message: ServiceCreateResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
     if (message.serviceId !== "") {
       writer.uint32(10).string(message.serviceId);
+    }
+    if (message.composeApplied !== false) {
+      writer.uint32(16).bool(message.composeApplied);
     }
     return writer;
   },
@@ -10794,6 +11566,14 @@ export const ServiceCreateResponse: MessageFns<ServiceCreateResponse> = {
           message.serviceId = reader.string();
           continue;
         }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.composeApplied = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -10810,6 +11590,11 @@ export const ServiceCreateResponse: MessageFns<ServiceCreateResponse> = {
         : isSet(object.service_id)
         ? globalThis.String(object.service_id)
         : "",
+      composeApplied: isSet(object.composeApplied)
+        ? globalThis.Boolean(object.composeApplied)
+        : isSet(object.compose_applied)
+        ? globalThis.Boolean(object.compose_applied)
+        : false,
     };
   },
 
@@ -10817,6 +11602,9 @@ export const ServiceCreateResponse: MessageFns<ServiceCreateResponse> = {
     const obj: any = {};
     if (message.serviceId !== "") {
       obj.serviceId = message.serviceId;
+    }
+    if (message.composeApplied !== false) {
+      obj.composeApplied = message.composeApplied;
     }
     return obj;
   },
@@ -10827,6 +11615,7 @@ export const ServiceCreateResponse: MessageFns<ServiceCreateResponse> = {
   fromPartial(object: DeepPartial<ServiceCreateResponse>): ServiceCreateResponse {
     const message = createBaseServiceCreateResponse();
     message.serviceId = object.serviceId ?? "";
+    message.composeApplied = object.composeApplied ?? false;
     return message;
   },
 };
@@ -11469,6 +12258,170 @@ export const ServiceRemoveResponse: MessageFns<ServiceRemoveResponse> = {
   },
   fromPartial(_: DeepPartial<ServiceRemoveResponse>): ServiceRemoveResponse {
     const message = createBaseServiceRemoveResponse();
+    return message;
+  },
+};
+
+function createBaseServicePurgeRequest(): ServicePurgeRequest {
+  return { serviceId: "", volumeRoot: "", images: [] };
+}
+
+export const ServicePurgeRequest: MessageFns<ServicePurgeRequest> = {
+  encode(message: ServicePurgeRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.serviceId !== "") {
+      writer.uint32(10).string(message.serviceId);
+    }
+    if (message.volumeRoot !== "") {
+      writer.uint32(18).string(message.volumeRoot);
+    }
+    for (const v of message.images) {
+      writer.uint32(26).string(v!);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ServicePurgeRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseServicePurgeRequest();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.serviceId = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.volumeRoot = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.images.push(reader.string());
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): ServicePurgeRequest {
+    return {
+      serviceId: isSet(object.serviceId)
+        ? globalThis.String(object.serviceId)
+        : isSet(object.service_id)
+        ? globalThis.String(object.service_id)
+        : "",
+      volumeRoot: isSet(object.volumeRoot)
+        ? globalThis.String(object.volumeRoot)
+        : isSet(object.volume_root)
+        ? globalThis.String(object.volume_root)
+        : "",
+      images: globalThis.Array.isArray(object?.images) ? object.images.map((e: any) => globalThis.String(e)) : [],
+    };
+  },
+
+  toJSON(message: ServicePurgeRequest): unknown {
+    const obj: any = {};
+    if (message.serviceId !== "") {
+      obj.serviceId = message.serviceId;
+    }
+    if (message.volumeRoot !== "") {
+      obj.volumeRoot = message.volumeRoot;
+    }
+    if (message.images?.length) {
+      obj.images = message.images;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<ServicePurgeRequest>): ServicePurgeRequest {
+    return ServicePurgeRequest.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<ServicePurgeRequest>): ServicePurgeRequest {
+    const message = createBaseServicePurgeRequest();
+    message.serviceId = object.serviceId ?? "";
+    message.volumeRoot = object.volumeRoot ?? "";
+    message.images = object.images?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBaseServicePurgeResponse(): ServicePurgeResponse {
+  return { removedImages: [] };
+}
+
+export const ServicePurgeResponse: MessageFns<ServicePurgeResponse> = {
+  encode(message: ServicePurgeResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.removedImages) {
+      writer.uint32(10).string(v!);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ServicePurgeResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseServicePurgeResponse();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.removedImages.push(reader.string());
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): ServicePurgeResponse {
+    return {
+      removedImages: globalThis.Array.isArray(object?.removedImages)
+        ? object.removedImages.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.removed_images)
+        ? object.removed_images.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ServicePurgeResponse): unknown {
+    const obj: any = {};
+    if (message.removedImages?.length) {
+      obj.removedImages = message.removedImages;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<ServicePurgeResponse>): ServicePurgeResponse {
+    return ServicePurgeResponse.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<ServicePurgeResponse>): ServicePurgeResponse {
+    const message = createBaseServicePurgeResponse();
+    message.removedImages = object.removedImages?.map((e) => e) || [];
     return message;
   },
 };
@@ -13054,6 +14007,16 @@ export const AgentService = {
       Buffer.from(ServiceRemoveResponse.encode(value).finish()),
     responseDeserialize: (value: Buffer): ServiceRemoveResponse => ServiceRemoveResponse.decode(value),
   },
+  servicePurge: {
+    path: "/ploydok.agent.v1.Agent/ServicePurge" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: ServicePurgeRequest): Buffer => Buffer.from(ServicePurgeRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): ServicePurgeRequest => ServicePurgeRequest.decode(value),
+    responseSerialize: (value: ServicePurgeResponse): Buffer =>
+      Buffer.from(ServicePurgeResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): ServicePurgeResponse => ServicePurgeResponse.decode(value),
+  },
   listServiceTasks: {
     path: "/ploydok.agent.v1.Agent/ListServiceTasks" as const,
     requestStream: false as const,
@@ -13141,6 +14104,7 @@ export interface AgentServer extends UntypedServiceImplementation {
   serviceScale: handleUnaryCall<ServiceScaleRequest, ServiceScaleResponse>;
   serviceRollback: handleUnaryCall<ServiceRollbackRequest, ServiceRollbackResponse>;
   serviceRemove: handleUnaryCall<ServiceRemoveRequest, ServiceRemoveResponse>;
+  servicePurge: handleUnaryCall<ServicePurgeRequest, ServicePurgeResponse>;
   listServiceTasks: handleUnaryCall<ListServiceTasksRequest, ListServiceTasksResponse>;
   /** Audit log signing */
   signAuditEntry: handleUnaryCall<SignAuditEntryRequest, SignAuditEntryResponse>;
@@ -13673,6 +14637,21 @@ export interface AgentClient extends Client {
     metadata: Metadata,
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: ServiceRemoveResponse) => void,
+  ): ClientUnaryCall;
+  servicePurge(
+    request: ServicePurgeRequest,
+    callback: (error: ServiceError | null, response: ServicePurgeResponse) => void,
+  ): ClientUnaryCall;
+  servicePurge(
+    request: ServicePurgeRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: ServicePurgeResponse) => void,
+  ): ClientUnaryCall;
+  servicePurge(
+    request: ServicePurgeRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: ServicePurgeResponse) => void,
   ): ClientUnaryCall;
   listServiceTasks(
     request: ListServiceTasksRequest,

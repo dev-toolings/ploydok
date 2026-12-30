@@ -1,21 +1,43 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { and, eq, ne } from "drizzle-orm"
+import { and, eq, inArray, ne, notExists } from "drizzle-orm"
 import { nanoid } from "nanoid"
 import type { z } from "zod"
 import {
   app_cloudflare_cdn,
+  apps,
   cloudflare_connections,
+  cloudflare_oauth_grants,
   cloudflare_tunnels,
+  domains,
+  secrets,
+  users,
   type CloudflareConnectionRow,
   type Db,
 } from "@ploydok/db"
-import type { CloudflareZone } from "@ploydok/shared"
+import {
+  cloudflareGrantedFeatures,
+  type CloudflareConnection,
+  type CloudflareZone,
+} from "@ploydok/shared"
 import { encryptField, decryptField } from "../github/app-credentials"
 import {
   CloudflareClient,
   CloudflareError,
   type CloudflareFetch,
 } from "./client"
+import {
+  encryptTokens,
+  exchangeCode,
+  getGrant,
+  getOAuthClient,
+  getOAuthClientRow,
+  grantAccessToken,
+  grantStatus,
+  revokeGrant,
+  revokeToken,
+  type PendingAuthorization,
+  type TokenSet,
+} from "./oauth"
 
 export function cloudflareInput<T>(schema: z.ZodType<T>, value: unknown): T {
   const result = schema.safeParse(value)
@@ -37,13 +59,20 @@ export async function getOrgCloudflareConnection(db: Db, orgId: string) {
   return row ?? null
 }
 
-export function getCloudflareToken(row: CloudflareConnectionRow) {
+/**
+ * The API token of the workspace, or null when it only uses OAuth. DNS-01 must
+ * read this one: Caddy keeps the credential until the next renewal, months
+ * later, while an OAuth access token lives a few hours.
+ */
+export async function getCloudflareApiToken(row: CloudflareConnectionRow) {
+  if (!row.api_token_enc || !row.api_token_nonce) return null
   return decryptField(
     row.api_token_enc as Buffer,
     row.api_token_nonce as Buffer
   )
 }
 
+/** API calls use the OAuth grant when there is one, the API token otherwise. */
 export async function workspaceClient(
   db: Db,
   orgId: string,
@@ -51,15 +80,57 @@ export async function workspaceClient(
 ) {
   const connection = await getOrgCloudflareConnection(db, orgId)
   if (!connection) throw new CloudflareError("CF_CONNECT_FIRST", 409)
-  const client = new CloudflareClient(
-    await getCloudflareToken(connection),
-    fetchFn
-  )
-  return { client, connection }
+  const token = (await getGrant(db, connection.id))
+    ? await grantAccessToken(db, connection.id, { fetchFn })
+    : await getCloudflareApiToken(connection)
+  if (!token) throw new CloudflareError("CF_CONNECT_FIRST", 409)
+  return { client: new CloudflareClient(token, fetchFn), connection }
+}
+
+export async function describeConnection(
+  db: Db,
+  orgId: string,
+  canManage: boolean
+): Promise<CloudflareConnection> {
+  const [row, client] = await Promise.all([
+    getOrgCloudflareConnection(db, orgId),
+    getOAuthClientRow(db),
+  ])
+  const [granted] = row
+    ? await db
+        .select({ grant: cloudflare_oauth_grants, by: users.display_name })
+        .from(cloudflare_oauth_grants)
+        .leftJoin(
+          users,
+          eq(users.id, cloudflare_oauth_grants.granted_by_user_id)
+        )
+        .where(eq(cloudflare_oauth_grants.connection_id, row.id))
+        .limit(1)
+    : []
+  return {
+    connected: !!row,
+    method: granted ? "oauth" : row ? "token" : null,
+    accountId: row?.account_id ?? null,
+    hasApiToken: !!row?.api_token_enc,
+    oauth: granted
+      ? {
+          status: grantStatus(granted.grant, client?.client_id ?? null),
+          features: cloudflareGrantedFeatures(granted.grant.scopes),
+          grantedBy: granted.by,
+          grantedAt: granted.grant.granted_at.toISOString(),
+          refreshedAt: granted.grant.refreshed_at.toISOString(),
+        }
+      : null,
+    client: { configured: !!client, canManage },
+  }
+}
+
+function zoneCovers(zone: CloudflareZone, hostname: string) {
+  return hostname === zone.name || hostname.endsWith("." + zone.name)
 }
 
 export function assertZoneHost(zone: CloudflareZone, hostname: string) {
-  if (hostname !== zone.name && !hostname.endsWith("." + zone.name)) {
+  if (!zoneCovers(zone, hostname)) {
     throw new CloudflareError("CF_ZONE")
   }
 }
@@ -69,6 +140,14 @@ export async function checkConnection(
   accountId?: string | null
 ) {
   await client.verifyToken(accountId)
+  return checkZones(client, accountId)
+}
+
+/** OAuth tokens skip verifyToken: that endpoint only knows API tokens. */
+export async function checkZones(
+  client: CloudflareClient,
+  accountId?: string | null
+) {
   const zones = await client.listZones(accountId)
   if (!zones.length) throw new CloudflareError("CF_NO_ZONES", 403)
   const accounts = new Set(zones.map((z) => z.accountId).filter(Boolean))
@@ -91,47 +170,250 @@ export async function connectionUsage(db: Db, id: string) {
     .select({ accountId: cloudflare_tunnels.account_id })
     .from(cloudflare_tunnels)
     .where(eq(cloudflare_tunnels.connection_id, id))
-  return { sites, tunnels }
+  // Mirrors getCloudflareDns01Config: an app without its own runtime token
+  // renews its DNS-01 certificates with the workspace API token.
+  const dnsDomains = await db
+    .select({ hostname: domains.hostname })
+    .from(domains)
+    .innerJoin(apps, eq(apps.id, domains.app_id))
+    .innerJoin(
+      cloudflare_connections,
+      eq(cloudflare_connections.org_id, apps.project_id)
+    )
+    .where(
+      and(
+        eq(cloudflare_connections.id, id),
+        eq(domains.tls_mode, "dns01"),
+        eq(domains.dns01_provider, "cloudflare"),
+        notExists(
+          db
+            .select({ id: secrets.id })
+            .from(secrets)
+            .where(
+              and(
+                eq(secrets.app_id, apps.id),
+                eq(secrets.scope, "shared"),
+                inArray(secrets.phase, ["runtime", "both"]),
+                eq(secrets.key, "CLOUDFLARE_API_TOKEN")
+              )
+            )
+        )
+      )
+    )
+  return { sites, tunnels, dnsDomains }
 }
 
+type Usage = Awaited<ReturnType<typeof connectionUsage>>
+
+/** A new credential must still reach everything the old one was used for. */
+function assertCovered(usage: Partial<Usage>, zones: CloudflareZone[]) {
+  const { sites = [], tunnels = [], dnsDomains = [] } = usage
+  if (
+    sites.some((site) => !zones.some((zone) => zone.id === site.zoneId)) ||
+    tunnels.some(
+      (tunnel) => !zones.some((zone) => zone.accountId === tunnel.accountId)
+    ) ||
+    dnsDomains.some(
+      ({ hostname }) => !zones.some((zone) => zoneCovers(zone, hostname))
+    )
+  ) {
+    throw new CloudflareError("CF_IN_USE", 409)
+  }
+}
+
+async function upsertConnection(
+  db: Pick<Db, "insert">,
+  orgId: string,
+  userId: string,
+  values: Partial<
+    Pick<
+      CloudflareConnectionRow,
+      "account_id" | "api_token_enc" | "api_token_nonce"
+    >
+  >
+) {
+  const set = { ...values, created_by_user_id: userId, updated_at: new Date() }
+  const [saved] = await db
+    .insert(cloudflare_connections)
+    .values({ id: nanoid(), org_id: orgId, label: "Cloudflare", ...set })
+    .onConflictDoUpdate({
+      target: [cloudflare_connections.org_id, cloudflare_connections.label],
+      set,
+    })
+    .returning()
+  if (!saved) throw new CloudflareError("CF_UNAVAILABLE", 502)
+  return saved
+}
+
+type Checked = Awaited<ReturnType<typeof checkZones>>
+
+/** Saves an API token. Next to an OAuth grant it only serves DNS-01. */
 export async function saveConnection(
   db: Db,
   orgId: string,
   userId: string,
   token: string,
-  checked: Awaited<ReturnType<typeof checkConnection>>
+  checked: Checked
 ) {
   const previous = await getOrgCloudflareConnection(db, orgId)
+  const grant = previous && (await getGrant(db, previous.id))
   if (previous) {
-    const { sites, tunnels } = await connectionUsage(db, previous.id)
-    if (
-      sites.some(
-        (site) => !checked.zones.some((zone) => zone.id === site.zoneId)
-      ) ||
-      tunnels.some(
-        (tunnel) =>
-          !checked.zones.some((zone) => zone.accountId === tunnel.accountId)
-      )
-    ) {
-      throw new CloudflareError("CF_IN_USE", 409)
-    }
+    const { sites, tunnels, dnsDomains } = await connectionUsage(
+      db,
+      previous.id
+    )
+    assertCovered(
+      grant ? { dnsDomains } : { sites, tunnels, dnsDomains },
+      checked.zones
+    )
   }
   const encrypted = await encryptField(token)
-  const values = {
-    account_id: checked.accountId,
+  return upsertConnection(db, orgId, userId, {
+    ...(grant ? {} : { account_id: checked.accountId }),
     api_token_enc: encrypted.enc,
     api_token_nonce: encrypted.nonce,
-    created_by_user_id: userId,
-    updated_at: new Date(),
+  })
+}
+
+/** Trades the code for tokens, checks what they reach, then saves them. */
+export async function completeAuthorization(
+  db: Db,
+  pending: PendingAuthorization,
+  code: string,
+  fetchFn?: CloudflareFetch
+) {
+  const client = await getOAuthClient(db)
+  if (!client) throw new CloudflareError("CF_OAUTH_CLIENT", 409)
+  const tokens = await exchangeCode(client, code, pending.verifier, fetchFn)
+  try {
+    const { refreshToken } = tokens
+    if (!refreshToken) throw new CloudflareError("CF_OAUTH_NO_REFRESH", 409)
+    const checked = await checkZones(
+      new CloudflareClient(tokens.accessToken, fetchFn)
+    )
+    const scopes = tokens.scopes ?? pending.scopes
+    await saveGrant(
+      db,
+      pending,
+      client.id,
+      { ...tokens, refreshToken, scopes },
+      checked,
+      fetchFn
+    )
+  } catch (error) {
+    // Never leave a live token behind that nobody can see or revoke here.
+    await revokeToken(
+      client,
+      tokens.refreshToken ?? tokens.accessToken,
+      fetchFn
+    ).catch(() => undefined)
+    throw error
   }
-  const [saved] = await db
-    .insert(cloudflare_connections)
-    .values({ id: nanoid(), org_id: orgId, label: "Cloudflare", ...values })
-    .onConflictDoUpdate({
-      target: [cloudflare_connections.org_id, cloudflare_connections.label],
-      set: values,
+}
+
+/** Saves an OAuth grant and ends the one it replaces. */
+async function saveGrant(
+  db: Db,
+  { orgId, userId }: Pick<PendingAuthorization, "orgId" | "userId">,
+  clientId: string,
+  tokens: TokenSet & { refreshToken: string; scopes: string[] },
+  checked: Checked,
+  fetchFn?: CloudflareFetch
+) {
+  const previous = await getOrgCloudflareConnection(db, orgId)
+  const replaced = previous && (await getGrant(db, previous.id))
+  if (previous) {
+    const { sites, tunnels } = await connectionUsage(db, previous.id)
+    assertCovered({ sites, tunnels }, checked.zones)
+  }
+  const encrypted = await encryptTokens(tokens)
+  const now = new Date()
+  const values = {
+    client_id: clientId,
+    access_token_enc: encrypted.access_token_enc,
+    access_token_nonce: encrypted.access_token_nonce,
+    refresh_token_enc: encrypted.refresh_token_enc!,
+    refresh_token_nonce: encrypted.refresh_token_nonce!,
+    expires_at: tokens.expiresAt,
+    scopes: tokens.scopes,
+    status: "active" as const,
+    granted_by_user_id: userId,
+    granted_at: now,
+    refreshed_at: now,
+  }
+  await db.transaction(async (tx) => {
+    const { id } = await upsertConnection(tx, orgId, userId, {
+      account_id: checked.accountId,
     })
-    .returning()
-  if (!saved) throw new CloudflareError("CF_UNAVAILABLE", 502)
-  return saved
+    await tx
+      .insert(cloudflare_oauth_grants)
+      .values({ connection_id: id, ...values })
+      .onConflictDoUpdate({
+        target: cloudflare_oauth_grants.connection_id,
+        set: values,
+      })
+  })
+  if (replaced) await revokeGrant(db, replaced, fetchFn)
+}
+
+/**
+ * Forgets one credential, or both. Refuses while something still depends on
+ * it. Returns false when Cloudflare did not confirm the end of the OAuth grant.
+ */
+export async function removeCredentials(
+  db: Db,
+  orgId: string,
+  target: "oauth" | "token" | "all",
+  fetchFn?: CloudflareFetch
+): Promise<{ revoked: boolean }> {
+  const connection = await getOrgCloudflareConnection(db, orgId)
+  if (!connection) return { revoked: true }
+  const grant = await getGrant(db, connection.id)
+  const token = await getCloudflareApiToken(connection)
+  const keepsGrant = target === "token" && !!grant
+  const keepsToken = target === "oauth" && !!token
+  const { sites, tunnels, dnsDomains } = await connectionUsage(
+    db,
+    connection.id
+  )
+  if (dnsDomains.length && token && !keepsToken)
+    throw new CloudflareError("CF_IN_USE", 409)
+  // The stored account came from the grant: the token may reach others.
+  let accountId: string | null = null
+  if (!keepsGrant && (sites.length || tunnels.length)) {
+    if (!keepsToken) throw new CloudflareError("CF_IN_USE", 409)
+    // The API token takes over the calls the grant was serving.
+    const checked = await checkConnection(
+      new CloudflareClient(token!, fetchFn),
+      connection.account_id
+    )
+    assertCovered({ sites, tunnels }, checked.zones)
+    accountId = checked.accountId
+  }
+  const where = eq(cloudflare_connections.id, connection.id)
+  if (!keepsGrant && !keepsToken) {
+    await db.delete(cloudflare_connections).where(where)
+  } else if (keepsToken) {
+    await db.transaction(async (tx) => {
+      await tx
+        .delete(cloudflare_oauth_grants)
+        .where(eq(cloudflare_oauth_grants.connection_id, connection.id))
+      await tx
+        .update(cloudflare_connections)
+        .set({ account_id: accountId, updated_at: new Date() })
+        .where(where)
+    })
+  } else {
+    await db
+      .update(cloudflare_connections)
+      .set({
+        api_token_enc: null,
+        api_token_nonce: null,
+        updated_at: new Date(),
+      })
+      .where(where)
+  }
+  return {
+    revoked: !grant || keepsGrant || (await revokeGrant(db, grant, fetchFn)),
+  }
 }

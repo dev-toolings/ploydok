@@ -314,7 +314,7 @@ describe("Agent containerCreate", () => {
           )
           return
         }
-        cb(null, { containerId: "abc123" })
+        cb(null, { containerId: "abc123", composeApplied: false })
       },
     }))
     agent = new Agent({ socketPath })
@@ -402,7 +402,7 @@ describe("Agent retry sur UNAVAILABLE", () => {
           return
         }
         // Deuxième appel : succès
-        cb(null, { containerId: "retry-ok" })
+        cb(null, { containerId: "retry-ok", composeApplied: false })
       },
     }))
     agent = new Agent({ socketPath })

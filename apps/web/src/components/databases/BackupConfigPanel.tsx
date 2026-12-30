@@ -105,7 +105,7 @@ export function BackupConfigPanel({
           </SelectContent>
         </Select>
         <p className="text-xs text-muted-foreground">
-          {destinations.length === 0
+          {!destinationsLoading && destinations.length === 0
             ? t("backup.noDestinations")
             : t("backup.destinationHint")}
         </p>
@@ -138,7 +138,7 @@ export function BackupConfigPanel({
       <div className="space-y-1.5">
         <Label>{t("backup.retention")}</Label>
         <Input
-          type="number"
+          numeric
           min={1}
           max={365}
           value={retentionDays}

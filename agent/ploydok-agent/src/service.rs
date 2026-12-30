@@ -66,19 +66,19 @@ use ploydok_proto::agent::{
     ContainerStartRequest, ContainerStartResponse, ContainerStatsRequest, ContainerStopRequest,
     ContainerStopResponse, DiskUsageCategory, DiskUsageConsumer, DockerCleanupRequest,
     DockerCleanupResponse, DockerCleanupSelectedRequest, DockerCleanupSelectedResponse, DumpChunk,
-    DumpRequest, ExecFrame, FileEntry, GetAuditPubkeyRequest, GetAuditPubkeyResponse,
-    HostStatsRequest, HostStatsResponse, ImageBuildRequest, ImageDfRequest, ImageDfResponse,
-    ImagePruneRequest, ImagePruneResponse, ImagePullRequest, ImagePushRequest, ImagePushResponse,
-    ImageRemoveRequest, ImageRemoveResponse, InspectContainerHealthRequest,
-    InspectContainerHealthResponse, ListContainerFilesRequest, ListContainerFilesResponse,
-    ListContainersRequest, ListContainersResponse, ListServiceTasksRequest,
-    ListServiceTasksResponse, LogLine, NetworkConnectRequest, NetworkConnectResponse,
-    NetworkCreateRequest, NetworkCreateResponse, NetworkDisconnectRequest,
-    NetworkDisconnectResponse, NetworkRemoveRequest, NetworkRemoveResponse, PingContainerRequest,
-    PingContainerResponse, PullProgress, ReadContainerFileRequest, ReadContainerFileResponse,
-    RegistryGarbageCollectRequest, RegistryGarbageCollectResponse, RegistryImageDigestRequest,
-    RegistryImageDigestResponse, RestoreChunk, RestoreResult, ServiceCreateRequest,
-    ServiceCreateResponse, ServiceRemoveRequest, ServiceRemoveResponse, ServiceRollbackRequest,
+    DumpRequest, ExecFrame, GetAuditPubkeyRequest, GetAuditPubkeyResponse, HostStatsRequest,
+    HostStatsResponse, ImageBuildRequest, ImageDfRequest, ImageDfResponse, ImagePruneRequest,
+    ImagePruneResponse, ImagePullRequest, ImagePushRequest, ImagePushResponse, ImageRemoveRequest,
+    ImageRemoveResponse, InspectContainerHealthRequest, InspectContainerHealthResponse,
+    ListContainerFilesRequest, ListContainerFilesResponse, ListContainersRequest,
+    ListContainersResponse, ListServiceTasksRequest, ListServiceTasksResponse, LogLine,
+    NetworkConnectRequest, NetworkConnectResponse, NetworkCreateRequest, NetworkCreateResponse,
+    NetworkDisconnectRequest, NetworkDisconnectResponse, NetworkRemoveRequest,
+    NetworkRemoveResponse, PingContainerRequest, PingContainerResponse, PullProgress,
+    ReadContainerFileRequest, ReadContainerFileResponse, RegistryGarbageCollectRequest,
+    RegistryGarbageCollectResponse, RegistryImageDigestRequest, RegistryImageDigestResponse,
+    RestoreChunk, RestoreResult, ServiceCreateRequest, ServiceCreateResponse, ServicePurgeRequest,
+    ServicePurgeResponse, ServiceRemoveRequest, ServiceRemoveResponse, ServiceRollbackRequest,
     ServiceRollbackResponse, ServiceScaleRequest, ServiceScaleResponse, ServiceUpdateImageRequest,
     ServiceUpdateImageResponse, SignAuditEntryRequest, SignAuditEntryResponse, StatsFrame,
     SwarmEnsureSingleNodeRequest, SwarmEnsureSingleNodeResponse, SwarmInfoRequest,
@@ -100,8 +100,14 @@ use monitor::Monitor;
 
 pub mod caddy_runtime;
 mod cleanup;
+mod compose_runtime;
+mod container_files;
+mod db_transfer;
+mod hook_entrypoint;
 pub mod http_probe;
 pub mod ingress_network;
+mod purge;
+mod stack_network;
 
 async fn resolve_and_validate_workload_network(
     docker: &bollard::Docker,
@@ -268,7 +274,41 @@ fn app_init(labels: &HashMap<String, String>) -> Option<bool> {
     .then_some(true)
 }
 
+async fn prepare_service_storage(
+    docker: &bollard::Docker,
+    spec: &SwarmServiceSpec,
+) -> Result<(), Status> {
+    let Some(runtime) = &spec.compose else {
+        return Ok(());
+    };
+    let binds: Vec<compose_runtime::Bind> = spec
+        .mounts
+        .iter()
+        .map(|m| (m.host_path.as_str(), m.container_path.as_str()))
+        .collect();
+    compose_runtime::prepare_storage(docker, &spec.image, &spec.labels, &binds, runtime).await
+}
+
 fn build_swarm_service_spec(req: &SwarmServiceSpec) -> ServiceSpec {
+    let mut spec = swarm_service_spec(req);
+    if let (Some(runtime), Some(container)) = (
+        &req.compose,
+        spec.task_template
+            .as_mut()
+            .and_then(|task| task.container_spec.as_mut()),
+    ) {
+        compose_runtime::apply_service(container, runtime);
+    }
+    if let (Some(network), Some(task)) = (
+        stack_network::attachment(req.compose.as_ref()),
+        spec.task_template.as_mut(),
+    ) {
+        task.networks.get_or_insert_with(Vec::new).push(network);
+    }
+    spec
+}
+
+fn swarm_service_spec(req: &SwarmServiceSpec) -> ServiceSpec {
     let env: Vec<String> = req.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
     let mounts = req
         .mounts
@@ -919,6 +959,16 @@ impl Agent for AgentService {
             None
         };
 
+        let entrypoint = if req
+            .labels
+            .get("ploydok.kind")
+            .is_some_and(|kind| kind == "hook")
+        {
+            hook_entrypoint::resolve(&self.docker, &req.image).await?
+        } else {
+            None
+        };
+
         // Build environment variables list.
         let env: Vec<String> = req.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
 
@@ -1019,7 +1069,7 @@ impl Agent for AgentService {
             start_interval: None,
         });
 
-        let config = ContainerCreateBody {
+        let mut config = ContainerCreateBody {
             image: Some(req.image.clone()),
             env: if env.is_empty() { None } else { Some(env) },
             labels: if req.labels.is_empty() {
@@ -1027,6 +1077,7 @@ impl Agent for AgentService {
             } else {
                 Some(req.labels.clone())
             },
+            entrypoint,
             cmd: if req.command.is_empty() {
                 None
             } else {
@@ -1062,16 +1113,36 @@ impl Agent for AgentService {
             ..Default::default()
         };
 
+        if let Some(runtime) = &req.compose {
+            let binds: Vec<compose_runtime::Bind> = req
+                .volumes
+                .iter()
+                .map(|v| (v.host_path.as_str(), v.container_path.as_str()))
+                .collect();
+            compose_runtime::prepare_storage(
+                &self.docker,
+                &req.image,
+                &req.labels,
+                &binds,
+                runtime,
+            )
+            .await?;
+            compose_runtime::apply_container(&mut config, runtime);
+        }
+
         let options = CreateContainerOptions {
             name: Some(req.name.clone()),
             ..Default::default()
         };
 
+        let network = stack_network::ensure(&self.docker, req.compose.as_ref(), "bridge").await?;
         let result = self
             .docker
             .create_container(Some(options), config)
             .await
             .map_err(|e| bollard_err("create_container", e))?;
+        stack_network::connect(&self.docker, req.compose.as_ref(), &result.id).await?;
+        drop(network);
 
         // Attach remaining networks explicitly. Required for cross-version
         // Docker compatibility: create_container only honors a single entry
@@ -1093,6 +1164,7 @@ impl Agent for AgentService {
         audit_with_client("container_create", &req.name, Ok(()), &client);
         Ok(Response::new(ContainerCreateResponse {
             container_id: result.id,
+            compose_applied: req.compose.is_some(),
         }))
     }
 
@@ -1176,6 +1248,7 @@ impl Agent for AgentService {
             .remove_container(&req.container_id, Some(options))
             .await
             .map_err(|e| bollard_err("remove_container", e))?;
+        stack_network::release(&self.docker);
 
         audit("container_remove", &req.container_id, Ok(()));
         Ok(Response::new(ContainerRemoveResponse {}))
@@ -1620,7 +1693,6 @@ impl Agent for AgentService {
 
         top_consumers.retain(|consumer| consumer.size_bytes > 0);
         top_consumers.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then(a.name.cmp(&b.name)));
-        top_consumers.truncate(5);
 
         Ok(Response::new(ImageDfResponse {
             categories,
@@ -2117,7 +2189,10 @@ impl Agent for AgentService {
                 .await
                 .map_err(|e| bollard_err("list_service_containers", e))?
         } else {
-            self.monitor.list(&req).await
+            self.monitor
+                .list(&req)
+                .await
+                .map_err(|e| bollard_err("list_containers", e))?
         };
         Ok(Response::new(resp))
     }
@@ -2389,9 +2464,8 @@ impl Agent for AgentService {
 
     // ── ListContainerFiles ──────────────────────────────────────────────────
     //
-    // Lists the immediate children of `path` inside the container by exec'ing
-    // GNU `find` with a tab-separated `-printf` template. No shell is invoked,
-    // so the path cannot be interpreted as a script.
+    // Lists the immediate children of `path` inside the container.
+    // See `container_files` for the command and its parser.
 
     async fn list_container_files(
         &self,
@@ -2424,79 +2498,20 @@ impl Agent for AgentService {
             }));
         }
 
-        // `-P` is explicit even though it's `find`'s default — pinning the
-        // behaviour against future changes. With `-P`, symlinks encountered
-        // during traversal are reported but not followed.
-        let cmd = vec![
-            "find",
-            "-P",
-            path.as_str(),
-            "-mindepth",
-            "1",
-            "-maxdepth",
-            "1",
-            "-printf",
-            "%y\t%m\t%s\t%T@\t%U:%G\t%f\n",
-        ];
-
+        let cmd = container_files::list_command(&path);
         let (stdout, exit_code) = exec_capture(&self.docker, &req.container_id, cmd, None).await?;
+        let mut entries = container_files::parse_entries(&path, &stdout);
 
-        if exit_code != 0 {
-            // find returns 1 on missing path / not a dir; surface a soft error
-            // instead of a gRPC error so the client can render an empty list.
+        // An entry that vanishes during the listing (/proc) also fails the
+        // command, so report an error only when nothing could be read.
+        if exit_code != 0 && entries.is_empty() {
             return Ok(Response::new(ListContainerFilesResponse {
                 path,
-                entries: Vec::new(),
+                entries,
                 error: format!("find exited {exit_code}"),
             }));
         }
-
-        let text = String::from_utf8_lossy(&stdout);
-        let mut entries = Vec::new();
-        for line in text.lines() {
-            if line.is_empty() {
-                continue;
-            }
-            let mut parts = line.splitn(6, '\t');
-            let kind = parts.next().unwrap_or("");
-            let mode = parts.next().unwrap_or("");
-            let size_s = parts.next().unwrap_or("0");
-            let mtime_s = parts.next().unwrap_or("0");
-            let owner = parts.next().unwrap_or("");
-            let name = parts.next().unwrap_or("");
-
-            if name.is_empty() {
-                continue;
-            }
-            if !req.show_hidden && name.starts_with('.') {
-                continue;
-            }
-
-            let size: u64 = size_s.parse().unwrap_or(0);
-            // %T@ is a float "1234567890.0000000000" — truncate to seconds.
-            let mtime: i64 = mtime_s
-                .split('.')
-                .next()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-
-            let entry_path = if path == "/" {
-                format!("/{name}")
-            } else {
-                format!("{}/{name}", path.trim_end_matches('/'))
-            };
-
-            entries.push(FileEntry {
-                name: name.to_string(),
-                path: entry_path,
-                is_dir: kind == "d",
-                is_symlink: kind == "l",
-                size,
-                mode: mode.to_string(),
-                mtime,
-                owner: owner.to_string(),
-            });
-        }
+        entries.retain(|entry| req.show_hidden || !entry.name.starts_with('.'));
 
         // Sort: directories first, then alphabetic.
         entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
@@ -2633,8 +2648,8 @@ impl Agent for AgentService {
             )));
         }
 
-        // Validate age_recipient before it gets interpolated into a shell
-        // command — see validate_age_recipient for the threat model.
+        // Validate age_recipient before it reaches the age command line.
+        // See validate_age_recipient for the threat model.
         if !age_recipient.is_empty() {
             if let Err(e) = crate::validator::validate_age_recipient(&age_recipient) {
                 audit_with_client("dump_database", &container_id, Err(e.message()), &client);
@@ -2648,10 +2663,12 @@ impl Agent for AgentService {
         let (tx, rx) = mpsc::channel::<Result<DumpChunk, Status>>(32);
 
         tokio::spawn(async move {
+            // The stream must end with an error: a clean end means a complete dump.
             if let Err(e) =
-                dump_database_task(docker, &container_id, &kind, &age_recipient, tx).await
+                db_transfer::dump(docker, &container_id, &kind, &age_recipient, &tx).await
             {
-                tracing::error!(error = %e, "dump_database_task failed");
+                tracing::error!(error = %e, "database dump failed");
+                let _ = tx.send(Err(Status::internal(e.to_string()))).await;
             }
         });
 
@@ -2748,6 +2765,7 @@ impl Agent for AgentService {
         }
         self.ensure_image_present(&spec.image, req.registry_auth.clone())
             .await?;
+        prepare_service_storage(&self.docker, spec).await?;
         let mut service = build_swarm_service_spec(spec);
         if spec
             .healthcheck
@@ -2759,6 +2777,8 @@ impl Agent for AgentService {
             http_probe::remember_service_healthcheck(&mut service);
         }
         let credentials = registry_credentials(req.registry_auth.as_ref());
+        let _network =
+            stack_network::ensure(&self.docker, spec.compose.as_ref(), "overlay").await?;
         let created = self
             .docker
             .create_service(service, credentials)
@@ -2766,6 +2786,7 @@ impl Agent for AgentService {
             .map_err(|e| bollard_err("create_service", e))?;
         Ok(Response::new(ServiceCreateResponse {
             service_id: created.id.unwrap_or_default(),
+            compose_applied: spec.compose.is_some(),
         }))
     }
 
@@ -2799,6 +2820,8 @@ impl Agent for AgentService {
             }
             self.ensure_image_present(&next_spec.image, req.registry_auth.clone())
                 .await?;
+            prepare_service_storage(&self.docker, next_spec).await?;
+            stack_network::ensure(&self.docker, next_spec.compose.as_ref(), "overlay").await?;
             let mut spec = build_swarm_service_spec(next_spec);
             if next_spec
                 .healthcheck
@@ -2931,7 +2954,10 @@ impl Agent for AgentService {
             .validate_service_remove(&req)
             .map_err(|e| *e)?;
         match self.docker.delete_service(&req.service_name).await {
-            Ok(()) => Ok(Response::new(ServiceRemoveResponse {})),
+            Ok(()) => {
+                stack_network::release(&self.docker);
+                Ok(Response::new(ServiceRemoveResponse {}))
+            }
             Err(e) => {
                 let status = bollard_err("delete_service", e);
                 if status.code() == tonic::Code::NotFound {
@@ -2941,6 +2967,25 @@ impl Agent for AgentService {
                 }
             }
         }
+    }
+
+    async fn service_purge(
+        &self,
+        request: Request<ServicePurgeRequest>,
+    ) -> Result<Response<ServicePurgeResponse>, Status> {
+        let req = request.into_inner();
+        self.validator
+            .validate_service_purge(&req)
+            .map_err(|e| *e)?;
+        let result = purge::run(&self.docker, &req).await;
+        audit(
+            "service_purge",
+            &req.service_id,
+            result.as_ref().map(|_| ()).map_err(|e| e.message()),
+        );
+        Ok(Response::new(ServicePurgeResponse {
+            removed_images: result?,
+        }))
     }
 
     async fn list_service_tasks(
@@ -3172,7 +3217,7 @@ impl Agent for AgentService {
             )));
         }
 
-        match restore_database_task(self.docker.clone(), &container_id, &kind, &identity, stream)
+        match db_transfer::restore(self.docker.clone(), &container_id, &kind, &identity, stream)
             .await
         {
             Ok(()) => Ok(Response::new(RestoreResult {
@@ -3225,56 +3270,6 @@ impl Agent for AgentService {
 // Note: implémenté dans le bloc impl Agent for AgentService via la méthode
 // host_stats ci-dessous (Sprint 6.6).
 
-// ─────────────────────────────────────────────────────────────────────────────
-// DumpDatabase / RestoreDatabase helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
-const DUMP_CHUNK_SIZE: usize = 4 * 1024 * 1024; // 4 MB
-
-/// Determine the dump command for a given DB kind.
-fn dump_cmd(kind: &str) -> Vec<&'static str> {
-    match kind {
-        "postgres" => vec!["pg_dumpall", "-U", "postgres"],
-        "redis" => vec!["redis-cli", "--rdb", "/dev/stdout"],
-        "mongo" => vec!["mongodump", "--archive"],
-        _ => vec![],
-    }
-}
-
-/// Determine the restore command for a given DB kind.
-fn restore_cmd(kind: &str, encrypted: bool) -> anyhow::Result<Vec<&'static str>> {
-    let command = match kind {
-        "postgres" => vec![
-            "sh",
-            "-c",
-            r#"exec psql -X -w -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-ploydok}" -d "${POSTGRES_DB:-app}""#,
-        ],
-        "redis" => vec!["redis-cli", "--pipe"],
-        "mongo" => vec!["mongorestore", "--archive", "--stopOnError"],
-        _ => anyhow::bail!("unsupported restore kind"),
-    };
-    if !encrypted {
-        return Ok(command);
-    }
-    // Read the single identity line before handing the ciphertext to age.
-    // Keep the key off disk and out of argv. If pipefail is unavailable,
-    // fail before starting the database command.
-    let mut wrapped = vec![
-        "sh",
-        "-ec",
-        r#"set -o pipefail
-command -v age >/dev/null
-IFS= read -r identity
-exec 4<&0
-printf '%s\n' "$identity" | age -d -i /dev/fd/3 3<&0 <&4 | "$@""#,
-        "restore",
-    ];
-    wrapped.extend(command);
-    Ok(wrapped)
-}
-
-/// Run the dump via `docker exec`, optionally pipe through `age -r <recipient>`.
-/// Streams chunks through `tx`.
 // Caps the amount of stdout an `exec_capture` invocation will buffer in memory.
 // 2 MiB is enough for our use cases (file listings, file reads up to 1 MiB)
 // and prevents pathological captures from blowing the agent's heap.
@@ -3362,285 +3357,6 @@ async fn exec_capture(
 fn looks_like_binary(bytes: &[u8]) -> bool {
     let head = &bytes[..bytes.len().min(8 * 1024)];
     head.contains(&0u8)
-}
-
-async fn dump_database_task(
-    docker: bollard::Docker,
-    container_id: &str,
-    kind: &str,
-    age_recipient: &str,
-    tx: mpsc::Sender<Result<DumpChunk, Status>>,
-) -> anyhow::Result<()> {
-    use bollard::exec::{CreateExecOptions, StartExecOptions, StartExecResults};
-    use futures::StreamExt;
-
-    let cmd = dump_cmd(kind);
-    if cmd.is_empty() {
-        return Err(anyhow::anyhow!("unsupported kind: {kind}"));
-    }
-
-    // If age encryption is requested, wrap through `age -r <recipient>` process
-    // Running two separate `docker exec` for dump+age is not feasible without shell pipes.
-    // Instead, we run `sh -c "<dump_cmd> | age -r <recipient>"` inside the container.
-    let final_cmd: Vec<String> = if !age_recipient.is_empty() {
-        let inner = cmd.join(" ");
-        vec![
-            "sh".to_string(),
-            "-c".to_string(),
-            format!("{inner} | age -r {}", age_recipient),
-        ]
-    } else {
-        cmd.into_iter().map(String::from).collect()
-    };
-
-    let cmd_refs: Vec<&str> = final_cmd.iter().map(String::as_str).collect();
-
-    let exec = docker
-        .create_exec(
-            container_id,
-            CreateExecOptions {
-                attach_stdout: Some(true),
-                attach_stderr: Some(false),
-                cmd: Some(cmd_refs),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("create_exec failed: {e}"))?;
-
-    let start_res = docker
-        .start_exec(
-            &exec.id,
-            Some(StartExecOptions {
-                detach: false,
-                ..Default::default()
-            }),
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("start_exec failed: {e}"))?;
-
-    if let StartExecResults::Attached { mut output, .. } = start_res {
-        let mut buf = Vec::with_capacity(DUMP_CHUNK_SIZE);
-        while let Some(msg) = output.next().await {
-            match msg {
-                Ok(bollard::container::LogOutput::StdOut { message }) => {
-                    buf.extend_from_slice(&message);
-                    while buf.len() >= DUMP_CHUNK_SIZE {
-                        let chunk: Vec<u8> = buf.drain(..DUMP_CHUNK_SIZE).collect();
-                        if tx.send(Ok(DumpChunk { data: chunk })).await.is_err() {
-                            tracing::debug!("dump receiver dropped");
-                            return Ok(());
-                        }
-                    }
-                }
-                Ok(_) => {} // ignore stderr/other
-                Err(e) => {
-                    let _ = tx
-                        .send(Err(Status::internal(format!("exec output error: {e}"))))
-                        .await;
-                    return Err(anyhow::anyhow!("exec output error: {e}"));
-                }
-            }
-        }
-        // Flush remaining bytes
-        if !buf.is_empty() {
-            let _ = tx.send(Ok(DumpChunk { data: buf })).await;
-        }
-    }
-
-    tracing::info!(container_id = %container_id, kind = %kind, "dump completed");
-    Ok(())
-}
-
-#[cfg(test)]
-mod restore_tests {
-    use super::*;
-    use futures::stream;
-    use tokio::io::AsyncReadExt;
-
-    #[test]
-    fn only_a_confirmed_successful_exit_completes_restore() {
-        assert!(check_restore_exit(Some(false), Some(0)).is_ok());
-        assert!(check_restore_exit(Some(true), Some(0)).is_err());
-        assert!(check_restore_exit(None, Some(0)).is_err());
-        assert!(check_restore_exit(Some(false), None).is_err());
-        assert!(check_restore_exit(Some(false), Some(3)).is_err());
-    }
-
-    #[test]
-    fn restore_commands_fail_closed() {
-        let cmd = restore_cmd("postgres", false).unwrap();
-        assert!(cmd[2].contains("ON_ERROR_STOP=1"));
-        assert!(cmd[2].contains(r#""${POSTGRES_USER:-ploydok}""#));
-        assert!(cmd[2].contains(r#""${POSTGRES_DB:-app}""#));
-        let encrypted = restore_cmd("postgres", true).unwrap();
-        assert!(encrypted[2].contains("age -d -i /dev/fd/3"));
-        assert!(encrypted.ends_with(&cmd));
-        assert!(restore_cmd("redis", false).is_ok());
-        assert!(restore_cmd("unknown", false).is_err());
-    }
-
-    #[tokio::test]
-    async fn restore_drains_output_while_writing_and_signals_eof() {
-        let (input, mut peer) = tokio::io::duplex(1);
-        let chunks = stream::iter([Ok(RestoreChunk {
-            payload: Some(restore_chunk::Payload::Data(vec![1, 2, 3])),
-        })]);
-        let output = Box::pin(stream::once(async move {
-            let mut data = Vec::new();
-            peer.read_to_end(&mut data).await.unwrap();
-            assert_eq!(data, [1, 2, 3]);
-            Ok::<_, ()>(())
-        }));
-        let restore = restore_io("postgres", input, output, chunks);
-        tokio::time::timeout(Duration::from_secs(2), restore)
-            .await
-            .unwrap()
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn redis_rejects_rdb_before_writing() {
-        let chunks = stream::iter([Ok(RestoreChunk {
-            payload: Some(restore_chunk::Payload::Data(b"REDIS0011".to_vec())),
-        })]);
-        let mut written = Vec::new();
-        let output = stream::empty::<Result<(), ()>>();
-        assert!(restore_io("redis", &mut written, output, chunks)
-            .await
-            .is_err());
-        assert!(written.is_empty());
-    }
-
-    #[tokio::test]
-    async fn restore_rejects_empty_data_and_redacts_stream_errors() {
-        let empty = stream::empty::<Result<(), ()>>();
-        let restore = restore_io("postgres", tokio::io::sink(), empty, stream::empty());
-        assert!(restore.await.is_err());
-        let output = stream::iter([Err::<(), _>("private output")]);
-        let error = restore_io("postgres", tokio::io::sink(), output, stream::pending())
-            .await
-            .unwrap_err();
-        assert_eq!(error.to_string(), "restore output read failed");
-    }
-}
-
-fn check_restore_exit(running: Option<bool>, code: Option<i64>) -> anyhow::Result<()> {
-    anyhow::ensure!(running == Some(false), "restore exit not confirmed");
-    match code {
-        Some(0) => Ok(()),
-        Some(code) => anyhow::bail!("restore command exited with code {code}"),
-        None => anyhow::bail!("restore exit code missing"),
-    }
-}
-
-async fn restore_io<T, E>(
-    kind: &str,
-    mut input: impl tokio::io::AsyncWrite + Unpin,
-    mut output: impl futures::Stream<Item = Result<T, E>> + Unpin,
-    mut stream: impl futures::Stream<Item = Result<RestoreChunk, Status>> + Unpin,
-) -> anyhow::Result<()> {
-    use tokio::io::AsyncWriteExt;
-
-    let write = async {
-        let mut received = false;
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| anyhow::anyhow!("restore stream read failed"))?;
-            let Some(restore_chunk::Payload::Data(data)) = chunk.payload else {
-                anyhow::bail!("expected restore data");
-            };
-            if data.is_empty() {
-                continue;
-            }
-            // redis-cli --pipe expects RESP command arrays, not binary RDB snapshots.
-            if !received && kind == "redis" && data[0] != b'*' {
-                anyhow::bail!("Redis restore requires RESP commands");
-            }
-            received = true;
-            input
-                .write_all(&data)
-                .await
-                .map_err(|_| anyhow::anyhow!("restore input write failed"))?;
-        }
-        anyhow::ensure!(received, "empty restore data");
-        input
-            .shutdown()
-            .await
-            .map_err(|_| anyhow::anyhow!("restore input shutdown failed"))
-    };
-    // Drain both channels concurrently. SQL and diagnostics may contain secrets.
-    let drain = async {
-        while let Some(frame) = output.next().await {
-            frame.map_err(|_| anyhow::anyhow!("restore output read failed"))?;
-        }
-        Ok::<(), anyhow::Error>(())
-    };
-    tokio::try_join!(write, drain)?;
-    Ok(())
-}
-
-/// Stream restore data into the container and verify the command's final status.
-async fn restore_database_task(
-    docker: bollard::Docker,
-    container_id: &str,
-    kind: &str,
-    identity: &str,
-    stream: tonic::Streaming<RestoreChunk>,
-) -> anyhow::Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let encrypted = !identity.is_empty();
-    let identity = identity.trim();
-    if encrypted {
-        anyhow::ensure!(
-            !identity.is_empty() && identity.len() <= 1024 && !identity.contains(['\n', '\r', '\0']),
-            "expected one age identity"
-        );
-    }
-    let cmd = restore_cmd(kind, encrypted)?;
-
-    let exec = docker
-        .create_exec(
-            container_id,
-            CreateExecOptions {
-                attach_stdin: Some(true),
-                attach_stdout: Some(true),
-                attach_stderr: Some(true),
-                cmd: Some(cmd),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("restore exec creation failed"))?;
-
-    let start_res = docker
-        .start_exec(
-            &exec.id,
-            Some(StartExecOptions {
-                detach: false,
-                ..Default::default()
-            }),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("restore exec start failed"))?;
-
-    let StartExecResults::Attached { mut input, output } = start_res else {
-        anyhow::bail!("restore exec detached");
-    };
-    if encrypted {
-        input.write_all(identity.as_bytes()).await
-            .map_err(|_| anyhow::anyhow!("restore identity write failed"))?;
-        input.write_all(b"\n").await
-            .map_err(|_| anyhow::anyhow!("restore identity write failed"))?;
-    }
-    restore_io(kind, input, output, stream).await?;
-    let inspected = docker
-        .inspect_exec(&exec.id)
-        .await
-        .map_err(|_| anyhow::anyhow!("restore exec inspection failed"))?;
-    check_restore_exit(inspected.running, inspected.exit_code)?;
-
-    tracing::info!(container_id = %container_id, kind = %kind, "restore completed");
-    Ok(())
 }
 
 /// Build an in-memory tar containing the Dockerfile and context files.
@@ -4002,6 +3718,36 @@ mod cold_image_tests {
             .await;
         server.await.expect("inspect and update");
         result.expect("scale service");
+    }
+
+    #[tokio::test]
+    async fn listing_right_after_start_asks_docker_instead_of_answering_empty() {
+        let apps = || {
+            Request::new(ListContainersRequest {
+                kind_filter: "app".into(),
+            })
+        };
+        let (service, server, _dir) = mock_docker(vec![
+            ("/containers/json?", 500, r#"{"message":"docker is starting"}"#),
+            ("/containers/json?", 200, r#"[{"Id":"abc","Names":["/ploydok-app-demo.1.x"],"Labels":{"ploydok.kind":"app","ploydok.app_id":"demo"},"State":"running","Status":"Up 2 seconds"}]"#),
+            ("/containers/abc/json", 404, r#"{"message":"gone"}"#),
+            ("/containers/abc/stats", 404, r#"{"message":"gone"}"#),
+        ])
+        .await;
+        service
+            .list_containers(apps())
+            .await
+            .expect_err("an unknown inventory is not an empty one");
+        let listed = service
+            .list_containers(apps())
+            .await
+            .expect("first scan")
+            .into_inner();
+        assert_eq!(listed.containers[0].app_id, "demo");
+        // Served by the cache: the mock has no reply left.
+        let cached = service.list_containers(apps()).await.expect("cache");
+        assert_eq!(cached.into_inner().containers.len(), 1);
+        server.await.expect("scripted requests");
     }
 
     #[tokio::test]

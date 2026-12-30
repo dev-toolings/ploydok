@@ -25,7 +25,7 @@ export async function deletionPreview(
     busy: boolean
   }>(sql`
     WITH app AS (SELECT id, name, domain, status FROM apps WHERE project_id = ${orgId}),
-    svc AS (SELECT id, name, domain, status FROM services WHERE project_id = ${orgId}),
+    svc AS (SELECT id, name, domain, status, compose_raw LIKE '%volumes:%' AS has_volumes FROM services WHERE project_id = ${orgId}),
     store AS (SELECT id, name, kind, status, management_mode FROM databases WHERE project_id = ${orgId}),
     folder AS (SELECT id, name FROM application_projects WHERE org_id = ${orgId}),
     cf AS (SELECT id, label FROM cloudflare_connections WHERE org_id = ${orgId}),
@@ -41,6 +41,7 @@ export async function deletionPreview(
         FROM application_environments e JOIN folder f ON f.id=e.application_project_id
       UNION ALL SELECT 'volumes', v.id, a.name || ' / ' || v.name, false
         FROM app_volumes v JOIN app a ON a.id=v.app_id
+      UNION ALL SELECT 'volumes', id, name, false FROM svc WHERE has_volumes
       UNION ALL SELECT 'domains', id, hostname, false FROM domains WHERE app_id IN (SELECT id FROM app)
       UNION ALL SELECT 'domains', id, domain, false FROM app
         WHERE domain IS NOT NULL AND NOT EXISTS (SELECT 1 FROM domains d WHERE d.app_id=app.id AND d.hostname=app.domain)

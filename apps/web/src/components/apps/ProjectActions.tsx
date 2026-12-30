@@ -32,16 +32,19 @@ import { ApiError } from "../../lib/api"
 import { useProjectAction } from "../../lib/application-projects"
 import { ApplicationProjectSelect } from "./ApplicationProjectSelect"
 import { CreateAppModal } from "./CreateAppModal"
+import { DeleteResourcesDialog } from "./DeleteResourcesDialog"
 import type {
   ApplicationProject,
   ResourceRef,
 } from "../../lib/application-projects"
+import type { NamedResource } from "../../lib/resource-deletion"
 
 export type ProjectDialog =
   | { kind: "app" | "database"; projectId?: string; environmentId?: string }
   | { kind: "create" }
   | { kind: "delete"; project: ApplicationProject }
   | { kind: "move"; resources: Array<ResourceRef> }
+  | { kind: "delete-resources"; resources: Array<NamedResource> }
 
 export function NewResourceMenu({
   orgSlug,
@@ -100,15 +103,16 @@ export function NewResourceMenu({
         </DropdownMenuItem>
         <DropdownMenuItem asChild>
           <Link
-            to="/orgs/$orgSlug/marketplace"
+            to="/orgs/$orgSlug/services"
             params={{ orgSlug }}
             search={
               project
                 ? {
+                    marketplace: true,
                     applicationProjectId: project.id,
                     applicationEnvironmentId: environmentId,
                   }
-                : {}
+                : { marketplace: true }
             }
           >
             <RiShapesLine />
@@ -158,6 +162,9 @@ export function ProjectActions({
         onClose={cancel}
       />
     )
+  }
+  if (dialog.kind === "delete-resources") {
+    return <DeleteResourcesDialog resources={dialog.resources} close={close} />
   }
   const title =
     dialog.kind === "delete"

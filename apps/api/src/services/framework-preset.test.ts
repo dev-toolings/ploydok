@@ -8,6 +8,12 @@ import {
 } from "./framework-preset"
 
 describe("frameworkPresetCreateFields", () => {
+  it("gives a new app without a preset the same 30 s to start", () => {
+    expect(
+      frameworkPresetCreateFields({ runtimePort: 8080 }).healthcheck_start_period_s
+    ).toBe(30)
+  })
+
   it("materializes registry defaults for a selected preset", () => {
     expect(
       frameworkPresetCreateFields({ frameworkPreset: "next" })

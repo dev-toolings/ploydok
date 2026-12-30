@@ -221,6 +221,8 @@
       "viewMeasurements": "Recorded measurements",
       "measuredAt": "Measured at",
       "topTitle": "Top 5 consumers",
+      "viewAll": "View all",
+      "allTitle": "All consumers ({{total}})",
       "topHint": "Volumes, writable container layers, exclusive image layers and non-shared build cache. Sizes are not added together.",
       "measurementMissing": "Awaiting measurement",
       "measurementMissingHint": "The detailed measurement has not been received yet.",
@@ -247,7 +249,7 @@
   },
   "advisories": {
     "title": "Security advisories",
-    "description": "Ploydok sends dependency names and versions to OSV.dev during scans. Source code, secrets and user identifiers are not sent.",
+    "description": "During scans, Ploydok sends dependency names and versions to OSV.dev, and only their names to npm, crates.io, GitHub and endoflife.date to find the latest versions. Source code, secrets and user identifiers are not sent.",
     "disabled": "CVE scanning is disabled by `PLOYDOK_CVE_SCAN=off`.",
     "loadFailed": "Failed to load advisories.",
     "loading": "Loading advisories",
@@ -258,6 +260,38 @@
     "scope": "Scope",
     "action": "Action",
     "platform": "Platform",
-    "acknowledge": "Acknowledge"
+    "acknowledge": "Acknowledge",
+    "fixedIn": "Fixed in {{version}}",
+    "noFix": "No published fix",
+    "tabs": {
+      "advisories": "Advisories",
+      "stack": "Ploydok stack"
+    },
+    "stack": {
+      "hint": "Versions used by this instance: engines and direct dependencies. Last checked: {{date}}.",
+      "filter": "Filter components",
+      "all": "All ({{total}})",
+      "attention": "Needs attention ({{total}})",
+      "component": "Component",
+      "current": "Version in use",
+      "latest": "Latest version",
+      "status": "Status",
+      "eol": "supported until {{date}}",
+      "unknown": "Unknown",
+      "update": "Update available",
+      "upToDate": "Up to date",
+      "upToDateAll": "Every component is up to date with no known advisory.",
+      "advisories_one": "{{count}} known vulnerability",
+      "advisories_other": "{{count}} known vulnerabilities",
+      "notCovered": "Vulnerabilities not covered by OSV.dev",
+      "empty": "The stack has not been scanned yet. Run a refresh.",
+      "scanning": "Scanning the stack.",
+      "kinds": {
+        "platform": "Platform",
+        "engine": "Engine",
+        "npm": "npm",
+        "crates": "Rust (crates.io)"
+      }
+    }
   }
 }

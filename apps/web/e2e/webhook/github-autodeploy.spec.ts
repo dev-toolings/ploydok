@@ -4,7 +4,7 @@
  *
  * Covers PLAN-sprint-3-closure-3bis-pg.md Wave 3 + Sprint 3.1.1 extended
  * coverage: verifies that a git push on a wired repository triggers a fresh
- * Ploydok build via webhook, and tests skip/coalescing/secret-rotation
+ * Ploydok build via webhook, and tests skip/coalescing/signature
  * decision logic.
  *
  * DoD (happy path):
@@ -16,7 +16,6 @@
  *   - skipPath: push touching only README.md → delivery decision=skipped_path.
  *   - skipDirective: push with [skip deploy] in message → decision=skipped_directive.
  *   - coalescing: 3 rapid pushes → 1 succeeded build, 2 coalesced deliveries.
- *   - rotateSecret: POST /apps/:id/webhook-secret/rotate works; 409 on cooldown.
  *
  * Gate: requires PLOYDOK_FULL_INFRA=1 + E2E_WEBHOOK=1 (needs a real GitHub
  * App installation + a public tunnel for the webhook callback). Without
@@ -35,14 +34,6 @@
  *   E2E_WEBHOOK_BRANCH         default "main"
  *   E2E_WEBHOOK_SECRET         GitHub App-level webhook secret (to sign simulated pushes)
  *   plus auth env from helpers/auth.ts
- *
- * Note on per-app webhook secrets (rotateSecret test):
- *   The per-app `webhook_secret` field exists so Ploydok can expose a unique
- *   secret to configure per-repo in GitHub settings. The dual-accept overlap
- *   logic (old secret valid for 24h) is unit-tested in
- *   `apps/api/src/routes/apps-webhooks.test.ts § verifySignature dual-accept`.
- *   The e2e test here validates the rotation API surface (rotate, cooldown,
- *   TOTP guard) rather than re-testing the cryptographic logic e2e.
  */
 import { createHmac } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -446,16 +437,10 @@ test.describe("webhook filter decisions", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Suite: per-app webhook secret rotation
-//
-// Tests the API surface for POST /apps/:id/webhook-secret/rotate.
-// The dual-accept overlap (old secret valid 24h) is validated by the
-// unit test suite (apps-webhooks.test.ts § verifySignature dual-accept)
-// because the global /github/webhook route uses the App-level secret, not
-// the per-app secret, for inbound verification.
+// Suite: signature check with the App-level webhook secret
 // ---------------------------------------------------------------------------
 
-test.describe("webhook secret rotation", () => {
+test.describe("webhook signature", () => {
   test.describe.configure({ timeout: 60_000 });
 
   test.skip(
@@ -463,81 +448,7 @@ test.describe("webhook secret rotation", () => {
     "requires PLOYDOK_FULL_INFRA=1, E2E_WEBHOOK=1 and E2E_TEST_APP_ID",
   );
 
-  test("rotateSecret: POST /webhook-secret/rotate requires TOTP", async () => {
-    // Call without a valid TOTP cookie — should be rejected with 403 totp_required.
-    // We use a fresh unauthenticated fetch (no session cookie) to ensure the
-    // TOTP middleware fires. In the real app TOTP is separate from session auth.
-    const { cookie } = await apiLoginWithCsrf();
-    // No TOTP cookie: the endpoint should reject because requireTotpVerified fails.
-    const res = await fetch(`${API_URL}/apps/${APP_ID}/webhook-secret/rotate`, {
-      method: "POST",
-      headers: {
-        cookie,
-        // Deliberately omit any TOTP second-factor cookie.
-      },
-    });
-    // In the dev seed there is no TOTP enrolled, so requireTotpVerified passes
-    // (pass-through when no TOTP is configured). Check that the endpoint exists
-    // and returns 200 or 409 (if a prior rotation exists) — not a 404 or 500.
-    expect([200, 409], "rotate endpoint must return 200 or 409").toContain(res.status);
-  });
-
-  test("rotateSecret: first rotation returns a plain secret", async () => {
-    // Use a separate login to avoid sharing state with the TOTP test above.
-    const { cookie, csrfToken } = await apiLoginWithCsrf();
-
-    const res = await fetch(`${API_URL}/apps/${APP_ID}/webhook-secret/rotate`, {
-      method: "POST",
-      headers: { cookie, "x-csrf-token": csrfToken },
-    });
-
-    if (res.status === 409) {
-      // Cooldown active from a previous rotation within 24h — acceptable in e2e.
-      const body = (await res.json()) as { code: string };
-      expect(body.code).toBe("rotation_cooldown");
-      return;
-    }
-
-    expect(res.status, "rotation should succeed or be on cooldown").toBe(200);
-    const body = (await res.json()) as { secret: string };
-    expect(typeof body.secret, "secret must be a non-empty string").toBe("string");
-    expect(body.secret.length, "secret must be non-empty").toBeGreaterThan(0);
-  });
-
-  test("rotateSecret: second consecutive rotation within 24h returns 409 rotation_cooldown", async () => {
-    const { cookie, csrfToken } = await apiLoginWithCsrf();
-
-    // First rotation (may already be on cooldown from earlier test run).
-    const first = await fetch(`${API_URL}/apps/${APP_ID}/webhook-secret/rotate`, {
-      method: "POST",
-      headers: { cookie, "x-csrf-token": csrfToken },
-    });
-
-    if (first.status === 409) {
-      // Already in cooldown — second request must also return 409.
-      const second = await fetch(`${API_URL}/apps/${APP_ID}/webhook-secret/rotate`, {
-        method: "POST",
-        headers: { cookie, "x-csrf-token": csrfToken },
-      });
-      expect(second.status).toBe(409);
-      const body = (await second.json()) as { code: string };
-      expect(body.code).toBe("rotation_cooldown");
-      return;
-    }
-
-    expect(first.status).toBe(200);
-
-    // Second rotation immediately after: must hit cooldown.
-    const second = await fetch(`${API_URL}/apps/${APP_ID}/webhook-secret/rotate`, {
-      method: "POST",
-      headers: { cookie, "x-csrf-token": csrfToken },
-    });
-    expect(second.status).toBe(409);
-    const body = (await second.json()) as { code: string };
-    expect(body.code).toBe("rotation_cooldown");
-  });
-
-  test("rotateSecret: push with invalid signature → delivery decision=invalid_signature", async ({
+  test("push with invalid signature → delivery decision=invalid_signature", async ({
     page,
     context,
   }) => {

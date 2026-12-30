@@ -17,10 +17,10 @@ on:
         type: boolean
         default: false
 
+# Quality and database jobs run dependencies and tests. Only the jobs that
+# publish, sign or release receive write access.
 permissions:
-  contents: write
-  packages: write
-  id-token: write
+  contents: read
 
 env:
   REGISTRY: ghcr.io
@@ -198,6 +198,7 @@ jobs:
             apps/api/src/mailer.test.ts
             apps/api/src/worker/outbox-dispatcher.test.ts
             apps/api/src/worker/queue-outbox.e2e.test.ts
+            apps/api/src/worker/queue-deploy-reconciliation.pg.test.ts
             apps/api/src/worker/queue-trust.e2e.test.ts
           )
           : >/tmp/ploydok-release-api-pg.log
@@ -218,6 +219,10 @@ jobs:
        (needs.gate-policy.outputs.skip == 'true' && needs.quality.result == 'skipped' && needs.postgres-integration.result == 'skipped'))
     runs-on: ubuntu-latest
     environment: image-release
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -274,7 +279,7 @@ jobs:
           docker run --rm \
             -e TRIVY_USERNAME \
             -e TRIVY_PASSWORD \
-            aquasec/trivy:0.67.2 \
+            aquasec/trivy:0.67.2@sha256:e2b22eac59c02003d8749f5b8d9bd073b62e30fefaef5b7c8371204e0a4b0c08 \
             image --exit-code 1 --ignore-unfixed --severity CRITICAL "$IMAGE"
 
       # The installer pins this workflow's keyless Fulcio identity.
@@ -469,6 +474,9 @@ jobs:
        (needs.gate-policy.outputs.skip == 'true' && needs.gitlab-browser.result == 'skipped'))
     runs-on: ubuntu-latest
     environment: image-release
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -520,6 +528,10 @@ jobs:
     needs: [gate-policy, promote]
     runs-on: ubuntu-latest
     environment: image-release
+    permissions:
+      contents: write
+      packages: read
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

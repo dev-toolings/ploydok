@@ -7,6 +7,7 @@ import {
 } from "../cloudflare/connector"
 import { protectServiceSecrets, resolveServiceCompose } from "./service-secrets"
 import { nanoid } from "nanoid"
+import { status as GrpcStatus } from "@grpc/grpc-js"
 import { eq } from "drizzle-orm"
 import { services, projects } from "@ploydok/db"
 import {
@@ -55,11 +56,14 @@ import { ensureCaddyOnProjectNetwork } from "../caddy/attachment.js"
 import { ensureProjectNetwork, ensureProjectSwarmNetwork } from "./projects.js"
 import {
   composeToContainers,
+  composeVolumeRoot,
   type ComposeContainer,
 } from "../marketplace/compose-to-containers.js"
 import { prepareTemplateInstall } from "../marketplace/template-toml.js"
 import {
   deployPlannedComposeStack,
+  COMPOSE_AGENT_TOO_OLD,
+  composeSwarmPrefix,
   planComposeSwarmDeploy,
   plannedServiceToSpec,
   removeComposeSwarmServices,
@@ -83,6 +87,7 @@ export interface OrchestratorDeps {
     | "containerStop"
     | "containerRemove"
     | "listContainers"
+    | "servicePurge"
   > &
     DockerDependencyAgent
   db: Db
@@ -98,6 +103,10 @@ function slugify(name: string): string {
     .slice(0, 32)
 }
 
+function serviceKindToken(service: Pick<ServiceRow, "id" | "slug">): string {
+  return `svc-${service.id}-${service.slug}`.slice(0, 40)
+}
+
 /**
  * Slugs are only unique per project, so the Swarm name carries the service id:
  * a create that reports AlreadyExists can then only be this service's replay.
@@ -109,7 +118,7 @@ export function planServiceStack(
 ): PlannedComposeStack {
   return planComposeSwarmDeploy({
     compose: service.compose_raw,
-    kindToken: `svc-${service.id}-${service.slug}`.slice(0, 40),
+    kindToken: serviceKindToken(service),
     network,
     labels: {
       "ploydok.kind": "service",
@@ -166,7 +175,7 @@ export function planServiceContainers(
   })
 }
 
-function serviceRuntimeMode(
+export function serviceRuntimeMode(
   service: Pick<ServiceRow, "runtime_mode" | "container_ids" | "swarm_service_names">
 ): "docker" | "swarm" {
   // The fallback keeps rows written before the runtime_mode migration
@@ -553,6 +562,7 @@ export async function resumeServiceCreation(
             ports: agentPortsForContainer(spec),
             volumes: spec.volumes,
             command: spec.command,
+            compose: spec.runtime,
             restartPolicy: spec.restartPolicy,
             resourceLimits: undefined,
             user: spec.user ?? "",
@@ -567,6 +577,10 @@ export async function resumeServiceCreation(
               : undefined,
           })
           containerId = created.containerId
+          if (!created.composeApplied) {
+            await deps.agent.containerRemove({ containerId, force: true, removeVolumes: true })
+            throw new Error(COMPOSE_AGENT_TOO_OLD)
+          }
         }
         if (!containerId) throw new Error(`container ${spec.name} has no id`)
         containerIdsByComposeName.set(spec.composeName ?? spec.name, containerId)
@@ -803,13 +817,32 @@ export async function startService(
       await ensureCaddyOnProjectNetwork(getSharedAgent(), network)
     }
     const plan = planServiceStack({ ...svc, compose_raw: await resolveServiceCompose(svc) }, network, userId)
-    if (!svc.swarm_service_names?.length) {
-      const names = await deployPlannedComposeStack(swarm, plan)
-      await updateServiceSwarmNames(db, serviceId, names)
-    }
-    await waitForServiceStack(swarm, plan, svc.domain ? plan.entrypoint?.name : undefined)
-    if (svc.domain && plan.entrypoint) {
-      await ensureCaddyOnProjectNetwork(getSharedAgent(), network)
+    const recorded = svc.swarm_service_names ?? []
+    const names = [...new Set([...recorded, ...plan.services.map((s) => s.name)])]
+    try {
+      if (!recorded.length) {
+        // Recorded before the first Swarm side effect, so that a crash still
+        // leaves stopService the complete list.
+        await updateServiceSwarmNames(db, serviceId, names)
+        await deployPlannedComposeStack(swarm, plan)
+      }
+      await waitForServiceStack(swarm, plan, svc.domain ? plan.entrypoint?.name : undefined)
+      if (svc.domain && plan.entrypoint) {
+        await ensureCaddyOnProjectNetwork(getSharedAgent(), network)
+      }
+    } catch (error) {
+      // An existing stack belongs to another start or to a crashed one. Its
+      // names are recorded, so it can be stopped or started again.
+      if (isAlreadyExists(toAgentError(error))) throw error
+      // The status stays startable, so nothing may keep running behind it. If
+      // removal fails, the recorded names keep the stack stoppable.
+      try {
+        await removeComposeSwarmServices(swarm, names, true)
+        await updateServiceSwarmNames(db, serviceId, [])
+      } catch (cleanupError) {
+        log.error({ err: cleanupError, serviceId }, "failed start left Swarm services behind")
+      }
+      throw error
     }
     await updateServiceStatus(db, serviceId, "running")
     return
@@ -830,7 +863,13 @@ export async function stopService(
   const svc = await getServiceForUser(db, serviceId, userId)
   if (!svc)
     throw Object.assign(new Error("Service not found"), { code: "NOT_FOUND" })
-  if (svc.status !== "running") {
+  // Recorded Swarm names mean the stack may be running after a failed start.
+  // Pending and deleting stacks belong to the creation saga and to deletion.
+  const leftoverStack =
+    (svc.status === "stopped" || svc.status === "failed") &&
+    serviceRuntimeMode(svc) === "swarm" &&
+    Boolean(svc.swarm_service_names?.length)
+  if (svc.status !== "running" && !leftoverStack) {
     throw Object.assign(
       new Error(`Service is not running (current: ${svc.status})`),
       { code: "CONFLICT" }
@@ -840,7 +879,8 @@ export async function stopService(
   if (serviceRuntimeMode(svc) === "swarm") {
     const swarmNames = svc.swarm_service_names ?? []
     const swarm = deps.swarm ?? swarmAgentFromGrpc(createAgentClient())
-    await removeComposeSwarmServices(swarm, swarmNames)
+    // Strict: forgetting names after a failed removal would strand the stack.
+    await removeComposeSwarmServices(swarm, swarmNames, true)
     await updateServiceSwarmNames(db, serviceId, [])
     await updateServiceStatus(db, serviceId, "stopped")
     return
@@ -851,12 +891,42 @@ export async function stopService(
   await updateServiceStatus(db, serviceId, "stopped")
 }
 
-export async function deleteService(
+/** Directory of the volumes and files of a service, whatever its Compose says. */
+function serviceVolumeRoot(service: ServiceRow): string {
+  return composeVolumeRoot(
+    serviceRuntimeMode(service) === "swarm"
+      ? composeSwarmPrefix(serviceKindToken(service))
+      : `ploydok-svc-${service.id}`
+  )
+}
+
+function serviceImages(service: ServiceRow): string[] {
+  try {
+    return [
+      ...new Set(
+        composeToContainers({
+          compose: service.compose_raw,
+          servicePrefix: "purge",
+          network: "purge",
+        }).map(({ image }) => image)
+      ),
+    ]
+  } catch {
+    // A Compose file refused by the current rules only leaves its images behind.
+    return []
+  }
+}
+
+/**
+ * Stops everything a service runs and returns the step that erases what it
+ * leaves on the host. Any failure throws before data is lost, so the caller
+ * keeps the record and the deletion can be started again.
+ */
+export async function removeServiceRuntime(
   deps: OrchestratorDeps,
   userId: string,
-  serviceId: string,
-  { strict = false }: { strict?: boolean } = {}
-): Promise<void> {
+  serviceId: string
+): Promise<() => Promise<void>> {
   const { agent, db } = deps
   const caddy = deps.caddy ?? getSharedCaddy()
 
@@ -871,12 +941,12 @@ export async function deleteService(
     const client = deps.swarm ? undefined : createAgentClient()
     try {
       const swarm = deps.swarm ?? swarmAgentFromGrpc(client!)
-      await removeComposeSwarmServices(swarm, swarmNames, strict)
-      if (strict && client && swarmNames.length > 0) {
+      await removeComposeSwarmServices(swarm, swarmNames, true)
+      if (client && swarmNames.length > 0) {
         // Swarm acknowledges removal before its tasks leave the overlay.
         const { waitForAppContainersGone } = await import("../worker/swarm-runner.js")
         const { gone } = await waitForAppContainersGone({
-          agent: client, appId: serviceId, serviceNames: swarmNames,
+          agent: client, appId: serviceId, serviceNames: swarmNames, kind: "service",
         })
         if (!gone) throw new Error("Service tasks still running")
       }
@@ -885,29 +955,57 @@ export async function deleteService(
     }
   }
 
-  for (const containerId of serviceRuntimeMode(svc) === "docker" ? svc.container_ids ?? [] : []) {
+  const containerIds = serviceRuntimeMode(svc) === "docker" ? svc.container_ids ?? [] : []
+  for (const containerId of containerIds) {
     try {
       await agent.containerStop({ containerId, timeoutSeconds: 10 })
     } catch (err) {
+      if (isNotFound(toAgentError(err))) continue
+      // Docker can reject stop for an already stopped container.
+      const state = await agent.inspectContainerHealth?.({ containerId })
+      // A failed inspection also reports running=false, with an empty state.
+      if (!state?.containerMissing && !(state?.running === false && state.state)) throw err
       log.warn({ err, containerId }, "container stop warning during delete")
-    }
-    try {
-      await agent.containerRemove({
-        containerId,
-        force: true,
-        removeVolumes: true,
-      })
-    } catch (err) {
-      if (strict && !isNotFound(toAgentError(err))) throw err
-      log.warn({ err, containerId }, "container remove warning during delete")
     }
   }
 
-  await removeServiceRoute(caddy, serviceId).catch((err) => {
-    if (strict) throw err
-    log.warn({ err, serviceId }, "Caddy route removal failed during delete")
-  })
+  await removeServiceRoute(caddy, serviceId)
 
-  await db.delete(services).where(eq(services.id, serviceId))
-  log.info({ serviceId, name: svc.name }, "service deleted")
+  return async () => {
+    for (const containerId of containerIds) {
+      try {
+        await agent.containerRemove({ containerId, force: true, removeVolumes: true })
+      } catch (err) {
+        if (!isNotFound(toAgentError(err))) throw err
+      }
+    }
+    try {
+      await agent.servicePurge({
+        serviceId,
+        volumeRoot: serviceVolumeRoot(svc),
+        images: serviceImages(svc),
+      })
+    } catch (err) {
+      if (toAgentError(err).code === GrpcStatus.UNIMPLEMENTED) throw new Error(COMPOSE_AGENT_TOO_OLD)
+      throw err
+    }
+  }
+}
+
+export async function deleteService(
+  deps: OrchestratorDeps,
+  userId: string,
+  serviceId: string
+): Promise<void> {
+  try {
+    const eraseData = await removeServiceRuntime(deps, userId, serviceId)
+    await eraseData()
+  } catch (err) {
+    // The service stays listed, in a state that allows another attempt.
+    if ((err as { code?: string }).code !== "NOT_FOUND")
+      await updateServiceStatus(deps.db, serviceId, "failed")
+    throw err
+  }
+  await deps.db.delete(services).where(eq(services.id, serviceId))
+  log.info({ serviceId }, "service deleted")
 }

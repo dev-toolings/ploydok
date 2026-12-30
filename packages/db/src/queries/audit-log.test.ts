@@ -6,8 +6,11 @@ import { migrate } from "drizzle-orm/postgres-js/migrator"
 import { join } from "node:path"
 import { createHash } from "node:crypto"
 import { createDb } from "../client"
-import { users } from "../schema"
+import { asc, isNotNull } from "drizzle-orm"
+import { audit_log, users } from "../schema"
+import { insertAuditLog } from "./apps"
 import {
+  insertAuditEntry,
   insertAuditLogSigned,
   getAuditChainTail,
   getLatestAnchor,
@@ -23,6 +26,25 @@ if (skip) {
     "[audit-log.test] PLOYDOK_TEST_PG_URL not set — skipping Postgres tests"
   )
 }
+
+it("nothing but the chained writer inserts into audit_log", async () => {
+  const root = join(import.meta.dir, "../../../..")
+  const offenders: string[] = []
+  for (const dir of ["packages/db/src", "apps/api/src"]) {
+    for await (const file of new Bun.Glob("**/*.ts").scan(join(root, dir))) {
+      if (file.endsWith(".test.ts") || file === "queries/audit-log.ts") continue
+      const source = await Bun.file(join(root, dir, file)).text()
+      if (
+        /\.insert\(\s*(\w+\.)?audit_log\s*\)|insert\s+into\s+"?audit_log\b/i.test(
+          source
+        )
+      ) {
+        offenders.push(`${dir}/${file}: use insertAuditEntry()`)
+      }
+    }
+  }
+  expect(offenders).toEqual([])
+})
 
 describe.skipIf(skip)("audit-log queries", () => {
   const db = createDb(PG_URL!)
@@ -166,5 +188,101 @@ describe.skipIf(skip)("audit-log queries", () => {
     // this file already extended the chain.
     expect(lines[8]).toMatch(/^(-|[a-f0-9]{64})$/)
     expect(lines[9]).toMatch(/^[a-f0-9]{64}$/) // hash
+  })
+
+  const entry = (action: string, user_id: string = userId) => ({
+    user_id,
+    action,
+    target_type: "test",
+    target_id: "chain",
+    metadata: JSON.stringify({ action }),
+    created_at: new Date(),
+  })
+
+  async function expectUnbrokenChain() {
+    const rows = await db
+      .select()
+      .from(audit_log)
+      .where(isNotNull(audit_log.hash))
+      .orderBy(asc(audit_log.id))
+    let prev: string | null = null
+    for (const row of rows) {
+      expect(row.prev_hash).toBe(prev)
+      expect(row.hash).toBe(
+        createHash("sha256")
+          .update(
+            `${prev ?? ""}${row.action}|${row.target_type}|${row.target_id}|${row.metadata}`
+          )
+          .digest("hex")
+      )
+      prev = row.hash
+    }
+    return rows
+  }
+
+  it("parallel writers from several pools and transactions give one chain", async () => {
+    const otherDb = createDb(PG_URL!)
+    const writes = Array.from({ length: 200 }, (_, i) => {
+      const e = entry(`chain.parallel.${i}`)
+      if (i % 4 === 0) return insertAuditEntry(otherDb, e)
+      if (i % 4 === 1) {
+        return otherDb.transaction((tx) => insertAuditEntry(tx, e))
+      }
+      if (i % 4 === 2) return insertAuditLog(db, e)
+      return insertAuditLogSigned(db, e, async () => null)
+    })
+    await Promise.all(writes)
+
+    const rows = await expectUnbrokenChain()
+    expect(
+      rows.filter((row) => row.action.startsWith("chain.parallel."))
+    ).toHaveLength(200)
+  })
+
+  it("resumes the chain after rows written without a hash", async () => {
+    const before = await insertAuditEntry(db, entry("chain.before"))
+    await db.insert(audit_log).values(entry("chain.legacy"))
+    const after = await insertAuditEntry(db, entry("chain.after"))
+    expect(after.prev_hash).toBe(before.hash)
+    await expectUnbrokenChain()
+  })
+
+  it("rolls back with the caller's transaction", async () => {
+    await expect(
+      db.transaction(async (tx) => {
+        await insertAuditEntry(tx, entry("chain.rolledback"))
+        throw new Error("abort")
+      })
+    ).rejects.toThrow("abort")
+    const rows = await expectUnbrokenChain()
+    expect(rows.some((row) => row.action === "chain.rolledback")).toBe(false)
+  })
+
+  it("rejects only the invalid entry of a burst", async () => {
+    const results = await Promise.allSettled(
+      Array.from({ length: 20 }, (_, i) =>
+        insertAuditEntry(
+          db,
+          entry(`chain.burst.${i}`, i === 10 ? "no-such-user" : userId)
+        )
+      )
+    )
+    expect(results.map((r) => r.status === "rejected")).toEqual(
+      Array.from({ length: 20 }, (_, i) => i === 10)
+    )
+    await expectUnbrokenChain()
+  })
+
+  it("does not hold the chain lock while the signer runs", async () => {
+    let release = () => {}
+    const blocked = new Promise<void>((resolve) => (release = resolve))
+    const signed = insertAuditLogSigned(db, entry("chain.slow"), async () => {
+      await blocked
+      return { signature: "late", keyId: "key" }
+    })
+    // Would hang until the test times out if the signer held the lock.
+    await insertAuditEntry(createDb(PG_URL!), entry("chain.meanwhile"))
+    release()
+    expect((await signed)?.signature).toBe("late")
   })
 })

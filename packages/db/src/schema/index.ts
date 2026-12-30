@@ -19,7 +19,7 @@ export type { EnvVarRow, EnvVarInsert } from "./env-vars"
 export { eventWebhooks } from "./event-webhooks"
 export { audit_log, audit_anchors } from "./audit-log"
 export { backup_codes } from "./backup-codes"
-export { builds } from "./builds"
+export { builds, type BuildRelease } from "./builds"
 export { app_deploy_leases } from "./app-deploy-leases"
 export { github_app } from "./github_app"
 export { github_installation_users } from "./github-installation-users"
@@ -96,6 +96,8 @@ export type { AppDeleteJobRow, AppDeleteJobInsert } from "./app-delete-jobs"
 export {
   app_cloudflare_cdn,
   cloudflare_connections,
+  cloudflare_oauth_client,
+  cloudflare_oauth_grants,
   cloudflare_tunnels,
   cloudflare_tunnel_routes,
 } from "./cloudflare-cdn"
@@ -104,6 +106,7 @@ export type {
   AppCloudflareCdnRow,
   CloudflareConnectionInsert,
   CloudflareConnectionRow,
+  CloudflareOAuthGrantRow,
 } from "./cloudflare-cdn"
 export { provider_credentials } from "./provider-credentials"
 export type {

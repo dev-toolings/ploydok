@@ -88,6 +88,34 @@ export interface GitProvider {
 }
 
 // ---------------------------------------------------------------------------
+// GitHub source status: what GitHub reports about an app's repository
+// ---------------------------------------------------------------------------
+
+export interface GitHubHookDelivery {
+  /** A string: GitHub delivery ids exceed the safe integer range. */
+  id: string
+  event: string
+  deliveredAt: string
+  /** True once one attempt succeeded, redeliveries included. */
+  delivered: boolean
+  statusCode: number | null
+  /** GitHub's own wording, e.g. "timed out". */
+  status: string
+}
+
+export interface GitHubSourceStatus {
+  access:
+    | "ok"
+    | "installation_missing"
+    | "installation_suspended"
+    | "repository_missing"
+    | "branch_missing"
+  repositoryUrl: string | null
+  /** Null when the repository is out of reach; a null URL means no webhook. */
+  webhook: { url: string | null; deliveries: GitHubHookDelivery[] } | null
+}
+
+// ---------------------------------------------------------------------------
 // Webhook parsing — shared contract for provider-agnostic push handler
 // ---------------------------------------------------------------------------
 

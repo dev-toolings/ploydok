@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
-import { Link, createFileRoute } from "@tanstack/react-router"
+import { createFileRoute } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
-import { RiArrowRightLine, RiRefreshLine } from "@remixicon/react"
+import { RiRefreshLine } from "@remixicon/react"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import { Skeleton } from "@workspace/ui/components/skeleton"
@@ -12,96 +12,49 @@ import {
   TabsList,
   TabsTrigger,
 } from "@workspace/ui/components/tabs"
-import { ShellPage, ShellPanel } from "../../../../components/layout/AppShell"
+import { ShellPage } from "../../../../components/layout/AppShell"
+import { ApplicationsPanel } from "../../../../components/cloudflare/ApplicationsPanel"
 import { Choice, Problem } from "../../../../components/cloudflare/Controls"
-import { ConnectionPanel } from "../../../../components/cloudflare/ConnectionPanel"
+import { ConnectWelcome } from "../../../../components/cloudflare/ConnectWelcome"
+import { ConnectionSheet } from "../../../../components/cloudflare/ConnectionSheet"
 import { DnsPanel } from "../../../../components/cloudflare/DnsPanel"
 import { TunnelPanel } from "../../../../components/cloudflare/TunnelPanel"
 import { createPageHead } from "../../../../lib/page-metadata"
+import { ApiError } from "../../../../lib/api"
 import { useCloudflareConnection, useZones } from "../../../../lib/cloudflare"
-import { useStorageDestinations } from "../../../../lib/storage-destinations"
 import { useMembers } from "../../../../lib/memberships"
-import type { CloudflareZone } from "@ploydok/shared"
+import type {
+  CloudflareConnection,
+  CloudflareFeature,
+  CloudflareZone,
+} from "@ploydok/shared"
 
-const sections = ["connection", "dns", "tunnels", "r2"] as const
+const sections = ["applications", "dns", "tunnels"] as const
 type Section = (typeof sections)[number]
 
 export const Route = createFileRoute("/_authed/orgs/$orgSlug/cloudflare")({
   head: createPageHead("cloudflare"),
-  validateSearch: (search: Record<string, unknown>): { tab?: Section } => {
-    const tab = sections.find((s) => s === search.tab)
-    return tab ? { tab } : {}
+  validateSearch: (
+    search: Record<string, unknown>
+  ): {
+    /** `connection` opens the connection panel over the applications. */
+    tab?: Section | "connection"
+    manage?: true
+    error?: string
+  } => {
+    const tab = [...sections, "connection" as const].find(
+      (s) => s === search.tab
+    )
+    // Set by the OAuth return page. Only our own codes are displayed.
+    const error = /^CF_[A-Z_]+$/.exec(String(search.error))?.[0]
+    return {
+      ...(tab ? { tab } : {}),
+      ...(search.manage === true ? { manage: true } : {}),
+      ...(error ? { error } : {}),
+    }
   },
   component: CloudflarePage,
 })
-
-function R2Panel({ org }: { org: string }) {
-  const { t } = useTranslation("cloudflare")
-  const data = useStorageDestinations(org)
-  const buckets = data.data?.filter((d) => d.provider === "cloudflare-r2") ?? []
-  return (
-    <ShellPanel
-      title={t("r2Title")}
-      description={t("r2Hint")}
-      action={
-        <Button asChild size="sm">
-          <Link
-            to="/orgs/$orgSlug/storage"
-            params={{ orgSlug: org }}
-            search={{ provider: "cloudflare-r2" }}
-          >
-            {t("r2Connect")}
-            <RiArrowRightLine aria-hidden="true" />
-          </Link>
-        </Button>
-      }
-    >
-      {data.isLoading ? (
-        <Skeleton aria-busy="true" className="h-20" />
-      ) : data.error ? (
-        <Problem
-          error={data.error}
-          retry={() => void data.refetch()}
-          busy={data.isFetching}
-        />
-      ) : !buckets.length ? (
-        <p className="rounded-lg bg-panel-inset p-5 text-center text-sm text-muted-foreground">
-          {t("r2Empty")}
-        </p>
-      ) : (
-        <ul className="divide-y divide-border">
-          {buckets.map((d) => (
-            <li
-              key={d.id}
-              className="flex flex-wrap items-center justify-between gap-3 py-3"
-            >
-              <div className="min-w-0">
-                <p className="font-medium break-all">{d.name}</p>
-                <p className="font-mono text-xs break-all text-muted-foreground">
-                  {d.bucket}
-                </p>
-              </div>
-              <Badge
-                variant={
-                  d.lastTestStatus === "failure" ? "destructive" : "outline"
-                }
-              >
-                {t("r2Status." + (d.lastTestStatus ?? "unknown"))}
-              </Badge>
-            </li>
-          ))}
-        </ul>
-      )}
-      <Link
-        className="mt-4 inline-block text-sm font-medium underline underline-offset-2"
-        to="/orgs/$orgSlug/storage"
-        params={{ orgSlug: org }}
-      >
-        {t("manageR2")}
-      </Link>
-    </ShellPanel>
-  )
-}
 
 function ZoneSelector({
   zones,
@@ -154,25 +107,51 @@ function ZoneSelector({
   )
 }
 
+/** Says what is missing and opens the panel that fixes it. */
+function AccessNotice({
+  message,
+  action,
+  onAction,
+}: {
+  message: string
+  action: string
+  onAction: () => void
+}) {
+  return (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-panel p-4"
+    >
+      <p className="max-w-2xl min-w-0 flex-1 basis-72 text-sm leading-6">
+        {message}
+      </p>
+      <Button type="button" size="sm" onClick={onAction}>
+        {action}
+      </Button>
+    </div>
+  )
+}
+
 function CloudflarePage() {
   const { orgSlug } = Route.useParams()
-  const { tab = "connection" } = Route.useSearch()
+  const { error: returned } = Route.useSearch()
   const { t } = useTranslation("cloudflare")
-  const navigate = Route.useNavigate()
   const members = useMembers(orgSlug)
   const owner =
     members.data?.members.some((m) => m.is_me && m.role === "owner") ?? false
   const connection = useCloudflareConnection(orgSlug, owner)
-  const connected = !!connection.data?.connected
-  const zones = useZones(orgSlug, owner && connected)
-  const available = connected ? (zones.data ?? []) : []
-  const [selected, setSelected] = React.useState("")
-  const zone = available.find((z) => z.id === selected) ?? available.at(0)
-  const account = zone?.accountId ?? connection.data?.accountId ?? ""
+  if (connection.data?.connected)
+    return (
+      <ConnectedPage
+        key={orgSlug}
+        orgSlug={orgSlug}
+        connection={connection.data}
+      />
+    )
   return (
-    <ShellPage title={t("title")} description={t("description")}>
+    <ShellPage title={t("title")}>
       {members.isLoading || connection.isLoading ? (
-        <Skeleton className="h-48" aria-busy="true" />
+        <Skeleton className="h-72" aria-busy="true" />
       ) : members.error || connection.error ? (
         <Problem
           error={members.error ?? connection.error}
@@ -181,88 +160,196 @@ function CloudflarePage() {
             void (members.error ? members.refetch() : connection.refetch())
           }
         />
-      ) : !owner ? (
+      ) : !owner || !connection.data ? (
         <p role="alert" className="text-sm text-muted-foreground">
           {t("ownerOnly")}
         </p>
       ) : (
-        <Tabs
-          value={tab}
-          onValueChange={(value) =>
-            void navigate({ search: { tab: value as Section } })
-          }
-          className="min-w-0 gap-5"
-        >
-          <TabsList
-            variant="line"
-            className="justify-start gap-x-3 border-b border-border"
-            aria-label={t("title")}
-          >
-            {sections.map((s) => (
-              <TabsTrigger key={s} value={s}>
-                {t("tabs." + s)}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-          {zones.error && connected && tab !== "r2" && (
-            <Problem
-              error={zones.error}
-              retry={() => void zones.refetch()}
-              busy={zones.isFetching}
-            />
-          )}
-          {zone && tab !== "r2" && (
-            <ZoneSelector
-              zone={zone}
-              zones={available}
-              setZone={setSelected}
-              refresh={zones.refetch}
-            />
-          )}
-          <TabsContent value="connection">
-            <ConnectionPanel
-              key={orgSlug}
-              org={orgSlug}
-              connected={connected}
-              accountId={connection.data?.accountId ?? null}
-              zones={available}
-            />
-          </TabsContent>
-          <TabsContent value="dns">
-            {zones.isLoading ? (
-              <Skeleton aria-busy="true" className="h-40" />
-            ) : zone ? (
-              <DnsPanel key={zone.id} org={orgSlug} zone={zone} />
-            ) : (
-              <ShellPanel
-                title={t("tabs.dns")}
-                description={t(connected ? "noZones" : "connectFirst")}
-              >
-                <Button asChild size="sm">
-                  <Link
-                    to="/orgs/$orgSlug/cloudflare"
-                    params={{ orgSlug }}
-                    search={{ tab: "connection" }}
-                  >
-                    {t("tabs.connection")}
-                  </Link>
-                </Button>
-              </ShellPanel>
-            )}
-          </TabsContent>
-          <TabsContent value="tunnels">
-            <TunnelPanel
-              key={orgSlug + account}
-              org={orgSlug}
-              accountId={account}
-              zones={available.filter((z) => z.accountId === account)}
-            />
-          </TabsContent>
-          <TabsContent value="r2">
-            <R2Panel org={orgSlug} />
-          </TabsContent>
-        </Tabs>
+        <>
+          <Problem error={returned} />
+          <ConnectWelcome
+            key={orgSlug}
+            org={orgSlug}
+            client={connection.data.client}
+          />
+        </>
       )}
+    </ShellPage>
+  )
+}
+
+function ConnectedPage({
+  orgSlug,
+  connection,
+}: {
+  orgSlug: string
+  connection: CloudflareConnection
+}) {
+  const search = Route.useSearch()
+  const { t } = useTranslation("cloudflare")
+  const navigate = Route.useNavigate()
+  const { oauth } = connection
+  const zones = useZones(orgSlug, oauth?.status !== "expired")
+  // Cloudflare can end the grant between two reads of the connection.
+  const expired =
+    oauth?.status === "expired" ||
+    (zones.error instanceof ApiError && zones.error.code === "CF_RECONNECT")
+  const available = expired ? [] : (zones.data ?? [])
+  const tab =
+    search.tab && search.tab !== "connection" ? search.tab : "applications"
+  const managing = search.manage === true || search.tab === "connection"
+  const manage = (open: boolean) =>
+    void navigate({
+      search: { tab, ...(open ? { manage: true } : {}) },
+      replace: !open,
+    })
+  const manageButton = React.useRef<HTMLButtonElement>(null)
+  const [selected, setSelected] = React.useState("")
+  const zone = available.find((z) => z.id === selected) ?? available.at(0)
+  const accounts = [
+    ...new Map(
+      available.flatMap((z) =>
+        z.accountId ? [[z.accountId, z.accountName ?? z.accountId]] : []
+      )
+    ),
+  ].map(([value, label]) => ({ value, label }))
+  const [chosenAccount, setChosenAccount] = React.useState("")
+  const account =
+    accounts.find((a) => a.value === chosenAccount)?.value ??
+    accounts.at(0)?.value ??
+    ""
+  // An API token does not tell its permissions: Cloudflare answers for it.
+  const allowed = (feature: CloudflareFeature) =>
+    !oauth || oauth.features.includes(feature)
+  const summary = expired
+    ? t("details.expired")
+    : available.length
+      ? t("summary", {
+          count: available.length,
+          account: accounts.map((a) => a.label).join(", "),
+        })
+      : zones.isLoading
+        ? (
+            <span
+              aria-busy="true"
+              className="inline-block h-4 w-56 max-w-full rounded-md align-middle skeleton-surface"
+            />
+          )
+        : undefined
+  return (
+    <ShellPage
+      title={t("title")}
+      {...(summary ? { description: summary } : {})}
+      actions={
+        <Button
+          ref={manageButton}
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => manage(true)}
+        >
+          {t("manageTitle")}
+        </Button>
+      }
+    >
+      <Problem error={search.error} />
+      {expired ? (
+        <AccessNotice
+          message={t("oauth.expired")}
+          action={t("oauth.reconnect")}
+          onAction={() => manage(true)}
+        />
+      ) : (
+        <Problem
+          error={zones.error}
+          retry={() => void zones.refetch()}
+          busy={zones.isFetching}
+        />
+      )}
+      <Tabs
+        value={tab}
+        onValueChange={(value) =>
+          void navigate({ search: { tab: value as Section } })
+        }
+        className="flex min-w-0 flex-col gap-4"
+      >
+        <TabsList aria-label={t("title")}>
+          {sections.map((s) => (
+            <TabsTrigger key={s} value={s}>
+              {t("tabs." + s)}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <TabsContent value="applications">
+          <ApplicationsPanel org={orgSlug} zones={available} />
+        </TabsContent>
+        <TabsContent value="dns" className="space-y-4">
+          {zones.isLoading ? (
+            <Skeleton aria-busy="true" className="h-40" />
+          ) : zone ? (
+            <>
+              <ZoneSelector
+                zone={zone}
+                zones={available}
+                setZone={setSelected}
+                refresh={zones.refetch}
+              />
+              <DnsPanel key={zone.id} org={orgSlug} zone={zone} />
+            </>
+          ) : expired ? (
+            <p className="text-sm text-muted-foreground">
+              {t("oauth.unavailable")}
+            </p>
+          ) : (
+            !zones.error && (
+              <AccessNotice
+                message={t("noZones")}
+                action={t("manageTitle")}
+                onAction={() => manage(true)}
+              />
+            )
+          )}
+        </TabsContent>
+        <TabsContent value="tunnels" className="space-y-4">
+          {!expired && !allowed("tunnels") && (
+            <AccessNotice
+              message={t("oauth.missing", {
+                feature: t("feature.tunnels.title"),
+              })}
+              action={t("oauth.add")}
+              onAction={() => manage(true)}
+            />
+          )}
+          {accounts.length > 1 && allowed("tunnels") && (
+            <div className="sm:max-w-sm">
+              <Choice
+                label={t("account")}
+                value={account}
+                onChange={setChosenAccount}
+                options={accounts}
+              />
+            </div>
+          )}
+          <TunnelPanel
+            key={account}
+            org={orgSlug}
+            accountId={allowed("tunnels") ? account : ""}
+            zones={available.filter((z) => z.accountId === account)}
+          />
+        </TabsContent>
+      </Tabs>
+      <ConnectionSheet
+        org={orgSlug}
+        connection={
+          expired && oauth
+            ? { ...connection, oauth: { ...oauth, status: "expired" } }
+            : connection
+        }
+        zones={available}
+        open={managing}
+        onOpenChange={manage}
+        opener={manageButton}
+      />
     </ShellPage>
   )
 }

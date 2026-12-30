@@ -31,8 +31,13 @@ import { cn } from "@workspace/ui/lib/utils"
 import {
   AppRuntimeSettingsSchema,
   CommandSchema,
+  FailureActionSchema,
+  HealthcheckIntervalSchema,
   HealthcheckPathSchema,
   HealthcheckPortSchema,
+  HealthcheckRetriesSchema,
+  HealthcheckStartPeriodSchema,
+  HealthcheckTimeoutSchema,
   NIXPACKS_SUPPORTED_PHP_VERSIONS_LABEL,
   RuntimePortSchema,
 } from "@ploydok/shared"
@@ -43,10 +48,17 @@ import { ReadOnlyValue } from "./ReadOnlyValue"
 import type { Stack } from "@ploydok/shared"
 import type { AppDetail, AppSettingsPatch } from "../../lib/apps"
 
+type TimingKey =
+  | "healthcheckStartPeriodS"
+  | "healthcheckIntervalS"
+  | "healthcheckTimeoutS"
+  | "healthcheckRetries"
+
 type StringPatchKey = Exclude<
   keyof AppSettingsPatch,
   | "runtimePort"
   | "healthcheckPort"
+  | TimingKey
   | "autoDeployEnabled"
   | "postCommitStatus"
   | "coalescePushes"
@@ -92,6 +104,36 @@ const PHP_STACKS = new Set<Stack>(["laravel", "symfony", "php"])
 const replicasSchema = AppRuntimeSettingsSchema.shape.replicas.removeDefault()
 const graceSchema =
   AppRuntimeSettingsSchema.shape.stopGracePeriodS.removeDefault()
+const delaySchema = AppRuntimeSettingsSchema.shape.updateDelayS.removeDefault()
+
+const TIMING_FIELDS: Array<{
+  key: TimingKey
+  label: string
+  hint?: string
+  schema: typeof RuntimePortSchema
+}> = [
+  {
+    key: "healthcheckStartPeriodS",
+    label: "build.startPeriod",
+    hint: "build.startPeriodHint",
+    schema: HealthcheckStartPeriodSchema,
+  },
+  {
+    key: "healthcheckIntervalS",
+    label: "build.healthInterval",
+    schema: HealthcheckIntervalSchema,
+  },
+  {
+    key: "healthcheckTimeoutS",
+    label: "build.healthTimeout",
+    schema: HealthcheckTimeoutSchema,
+  },
+  {
+    key: "healthcheckRetries",
+    label: "build.healthRetries",
+    schema: HealthcheckRetriesSchema,
+  },
+]
 
 function getBuildRuntimePlaceholders(
   stack: Stack | undefined,
@@ -134,7 +176,7 @@ function getBuildRuntimePlaceholders(
 
 function buildFields(
   placeholders: BuildRuntimePlaceholders,
-  isStatic: boolean,
+  buildMethod: string,
   t: (key: string) => string
 ): Array<FieldDef> {
   const buildMethodOptions: Array<FieldOption> = [
@@ -142,6 +184,7 @@ function buildFields(
     { value: "dockerfile", label: t("create.dockerfile") },
     { value: "nixpacks", label: t("create.nixpacks") },
     { value: "static", label: t("create.staticSite") },
+    { value: "compose", label: t("create.compose") },
   ]
   const base: Array<FieldDef> = [
     {
@@ -165,56 +208,11 @@ function buildFields(
     },
   ]
 
-  if (isStatic) {
-    return [
-      ...base,
-      {
-        key: "nodeVersion",
-        label: "Node version",
-        placeholder: placeholders.nodeVersion,
-        mono: true,
-      },
-      {
-        key: "installCommand",
-        label: t("create.installCommand"),
-        placeholder: placeholders.installCommand,
-        mono: true,
-      },
-      {
-        key: "buildCommand",
-        label: t("create.buildCommand"),
-        placeholder: placeholders.buildCommand,
-        mono: true,
-      },
-      {
-        key: "staticOutputDir",
-        label: t("create.outputDir"),
-        placeholder: placeholders.staticOutputDir,
-        mono: true,
-      },
-    ]
-  }
+  // Only the settings the selected method reads: a Dockerfile build ignores
+  // Nixpacks options, and a Compose file carries its own commands and checks.
+  if (buildMethod === "compose") return base
 
-  return [
-    ...base,
-    {
-      key: "dockerfilePath",
-      label: "Dockerfile path",
-      placeholder: placeholders.dockerfilePath,
-      mono: true,
-    },
-    {
-      key: "nixpacksConfigPath",
-      label: "Nixpacks config",
-      placeholder: placeholders.nixpacksConfigPath,
-      mono: true,
-    },
-    {
-      key: "nodeVersion",
-      label: "Node version",
-      placeholder: placeholders.nodeVersion,
-      mono: true,
-    },
+  const commands: Array<FieldDef> = [
     {
       key: "installCommand",
       label: t("create.installCommand"),
@@ -227,18 +225,53 @@ function buildFields(
       placeholder: placeholders.buildCommand,
       mono: true,
     },
+  ]
+  if (buildMethod === "static") {
+    return [
+      ...base,
+      ...commands,
+      {
+        key: "staticOutputDir",
+        label: t("create.outputDir"),
+        placeholder: placeholders.staticOutputDir,
+        mono: true,
+      },
+    ]
+  }
+
+  const dockerfile: Array<FieldDef> = [
+    {
+      key: "dockerfilePath",
+      label: t("build.dockerfilePath"),
+      placeholder: placeholders.dockerfilePath,
+      mono: true,
+    },
+  ]
+  const nixpacks: Array<FieldDef> = [
+    {
+      key: "nixpacksConfigPath",
+      label: t("build.nixpacksConfig"),
+      placeholder: placeholders.nixpacksConfigPath,
+      mono: true,
+    },
+    {
+      key: "nodeVersion",
+      label: t("build.nodeVersion"),
+      placeholder: placeholders.nodeVersion,
+      mono: true,
+    },
+    ...commands,
     {
       key: "startCommand",
       label: t("create.startCommand"),
       placeholder: placeholders.startCommand,
       mono: true,
     },
-    {
-      key: "healthcheckPath",
-      label: t("build.healthcheckPath"),
-      placeholder: placeholders.healthcheckPath,
-      mono: true,
-    },
+  ]
+  return [
+    ...base,
+    ...(buildMethod === "nixpacks" ? [] : dockerfile),
+    ...(buildMethod === "dockerfile" ? [] : nixpacks),
   ]
 }
 
@@ -265,19 +298,35 @@ export function AppBuildRuntimeSettings({
     formDataFromApp(app)
   )
   const selectedBuildMethod = formData.buildMethod ?? app.buildMethod
+  const isImage = app.gitProvider === "image"
   const isStatic = selectedBuildMethod === "static"
-  const showStopGrace =
-    !isStatic &&
-    selectedBuildMethod !== "compose" &&
-    formData.runtime?.runtimeMode === "swarm"
+  // One container described by these settings, unlike a Compose stack.
+  const isContainer = !isStatic && selectedBuildMethod !== "compose"
+  const invalidTimings = isContainer
+    ? TIMING_FIELDS.filter(
+        ({ key, schema }) => !schema.safeParse(formData[key]).success
+      ).map(({ key }) => key)
+    : []
+  const invalidDelay =
+    isContainer &&
+    !delaySchema.safeParse(formData.runtime?.updateDelayS).success
   const invalidGrace =
-    showStopGrace &&
+    isContainer &&
     !graceSchema.safeParse(formData.runtime?.stopGracePeriodS).success
   const invalidReplicas =
     !isStatic && !replicasSchema.safeParse(formData.runtime?.replicas).success
   const fields = React.useMemo(
-    () => buildFields(placeholders, isStatic, t),
-    [isStatic, placeholders, t]
+    () =>
+      isImage
+        ? []
+        : buildFields(
+            placeholders,
+            selectedBuildMethod === "docker"
+              ? "dockerfile"
+              : (selectedBuildMethod ?? "auto"),
+            t
+          ),
+    [isImage, placeholders, selectedBuildMethod, t]
   )
   const showPhpNixpacksSupport =
     Boolean(detectedStack && PHP_STACKS.has(detectedStack)) &&
@@ -288,6 +337,12 @@ export function AppBuildRuntimeSettings({
   React.useEffect(() => {
     setFormData(formDataFromApp(app))
   }, [app])
+
+  const setRuntime = (patch: NonNullable<AppSettingsPatch["runtime"]>): void =>
+    setFormData((previous) => ({
+      ...previous,
+      runtime: { ...previous.runtime, ...patch },
+    }))
 
   const resetForm = (): void => {
     setFormData(formDataFromApp(app))
@@ -306,12 +361,12 @@ export function AppBuildRuntimeSettings({
       return
     }
     try {
-      const { stopGracePeriodS, ...runtime } = formData.runtime ?? {}
+      const { replicas, ...rollout } = formData.runtime ?? {}
       await update.mutateAsync({
         ...formData,
         runtime: isStatic
           ? undefined
-          : { ...runtime, ...(showStopGrace && { stopGracePeriodS }) },
+          : { replicas, ...(isContainer && rollout) },
       })
       setEditing(false)
     } catch (err) {
@@ -392,47 +447,79 @@ export function AppBuildRuntimeSettings({
           />
         ) : (
           <>
-            <NumberField
-              inputId="setting-runtime-port"
-              label={t("build.runtimePort")}
-              placeholder={placeholders.runtimePort}
-              value={formData.runtimePort ?? null}
-              editing={editing}
-              onChange={(value) =>
-                setFormData((previous) => ({ ...previous, runtimePort: value }))
-              }
-            />
+            {isContainer ? (
+              <>
+                <NumberField
+                  inputId="setting-runtime-port"
+                  label={t("build.runtimePort")}
+                  placeholder={placeholders.runtimePort}
+                  value={formData.runtimePort ?? null}
+                  editing={editing}
+                  onChange={(value) =>
+                    setFormData((previous) => ({
+                      ...previous,
+                      runtimePort: value,
+                    }))
+                  }
+                />
 
-            <NumberField
-              inputId="setting-healthcheck-port"
-              label={t("build.healthcheckPort")}
-              hint={t("build.healthcheckPortHint")}
-              placeholder={placeholders.healthcheckPort}
-              value={formData.healthcheckPort ?? null}
-              editing={editing}
-              onChange={(value) =>
-                setFormData((previous) => ({
-                  ...previous,
-                  healthcheckPort: value,
-                }))
-              }
-            />
+                <SettingsField
+                  field={{
+                    key: "healthcheckPath",
+                    label: t("build.healthcheckPath"),
+                    placeholder: placeholders.healthcheckPath,
+                    mono: true,
+                  }}
+                  value={formData.healthcheckPath ?? ""}
+                  editing={editing}
+                  onChange={(value) =>
+                    setFormData((previous) => ({
+                      ...previous,
+                      healthcheckPath: value || undefined,
+                    }))
+                  }
+                />
 
-            <RuntimeSelectField
-              inputId="setting-runtime-mode"
-              label={t("build.runtimeMode")}
-              value={formData.runtime?.runtimeMode ?? "swarm"}
-              editing={editing}
-              onChange={(value) =>
-                setFormData((previous) => ({
-                  ...previous,
-                  runtime: {
-                    ...previous.runtime,
-                    runtimeMode: value as "docker" | "swarm",
-                  },
-                }))
-              }
-            />
+                <NumberField
+                  inputId="setting-healthcheck-port"
+                  label={t("build.healthcheckPort")}
+                  hint={t("build.healthcheckPortHint")}
+                  placeholder={placeholders.healthcheckPort}
+                  value={formData.healthcheckPort ?? null}
+                  editing={editing}
+                  onChange={(value) =>
+                    setFormData((previous) => ({
+                      ...previous,
+                      healthcheckPort: value,
+                    }))
+                  }
+                />
+
+                {TIMING_FIELDS.map(({ key, label, hint, schema }) => (
+                  <NumberField
+                    key={key}
+                    inputId={`setting-${key}`}
+                    label={t(label)}
+                    hint={hint ? t(hint) : undefined}
+                    error={
+                      invalidTimings.includes(key)
+                        ? t("build.numberRange", {
+                            min: schema.minValue,
+                            max: schema.maxValue,
+                          })
+                        : undefined
+                    }
+                    schema={schema}
+                    placeholder=""
+                    value={formData[key] ?? null}
+                    editing={editing}
+                    onChange={(value) =>
+                      setFormData((previous) => ({ ...previous, [key]: value }))
+                    }
+                  />
+                ))}
+              </>
+            ) : null}
 
             <NumberField
               inputId="setting-runtime-replicas"
@@ -442,57 +529,80 @@ export function AppBuildRuntimeSettings({
               placeholder="1"
               value={formData.runtime?.replicas ?? null}
               editing={editing}
-              onChange={(value) =>
-                setFormData((previous) => ({
-                  ...previous,
-                  runtime: {
-                    ...previous.runtime,
-                    replicas: value ?? undefined,
-                  },
-                }))
-              }
+              onChange={(value) => setRuntime({ replicas: value ?? undefined })}
             />
 
-            <RuntimeSelectField
-              inputId="setting-update-order"
-              label={t("build.updateOrder")}
-              value={formData.runtime?.updateOrder ?? "start-first"}
-              editing={editing}
-              options={[
-                { value: "start-first", label: t("build.startFirst") },
-                { value: "stop-first", label: t("build.stopFirst") },
-              ]}
-              onChange={(value) =>
-                setFormData((previous) => ({
-                  ...previous,
-                  runtime: {
-                    ...previous.runtime,
-                    updateOrder: value as "start-first" | "stop-first",
-                  },
-                }))
-              }
-            />
+            {isContainer ? (
+              <>
+                <RuntimeSelectField
+                  inputId="setting-update-order"
+                  label={t("build.updateOrder")}
+                  hint={t("build.updateOrderHint")}
+                  value={formData.runtime?.updateOrder ?? "start-first"}
+                  editing={editing}
+                  options={[
+                    { value: "start-first", label: t("build.startFirst") },
+                    { value: "stop-first", label: t("build.stopFirst") },
+                  ]}
+                  onChange={(value) =>
+                    setRuntime({
+                      updateOrder: value as "start-first" | "stop-first",
+                    })
+                  }
+                />
 
-            {showStopGrace ? (
-              <NumberField
-                inputId="setting-stop-grace"
-                label={t("build.stopGracePeriod")}
-                hint={t("build.stopGraceHint")}
-                error={invalidGrace ? t("build.stopGraceRange") : undefined}
-                schema={graceSchema}
-                placeholder="10"
-                value={formData.runtime?.stopGracePeriodS ?? null}
-                editing={editing}
-                onChange={(value) =>
-                  setFormData((previous) => ({
-                    ...previous,
-                    runtime: {
-                      ...previous.runtime,
-                      stopGracePeriodS: value ?? undefined,
-                    },
-                  }))
-                }
-              />
+                <NumberField
+                  inputId="setting-update-delay"
+                  label={t("build.updateDelay")}
+                  hint={t("build.updateDelayHint")}
+                  error={
+                    invalidDelay
+                      ? t("build.numberRange", {
+                          min: delaySchema.minValue,
+                          max: delaySchema.maxValue,
+                        })
+                      : undefined
+                  }
+                  schema={delaySchema}
+                  placeholder="10"
+                  value={formData.runtime?.updateDelayS ?? null}
+                  editing={editing}
+                  onChange={(value) =>
+                    setRuntime({ updateDelayS: value ?? undefined })
+                  }
+                />
+
+                <RuntimeSelectField
+                  inputId="setting-failure-action"
+                  label={t("build.failureAction")}
+                  value={formData.runtime?.failureAction ?? "rollback"}
+                  editing={editing}
+                  options={[
+                    { value: "rollback", label: t("build.failureRollback") },
+                    { value: "pause", label: t("build.failurePause") },
+                    { value: "continue", label: t("build.failureContinue") },
+                  ]}
+                  onChange={(value) =>
+                    setRuntime({
+                      failureAction: FailureActionSchema.parse(value),
+                    })
+                  }
+                />
+
+                <NumberField
+                  inputId="setting-stop-grace"
+                  label={t("build.stopGracePeriod")}
+                  hint={t("build.stopGraceHint")}
+                  error={invalidGrace ? t("build.stopGraceRange") : undefined}
+                  schema={graceSchema}
+                  placeholder="10"
+                  value={formData.runtime?.stopGracePeriodS ?? null}
+                  editing={editing}
+                  onChange={(value) =>
+                    setRuntime({ stopGracePeriodS: value ?? undefined })
+                  }
+                />
+              </>
             ) : null}
           </>
         )}
@@ -518,7 +628,12 @@ export function AppBuildRuntimeSettings({
           <Button
             size="sm"
             onClick={() => void handleSave()}
-            disabled={invalidGrace || invalidReplicas}
+            disabled={
+              invalidGrace ||
+              invalidReplicas ||
+              invalidDelay ||
+              invalidTimings.length > 0
+            }
             loading={update.isPending}
           >
             {update.isPending ? t("common:saving") : t("common:save")}
@@ -544,13 +659,18 @@ function formDataFromApp(app: AppDetail): AppSettingsPatch {
     staticSpaFallback: app.staticSpaFallback ?? true,
     runtimePort: app.runtimePort,
     runtime: {
-      runtimeMode: app.runtime?.runtimeMode ?? "swarm",
       replicas: app.runtime?.replicas ?? 1,
       updateOrder: app.runtime?.updateOrder ?? "start-first",
+      updateDelayS: app.runtime?.updateDelayS ?? 10,
+      failureAction: app.runtime?.failureAction ?? "rollback",
       stopGracePeriodS: app.runtime?.stopGracePeriodS ?? 10,
     },
     healthcheckPath: app.healthcheckPath,
     healthcheckPort: app.healthcheckPort,
+    healthcheckStartPeriodS: app.healthcheckStartPeriodS || 30,
+    healthcheckIntervalS: app.healthcheckIntervalS ?? 5,
+    healthcheckTimeoutS: app.healthcheckTimeoutS ?? 3,
+    healthcheckRetries: app.healthcheckRetries ?? 6,
   }
 }
 
@@ -719,7 +839,7 @@ function NumberField({
       {editing ? (
         <Input
           id={inputId}
-          type="number"
+          numeric
           min={schema.minValue ?? undefined}
           max={schema.maxValue ?? undefined}
           aria-invalid={Boolean(error)}
@@ -754,6 +874,7 @@ function NumberField({
 function RuntimeSelectField({
   inputId,
   label,
+  hint,
   value,
   editing,
   onChange,
@@ -761,21 +882,13 @@ function RuntimeSelectField({
 }: {
   inputId: string
   label: string
+  hint?: string
   value: string
   editing: boolean
   onChange: (value: string) => void
-  options?: Array<FieldOption>
+  options: Array<FieldOption>
 }): React.JSX.Element {
-  const { t } = useTranslation("apps")
-  const resolvedOptions =
-    options ??
-    (value === "docker"
-      ? [
-          { value: "swarm", label: t("build.swarm") },
-          { value: "docker", label: t("build.dockerLegacy") },
-        ]
-      : [{ value: "swarm", label: t("build.swarm") }])
-  const selected = resolvedOptions.find((option) => option.value === value)
+  const selected = options.find((option) => option.value === value)
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={inputId}>{label}</Label>
@@ -786,7 +899,7 @@ function RuntimeSelectField({
           </SelectTrigger>
           <SelectContent>
             <SelectGroup>
-              {resolvedOptions.map((option) => (
+              {options.map((option) => (
                 <SelectItem key={option.value} value={option.value}>
                   {option.label}
                 </SelectItem>
@@ -797,9 +910,10 @@ function RuntimeSelectField({
       ) : (
         <ReadOnlyValue
           value={selected?.label ?? value}
-          placeholder={resolvedOptions[0]?.label ?? ""}
+          placeholder={options[0]?.label ?? ""}
         />
       )}
+      {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
     </div>
   )
 }

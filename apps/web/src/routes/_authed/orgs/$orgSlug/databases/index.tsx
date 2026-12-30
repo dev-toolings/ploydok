@@ -4,6 +4,7 @@ import { createFileRoute } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
+import { Skeleton } from "@workspace/ui/components/skeleton"
 import {
   Select,
   SelectContent,
@@ -31,8 +32,13 @@ import {
   filterDatabases,
   summarizeDatabases,
 } from "../../../../../lib/database-list"
-import { useDatabases } from "../../../../../lib/databases"
+import {
+  readDatabaseCountHint,
+  writeDatabaseCountHint,
+} from "../../../../../lib/database-count-hint"
+import { databasesQuery, useDatabases } from "../../../../../lib/databases"
 import { useCurrentOrganization } from "../../../../../lib/organizations"
+import { getQueryClient } from "../../../../../lib/query-client"
 import type {
   DatabaseKindFilter,
   DatabaseProtectionFilter,
@@ -42,6 +48,22 @@ import type { Database } from "../../../../../lib/databases"
 
 export const Route = createFileRoute("/_authed/orgs/$orgSlug/databases/")({
   head: createPageHead("databases"),
+  loader: async ({
+    params,
+    parentMatchPromise,
+  }): Promise<{ expectedCount: number }> => {
+    const hint = await readDatabaseCountHint(params.orgSlug)
+    if (hint !== undefined) return { expectedCount: hint }
+    // First visit: nothing tells an empty workspace from a full one, so wait
+    // for the list once. The page reports a failed request itself.
+    const { loaderData } = await parentMatchPromise
+    const databases = loaderData
+      ? await getQueryClient()
+          .fetchQuery(databasesQuery(loaderData.organization.id))
+          .catch(() => [])
+      : []
+    return { expectedCount: databases.length }
+  },
   component: DatabasesPage,
 })
 
@@ -67,15 +89,23 @@ function DatabasesPage(): React.JSX.Element {
   )
   const organization = useCurrentOrganization()
   const organizationId = organization?.id ?? ""
+  const { orgSlug } = Route.useParams()
+  const { expectedCount } = Route.useLoaderData()
 
   const {
-    data: databases = [],
+    data,
     isLoading,
     isFetching,
     error,
     refetch,
     dataUpdatedAt,
   } = useDatabases(organization?.id)
+  const databases = React.useMemo(() => data ?? [], [data])
+  const loadedCount = data?.length
+  React.useEffect(() => {
+    if (loadedCount !== undefined) writeDatabaseCountHint(orgSlug, loadedCount)
+  }, [orgSlug, loadedCount])
+  const showsList = isLoading ? expectedCount > 0 : databases.length > 0
 
   const summary = React.useMemo(
     () => summarizeDatabases(databases),
@@ -99,18 +129,21 @@ function DatabasesPage(): React.JSX.Element {
       description={t("list.description")}
       eyebrow={organization?.name ?? t("common:nav.workspace")}
       actions={
-        <Button
-          size="sm"
-          onClick={() => setCreateOpen(true)}
-          disabled={!organizationId}
-        >
-          <RiAddLine className="size-4" />
-          {t("list.newDatabase")}
-        </Button>
+        showsList || error ? (
+          <Button
+            size="sm"
+            onClick={() => setCreateOpen(true)}
+            disabled={!organizationId}
+          >
+            <RiAddLine className="size-4" />
+            {t("list.newDatabase")}
+          </Button>
+        ) : undefined
       }
     >
-      {!isLoading && !error && databases.length > 0 ? (
+      {!error && showsList ? (
         <OperationalRail
+          loading={isLoading}
           total={summary.total}
           healthy={summary.healthy}
           attention={summary.attention}
@@ -207,7 +240,11 @@ function DatabasesPage(): React.JSX.Element {
         ) : null}
 
         {isLoading ? (
-          <DatabasesGridSkeleton />
+          expectedCount > 0 ? (
+            <DatabasesListSkeleton count={expectedCount} />
+          ) : (
+            <EmptyStateSkeleton />
+          )
         ) : error ? (
           <LoadError message={error.message} onRetry={() => void refetch()} />
         ) : databases.length === 0 ? (
@@ -244,6 +281,7 @@ function OperationalRail({
   publicCount,
   scheduledCount,
   managed,
+  loading,
 }: {
   total: number
   healthy: number
@@ -251,6 +289,7 @@ function OperationalRail({
   publicCount: number
   scheduledCount: number
   managed: number
+  loading: boolean
 }): React.JSX.Element {
   const { t } = useTranslation("databases")
   const cells = [
@@ -300,6 +339,7 @@ function OperationalRail({
   return (
     <section
       aria-label={t("list.summaryAria")}
+      aria-busy={loading}
       className="grid overflow-hidden rounded-2xl bg-panel sm:grid-cols-5"
     >
       {cells.map((cell, index) => {
@@ -315,14 +355,18 @@ function OperationalRail({
             ].join(" ")}
           >
             <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-              <Icon className={`size-3.5 ${cell.tone}`} />
+              <Icon className={`size-3.5 ${loading ? "" : cell.tone}`} />
               {cell.label}
             </div>
-            <p
-              className={`font-mono text-lg font-semibold tabular-nums sm:mt-2 ${cell.tone}`}
-            >
-              {cell.value}
-            </p>
+            {loading ? (
+              <div className="h-7 w-10 rounded skeleton-surface sm:mt-2" />
+            ) : (
+              <p
+                className={`font-mono text-lg font-semibold tabular-nums sm:mt-2 ${cell.tone}`}
+              >
+                {cell.value}
+              </p>
+            )}
           </div>
         )
       })}
@@ -526,20 +570,66 @@ function FilteredEmptyState({
   )
 }
 
-function DatabasesGridSkeleton(): React.JSX.Element {
+function DatabasesListSkeleton({
+  count,
+}: {
+  count: number
+}): React.JSX.Element {
   return (
-    <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-      {Array.from({ length: 6 }).map((_, index) => (
-        <div
-          key={index}
-          className="rounded-[10px] bg-panel-inset p-4 shadow-[0_1px_1px_0_#0000000d] dark:shadow-[0_1px_1px_0_#00000024]"
-        >
-          <div className="h-4 w-32 skeleton-surface rounded" />
-          <div className="mt-2 h-3 w-44 skeleton-surface rounded" />
-          <div className="mt-6 h-3 w-20 skeleton-surface rounded" />
-          <div className="mt-2 h-3 w-28 skeleton-surface rounded" />
+    <div aria-busy="true">
+      <div className="mb-4 space-y-3 border-b border-border pb-4">
+        <div className="grid gap-2 lg:grid-cols-[minmax(220px,1fr)_180px_180px_190px]">
+          {Array.from({ length: 4 }).map((_, index) => (
+            <Skeleton key={index} className="h-8 w-full rounded-[10px]" />
+          ))}
         </div>
-      ))}
+        <div className="flex h-4 items-center justify-between gap-2">
+          <Skeleton className="h-3 w-24" />
+          <Skeleton className="h-3 w-28" />
+        </div>
+      </div>
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {Array.from({ length: Math.min(count, 6) }).map((_, index) => (
+          <div
+            key={index}
+            className="rounded-[10px] bg-panel-inset p-4 shadow-[0_1px_1px_0_#0000000d] dark:shadow-[0_1px_1px_0_#00000024]"
+          >
+            <div className="flex h-10 items-start gap-3">
+              <Skeleton className="size-9 shrink-0 rounded-xl" />
+              <div className="min-w-0 flex-1">
+                <Skeleton className="mt-0.5 h-4 w-32 max-w-full" />
+                <Skeleton className="mt-2 h-3 w-40 max-w-full" />
+              </div>
+              <Skeleton className="h-5 w-16 shrink-0" />
+            </div>
+            <div className="mt-4 grid gap-2.5">
+              <Skeleton className="h-4 w-44 max-w-full" />
+              <Skeleton className="h-4 w-20" />
+            </div>
+            <div className="mt-4 flex gap-2">
+              <Skeleton className="h-5 w-28" />
+              <Skeleton className="h-5 w-24" />
+            </div>
+            <div className="mt-4 border-t border-border pt-4">
+              <Skeleton className="h-4 w-36" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function EmptyStateSkeleton(): React.JSX.Element {
+  return (
+    <div
+      aria-busy="true"
+      className="flex flex-col items-center rounded-2xl border border-dashed border-panel-border bg-panel-inset px-6 py-12"
+    >
+      <Skeleton className="size-6" />
+      <Skeleton className="mt-3 h-5 w-40" />
+      <Skeleton className="mt-2 h-6 w-80 max-w-full" />
+      <Skeleton className="mt-5 h-8 w-40" />
     </div>
   )
 }

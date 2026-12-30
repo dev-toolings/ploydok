@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto"
 import * as fs from "node:fs"
 import * as path from "node:path"
-import { desc, eq } from "drizzle-orm"
+import { desc, isNotNull } from "drizzle-orm"
 import type { Db } from "@ploydok/db"
 import { audit_log } from "@ploydok/db"
 import { insertAuditAnchor } from "@ploydok/db/queries"
@@ -84,7 +84,9 @@ async function writeAnchorFile(
  * Called hourly by the worker cron.
  *
  * Steps:
- * 1. Get latest audit log entry (id, hash)
+ * 1. Get the latest hashed audit log entry (id, hash). An anchor only vouches
+ *    for the entry it names and the chain before it, so rows without a hash
+ *    after that entry are not covered by it.
  * 2. If none, return early
  * 3. Build canonical payload
  * 4. Sign via agent.signAuditEntry
@@ -99,25 +101,24 @@ export async function runAuditAnchor(deps: {
   const { db, agent, anchorPath } = deps
 
   try {
-    // Get the latest audit log entry
+    // Get the latest entry of the hash chain
     const tailResult = await db
       .select({ id: audit_log.id, hash: audit_log.hash })
       .from(audit_log)
+      .where(isNotNull(audit_log.hash))
       .orderBy(desc(audit_log.id))
       .limit(1)
 
     if (!tailResult[0]) {
-      log.debug("no audit log entries to anchor")
+      log.debug("no hashed audit log entries to anchor")
       return { anchored: null }
     }
 
     const headAuditId = tailResult[0].id
     const headHash = tailResult[0].hash
 
-    if (!headHash) {
-      log.warn("latest audit log entry has no hash, skipping anchor")
-      return { anchored: null }
-    }
+    // Unreachable: the query keeps hashed rows only. Narrows the column type.
+    if (!headHash) return { anchored: null }
 
     const signedAt = new Date()
     const canonical = buildCanonicalAnchorPayload(

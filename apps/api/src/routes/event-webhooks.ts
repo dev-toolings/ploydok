@@ -91,7 +91,7 @@ function isBlockedIpv6(hostname: string): boolean {
   return false
 }
 
-function isBlockedIpAddress(hostname: string): boolean {
+export function isBlockedIpAddress(hostname: string): boolean {
   const version = isIP(hostname)
   if (version === 4) return isBlockedIpv4(hostname)
   if (version === 6) return isBlockedIpv6(hostname)
