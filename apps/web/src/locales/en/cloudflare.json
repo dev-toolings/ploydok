@@ -240,6 +240,10 @@
     "access": {
       "title": "Cloudflare Access",
       "hint": "Read your Zero Trust applications to protect a tunnel route."
+    },
+    "r2": {
+      "title": "R2 storage",
+      "hint": "Create buckets and their access keys for your backups. This includes the right to create API tokens on the account."
     }
   },
   "client": {
@@ -275,14 +279,15 @@
     },
     "stepHint": {
       "configure": "Fill in the first Cloudflare screen with these values. Leave the advanced options alone.",
-      "scopes": "On the next Cloudflare screen, find these 9 names and tick the box shown on the right. They follow the order of the page. Match the exact name, several look alike. On the last screen, keep them all required, then create the client.",
+      "scopes": "On the next Cloudflare screen, find these {{total}} names and tick the box shown on the right. They follow the order of the page, except the optional ones, listed last. Match the exact name, several look alike. On the last screen, turn off “Required” for the optional ones only, then create the client.",
       "check": "Paste the credentials Cloudflare shows at the end. The secret is only shown once."
     },
     "manage": "Open settings",
     "shared": "Shared by every workspace.",
     "name": "Client name",
     "clientUrl": "Client URL",
-    "leaveEmpty": "Leave empty"
+    "leaveEmpty": "Leave empty",
+    "optional": "R2, optional"
   },
   "details": {
     "method": "Method",
@@ -388,7 +393,7 @@
     "CF_UNAVAILABLE": "Could not complete the request. Check the connection and try again.",
     "CF_REJECTED": "Cloudflare declined these settings. Check the values and permissions.",
     "CF_ZONE": "Select an accessible zone that contains this hostname.",
-    "CF_IN_USE": "Remove linked routes and stop active connectors before deleting. Keep access to zones that are still in use.",
+    "CF_IN_USE": "Remove linked routes, active connectors and the R2 destinations created by Ploydok first. Keep access to zones that are still in use.",
     "CF_DNS_CONFLICT": "An existing DNS record conflicts with this change. Review the record in DNS first.",
     "CF_CHANGED": "This resource changed. Refresh before confirming again.",
     "CF_INVALID_INPUT": "Check the supplied settings.",
@@ -406,6 +411,8 @@
     "FORBIDDEN": "Only workspace owners may make this change.",
     "VALIDATION_ERROR": "Check the values supplied.",
     "CF_RECONNECT": "The Cloudflare authorization is no longer valid. Reconnect this workspace.",
+    "CF_R2_KEY": "Cloudflare did not confirm that the previous R2 key was revoked. Ploydok tries again when you replace the keys or delete the destination.",
+    "CF_R2_KEY_UNKNOWN": "The previous keys could not be read. If Ploydok created them, delete the “Ploydok R2” token of this bucket in the API tokens of your Cloudflare account.",
     "CF_REVOKE": "Disconnected here, but Cloudflare did not confirm the revocation. Remove the authorization from your Cloudflare profile.",
     "CF_OAUTH_CLIENT": "Cloudflare refuses the OAuth application. Check the ID, the secret and the “client_secret_basic” method.",
     "CF_OAUTH_NOT_CONFIGURED": "No OAuth application is registered on this instance.",

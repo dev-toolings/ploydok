@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { z } from "zod"
+import { CloudflareIdSchema } from "./cloudflare"
 import {
+  R2_JURISDICTIONS,
   STORAGE_ACCOUNT_PATTERN,
   STORAGE_PROVIDERS,
   StorageProviderIdSchema,
@@ -206,6 +208,27 @@ export const CreateStorageDestinationSchema = z
     }
     checkCredentialsShape(value.kind, value.credentials, ctx, true)
   })
+
+export const R2BucketNameSchema = z
+  .string()
+  .trim()
+  .regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/)
+
+/** An R2 destination whose key Ploydok creates through the workspace connection. */
+export const ConnectedR2DestinationSchema = z
+  .object({
+    /** Chosen by the client: sending a creation again never makes two. */
+    id: z.uuid(),
+    name: z.string().trim().min(1).max(120),
+    accountId: CloudflareIdSchema,
+    jurisdiction: z.enum(R2_JURISDICTIONS),
+    bucket: R2BucketNameSchema,
+    createBucket: z.boolean(),
+  })
+  .strict()
+export type ConnectedR2Destination = z.infer<
+  typeof ConnectedR2DestinationSchema
+>
 
 function checkCredentialsShape(
   kind: StorageDestinationKind,

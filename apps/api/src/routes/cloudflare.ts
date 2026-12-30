@@ -9,6 +9,7 @@ import {
   CloudflareIdSchema,
   CloudflareOAuthStartSchema,
   CloudflareRecordSchema,
+  R2_JURISDICTIONS,
   type CloudflareDnsRecord,
 } from "@ploydok/shared"
 import { requireRole } from "../auth/require-role"
@@ -22,6 +23,7 @@ import {
   type CloudflareFetch,
 } from "../cloudflare/client"
 import {
+  accountClient,
   assertZoneHost,
   checkConnection,
   cloudflareInput,
@@ -36,6 +38,7 @@ import {
   startAuthorization,
   type AuthorizationStore,
 } from "../cloudflare/oauth"
+import { listR2Buckets } from "../cloudflare/r2"
 import { childLogger } from "../logger"
 import { createTunnelRouter, type TunnelRuntime } from "./cloudflare-tunnels"
 
@@ -145,7 +148,8 @@ export function createCloudflareRouter(
         c.get("org_id"),
         c.get("user").id,
         input.api_token,
-        result
+        result,
+        fetchFn
       )
       await audit(c, "cloudflare.connected", { method: "token" })
     }
@@ -175,6 +179,25 @@ export function createCloudflareRouter(
       fetchFn
     )
     return c.json({ zones: await client.listZones(connection.account_id) })
+  })
+
+  router.get(base + "/r2/buckets", async (c) => {
+    const { accountId, jurisdiction } = cloudflareInput(
+      z.object({
+        accountId: CloudflareIdSchema,
+        jurisdiction: z.enum(R2_JURISDICTIONS),
+      }),
+      c.req.query()
+    )
+    const { client } = await accountClient(
+      db,
+      c.get("org_id"),
+      accountId,
+      fetchFn
+    )
+    return c.json({
+      buckets: await listR2Buckets(client, accountId, jurisdiction),
+    })
   })
 
   const records = base + "/zones/:zoneId/records"

@@ -11,6 +11,7 @@ import type {
   CloudflareOAuthClient,
   CloudflareTunnelList,
   CloudflareZone,
+  R2Jurisdiction,
 } from "@ploydok/shared"
 
 const base = (org: string) => `/orgs/${encodeURIComponent(org)}/cloudflare`
@@ -154,6 +155,24 @@ export function useTunnels(org: string, accountId: string) {
       ),
     enabled: !!accountId,
     refetchInterval: 30_000,
+    retry: false,
+  })
+}
+
+export function useR2Buckets(
+  org: string,
+  accountId: string,
+  jurisdiction: R2Jurisdiction
+) {
+  return useQuery({
+    queryKey: [...key(org), "r2-buckets", accountId, jurisdiction],
+    queryFn: async () =>
+      (
+        await apiFetch<{ buckets: Array<string> }>(
+          `${base(org)}/r2/buckets?${new URLSearchParams({ accountId, jurisdiction })}`
+        )
+      ).buckets,
+    enabled: !!accountId,
     retry: false,
   })
 }

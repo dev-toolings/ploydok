@@ -240,6 +240,10 @@
     "access": {
       "title": "Cloudflare Access",
       "hint": "Lire vos applications Zero Trust pour protéger une route de tunnel."
+    },
+    "r2": {
+      "title": "Stockage R2",
+      "hint": "Créer des buckets et leurs clés d’accès pour vos sauvegardes. Cela inclut le droit de créer des jetons API sur le compte."
     }
   },
   "client": {
@@ -275,14 +279,15 @@
     },
     "stepHint": {
       "configure": "Remplissez le premier écran de Cloudflare avec ces valeurs. Ne touchez pas aux options avancées.",
-      "scopes": "Sur l’écran suivant de Cloudflare, cherchez ces 9 noms et cochez la case indiquée à droite. Ils suivent l’ordre de la page. Prenez le nom exact, plusieurs se ressemblent. Sur le dernier écran, laissez-les tous requis, puis créez le client.",
+      "scopes": "Sur l’écran suivant de Cloudflare, cherchez ces {{total}} noms et cochez la case indiquée à droite. Ils suivent l’ordre de la page, sauf les facultatifs, placés à la fin. Prenez le nom exact, plusieurs se ressemblent. Sur le dernier écran, désactivez « Required » pour les facultatifs seulement, puis créez le client.",
       "check": "Collez les identifiants que Cloudflare affiche à la fin. Le secret n’est montré qu’une fois."
     },
     "manage": "Ouvrir les réglages",
     "shared": "Partagée par tous les espaces.",
     "name": "Nom du client",
     "clientUrl": "URL du client",
-    "leaveEmpty": "Laisser vide"
+    "leaveEmpty": "Laisser vide",
+    "optional": "R2, facultatif"
   },
   "details": {
     "method": "Méthode",
@@ -388,7 +393,7 @@
     "CF_UNAVAILABLE": "Requête impossible. Vérifiez la connexion et réessayez.",
     "CF_REJECTED": "Cloudflare a refusé ces réglages. Vérifiez les valeurs et les droits.",
     "CF_ZONE": "Choisissez une zone accessible qui contient ce nom d’hôte.",
-    "CF_IN_USE": "Retirez les routes liées et arrêtez les connecteurs actifs avant suppression. Conservez l’accès aux zones encore utilisées.",
+    "CF_IN_USE": "Retirez d’abord les routes liées, les connecteurs actifs et les destinations R2 créées par Ploydok. Conservez l’accès aux zones encore utilisées.",
     "CF_DNS_CONFLICT": "Un enregistrement DNS existant est incompatible avec cette modification. Vérifiez-le d’abord dans DNS.",
     "CF_CHANGED": "Cette ressource a changé. Actualisez avant de confirmer.",
     "CF_INVALID_INPUT": "Vérifiez les paramètres saisis.",
@@ -406,6 +411,8 @@
     "FORBIDDEN": "Seuls les propriétaires de l’espace peuvent effectuer cette modification.",
     "VALIDATION_ERROR": "Vérifiez les valeurs saisies.",
     "CF_RECONNECT": "L’autorisation Cloudflare n’est plus valable. Reconnectez cet espace.",
+    "CF_R2_KEY": "Cloudflare n’a pas confirmé la révocation de l’ancienne clé R2. Ploydok réessaiera quand vous remplacerez les clés ou supprimerez la destination.",
+    "CF_R2_KEY_UNKNOWN": "Les anciennes clés sont illisibles. Si Ploydok les a créées, supprimez le jeton « Ploydok R2 » de ce bucket dans les jetons API de votre compte Cloudflare.",
     "CF_REVOKE": "Déconnecté ici, mais Cloudflare n’a pas confirmé la révocation. Retirez l’autorisation depuis votre profil Cloudflare.",
     "CF_OAUTH_CLIENT": "Cloudflare refuse l’application OAuth. Vérifiez l’identifiant, le secret et la méthode « client_secret_basic ».",
     "CF_OAUTH_NOT_CONFIGURED": "Aucune application OAuth n’est déclarée sur cette instance.",

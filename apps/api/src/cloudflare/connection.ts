@@ -38,6 +38,7 @@ import {
   type PendingAuthorization,
   type TokenSet,
 } from "./oauth"
+import { workspaceR2Keys, type R2KeyRef } from "./r2-keys"
 
 export function cloudflareInput<T>(schema: z.ZodType<T>, value: unknown): T {
   const result = schema.safeParse(value)
@@ -85,6 +86,23 @@ export async function workspaceClient(
     : await getCloudflareApiToken(connection)
   if (!token) throw new CloudflareError("CF_CONNECT_FIRST", 409)
   return { client: new CloudflareClient(token, fetchFn), connection }
+}
+
+/** The workspace client, once the connection is known to reach the account. */
+export async function accountClient(
+  db: Db,
+  orgId: string,
+  accountId: string,
+  fetchFn?: CloudflareFetch
+) {
+  const { client, connection } = await workspaceClient(db, orgId, fetchFn)
+  if (
+    connection.account_id
+      ? connection.account_id !== accountId
+      : !(await client.listZones(accountId)).length
+  )
+    throw new CloudflareError("CF_ZONE", 403)
+  return { client, connection }
 }
 
 export async function describeConnection(
@@ -156,7 +174,7 @@ export async function checkZones(
   return { accountId: account, zones }
 }
 
-export async function connectionUsage(db: Db, id: string) {
+export async function connectionUsage(db: Db, orgId: string, id: string) {
   const sites = await db
     .select({ zoneId: app_cloudflare_cdn.zone_id })
     .from(app_cloudflare_cdn)
@@ -200,24 +218,45 @@ export async function connectionUsage(db: Db, id: string) {
         )
       )
     )
-  return { sites, tunnels, dnsDomains }
+  return {
+    sites,
+    tunnels,
+    dnsDomains,
+    r2Keys: await workspaceR2Keys(db, orgId),
+  }
 }
 
 type Usage = Awaited<ReturnType<typeof connectionUsage>>
 
 /** A new credential must still reach everything the old one was used for. */
 function assertCovered(usage: Partial<Usage>, zones: CloudflareZone[]) {
-  const { sites = [], tunnels = [], dnsDomains = [] } = usage
+  const { sites = [], tunnels = [], dnsDomains = [], r2Keys = [] } = usage
   if (
     sites.some((site) => !zones.some((zone) => zone.id === site.zoneId)) ||
     tunnels.some(
       (tunnel) => !zones.some((zone) => zone.accountId === tunnel.accountId)
+    ) ||
+    r2Keys.some(
+      (key) => !zones.some((zone) => zone.accountId === key.cloudflareAccountId)
     ) ||
     dnsDomains.some(
       ({ hostname }) => !zones.some((zone) => zoneCovers(zone, hostname))
     )
   ) {
     throw new CloudflareError("CF_IN_USE", 409)
+  }
+}
+
+/** Without access to the tokens, the R2 keys we created cannot be revoked. */
+async function assertRevokesR2Keys(client: CloudflareClient, keys: R2KeyRef[]) {
+  for (const account of new Set(keys.map((key) => key.cloudflareAccountId))) {
+    try {
+      await client.request(`/accounts/${account}/tokens/permission_groups`)
+    } catch (error) {
+      throw error instanceof CloudflareError && error.status === 403
+        ? new CloudflareError("CF_IN_USE", 409)
+        : error
+    }
   }
 }
 
@@ -253,19 +292,22 @@ export async function saveConnection(
   orgId: string,
   userId: string,
   token: string,
-  checked: Checked
+  checked: Checked,
+  fetchFn?: CloudflareFetch
 ) {
   const previous = await getOrgCloudflareConnection(db, orgId)
   const grant = previous && (await getGrant(db, previous.id))
   if (previous) {
-    const { sites, tunnels, dnsDomains } = await connectionUsage(
-      db,
-      previous.id
-    )
+    const usage = await connectionUsage(db, orgId, previous.id)
     assertCovered(
-      grant ? { dnsDomains } : { sites, tunnels, dnsDomains },
+      grant ? { dnsDomains: usage.dnsDomains } : usage,
       checked.zones
     )
+    if (!grant)
+      await assertRevokesR2Keys(
+        new CloudflareClient(token, fetchFn),
+        usage.r2Keys
+      )
   }
   const encrypted = await encryptField(token)
   return upsertConnection(db, orgId, userId, {
@@ -323,8 +365,18 @@ async function saveGrant(
   const previous = await getOrgCloudflareConnection(db, orgId)
   const replaced = previous && (await getGrant(db, previous.id))
   if (previous) {
-    const { sites, tunnels } = await connectionUsage(db, previous.id)
-    assertCovered({ sites, tunnels }, checked.zones)
+    const { sites, tunnels, r2Keys } = await connectionUsage(
+      db,
+      orgId,
+      previous.id
+    )
+    assertCovered({ sites, tunnels, r2Keys }, checked.zones)
+    // Without this access, the keys we created could no longer be revoked.
+    if (
+      r2Keys.length &&
+      !cloudflareGrantedFeatures(tokens.scopes).includes("r2")
+    )
+      throw new CloudflareError("CF_IN_USE", 409)
   }
   const encrypted = await encryptTokens(tokens)
   const now = new Date()
@@ -372,22 +424,22 @@ export async function removeCredentials(
   const token = await getCloudflareApiToken(connection)
   const keepsGrant = target === "token" && !!grant
   const keepsToken = target === "oauth" && !!token
-  const { sites, tunnels, dnsDomains } = await connectionUsage(
+  const { sites, tunnels, dnsDomains, r2Keys } = await connectionUsage(
     db,
+    orgId,
     connection.id
   )
   if (dnsDomains.length && token && !keepsToken)
     throw new CloudflareError("CF_IN_USE", 409)
   // The stored account came from the grant: the token may reach others.
   let accountId: string | null = null
-  if (!keepsGrant && (sites.length || tunnels.length)) {
+  if (!keepsGrant && (sites.length || tunnels.length || r2Keys.length)) {
     if (!keepsToken) throw new CloudflareError("CF_IN_USE", 409)
     // The API token takes over the calls the grant was serving.
-    const checked = await checkConnection(
-      new CloudflareClient(token!, fetchFn),
-      connection.account_id
-    )
-    assertCovered({ sites, tunnels }, checked.zones)
+    const client = new CloudflareClient(token!, fetchFn)
+    const checked = await checkConnection(client, connection.account_id)
+    assertCovered({ sites, tunnels, r2Keys }, checked.zones)
+    await assertRevokesR2Keys(client, r2Keys)
     accountId = checked.accountId
   }
   const where = eq(cloudflare_connections.id, connection.id)

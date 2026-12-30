@@ -3,8 +3,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { apiFetch } from "./api"
 import { ApiError } from "./api/errors"
+import { cloudflareMessage } from "./cloudflare"
 import i18n from "./i18n"
 import type {
+  ConnectedR2Destination,
   StorageCredentialsInput,
   StorageDestinationKind,
   StorageProviderId,
@@ -92,6 +94,42 @@ function updateCachedDestinations(
   )
 }
 
+function showCreated(
+  queryClient: ReturnType<typeof useQueryClient>,
+  orgSlug: string,
+  destination: StorageDestination
+): void {
+  // Show the row in the same frame as the toast instead of after a refetch.
+  // The API orders by name: insert in place so the refetch does not move it.
+  updateCachedDestinations(queryClient, orgSlug, (current) =>
+    [...current, destination].sort((left, right) =>
+      left.name < right.name ? -1 : left.name > right.name ? 1 : 0
+    )
+  )
+  void queryClient.invalidateQueries({
+    queryKey: storageDestinationsKey(orgSlug),
+  })
+  toast.success(i18n.t("storage:toasts.created"))
+}
+
+/** Ploydok creates the R2 key itself. The form shows the error. */
+export function useCreateConnectedR2Destination(orgSlug: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (body: ConnectedR2Destination) =>
+      apiFetch<{ destination: StorageDestination }>(
+        `${storageDestinationsPath(orgSlug)}/cloudflare-r2`,
+        { method: "POST", body }
+      ),
+    onSuccess: ({ destination }) => {
+      showCreated(queryClient, orgSlug, destination)
+      void queryClient.invalidateQueries({
+        queryKey: ["cloudflare", orgSlug, "r2-buckets"],
+      })
+    },
+  })
+}
+
 export function useCreateStorageDestination(orgSlug: string) {
   const queryClient = useQueryClient()
   return useMutation({
@@ -104,19 +142,8 @@ export function useCreateStorageDestination(orgSlug: string) {
           body: input,
         }
       ),
-    onSuccess: ({ destination }) => {
-      // Show the row in the same frame as the toast instead of after a refetch.
-      // The API orders by name: insert in place so the refetch does not move it.
-      updateCachedDestinations(queryClient, orgSlug, (current) =>
-        [...current, destination].sort((left, right) =>
-          left.name < right.name ? -1 : left.name > right.name ? 1 : 0
-        )
-      )
-      void queryClient.invalidateQueries({
-        queryKey: storageDestinationsKey(orgSlug),
-      })
-      toast.success(i18n.t("storage:toasts.created"))
-    },
+    onSuccess: ({ destination }) =>
+      showCreated(queryClient, orgSlug, destination),
     onError: (error: Error) => {
       // The form marks the folder field itself.
       if (error instanceof ApiError && error.code === "LOCAL_FOLDER_TAKEN")
@@ -138,7 +165,7 @@ export function useUpdateStorageDestination(orgSlug: string) {
       destinationId: string
       input: Partial<StorageDestinationInput>
     }) =>
-      apiFetch<{ destination: StorageDestination }>(
+      apiFetch<{ destination: StorageDestination; warning?: string }>(
         `${storageDestinationsPath(orgSlug)}/${destinationId}`,
         {
           method: "PATCH",
@@ -146,15 +173,18 @@ export function useUpdateStorageDestination(orgSlug: string) {
           body: input,
         }
       ),
-    onSuccess: () => {
+    onSuccess: ({ warning }) => {
       void queryClient.invalidateQueries({
         queryKey: storageDestinationsKey(orgSlug),
       })
       toast.success(i18n.t("storage:toasts.updated"))
+      if (warning) toast.warning(cloudflareMessage(warning))
     },
     onError: (error: Error) => {
       toast.error(
-        i18n.t("storage:toasts.updateFailed", { message: error.message })
+        error instanceof ApiError && error.code === "R2_KEY_BOUND"
+          ? i18n.t("storage:r2Connected.keyBound")
+          : i18n.t("storage:toasts.updateFailed", { message: error.message })
       )
     },
   })
@@ -232,15 +262,24 @@ export function testFailureKey(reason: string | null): string {
   return `storage:reasons.${reason && TEST_FAILURE_REASONS.has(reason) ? reason : "unknown"}`
 }
 
+export interface StorageDestinationDeletion {
+  destinationId: string
+  /** Delete although Cloudflare did not confirm that the key was revoked. */
+  force?: boolean
+}
+
+export const isR2KeyLeft = (error: Error): boolean =>
+  error instanceof ApiError && error.code === "CF_R2_KEY"
+
 export function useDeleteStorageDestination(orgSlug: string) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (destinationId: string) =>
+    mutationFn: ({ destinationId, force }: StorageDestinationDeletion) =>
       apiFetch<{ ok: boolean }>(
-        `${storageDestinationsPath(orgSlug)}/${destinationId}`,
+        `${storageDestinationsPath(orgSlug)}/${destinationId}${force ? "?force=true" : ""}`,
         { method: "DELETE" }
       ),
-    onSuccess: (_data, destinationId) => {
+    onSuccess: (_data, { destinationId }) => {
       updateCachedDestinations(queryClient, orgSlug, (current) =>
         current.filter((item) => item.id !== destinationId)
       )
@@ -250,6 +289,8 @@ export function useDeleteStorageDestination(orgSlug: string) {
       toast.success(i18n.t("storage:toasts.deleted"))
     },
     onError: (error: Error) => {
+      // The page asks what to do with the key.
+      if (isR2KeyLeft(error)) return
       toast.error(
         i18n.t("storage:toasts.deleteFailed", { message: error.message })
       )

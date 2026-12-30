@@ -20,6 +20,7 @@ mock.module("../auth/require-scope", () => ({
 }))
 mock.module("../github/app-credentials", () => ({
   encryptField: mock(async () => ({ enc: Buffer.from("encrypted"), nonce: Buffer.from("nonce") })),
+  decryptField: mock(async () => "decrypted"),
 }))
 mock.module("../secrets/crypto", () => ({
   decryptSecret: mock(async () =>
