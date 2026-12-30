@@ -1,6 +1,6 @@
 {
 	admin ${PLOYDOK_CADDY_ADMIN_ADDRESS}
-${PLOYDOK_CADDY_DEFAULT_SNI}
+${PLOYDOK_CADDY_GLOBAL_OPTIONS}
 }
 
 # Route control-plane : sert le frontend web sur localhost (et le hostname

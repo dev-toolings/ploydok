@@ -185,8 +185,9 @@ deploying the API. This prevents the API from opening its shared connection
 while Swarm is replacing the agent. The CLI replaces the active file only
 after Swarm convergence, readiness, monitoring and digest checks pass.
 On rollout failure it reapplies the active file and checks readiness again.
-This staging mode creates no copies or database dumps. Use it only with migrations
-that also work with the previous images, since rollback leaves applied SQL in place.
+Before the migrations it writes a SQL dump to `/var/lib/ploydok/backups` and keeps
+the newest five. Rollback leaves applied SQL in place, so use migrations that also
+work with the previous images. Restoring a dump is a manual step.
 Public releases require the workflow signature checked by the release launcher.
 
 ## Post-deploy smoke test

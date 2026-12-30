@@ -38,18 +38,23 @@ sudo access. Pick ARM64 or AMD64 with AVX2. Allow at least 2 GB of RAM and
 
 Point a DNS name such as `dashboard.example.org` at the server. Allow inbound
 TCP 80 and 443, plus UDP 443 for HTTP/3, and keep the registry port 5000 private. Run this command as
-your regular user and enter the DNS name when prompted.
+your regular user and enter the DNS name when prompted. It installs the
+`ploydok` command and the platform.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dev-toolings/ploydok/main/installer/quickstart.sh | bash
+curl -fsSL https://raw.githubusercontent.com/dev-toolings/ploydok/main/install.sh | bash
 ```
 
-The [quick start](installer/quickstart.sh) selects one stable tag and checks
+The [install script](install.sh) selects one stable tag and checks
 the launcher checksum before calling sudo. If no stable release exists, it
 stops before changing the host. The [launcher](installer/get-ploydok.sh)
 verifies the package signature for that tag. The [installer](installer/server-release)
 checks the five bundled images and preserves existing installations. No GitHub
 account or registry credentials are required.
+
+If the installation stops halfway, fix the reported error and run the same
+command again: it keeps the secrets already created. If the error says that
+services still run, run `ploydok uninstall --yes` first.
 
 1. Open the HTTPS address ending in `/setup` printed by the installer.
 2. As root, read the single-use code in `/var/lib/ploydok/secrets/setup-token`.
@@ -57,6 +62,32 @@ account or registry credentials are required.
    out of URLs and logs.
 3. Choose a [deployment source](#first-deployment). For generated application
    domains, point `*.apps.dashboard.example.org` at the same server.
+
+### Secure the server
+
+The installation ends with a check of the firewall, SSH and security updates,
+and offers to fix what it finds. Run it again at any time with
+`ploydok security`.
+
+```bash
+ploydok security apply --ssh-port=2222
+```
+
+| Check | Setting applied |
+| --- | --- |
+| Firewall | ufw refuses incoming connections, except SSH, 80 and 443. Keep another port with `--allow=PORT/tcp`. |
+| SSH root | Root signs in with a key only. |
+| SSH passwords | Refused. Only offered when your account already has an SSH key. |
+| SSH port | Unchanged by default. Moving it reduces log noise, it does not replace keys. |
+| Security updates | Installed automatically by unattended-upgrades. |
+
+Firewall and SSH changes last five minutes. Open a **new** SSH session and run
+`ploydok security confirm` to keep them. Without it the previous settings come
+back, even after a reboot. If your provider has its own firewall, open the new
+SSH port there too.
+
+Ports published by containers bypass ufw, because Docker writes its own rules.
+The check lists them. Settings are applied on Debian and Ubuntu only.
 
 <details>
 <summary>Existing proxy, unattended installation or a specific version</summary>
@@ -66,7 +97,7 @@ Forward requests to the local HTTP listener on port 8080, preserving the host
 and forwarded scheme. See the [proxy template](installer/templates/nginx-ploydok.conf).
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dev-toolings/ploydok/main/installer/quickstart.sh | bash -s -- --public-host=dashboard.example.org --mode=coexist
+curl -fsSL https://raw.githubusercontent.com/dev-toolings/ploydok/main/install.sh | bash -s -- --public-host=dashboard.example.org --mode=coexist
 ```
 
 For a specific version, use the checksum-pinned command in its
@@ -145,10 +176,8 @@ latest stable package in the background. Review the changes, confirm the
 version and keep the panel open to follow the restart. Save edits first.
 The dashboard offers a manual reload if it detects input.
 
-The same controls are available on the host. For a fresh install, save the
-[quick start](installer/quickstart.sh) as an executable named `ploydok` and
-run `./ploydok install --public-host=dashboard.example.org`, or use the
-[one-line installer](#install-on-a-vps).
+The same controls are available on the host with the `ploydok` command left by
+the [one-line installer](#install-on-a-vps).
 
 | Command | Effect |
 | --- | --- |
@@ -160,6 +189,9 @@ run `./ploydok install --public-host=dashboard.example.org`, or use the
 | `ploydok auto on` / `ploydok auto off` | Enable or disable installation after ten minutes without build activity. |
 | `ploydok docker status` | Compare Docker with the version tested with this release, and list what an upgrade restarts. |
 | `ploydok docker upgrade [--yes]` | Upgrade Docker, Compose, Buildx and containerd to the tested versions. |
+| `ploydok security` | Check the firewall, SSH, security updates and public container ports. Fails when something needs attention. |
+| `ploydok security apply [--ssh-port=N] [--allow=PORT/tcp]` | Fix them after confirmation. [Details](#secure-the-server). |
+| `ploydok uninstall --yes` | Stop Ploydok and archive its data, secrets included, in `/var/backups`. The data also stays in place: `ploydok install` starts again from it. Add `--restore-previous-proxy` to bring back nginx or Apache. |
 | `ploydok rollback` | Reinstall the previous signed server package and disable automatic installation. Database migrations remain in place. |
 
 `ploydok docker upgrade` supports Debian and Ubuntu and restarts every
@@ -711,13 +743,13 @@ Safety checks:
 Uninstall while preserving data as a tarball:
 
 ```bash
-sudo ploydok-cli uninstall --yes
+ploydok uninstall --yes
 ```
 
 Restore a previous nginx/apache edge proxy as part of uninstall:
 
 ```bash
-sudo ploydok-cli uninstall --yes --restore-previous-proxy
+ploydok uninstall --yes --restore-previous-proxy
 ```
 
 </details>

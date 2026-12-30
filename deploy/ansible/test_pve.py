@@ -54,7 +54,7 @@ class Selection(unittest.TestCase):
             "packages/shared/src/index.ts": {"api", "web"},
             "packages/ui/src/button.tsx": {"web"},
             "packages/db/migrations/next.sql": {"api"},
-            "agent/Cargo.lock": {"agent"},
+            "agent/Cargo.lock": {"agent", "api"},
             "packages/agent-proto/proto/agent.proto": {"api", "agent"},
             ".dockerignore": {"api", "web", "agent"},
             "infra/caddy/Dockerfile": {"caddy"},
@@ -69,7 +69,11 @@ class Selection(unittest.TestCase):
     def test_inventory_must_have_five_matching_pinned_repositories(self):
         lines = [f"{name} {ref}" for name, ref in REFS.items()]
         self.assertEqual(pve.inventory("\n".join(lines))[0], REFS)
+        receipt = "receipt " + "a" * 40
+        self.assertEqual(pve.inventory("\n".join([*lines, receipt]))[2], "a" * 40)
+        self.assertEqual(pve.inventory("\n".join(lines))[2], "")
         for malformed in (
+            [*lines, "receipt null"],
             lines[1:],
             [*lines, lines[0]],
             [*lines[1:], "api " + REFS["web"]],
@@ -194,9 +198,9 @@ class Deployment(unittest.TestCase):
         for file in (
             "install.sh",
             "get-ploydok.sh",
-            "quickstart.sh",
             "docker-engine",
             "server-updates",
+            "server-security",
             "ploydok-cli",
             "ploydok-dr",
             "migrate-stack-descriptor",
@@ -208,6 +212,7 @@ class Deployment(unittest.TestCase):
             path = self.repo / "installer" / file
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("fixture")
+        (self.repo / "install.sh").write_text("fixture")
         (self.repo / "installer/server-release").write_text(
             'test "$*" = "upgrade --version=0.1.0-rc.local" && echo install >>"$TRACE"'
         )
@@ -225,24 +230,31 @@ class Deployment(unittest.TestCase):
         )
 
     def test_noop_installer_only_and_unknown_image(self):
-        self.assertEqual(pve.select(self.origins, self.base), ([], False))
+        self.assertEqual(pve.select(self.origins, self.base, self.base), ([], False))
         self.assertEqual(
-            pve.select(self.origins, self.revision("docs/info.md")), ([], False)
+            pve.select(self.origins, self.revision("docs/info.md"), self.base),
+            ([], False),
         )
-        self.assertEqual(
-            pve.select(self.origins, self.revision("installer/install.sh")),
-            ([], True),
-        )
+        for file in ("installer/install.sh", "install.sh"):
+            self.assertEqual(
+                pve.select(self.origins, self.revision(file), self.base), ([], True)
+            )
+        # A failed installer-only upgrade already pushed the tags of its commit.
+        failed = self.revision("installer/install.sh")
+        origins = {name: {self.base, failed} for name in pve.IMAGES}
+        self.assertEqual(pve.select(origins, failed, self.base), ([], True))
+        self.assertEqual(pve.select(origins, failed, failed), ([], False))
         self.origins["web"] = {"f" * 40}
-        self.assertEqual(pve.select(self.origins, self.base)[0], ["web"])
+        self.assertEqual(pve.select(self.origins, self.base, self.base)[0], ["web"])
 
     def test_deletion_and_independent_image_revisions(self):
         (self.repo / "apps/web/page.ts").unlink()
         web = self.revision("docs/note.md")
-        self.assertEqual(pve.select(self.origins, web)[0], ["web"])
+        self.assertEqual(pve.select(self.origins, web, self.base)[0], ["web"])
         self.origins["web"] = {web}
         self.assertEqual(
-            pve.select(self.origins, self.revision("apps/api/new.ts"))[0], ["api"]
+            pve.select(self.origins, self.revision("apps/api/new.ts"), web)[0],
+            ["api"],
         )
 
     def test_apply_requires_clean_main_and_the_planned_head(self):

@@ -18,6 +18,8 @@ wait_seconds="${PLOYDOK_STACK_REMOVE_TIMEOUT_SECONDS:-120}"
 }
 deadline=$((SECONDS + wait_seconds))
 busy='Error response from daemon: rpc error: code = FailedPrecondition desc = network [a-z0-9]+ is in use by task [a-z0-9]+'
+# Swarm can finish removing a network between the listing and the removal.
+gone='Error response from daemon: network [a-z0-9]+ not found'
 if [[ "$action" == remove ]]; then
   # A failed or timed-out stop must prevent the next deploy from racing it.
   touch "$marker"
@@ -29,7 +31,7 @@ if [[ "$action" == remove ]]; then
   if ((status != 0)); then
     # Docker 29 appends this summary directly to the final task ID.
     errors="${errors%'failed to remove some resources from stack: ploydok'}"
-    expected="^(Failed to remove network [a-z0-9]+: ${busy}[[:space:]]*)+$"
+    expected="^(Failed to remove network [a-z0-9]+: (${busy}|${gone})[[:space:]]*)+$"
     [[ "$errors" =~ $expected ]] || exit "$status"
   fi
 fi
@@ -64,7 +66,7 @@ while :; do
       fi
       # Unlike stack rm, network rm reports the command status on its own line.
       error="${error%$'\nexit status 1'}"
-      if [[ ! "$error" =~ ^${busy}$ ]]; then
+      if [[ ! "$error" =~ ^(${busy}|${gone})$ ]]; then
         printf '[ploydok-stop] could not remove %s: %s\n' "$name" "$error" >&2
         exit 1
       fi

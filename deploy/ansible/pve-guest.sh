@@ -39,6 +39,8 @@ inventory() {
     done <<<"$tags"
     printf '\n'
   done
+  # Written last by a completed upgrade. A host without one gets the installer.
+  jq -r '"receipt \(.commit)"' /opt/ploydok/updates/release 2>/dev/null || true
 }
 
 check_base() {

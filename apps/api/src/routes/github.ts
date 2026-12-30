@@ -8,6 +8,7 @@ import {
   discoverRepositoryTargets,
   defaultRepositoryTarget,
   ENV_FILE_PROBE_KEYS,
+  githubWebhookUrl,
   MANIFEST_FILE_PROBE_KEYS,
   ManifestTooLargeError,
 } from "@ploydok/shared"
@@ -70,6 +71,11 @@ import {
 } from "../github/installation-tokens"
 import { GitHubAppCredentialsError } from "../github/errors"
 import { handleWebhook, verifySignature } from "../github/webhook"
+import {
+  activateAppWebhook,
+  GitHubWebhookRefusedError,
+  readAppWebhook,
+} from "../github/app-webhook"
 import { githubWebhookRateLimit } from "../webhooks/rate-limiters"
 import { enqueueProviderReposSync } from "../worker/handlers/sync-provider-repos"
 import { env } from "../env"
@@ -194,6 +200,7 @@ githubRouter.use("/app/config", githubAppAdmin)
 githubRouter.use("/app/config/local", githubAppAdmin)
 githubRouter.use("/app/credentials/status", githubAppAdmin)
 githubRouter.use("/app/organization-lookup", githubAppAdmin)
+githubRouter.use("/app/webhook", githubAppAdmin)
 
 async function markGitHubInstallationSyncPending(opts: {
   installationId: string
@@ -2786,6 +2793,62 @@ const GITHUB_APP_REQUIRED_ERROR = {
     message: "Several GitHub Apps are configured. Pass appId to choose one.",
   },
 }
+
+// ---------------------------------------------------------------------------
+// GET, PUT /github/app/webhook?appId=  (instance admin only)
+// ---------------------------------------------------------------------------
+
+function appWebhookFailure(err: unknown) {
+  if (err instanceof GitHubAppCredentialsError)
+    return {
+      status: 500 as const,
+      code: "GITHUB_APP_CREDENTIALS_UNREADABLE",
+      message: GITHUB_APP_CREDENTIALS_UNREADABLE_MESSAGE,
+    }
+  return {
+    status: 502 as const,
+    code: "GITHUB_WEBHOOK_REFUSED",
+    message:
+      err instanceof GitHubWebhookRefusedError
+        ? `GitHub refused the request (HTTP ${err.status}).`
+        : "GitHub did not answer. Try again.",
+  }
+}
+
+githubRouter.on(["GET", "PUT"], "/app/webhook", githubWriteScope, async (c) => {
+  const target = await resolveAdminApp(c)
+  if (target.ambiguous) return c.json(GITHUB_APP_REQUIRED_ERROR, 400)
+  if (!target.app)
+    return c.json(
+      { error: { code: "NOT_FOUND", message: "GitHub App not found" } },
+      404
+    )
+  try {
+    if (c.req.method === "PUT") {
+      const body = (await c.req.json().catch(() => null)) as {
+        url?: unknown
+      } | null
+      const url =
+        typeof body?.url === "string" ? githubWebhookUrl(body.url) : null
+      if (!url)
+        return c.json(
+          {
+            error: {
+              code: "INVALID_WEBHOOK_URL",
+              message: "Expected a public HTTPS address",
+            },
+          },
+          400
+        )
+      await activateAppWebhook(db, target.app, url, c.get("user")?.id ?? null)
+    }
+    return c.json(await readAppWebhook(target.app))
+  } catch (err) {
+    log.warn({ err, githubAppId: target.app.id }, "github app webhook failed")
+    const { status, ...error } = appWebhookFailure(err)
+    return c.json({ error }, status)
+  }
+})
 
 // ---------------------------------------------------------------------------
 // GET /github/app/credentials/status  (instance admin only)

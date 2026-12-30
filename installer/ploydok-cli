@@ -353,7 +353,11 @@ migrate_stack_descriptor() {
     return 1
   }
   local result
-  result="$(bash "$helper" "$descriptor")"
+  # Callers test this function, which turns errexit off inside it.
+  result="$(bash "$helper" "$descriptor")" || {
+    echo "stack descriptor migration failed" >&2
+    return 1
+  }
   if [[ "$result" == "migrated" ]]; then
     echo "[ploydok-cli] migrated legacy stack descriptor constructs in $descriptor"
   fi
@@ -682,18 +686,21 @@ EOF
       exit 2
     fi
     runtime="$(runtime_kind)"
+    # An installation can fail before it writes some of these units.
+    disable_unit() {
+      [[ ! -f "$(real_path "/etc/systemd/system/$1")" ]] || run systemctl disable --now "$1"
+    }
+    run rm -f "$(real_path /etc/sudoers.d/ploydok-docker)"
     if [[ "$runtime" == "swarm" ]]; then
-      if [[ -f "$(real_path /etc/systemd/system/ploydok-updates.socket)" ]]; then
-        run systemctl disable --now ploydok-refresh.timer ploydok-updates.socket
-      fi
-      run rm -f "$(real_path /etc/sudoers.d/ploydok-docker)"
-      run systemctl disable --now ploydok.service
+      for unit in ploydok-refresh.timer ploydok-updates.socket ploydok-ingress-recovery.service ploydok.service; do
+        disable_unit "$unit"
+      done
       # Also clean a stack deployed while the systemd unit was inactive.
       run bash "$(real_path /usr/local/lib/ploydok/stop-stack.sh)"
-      run systemctl disable --now ploydok-port-isolation.service
-      run systemctl disable --now ploydok.target
+      disable_unit ploydok-port-isolation.service
+      disable_unit ploydok.target
     else
-      run systemctl disable --now ploydok.target
+      disable_unit ploydok.target
       compose_file="$(compose_file_path)"
       if [[ -f "$compose_file" ]]; then
         run docker compose --env-file "$(real_path "$DATA_DIR/.env")" -f "$compose_file" down
@@ -701,7 +708,17 @@ EOF
     fi
     backup="/var/backups/ploydok-data-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
     if [[ -d "$(real_path "$DATA_DIR")" ]]; then
-      run tar -czf "$(real_path "$backup")" -C "$(dirname "$(real_path "$DATA_DIR")")" "$(basename "$DATA_DIR")"
+      # The archive holds the master key and every platform secret.
+      (umask 077 && run tar -czf "$(real_path "$backup")" -C "$(dirname "$(real_path "$DATA_DIR")")" "$(basename "$DATA_DIR")")
+      echo "[ploydok-cli] data archived in $backup"
+    fi
+    receipt="$(real_path "$INSTALL_DIR/updates/release")"
+    if [[ -f "$receipt" ]]; then
+      # Without a receipt but with this marker, a new package installation
+      # starts again from the data and secrets left in place.
+      run touch "$(real_path "$INSTALL_DIR/.installing")"
+      run rm -f "$receipt"
+      echo "[ploydok-cli] data kept in $DATA_DIR. Install again with: ploydok install"
     fi
     if [[ "$RESTORE_PROXY" == "1" ]]; then
       latest="$(find "$(real_path /var/backups/ploydok-install)" -name 'nginx-*.tar.gz' -o -name 'apache2-*.tar.gz' 2>/dev/null | sort | tail -n1 || true)"

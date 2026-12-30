@@ -53,6 +53,7 @@ import { CachedReposPanel, StatusPill, formatAge } from "./CachedReposPanel"
 import { AddGitHubOrganizationApp } from "./AddGitHubOrganizationApp"
 import { GitHubAppSetupCard, GitHubIcon } from "./GitHubAppSetupCard"
 import { GitHubSetupHelp, installationTopic } from "./GitHubSetupHelp"
+import { GitHubWebhookDialog } from "./GitHubWebhookDialog"
 import { SyncProgressDialog } from "./SyncProgressDialog"
 import { useSyncWithProgress } from "./useSyncWithProgress"
 import type { CachedReposEntry } from "./CachedReposPanel"
@@ -970,6 +971,7 @@ function GitHubAccountRow({
 }): React.JSX.Element {
   const { t } = useTranslation("settings")
   const { app, installation } = account
+  const [webhookOpen, setWebhookOpen] = React.useState(false)
   const login =
     installation?.accountLogin || app?.owner_login || app?.name || ""
   const type = installation?.accountType || app?.owner_type || null
@@ -1090,6 +1092,14 @@ function GitHubAccountRow({
                     </a>
                   </DropdownMenuItem>
                 )}
+                {app && (
+                  <DropdownMenuItem
+                    className="whitespace-nowrap"
+                    onSelect={() => setWebhookOpen(true)}
+                  >
+                    {t("github.hook.menu")}
+                  </DropdownMenuItem>
+                )}
                 {installation && (
                   <DropdownMenuItem
                     className="whitespace-nowrap"
@@ -1109,6 +1119,13 @@ function GitHubAccountRow({
                 )}
               </DropdownMenuContent>
             </DropdownMenu>
+            {app && (
+              <GitHubWebhookDialog
+                app={app}
+                open={webhookOpen}
+                onOpenChange={setWebhookOpen}
+              />
+            )}
           </>
         )}
       </div>

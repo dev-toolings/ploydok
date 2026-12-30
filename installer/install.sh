@@ -203,7 +203,7 @@ render_template() {
   local template="$1"
   local public_host="${PUBLIC_HOST:-localhost}"
   local caddy_admin_address="0.0.0.0:2019"
-  local caddy_default_sni=""
+  local caddy_global_options=""
   local control_plane_hosts="localhost ploydok.local"
   local control_plane_site
   if [[ "$RUNTIME" == "swarm" ]]; then
@@ -212,7 +212,12 @@ render_template() {
   # Clients connecting to a literal IP usually send no TLS server name.
   # In a container the listener's own address is not the dashboard IP.
   if [[ "${PUBLIC_SCHEME:-https}" == https ]] && is_ipv4_host "$public_host"; then
-    caddy_default_sni=$'\t'"default_sni $public_host"
+    caddy_global_options=$'\t'"default_sni $public_host"
+  fi
+  # The other proxy already ends TLS and forwards plain HTTP. A redirect to
+  # HTTPS would send the browser back to it forever.
+  if [[ "$MODE" == coexist ]]; then
+    caddy_global_options+="${caddy_global_options:+$'\n'}"$'\t'"auto_https disable_redirects"
   fi
   case "$public_host" in
     localhost) control_plane_hosts="ploydok.local" ;;
@@ -243,7 +248,7 @@ render_template() {
   PLOYDOK_PUBLIC_HOST="$public_host" \
   PLOYDOK_PUBLIC_SCHEME="${PUBLIC_SCHEME:-https}" \
   PLOYDOK_CADDY_ADMIN_ADDRESS="$caddy_admin_address" \
-  PLOYDOK_CADDY_DEFAULT_SNI="$caddy_default_sni" \
+  PLOYDOK_CADDY_GLOBAL_OPTIONS="$caddy_global_options" \
   PLOYDOK_API_IMAGE="${PLOYDOK_API_IMAGE:-$IMAGE_REGISTRY/ploydok-api:$VERSION}" \
   PLOYDOK_WEB_IMAGE="${PLOYDOK_WEB_IMAGE:-$IMAGE_REGISTRY/ploydok-web:$VERSION}" \
   PLOYDOK_AGENT_IMAGE="${PLOYDOK_AGENT_IMAGE:-$IMAGE_REGISTRY/ploydok-agent:$VERSION}" \
@@ -251,7 +256,7 @@ render_template() {
   PLOYDOK_CADDY_IMAGE="${PLOYDOK_CADDY_IMAGE:-$IMAGE_REGISTRY/ploydok-caddy:$VERSION}" \
   PLOYDOK_CONTROL_PLANE_SITE="$control_plane_site" \
   PLOYDOK_CONTROL_PLANE_HOSTS="$control_plane_hosts" \
-  envsubst '$PLOYDOK_VERSION $PLOYDOK_MODE $PLOYDOK_IMAGE_REGISTRY $PLOYDOK_API_IMAGE $PLOYDOK_WEB_IMAGE $PLOYDOK_AGENT_IMAGE $PLOYDOK_ADMINER_IMAGE $PLOYDOK_CADDY_IMAGE $PLOYDOK_INSTALL_DIR $PLOYDOK_DATA_DIR $PLOYDOK_HTTP_PORT $PLOYDOK_HTTPS_PORT $PLOYDOK_HTTP_PUBLISHED_PORT $PLOYDOK_HTTPS_PUBLISHED_PORT $PLOYDOK_HTTP_BIND $PLOYDOK_HTTPS_BIND $PLOYDOK_HTTP3_STACK_PORT $PLOYDOK_HTTP3_COMPOSE_PORT $PLOYDOK_PUBLIC_HOST $PLOYDOK_PUBLIC_SCHEME $PLOYDOK_CADDY_ADMIN_ADDRESS $PLOYDOK_CADDY_DEFAULT_SNI $PLOYDOK_CONTROL_PLANE_SITE $PLOYDOK_CONTROL_PLANE_HOSTS' <"$(install_dir)/templates/$template"
+  envsubst '$PLOYDOK_VERSION $PLOYDOK_MODE $PLOYDOK_IMAGE_REGISTRY $PLOYDOK_API_IMAGE $PLOYDOK_WEB_IMAGE $PLOYDOK_AGENT_IMAGE $PLOYDOK_ADMINER_IMAGE $PLOYDOK_CADDY_IMAGE $PLOYDOK_INSTALL_DIR $PLOYDOK_DATA_DIR $PLOYDOK_HTTP_PORT $PLOYDOK_HTTPS_PORT $PLOYDOK_HTTP_PUBLISHED_PORT $PLOYDOK_HTTPS_PUBLISHED_PORT $PLOYDOK_HTTP_BIND $PLOYDOK_HTTPS_BIND $PLOYDOK_HTTP3_STACK_PORT $PLOYDOK_HTTP3_COMPOSE_PORT $PLOYDOK_PUBLIC_HOST $PLOYDOK_PUBLIC_SCHEME $PLOYDOK_CADDY_ADMIN_ADDRESS $PLOYDOK_CADDY_GLOBAL_OPTIONS $PLOYDOK_CONTROL_PLANE_SITE $PLOYDOK_CONTROL_PLANE_HOSTS' <"$(install_dir)/templates/$template"
 }
 
 detect_public_host() {
@@ -525,8 +530,26 @@ create_directories() {
   done
   if [[ "$DRY_RUN" != "1" && -z "$ROOT_PREFIX" ]]; then
     chown "$INSTALL_OWNER:$INSTALL_OWNER" "$INSTALL_DIR"
-    chown -R ploydok:ploydok "$DATA_DIR"
+    own_platform_data "$DATA_DIR"
   fi
+}
+
+# Caddy resumes its last saved configuration and then ignores the Caddyfile, so
+# a new address or mode would have no effect. The API restores the routes of the
+# applications when it starts.
+forget_caddy_config() {
+  local volume
+  volume="$(docker volume inspect -f '{{.Mountpoint}}' ploydok_caddy-config 2>/dev/null)" || return 0
+  rm -f -- "$volume/caddy/autosave.json"
+}
+
+# A new installation can find the data of a removed one. The files of databases
+# and applications belong to the user of their container: PostgreSQL refuses to
+# start on a data directory that it does not own.
+own_platform_data() {
+  chown ploydok:ploydok "$1" "$1/volumes" "$1/app-volumes"
+  find "$1" -mindepth 1 -maxdepth 1 ! -name volumes ! -name app-volumes \
+    -exec chown -R ploydok:ploydok {} +
 }
 
 generate_secrets() {
@@ -688,7 +711,9 @@ generate_agent_pki() {
     return
   fi
 
-  if [[ -f "$pki_dir/ca.pem" && -f "$pki_dir/server.pem" && -f "$pki_dir/client.pem" ]]; then
+  # The keys are copied last: without them an interrupted run left half a bundle.
+  if [[ -s "$pki_dir/ca.key" && -s "$pki_dir/ca.pem" && -s "$pki_dir/server.pem" && -s "$pki_dir/client.pem" &&
+        -s "$pki_dir/server.key" && -s "$pki_dir/client.key" ]]; then
     log "existing $pki_dir preserved"
     return
   fi
@@ -820,7 +845,9 @@ ensure_swarm() {
   fi
 }
 
-install_cli() {
+# The commands need nothing else on the host. A first installation puts them in
+# place before the platform, so they can resume or remove a failed attempt.
+install_commands() {
   local src
   src="$(install_dir)/ploydok-cli"
   if [[ -f "$src" ]]; then
@@ -856,6 +883,13 @@ install_cli() {
     # Installs the ploydok command too.
     bash "$(install_dir)/docker-engine" setup "--root=$ROOT_PREFIX"
     install -D -m 0755 "$(install_dir)/server-updates" "$(real_path /usr/local/lib/ploydok/server-updates)"
+    install -D -m 0755 "$(install_dir)/server-security" "$(real_path /usr/local/lib/ploydok/server-security)"
+  fi
+}
+
+install_cli() {
+  install_commands
+  if [[ "$SERVER_INSTALL" == 1 ]]; then
     local unit
     for unit in ploydok-{updates.socket,updates@.service,check.service,refresh.timer,refresh.service,apply@.service,ingress-recovery.service}; do
       install -D -m 0644 "$(install_dir)/templates/$unit" "$(real_path "/etc/systemd/system/$unit")"
@@ -1250,6 +1284,7 @@ main() {
     fi
     # An unsupported Swarm must fail before the first persistent write.
     ensure_swarm
+    install_commands
     stage_server_images
   else
     # This installer writes no receipt. Its data must never look resumable.
@@ -1279,6 +1314,7 @@ main() {
     verify_or_pull_images
   fi
   write_templates
+  if [[ "$RESUME_INSTALL" == 1 ]]; then forget_caddy_config; fi
   configure_firewall
   install_cli
   start_services
