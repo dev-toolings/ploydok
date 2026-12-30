@@ -86,7 +86,7 @@ import {
 } from "./security/csrf-exemptions"
 import { getMcpPrincipal } from "./auth/mcp-principal"
 import { ALL_SCOPES } from "@ploydok/shared"
-import { requireAnyScope } from "./auth/require-scope"
+import { requireAnyScope, requireScope } from "./auth/require-scope"
 import {
   invitationOwnerRateLimit,
   invitationRegisterRateLimit,
@@ -557,7 +557,12 @@ app.route("/application-projects", createApplicationProjectsRouter(db))
 
 // Memberships — all endpoints require auth.
 app.use("/orgs/*", requireAuth(db))
-app.use("/orgs/:orgId/members/invite", invitationOwnerRateLimit)
+// A token without the scope is refused before it costs a rate-limit call.
+app.use(
+  "/orgs/:orgId/members/invite",
+  requireScope("admin:*"),
+  invitationOwnerRateLimit
+)
 app.route("/orgs", createMembershipsRouter(db))
 app.route("/orgs", createCloudflareRouter(db))
 
