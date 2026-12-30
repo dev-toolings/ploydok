@@ -341,12 +341,28 @@
   "manageHint": "Compte, accès et jeton API de cet espace.",
   "summary_one": "{{account}}, {{count}} zone",
   "summary_other": "{{account}}, {{count}} zones",
+  "pending": {
+    "title": "Terminez la connexion Cloudflare",
+    "hint": "Il reste une étape : autoriser cet espace chez Cloudflare.",
+    "step": "Étape",
+    "status": "État",
+    "action": "Action",
+    "client": {
+      "title": "Application OAuth",
+      "hint": "Partagée par tous les espaces.",
+      "status": "Enregistrée"
+    },
+    "workspace": {
+      "title": "Autorisation de l’espace",
+      "hint": "Choisissez les accès, puis le compte chez Cloudflare.",
+      "status": "À faire"
+    }
+  },
   "welcome": {
     "title": "Reliez vos applications à Cloudflare",
     "hint": "Une seule autorisation pour tout l’espace.",
     "prepare": "Préparer la connexion",
     "next": {
-      "connect": "Vous choisirez le compte chez Cloudflare.",
       "prepare": "Cette instance n’a pas encore son application OAuth. Sa création se fait une seule fois, en trois étapes.",
       "wait": "Pour se connecter avec OAuth, un administrateur de l’instance doit d’abord préparer la connexion. Le jeton API fonctionne dès maintenant."
     },
