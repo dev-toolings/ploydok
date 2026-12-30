@@ -26,6 +26,7 @@ import { requireRole } from "../auth/require-role"
 import { requireScope } from "../auth/require-scope"
 import { env } from "../env"
 import { encryptField } from "../github/app-credentials"
+import { childLogger } from "../logger"
 import {
   localDestinationDir,
   parseDestinationCredentials,
@@ -33,8 +34,11 @@ import {
 import {
   classifyStorageError,
   openObjectStore,
+  storageErrorDetails,
   type StorageFailureReason,
 } from "../storage/object-store"
+
+const log = childLogger("storage-destinations")
 
 type AppEnv = {
   Variables: {
@@ -728,6 +732,10 @@ export function createStorageDestinationsRouter(db: Db): Hono<AppEnv> {
       // Only the classified reason is stored and returned: provider messages
       // can echo endpoints or key identifiers.
       const reason: StorageFailureReason = classifyStorageError(error)
+      log.warn(
+        { destinationId, reason, ...storageErrorDetails(error) },
+        "storage destination test failed"
+      )
       const failedRows = await db
         .update(storage_destinations)
         .set({
