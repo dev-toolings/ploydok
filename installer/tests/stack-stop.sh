@@ -15,6 +15,11 @@ case "$1 $2" in
   'stack rm')
     summary='failed to remove some resources from stack: ploydok'
     if [[ "${STOP_SUMMARY:-0}" == only ]]; then echo "$summary" >&2; exit 1; fi
+    if [[ "${STOP_GONE:-0}" == 1 ]]; then
+      id=ms7fv38sq08d77apt4ncfdwkz
+      printf 'Failed to remove network %s: Error response from daemon: network %s not found%s\n' "$id" "$id" "$summary" >&2
+      exit 1
+    fi
     if [[ "${STOP_BUSY:-0}" == 1 ]]; then
       for id in ms0z7wgsgvq9xhh81hh1v67uh x22b7y2ijhe2eza8rt912ptvg; do
         printf 'Failed to remove network %s: Error response from daemon: rpc error: code = FailedPrecondition desc = network %s is in use by task ddc978wr0b1gwd6emk830ywu6' "$id" "$id" >&2
@@ -53,6 +58,10 @@ case "$1 $2" in
       echo 'network permission denied' >&2
       exit 1
     fi
+    if [[ "${STOP_GONE:-0}" == 1 ]]; then
+      echo "Error response from daemon: network $4 not found" >&2
+      exit 1
+    fi
     case "$4" in
       ms0z7wgsgvq9xhh81hh1v67uh)
         if [[ "$(cat "$STOP_STATE")" == 3 ]]; then
@@ -75,6 +84,11 @@ grep -Fq 'ddc978wr0b1gwd6emk830ywu6failed to remove some resources from stack: p
 [[ "$(grep -Fc 'network rm --force ms0z7wgsgvq9xhh81hh1v67uh' "$STOP_LOG")" == 2 ]]
 grep -Fq 'network rm --force x22b7y2ijhe2eza8rt912ptvg' "$STOP_LOG"
 grep -Fq 'rm -f owned-caddy-id' "$STOP_LOG"
+# A network that is already gone needs no further removal.
+echo 0 >"$STOP_STATE"
+PATH="$TMP/bin:$PATH" STOP_GONE=1 bash "$ROOT/installer/templates/ploydok-stop-stack.sh" >/dev/null 2>&1
+[[ ! -e "$PLOYDOK_STACK_REMOVE_MARKER" ]]
+rm -f "$STOP_STATE"*
 # Older Docker versions omit the summary.
 PATH="$TMP/bin:$PATH" STOP_BUSY=1 bash "$ROOT/installer/templates/ploydok-stop-stack.sh"
 [[ ! -e "$PLOYDOK_STACK_REMOVE_MARKER" ]]
