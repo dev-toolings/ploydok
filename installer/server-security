@@ -1,0 +1,353 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Reports how exposed the host is, and applies the recommended settings.
+# A wrong SSH or firewall setting locks the operator out, so every change
+# reverts by itself unless it is confirmed from a new connection.
+set -Eeuo pipefail
+umask 077
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+
+state=/var/lib/ploydok-security
+# OpenSSH keeps the first value it reads: this name sorts before cloud-init's.
+dropin=/etc/ssh/sshd_config.d/00-ploydok.conf
+revert_timer=/etc/systemd/system/ploydok-security-revert.timer
+revert_service=/etc/systemd/system/ploydok-security-revert.service
+delay=5
+
+fail() { echo "Ploydok: $*" >&2; exit 1; }
+line() { printf '  %-5s %-18s %s\n' "$1" "$2" "$3"; }
+ask() { local answer; { printf '%s' "$1" >/dev/tty && read -r answer </dev/tty; } 2>/dev/null || return 1; printf '%s' "$answer"; }
+
+sshd_value() { awk -v key="$1" '$1 == key { print $2 }' <<<"$sshd"; }
+ssh_ports() { sshd_value port | sort -un; }
+passwords_on() { [[ "$(sshd_value passwordauthentication)" == yes || "$(sshd_value kbdinteractiveauthentication)" == yes ]]; }
+has_key() { grep -qsE '^[^#]*(ssh-|ecdsa-|sk-)[a-z0-9@.-]+ [A-Za-z0-9+/]' "$1/.ssh/authorized_keys"; }
+operator() { echo "${SUDO_USER:-root}"; }
+home_of() { getent passwd "$1" | cut -d: -f6; }
+
+# Accounts that can only sign in with a password today.
+password_only() {
+  local user hash home shell
+  while IFS=: read -r user hash _; do
+    [[ "$hash" == '$'* ]] || continue
+    IFS=: read -r _ _ _ _ _ home shell < <(getent passwd "$user") || continue
+    [[ "$shell" == */nologin || "$shell" == */false ]] || has_key "$home" || echo "$user"
+  done < <(getent shadow)
+}
+
+# With pipefail, `command | grep -q` can fail on a match: grep leaves first and
+# the command dies writing. Read the output before searching it.
+firewall_active() { command -v ufw >/dev/null && [[ "$(ufw status)" == 'Status: active'* ]]; }
+incoming_policy() { ufw status verbose | sed -nE 's/^Default: ([a-z]+) \(incoming\).*/\1/p'; }
+# A rule limited to some addresses counts: never widen it.
+allowed() {
+  local rules
+  rules="$(ufw status | awk '$2 == "ALLOW" || $2 == "LIMIT" { print $1 }')"
+  grep -qxF -e "$1" -e "${1%/*}" <<<"$rules"
+}
+wanted() { ssh_ports | sed 's|$|/tcp|'; printf '80/tcp\n443/tcp\n443/udp\n'; }
+
+# Host programs reachable from outside, which the firewall will cut. Ports
+# published by Docker are left out: they never pass through ufw. So is the Swarm
+# network of a single node (4789).
+listeners() {
+  ss -lntupH | awk '
+    { address = $5; port = address; sub(/.*:/, "", port) }
+    address ~ /^(127\.|\[::1\]|\[::ffff:127\.)/ || /"(docker-proxy|dockerd)"/ { next }
+    $1 == "udp" && (port == 68 || port == 546 || port == 4789) { next }
+    { name = "unknown"; if (match($0, /\(\("[^"]+/)) name = substr($0, RSTART + 3, RLENGTH - 3); print port "/" $1, name }
+  ' | sort -uV
+}
+
+# Published by a container on every address, and not reserved to loopback.
+published() {
+  local name ports port private
+  command -v docker >/dev/null || return 0
+  private="$(iptables -S DOCKER-USER 2>/dev/null || true)"
+  docker ps --format '{{.Names}} {{.Ports}}' | while read -r name ports; do
+    { grep -oE '(0\.0\.0\.0|\[::\]):[0-9]+->[0-9]+/(tcp|udp)' <<<"$ports" || true; } |
+      sed -E 's/.*:([0-9]+)->[0-9]+(\/.*)/\1\2/' | while read -r port; do
+        case "$port" in 80/*|443/*) continue ;; esac
+        grep -qw "ploydok-loopback-only-${port%/*}" <<<"$private" || echo "$port ${name%%.*}"
+      done
+  done | sort -uV
+}
+
+updates_on() {
+  [[ "$(dpkg-query -W -f '${db:Status-Status}' unattended-upgrades 2>/dev/null)" == installed ]] &&
+    [[ "$(apt-config dump APT::Periodic::Unattended-Upgrade)" == *'"1"'* ]]
+}
+
+load() {
+  [[ $EUID == 0 ]] || fail 'run as root'
+  sshd='' fixes=() manual=0 apt=0
+  if command -v apt-get >/dev/null; then apt=1; fi
+  if command -v sshd >/dev/null; then
+    mkdir -p /run/sshd
+    sshd="$(sshd -T)" || fail 'sshd reports an invalid configuration. Fix it first'
+    [[ "$(sshd_value permitrootlogin)" != yes ]] || fixes+=(root)
+    if passwords_on; then
+      if has_key "$(home_of "$(operator)")"; then fixes+=(password); else manual=1; fi
+    fi
+  fi
+  if ! firewall_active || [[ "$(incoming_policy)" == allow ]]; then
+    if [[ "$apt" == 1 ]]; then fixes+=(firewall); else manual=1; fi
+  fi
+  if [[ "$apt" == 0 ]]; then manual=1; elif ! updates_on; then fixes+=(updates); fi
+}
+fix() { [[ " ${fixes[*]} " == *" $1 "* ]]; }
+
+check() {
+  local port name
+  load
+  echo 'Server security'
+  if fix firewall; then
+    line WARN Firewall 'open: every program that listens on this server is reachable'
+  elif firewall_active; then
+    line OK Firewall 'ufw refuses incoming connections by default'
+  else
+    line WARN Firewall 'not checked: only ufw is supported. Let in SSH, 80 and 443 only'
+  fi
+  if [[ -z "$sshd" ]]; then
+    line OK SSH 'no SSH server'
+  else
+    line INFO 'SSH port' "$(ssh_ports | paste -sd' ')"
+    if fix root; then line WARN 'SSH root' 'root can sign in with a password'; else line OK 'SSH root' "$(sshd_value permitrootlogin)"; fi
+    if fix password; then
+      line WARN 'SSH passwords' 'accepted: open to password guessing'
+    elif passwords_on; then
+      line WARN 'SSH passwords' "accepted, and $(operator) has no SSH key. From your computer: ssh-copy-id $(operator)@SERVER"
+    else
+      line OK 'SSH passwords' 'refused, keys only'
+    fi
+  fi
+  if fix updates; then
+    line WARN 'Security updates' 'not installed automatically'
+  elif [[ "$apt" == 1 ]]; then
+    line OK 'Security updates' automatic
+  else
+    line WARN 'Security updates' 'not checked on this system'
+  fi
+  while read -r port name; do
+    [[ -n "$port" ]] || continue
+    manual=1
+    line WARN 'Container port' "$port ($name) is public: Docker bypasses ufw. Publish it on 127.0.0.1 to close it"
+  done < <(published)
+  [[ ! -e /var/run/reboot-required ]] || line INFO Reboot 'needed to finish installed updates'
+  if [[ -e "$state/pending" ]]; then
+    echo "Changes wait for: ploydok security confirm. They revert after $delay minutes"
+  elif (( ${#fixes[@]} )); then
+    echo 'Fix with: ploydok security apply'
+  fi
+  (( ${#fixes[@]} == 0 && manual == 0 ))
+}
+
+reload_ssh() {
+  systemctl daemon-reload
+  # Ubuntu lets systemd hold the port. It must release it before it moves.
+  if systemctl is-active --quiet ssh.socket; then
+    systemctl stop ssh.service ssh.socket
+    systemctl start ssh.socket
+  else
+    systemctl reload-or-restart ssh.service 2>/dev/null || systemctl reload-or-restart sshd.service
+  fi
+}
+
+# A timer on disk survives a reboot from the provider's console, the first
+# thing an operator who lost access tries.
+arm_revert() {
+  cat >"$revert_service" <<'UNIT'
+[Unit]
+Description=Revert unconfirmed Ploydok security settings
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/ploydok/server-security revert
+UNIT
+  cat >"$revert_timer" <<UNIT
+[Unit]
+Description=Revert unconfirmed Ploydok security settings
+[Timer]
+OnActiveSec=${delay}min
+AccuracySec=1s
+[Install]
+WantedBy=timers.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable --now ploydok-security-revert.timer 2>/dev/null
+}
+
+disarm_revert() {
+  systemctl disable --now ploydok-security-revert.timer 2>/dev/null || true
+  rm -f -- /etc/systemd/system/ploydok-security-revert.timer /etc/systemd/system/ploydok-security-revert.service
+  rm -f -- /var/lib/ploydok-security/{dropin,firewall-was-active,incoming,rules,old-ports,pending}
+  systemctl daemon-reload
+}
+
+plan() {
+  local rule name cut lost keep
+  echo 'These settings will change:'
+  if fix firewall; then
+    echo "  - ufw refuses incoming connections, except SSH (${port:-$old_ports}), 80 and 443${allow[*]:+, ${allow[*]}}"
+    keep="$(wanted; printf '%s\n' "${allow[@]}")"
+    cut="$(listeners | while read -r rule name; do
+      grep -qxF "$rule" <<<"$keep" || echo "      $rule ($name)"
+    done)"
+    [[ -z "$cut" ]] || printf '    These ports become unreachable. Keep one with --allow=PORT/tcp:\n%s\n' "$cut"
+  fi
+  if fix root; then echo '  - root signs in with a key only'; fi
+  if fix password; then
+    echo '  - SSH refuses passwords'
+    lost="$(password_only | paste -sd' ')"
+    [[ -z "$lost" ]] || echo "    These accounts have no key and lose SSH access: $lost"
+  fi
+  if fix port; then echo "  - SSH moves to port $port. Open it in your provider's firewall too"; fi
+  if fix updates; then echo '  - security updates install automatically'; fi
+}
+
+apply_firewall() {
+  local rule
+  { wanted; [[ -z "$port" ]] || echo "$port/tcp"; printf '%s\n' "${allow[@]}"; } | sed '/^$/d' | sort -u |
+    while read -r rule; do
+      allowed "$rule" && continue
+      ufw allow "$rule" comment ploydok >/dev/null
+      echo "$rule" >>"$state/rules"
+    done
+  ufw default deny incoming >/dev/null
+  ufw --force enable >/dev/null
+}
+
+apply_ssh() {
+  mkdir -p "${dropin%/*}"
+  # Keep what an earlier run of this command already set.
+  {
+    echo '# Written by: ploydok security apply'
+    if [[ -n "$port" ]]; then echo "Port $port"; else grep -s '^Port ' "$dropin" || true; fi
+    if fix root || grep -qs '^PermitRootLogin ' "$dropin"; then echo 'PermitRootLogin prohibit-password'; fi
+    if fix password || grep -qs '^PasswordAuthentication ' "$dropin"; then
+      printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n'
+    fi
+  } >"$dropin.new"
+  chmod 0644 "$dropin.new"
+  mv -f "$dropin.new" "$dropin"
+  sshd="$(sshd -T)"
+  # An sshd_config without this Include, or with its own Port, would win.
+  if { [[ -n "$port" ]] && [[ "$(ssh_ports)" != "$port" ]]; } || { fix password && passwords_on; } ||
+     { fix root && [[ "$(sshd_value permitrootlogin)" == yes ]]; }; then
+    echo "/etc/ssh/sshd_config overrides $dropin. Change it there" >&2
+    return 1
+  fi
+  if [[ -n "$port" ]]; then tr ' ' '\n' <<<"$old_ports" >"$state/old-ports"; fi
+  reload_ssh
+}
+
+apply() {
+  local yes=0 port='' option rule answer old_ports
+  local -a allow=()
+  for option in "$@"; do
+    case "$option" in
+      --yes) yes=1 ;;
+      --ssh-port=*) port="${option#*=}" ;;
+      --allow=*) allow+=("${option#*=}") ;;
+      *) fail 'expected security apply [--ssh-port=N] [--allow=PORT/tcp] [--yes]' ;;
+    esac
+  done
+  for rule in "${allow[@]}"; do
+    [[ "$rule" =~ ^[0-9]{1,5}/(tcp|udp)$ ]] || fail '--allow expects PORT/tcp or PORT/udp'
+  done
+  [[ ! -e "$state/pending" ]] || fail 'changes are waiting. Run ploydok security confirm or revert first'
+  load
+  old_ports="$(ssh_ports | paste -sd' ')"
+  if [[ -n "$sshd" && -z "$port" && "$yes" == 0 ]]; then
+    port="$(ask "SSH port, Enter to keep $old_ports: ")" || fail 'add --yes when no terminal is available'
+  fi
+  if [[ -n "$port" && "$port" != "$old_ports" ]]; then
+    [[ -n "$sshd" ]] || fail 'no SSH server on this host'
+    [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port > 0 && 10#$port < 65536 )) || fail 'invalid SSH port'
+    [[ -z "$(ss -lntH "sport = :$port")" ]] || fail "port $port is already used"
+    fixes+=(port)
+  else
+    port=''
+  fi
+  (( ${#fixes[@]} )) || { echo 'Nothing to change'; return; }
+  plan
+  if [[ "$yes" == 0 ]]; then
+    answer="$(ask 'Apply them? [y/N] ')" || fail 'add --yes when no terminal is available'
+    [[ "$answer" =~ ^[yY]$ ]] || { echo 'Nothing changed'; return; }
+  fi
+
+  local -a packages=()
+  if fix updates; then packages+=(unattended-upgrades); fi
+  if fix firewall && ! command -v ufw >/dev/null; then packages+=(ufw); fi
+  if (( ${#packages[@]} )); then
+    apt-get -o DPkg::Lock::Timeout=120 update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y -qq --no-install-recommends "${packages[@]}" >/dev/null
+  fi
+  if fix updates; then
+    printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' >/etc/apt/apt.conf.d/20auto-upgrades
+    chmod 0644 /etc/apt/apt.conf.d/20auto-upgrades
+  fi
+  if ! fix firewall && ! fix root && ! fix password && ! fix port; then echo 'Applied'; return; fi
+
+  install -d -m 0700 "$state"
+  if [[ -f "$dropin" ]]; then cp -- "$dropin" "$state/dropin"; fi
+  if firewall_active; then touch "$state/firewall-was-active"; incoming_policy >"$state/incoming"; fi
+  touch "$state/rules" "$state/pending"
+  arm_revert
+  trap 'trap - ERR; echo "A setting failed. Restoring the previous ones" >&2; revert' ERR
+  if fix firewall || { fix port && firewall_active; }; then apply_firewall; fi
+  if fix root || fix password || fix port; then apply_ssh; fi
+  trap - ERR
+  cat <<DONE
+
+Applied for $delay minutes. Keep this session open.
+1. From a new terminal: ssh${port:+ -p $port} $(operator)@SERVER
+2. In that new session: ploydok security confirm
+Without this confirmation, the previous settings come back.
+DONE
+}
+
+confirm() {
+  local port rules
+  [[ -e "$state/pending" ]] || { echo 'Nothing to confirm'; return; }
+  # Nothing listens on the former SSH port. Only our own rule is removed.
+  if [[ -s "$state/old-ports" ]] && firewall_active; then
+    rules="$(ufw status)"
+    while read -r port; do
+      if grep -qE "^$port/tcp .*# ploydok$" <<<"$rules"; then ufw delete allow "$port/tcp" >/dev/null; fi
+    done <"$state/old-ports"
+  fi
+  disarm_revert
+  echo 'Security settings confirmed'
+}
+
+revert() {
+  local rule
+  [[ -e "$state/pending" ]] || { echo 'Nothing to revert'; return; }
+  if [[ -f "$state/dropin" ]]; then cp -- "$state/dropin" "$dropin"; else rm -f -- /etc/ssh/sshd_config.d/00-ploydok.conf; fi
+  if command -v sshd >/dev/null; then reload_ssh; fi
+  if command -v ufw >/dev/null; then
+    [[ -e "$state/firewall-was-active" ]] || ufw --force disable >/dev/null
+    [[ ! -s "$state/incoming" ]] || ufw default "$(<"$state/incoming")" incoming >/dev/null
+    while read -r rule; do ufw delete allow "$rule" >/dev/null || true; done <"$state/rules"
+  fi
+  disarm_revert
+  echo 'Previous security settings restored'
+}
+
+# End of an installation: always report, offer the fix when someone is there.
+offer() {
+  local answer
+  echo
+  if check; then return; fi
+  (( ${#fixes[@]} )) || return 0
+  answer="$(ask 'Secure this server now? [y/N] ')" || return 0
+  if [[ "$answer" =~ ^[yY]$ ]]; then apply; fi
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  case "${1:-check}" in
+    check|confirm|revert|offer) [[ $# -le 1 ]] || fail 'unexpected option'; "${1:-check}" ;;
+    apply) shift; apply "$@" ;;
+    *) fail 'expected security check|apply|confirm|revert' ;;
+  esac
+fi
