@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { randomBytes } from "node:crypto"
 import type { Db } from "@ploydok/db"
 import {
   getGitHubAppConfigForInstallation,
+  insertAuditEntry,
+  setGitHubAppWebhookSecret,
   type GitHubAppRow,
 } from "@ploydok/db/queries"
-import type { GitHubHookDelivery, GitHubSourceStatus } from "@ploydok/shared"
+import {
+  GITHUB_WEBHOOK_EVENTS,
+  type GitHubAppWebhook,
+  type GitHubHookDelivery,
+  type GitHubSourceStatus,
+} from "@ploydok/shared"
+import { encryptField } from "./app-credentials"
 import { getInstallationAccess, signGitHubAppJwt } from "./installation-tokens"
 import { requestGitHub } from "./request"
 import { githubUrls } from "./urls"
@@ -41,8 +50,9 @@ interface AppResponse {
 /** Webhook administration answers to the App itself, not to an installation. */
 async function requestAsApp(
   config: GitHubAppRow,
-  method: "GET" | "POST",
-  path: string
+  method: "GET" | "POST" | "PATCH",
+  path: string,
+  body?: Record<string, string>
 ): Promise<AppResponse> {
   const api = githubUrls(config.base_url).api
   const res = await fetch(`${api}${path}`, {
@@ -53,6 +63,7 @@ async function requestAsApp(
       "User-Agent": "ploydok",
       "X-GitHub-Api-Version": "2022-11-28",
     },
+    ...(body && { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(15_000),
   })
   // Delivery ids exceed Number.MAX_SAFE_INTEGER: keep them as strings.
@@ -198,4 +209,89 @@ export async function redeliverGitHubWebhook(
   const { status } = await requestAsApp(config, "POST", `${path}/attempts`)
   if (status !== 202) throw new Error(`GitHub redelivery returned ${status}`)
   return true
+}
+
+export class GitHubWebhookRefusedError extends Error {
+  constructor(readonly status: number) {
+    super(`GitHub App webhook returned ${status}`)
+    this.name = "GitHubWebhookRefusedError"
+  }
+}
+
+/** The webhook of an App, shared by every repository it is installed on. */
+export async function readAppWebhook(
+  config: GitHubAppRow
+): Promise<GitHubAppWebhook> {
+  const [app, hook] = await Promise.all([
+    requestAsApp(config, "GET", "/app"),
+    requestAsApp(config, "GET", "/app/hook/config"),
+  ])
+  if (app.status !== 200) throw new GitHubWebhookRefusedError(app.status)
+  if (hook.status !== 200 && hook.status !== 404)
+    throw new GitHubWebhookRefusedError(hook.status)
+  const { events, slug, owner } = app.data as {
+    events?: string[]
+    slug: string
+    owner?: { login: string; type: string } | null
+  }
+  const url = (hook.data as { url?: string } | null)?.url || null
+  const deliveries = url
+    ? await requestAsApp(config, "GET", "/app/hook/deliveries?per_page=1")
+    : null
+  const last =
+    deliveries?.status === 200
+      ? (deliveries.data as RawDelivery[])[0]
+      : undefined
+  const web = githubUrls(config.base_url).web
+  return {
+    url,
+    missingEvents: GITHUB_WEBHOOK_EVENTS.filter(
+      (event) => !events?.includes(event)
+    ),
+    lastDelivery: last
+      ? {
+          at: last.delivered_at,
+          delivered: last.status_code >= 200 && last.status_code < 300,
+        }
+      : null,
+    settingsUrl:
+      owner?.type === "Organization"
+        ? `${web}/organizations/${encodeURIComponent(owner.login)}/settings/apps/${encodeURIComponent(slug)}`
+        : `${web}/settings/apps/${encodeURIComponent(slug)}`,
+  }
+}
+
+/**
+ * Point an existing App at a webhook address, with a new secret that nobody
+ * has to copy. The secret is stored only if GitHub accepts it: both sides keep
+ * the previous one otherwise.
+ */
+export async function activateAppWebhook(
+  db: Db,
+  config: GitHubAppRow,
+  url: string,
+  actorUserId: string | null
+): Promise<void> {
+  const secret = randomBytes(32).toString("hex")
+  const sealed = await encryptField(secret)
+  await db.transaction(async (tx) => {
+    const transactionDb = tx as unknown as Db
+    if (!(await setGitHubAppWebhookSecret(transactionDb, config.id, sealed)))
+      throw new GitHubWebhookRefusedError(404)
+    await insertAuditEntry(transactionDb, {
+      user_id: actorUserId,
+      action: "github.webhook.activated",
+      target_type: "github_app",
+      target_id: config.id,
+      metadata: JSON.stringify({ url }),
+      created_at: new Date(),
+    })
+    const { status } = await requestAsApp(config, "PATCH", "/app/hook/config", {
+      url,
+      secret,
+      content_type: "json",
+      insecure_ssl: "0",
+    })
+    if (status !== 200) throw new GitHubWebhookRefusedError(status)
+  })
 }

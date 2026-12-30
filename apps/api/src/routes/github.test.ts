@@ -80,6 +80,7 @@ let revokeFailure: Error | null = null
 let fakeInstanceAdmin = true
 let fakeOrganizationOwnerExists = true
 const receipts = new Map<string, string>()
+const storedWebhookSecrets: Array<{ id: string; secret: string }> = []
 const deliveryInserts: Array<{
   row: Record<string, unknown>
   rawBodyBuffer?: Buffer
@@ -201,6 +202,7 @@ mock.module("../github/installation-tokens", () => ({
     fillMissingOwnersCalls += 1
     return apps
   },
+  signGitHubAppJwt: async () => "app-jwt",
   getInstallationToken: async () => "test-installation-token",
   getInstallationAccess: async () => ({
     token: "test-installation-token",
@@ -300,6 +302,14 @@ mock.module("@ploydok/db/queries", () => ({
   saveGitHubAppConfig: async (_db: unknown, cfg: Record<string, unknown>) => {
     importedConfigs.push(cfg)
     return "singleton"
+  },
+  setGitHubAppWebhookSecret: async (
+    _db: unknown,
+    id: string,
+    secret: { enc: Buffer }
+  ) => {
+    storedWebhookSecrets.push({ id, secret: secret.enc.toString() })
+    return true
   },
   deleteGitHubAppConfig: async () => {
     deleteConfigCalls += 1
@@ -492,6 +502,7 @@ beforeEach(() => {
   fakeInstanceAdmin = true
   fakeOrganizationOwnerExists = true
   receipts.clear()
+  storedWebhookSecrets.length = 0
   deliveryInserts.length = 0
 })
 
@@ -947,6 +958,93 @@ describe("GET /github/app/credentials/status", () => {
 
     expect(res.status).toBe(403)
     expect(await res.json()).toEqual({ error: "admin_required" })
+  })
+})
+
+describe("PUT /github/app/webhook", () => {
+  const realFetch = globalThis.fetch
+  let patched: Record<string, string> | null = null
+  let patchStatus = 200
+
+  beforeEach(() => {
+    patched = null
+    patchStatus = 200
+    mockGitHubAppConfig = { app_id: "7", base_url: null }
+    globalThis.fetch = (async (input: string, init?: RequestInit) => {
+      const path = new URL(input).pathname
+      if (init?.method === "PATCH") {
+        patched = JSON.parse(String(init.body))
+        return Response.json({}, { status: patchStatus })
+      }
+      if (path === "/app")
+        return Response.json({
+          slug: "ploydok-acme",
+          owner: { login: "acme", type: "Organization" },
+          events: ["push"],
+        })
+      if (path === "/app/hook/config")
+        return Response.json({ url: patched?.["url"] ?? "" })
+      return Response.json([])
+    }) as typeof fetch
+  })
+  afterEach(() => {
+    globalThis.fetch = realFetch
+  })
+
+  const put = (url: string) =>
+    buildApp(FAKE_USER).request("/github/app/webhook", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url }),
+    })
+
+  it("gives GitHub the secret it stores, and never returns it", async () => {
+    const res = await put("https://hooks.example.com")
+    const body = await res.text()
+
+    expect(res.status).toBe(200)
+    expect(JSON.parse(body)).toEqual({
+      url: "https://hooks.example.com/github/webhook",
+      missingEvents: ["pull_request"],
+      lastDelivery: null,
+      settingsUrl:
+        "https://github.com/organizations/acme/settings/apps/ploydok-acme",
+    })
+    expect(patched!["secret"]).toMatch(/^[0-9a-f]{64}$/)
+    expect(storedWebhookSecrets).toEqual([
+      { id: "singleton", secret: `enc:${patched!["secret"]}` },
+    ])
+    expect(body).not.toContain(patched!["secret"]!)
+    expect(installationAudits).toMatchObject([
+      { action: "github.webhook.activated", target_id: "singleton" },
+    ])
+  })
+
+  it("fails the transaction when GitHub refuses", async () => {
+    patchStatus = 422
+    fakeDb.transaction.mockImplementationOnce(async (callback) => {
+      await expect(callback(fakeDb)).rejects.toThrow("422")
+      throw new Error("rolled back")
+    })
+    const res = await put("https://hooks.example.com")
+
+    expect(res.status).toBe(502)
+    expect(await res.json()).toMatchObject({
+      error: { code: "GITHUB_WEBHOOK_REFUSED" },
+    })
+  })
+
+  it("refuses an address GitHub cannot reach", async () => {
+    for (const url of ["http://hooks.example.com", "https://localhost"])
+      expect((await put(url)).status).toBe(400)
+    expect(patched).toBeNull()
+    expect(storedWebhookSecrets).toEqual([])
+  })
+
+  it("rejects non-admin users", async () => {
+    fakeInstanceAdmin = false
+    expect((await put("https://hooks.example.com")).status).toBe(403)
+    expect(patched).toBeNull()
   })
 })
 

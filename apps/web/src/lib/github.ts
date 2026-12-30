@@ -12,7 +12,7 @@ import { toast } from "sonner"
 import { apiFetch, criticalRetryDelay, shouldRetryCriticalQuery } from "./api"
 import { usePendingAction } from "./hooks/use-pending-action"
 import type { ApiError } from "./api"
-import type { GitBranch, GitRepo } from "@ploydok/shared"
+import type { GitBranch, GitHubAppWebhook, GitRepo } from "@ploydok/shared"
 
 // ---------------------------------------------------------------------------
 // Types
@@ -623,6 +623,36 @@ export function useGitHubCacheStatus(
     enabled: opts.enabled ?? true,
     staleTime: 5_000,
     refetchInterval: opts.autoRefresh ? 3_000 : false,
+  })
+}
+
+function gitHubAppWebhookKey(appId: string) {
+  return ["github", "app", "webhook", appId]
+}
+
+/** What GitHub knows of an App's webhook. Read again each time it is shown. */
+export function useGitHubAppWebhook(appId: string) {
+  return useQuery<GitHubAppWebhook, ApiError>({
+    queryKey: gitHubAppWebhookKey(appId),
+    queryFn: () =>
+      apiFetch<GitHubAppWebhook>(
+        `/github/app/webhook?${new URLSearchParams({ appId })}`
+      ),
+    retry: false,
+    staleTime: 0,
+  })
+}
+
+export function useActivateGitHubAppWebhook(appId: string) {
+  const qc = useQueryClient()
+  return useMutation<GitHubAppWebhook, ApiError, string>({
+    mutationFn: (url) =>
+      apiFetch<GitHubAppWebhook>(
+        `/github/app/webhook?${new URLSearchParams({ appId })}`,
+        { method: "PUT", body: { url } }
+      ),
+    onSuccess: (webhook) =>
+      qc.setQueryData(gitHubAppWebhookKey(appId), webhook),
   })
 }
 

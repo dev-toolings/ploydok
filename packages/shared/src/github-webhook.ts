@@ -2,6 +2,18 @@
 
 const hookPath = "/github/webhook"
 
+/** Events Ploydok deploys from. */
+export const GITHUB_WEBHOOK_EVENTS = ["push", "pull_request"] as const
+
+/** What GitHub knows of an App's webhook. It does not expose its Active box. */
+export interface GitHubAppWebhook {
+  url: string | null
+  missingEvents: string[]
+  lastDelivery: { at: string; delivered: boolean } | null
+  /** Page of the App on GitHub, where its events are chosen. */
+  settingsUrl: string
+}
+
 function isLocalAddress(host: string): boolean {
   if (host.startsWith("[")) {
     // WHATWG URLs normalize IPv6 (including IPv4-mapped addresses) and keep brackets.
@@ -61,6 +73,6 @@ export function withGitHubWebhook<T extends Record<string, unknown>>(
   return {
     ...base,
     hook_attributes: { url },
-    default_events: ["push", "pull_request"],
+    default_events: [...GITHUB_WEBHOOK_EVENTS],
   }
 }

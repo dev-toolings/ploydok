@@ -211,6 +211,27 @@
       "alreadyConnected": "@{{login}} est déjà connectée.",
       "lookupFailed": "GitHub est injoignable. Réessayez dans un instant."
     },
+    "hook": {
+      "menu": "Webhook",
+      "title": "Webhook de {{app}}",
+      "description": "GitHub appelle cette adresse à chaque push, et Ploydok lance le build en quelques secondes.",
+      "loading": "Lecture du webhook sur GitHub...",
+      "retry": "Réessayer",
+      "refused": "GitHub a refusé la demande ou n’a pas répondu. Réessayez, puis vérifiez que l’App existe toujours sur GitHub.",
+      "address": "Adresse HTTPS publique",
+      "secretHint": "Ploydok crée le secret et l’envoie à GitHub. Rien à copier.",
+      "activate": "Configurer le webhook",
+      "update": "Enregistrer et renouveler le secret",
+      "saved": "Adresse et secret du webhook enregistrés sur GitHub",
+      "finish": "À terminer sur GitHub",
+      "stepActive": "Dans la section Webhook, vérifiez que la case Active est cochée. GitHub ne permet pas à Ploydok de le faire.",
+      "stepEvents": "Dans Permissions & events, cochez ces événements : {{events}}.",
+      "eventsReady": "Les événements push et pull request sont déjà cochés.",
+      "openSettings": "Ouvrir l’App sur GitHub",
+      "lastDelivered": "Dernier événement reçu le {{date}}.",
+      "lastFailed": "Le dernier événement, le {{date}}, n’est pas arrivé jusqu’à Ploydok.",
+      "noDelivery": "GitHub n’a encore envoyé aucun événement."
+    },
     "accounts": {
       "title": "Comptes GitHub",
       "hint": "Chaque compte ou organisation GitHub a sa propre App Ploydok. Installez-la pour donner à Ploydok l'accès à ses dépôts.",

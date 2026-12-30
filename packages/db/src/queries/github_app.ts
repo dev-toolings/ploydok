@@ -203,6 +203,20 @@ export async function setGitHubAppOwner(
     .where(eq(github_app.id, id))
 }
 
+/** Replaces the secret that signs an App's deliveries. False: the App is gone. */
+export async function setGitHubAppWebhookSecret(
+  db: Db,
+  id: string,
+  secret: { enc: Buffer; nonce: Buffer }
+): Promise<boolean> {
+  const rows = await db
+    .update(github_app)
+    .set({ webhook_secret_enc: secret.enc, webhook_secret_nonce: secret.nonce })
+    .where(eq(github_app.id, id))
+    .returning({ id: github_app.id })
+  return rows.length === 1
+}
+
 /** Deletes one App row; its installations cascade. */
 export async function deleteGitHubAppConfig(db: Db, id: string): Promise<void> {
   await db.delete(github_app).where(eq(github_app.id, id));
