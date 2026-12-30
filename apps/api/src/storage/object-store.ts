@@ -221,6 +221,21 @@ export function isMissingObjectError(error: unknown): boolean {
   )
 }
 
+/**
+ * Provider error code and HTTP status for logs. They tell an expired key from a
+ * missing permission. The message is left out: it can echo key identifiers.
+ */
+export function storageErrorDetails(error: unknown): {
+  providerCode: string | undefined
+  httpStatus: number | undefined
+} {
+  const candidate = (error ?? {}) as ProviderError
+  return {
+    providerCode: candidate.Code ?? candidate.code ?? candidate.name,
+    httpStatus: candidate.$metadata?.httpStatusCode ?? candidate.statusCode,
+  }
+}
+
 export function classifyStorageError(error: unknown): StorageFailureReason {
   const candidate = (error ?? {}) as ProviderError
   const name = candidate.name ?? ""

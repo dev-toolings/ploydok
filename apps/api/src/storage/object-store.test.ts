@@ -5,6 +5,7 @@ import {
   classifyStorageError,
   isRemoteLocation,
   parseRemoteLocation,
+  storageErrorDetails,
 } from "./object-store"
 import { S3_LINK_LOCAL_ENDPOINT_ERROR } from "./endpoint-guard"
 
@@ -20,6 +21,24 @@ describe("remote backup locations", () => {
       })
     }
     expect(isRemoteLocation("/var/lib/ploydok/backups/x.dump")).toBe(false)
+  })
+})
+
+describe("storageErrorDetails", () => {
+  it("tells an expired key from a missing permission without the message", () => {
+    const refusal = (name: string, httpStatusCode: number) =>
+      Object.assign(new Error("key AKIA... rejected"), {
+        name,
+        $metadata: { httpStatusCode },
+      })
+    expect(storageErrorDetails(refusal("Unauthorized", 401))).toEqual({
+      providerCode: "Unauthorized",
+      httpStatus: 401,
+    })
+    expect(storageErrorDetails(refusal("AccessDenied", 403))).toEqual({
+      providerCode: "AccessDenied",
+      httpStatus: 403,
+    })
   })
 })
 
