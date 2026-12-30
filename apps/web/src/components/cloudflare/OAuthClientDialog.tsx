@@ -19,7 +19,7 @@ import { Confirmation, Problem } from "./Controls"
 import { OAuthClientForm } from "./OAuthClientForm"
 import { Row } from "./Section"
 
-function Body({ onClose }: { onClose: () => void }) {
+function Body({ onPrepared }: { onPrepared: () => void }) {
   const { t } = useTranslation("cloudflare")
   const client = useCloudflareOAuthClient(true)
   const remove = useRemoveCloudflareOAuthClient()
@@ -48,7 +48,7 @@ function Body({ onClose }: { onClose: () => void }) {
           {form ? (
             <OAuthClientForm
               client={client.data}
-              onSaved={() => (configured ? setEditing(false) : onClose())}
+              onSaved={() => (configured ? setEditing(false) : onPrepared())}
               {...(configured ? { onCancel: () => setEditing(false) } : {})}
             />
           ) : (
@@ -113,7 +113,14 @@ function Body({ onClose }: { onClose: () => void }) {
  * The OAuth application shared by the instance, over the current page.
  * Show it to instance administrators only. `children` is the button.
  */
-export function OAuthClientDialog({ children }: { children: React.ReactNode }) {
+export function OAuthClientDialog({
+  children,
+  onPrepared,
+}: {
+  children: React.ReactNode
+  /** Runs once the first registration is saved, to lead to the next step. */
+  onPrepared?: () => void
+}) {
   const [open, setOpen] = React.useState(false)
   const content = React.useRef<HTMLDivElement>(null)
   return (
@@ -128,7 +135,12 @@ export function OAuthClientDialog({ children }: { children: React.ReactNode }) {
           if (content.current?.querySelector("form")) event.preventDefault()
         }}
       >
-        <Body onClose={() => setOpen(false)} />
+        <Body
+          onPrepared={() => {
+            setOpen(false)
+            onPrepared?.()
+          }}
+        />
       </DialogContent>
     </Dialog>
   )
