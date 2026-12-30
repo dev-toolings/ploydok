@@ -6,7 +6,10 @@ import { Button } from "@workspace/ui/components/button"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { Problem } from "../../components/cloudflare/Controls"
 import { ShellPage, ShellPanel } from "../../components/layout/AppShell"
-import { useCompleteCloudflareAccess } from "../../lib/cloudflare"
+import {
+  takeCloudflareReturn,
+  useCompleteCloudflareAccess,
+} from "../../lib/cloudflare"
 import { createPageHead } from "../../lib/page-metadata"
 
 const text = (value: unknown) =>
@@ -42,8 +45,16 @@ function CloudflareCallbackPage() {
     if (!state || sent.current) return
     sent.current = true
     mutateAsync({ state, ...(code ? { code } : {}) })
-      .then((result) =>
-        navigate({
+      .then((result) => {
+        const toStorage = takeCloudflareReturn() === "storage"
+        if (toStorage && !result.error)
+          return navigate({
+            to: "/orgs/$orgSlug/storage",
+            params: { orgSlug: result.orgSlug },
+            search: { provider: "cloudflare-r2" },
+            replace: true,
+          })
+        return navigate({
           to: "/orgs/$orgSlug/cloudflare",
           params: { orgSlug: result.orgSlug },
           search: result.error
@@ -51,7 +62,7 @@ function CloudflareCallbackPage() {
             : {},
           replace: true,
         })
-      )
+      })
       .catch(() => undefined)
   }, [state, code, mutateAsync, navigate])
 

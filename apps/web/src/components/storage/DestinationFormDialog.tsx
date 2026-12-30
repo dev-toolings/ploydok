@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
 import { RiArrowLeftLine, RiExternalLinkLine } from "@remixicon/react"
-import { Link } from "@tanstack/react-router"
+import { flushSync } from "react-dom"
 import { useTranslation } from "react-i18next"
 import {
   LocalFolderSchema,
@@ -38,6 +38,7 @@ import { ApiError } from "../../lib/api/errors"
 import { useCloudflareConnection } from "../../lib/cloudflare"
 import { ConnectedR2Form } from "./ConnectedR2Form"
 import { ProviderMark } from "./ProviderMark"
+import { R2AccessNotice } from "./R2AccessNotice"
 import type { R2Jurisdiction, StorageProvider } from "@ploydok/shared"
 import type {
   StorageDestination,
@@ -427,25 +428,7 @@ export function DestinationFormDialog({
             {canIssueKey ? (
               <R2ModeTabs value={r2Mode} onChange={setR2Mode} />
             ) : cloudflare ? (
-              <p className="text-sm text-pretty text-muted-foreground">
-                {t(
-                  cloudflare.connected
-                    ? "r2Connected.missing"
-                    : "r2Connected.connect"
-                )}{" "}
-                <Link
-                  to="/orgs/$orgSlug/cloudflare"
-                  params={{ orgSlug: org }}
-                  search={cloudflare.connected ? { manage: true } : {}}
-                  className="font-medium text-primary hover:underline"
-                >
-                  {t(
-                    cloudflare.connected
-                      ? "r2Connected.missingAction"
-                      : "r2Connected.connectAction"
-                  )}
-                </Link>
-              </p>
+              <R2AccessNotice org={org} connection={cloudflare} />
             ) : null}
 
             <Field id="storage-destination-name" label={t("name")}>
@@ -503,6 +486,7 @@ export function DestinationFormDialog({
               <RemoteFields
                 preset={preset}
                 form={{ ...form, account }}
+                accountLocked={!!cloudflare?.accountId && !accountEdited}
                 error={error}
                 editing={Boolean(destination)}
                 update={update}
@@ -603,6 +587,7 @@ function ProviderPicker({
 function RemoteFields({
   preset,
   form,
+  accountLocked,
   error,
   editing,
   update,
@@ -610,6 +595,8 @@ function RemoteFields({
 }: {
   preset: StorageProvider
   form: FormState
+  /** The account comes from the Cloudflare connection. */
+  accountLocked: boolean
   error: FormError
   editing: boolean
   update: <TKey extends keyof FormState>(
@@ -620,6 +607,7 @@ function RemoteFields({
 }): React.JSX.Element {
   const { t } = useTranslation("storage")
   const azure = preset.kind === "azure"
+  const accountInput = React.useRef<HTMLInputElement>(null)
   const [advancedOpen, setAdvancedOpen] = React.useState(
     Boolean(form.endpoint) && !preset.customEndpoint
   )
@@ -672,16 +660,37 @@ function RemoteFields({
           <Field
             id="storage-destination-account"
             label={t(`providers.${preset.id}.accountLabel`)}
-            hint={t(`providers.${preset.id}.accountHint`)}
+            hint={t(
+              accountLocked
+                ? "r2Connected.accountLocked"
+                : `providers.${preset.id}.accountHint`
+            )}
             error={error === "account" ? t("accountInvalid") : null}
           >
-            <Input
-              id="storage-destination-account"
-              value={form.account}
-              autoComplete="off"
-              aria-invalid={error === "account"}
-              onChange={(event) => update("account", event.target.value)}
-            />
+            <div className="flex items-center gap-2">
+              <Input
+                ref={accountInput}
+                id="storage-destination-account"
+                value={form.account}
+                autoComplete="off"
+                disabled={accountLocked}
+                aria-invalid={error === "account"}
+                onChange={(event) => update("account", event.target.value)}
+              />
+              {accountLocked ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    // Rendered at once: a disabled field takes no focus.
+                    flushSync(() => update("account", form.account))
+                    accountInput.current?.focus()
+                  }}
+                >
+                  {t("r2Connected.accountUnlock")}
+                </Button>
+              ) : null}
+            </div>
           </Field>
         ) : null}
 
