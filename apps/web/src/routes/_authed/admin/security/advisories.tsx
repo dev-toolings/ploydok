@@ -3,7 +3,7 @@ import * as React from "react"
 import { createFileRoute } from "@tanstack/react-router"
 import { RiRefreshLine, RiShieldCheckLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
-import { TableFrame } from "@workspace/ui/components/table-frame"
+import { DataTable } from "@workspace/ui/components/data-table"
 import { Button } from "@workspace/ui/components/button"
 import { Badge } from "@workspace/ui/components/badge"
 import { Skeleton } from "@workspace/ui/components/skeleton"
@@ -20,7 +20,10 @@ import {
   useAdminAdvisories,
   useRefreshAdvisories,
 } from "../../../../lib/advisories"
+import type { ColumnDef } from "@workspace/ui/components/data-table"
 import type { AdvisoryRow } from "../../../../lib/advisories"
+
+const PAGE_SIZE = 20
 
 export const Route = createFileRoute("/_authed/admin/security/advisories")({
   validateSearch: (search: Record<string, unknown>): { tab?: "stack" } =>
@@ -116,7 +119,79 @@ export function AdvisoryTable({
   loading?: boolean
 }): React.JSX.Element {
   const { t } = useTranslation("monitoring")
-  const ack = useAcknowledgeAdvisory()
+  // Stable cells: a new cell function would remount the row buttons.
+  const columns = React.useMemo<Array<ColumnDef<AdvisoryRow>>>(
+    () => [
+      {
+        id: "severity",
+        header: t("advisories.severity"),
+        cell: ({ row: { original: row } }) => (
+          <SeverityBadge severity={row.match.severity_level} />
+        ),
+      },
+      {
+        id: "package",
+        header: t("advisories.package"),
+        cell: ({ row: { original: row } }) => (
+          <div className="font-mono text-xs font-normal">
+            {row.match.package_name}@{row.match.current_version}
+            <div className="mt-1 text-muted-foreground">
+              {row.match.ecosystem} · {row.match.manifest_path}
+            </div>
+            <div className="mt-1 font-sans text-foreground">
+              {row.fixed_version
+                ? t("advisories.fixedIn", { version: row.fixed_version })
+                : t("advisories.noFix")}
+            </div>
+          </div>
+        ),
+      },
+      {
+        id: "advisory",
+        header: t("advisories.advisory"),
+        cell: ({ row: { original: row } }) => (
+          <>
+            <a
+              href={`https://osv.dev/vulnerability/${row.advisory.id}`}
+              target="_blank"
+              rel="noreferrer"
+              className="text-primary hover:underline"
+            >
+              {row.advisory.id}
+            </a>
+            {row.advisory.summary ? (
+              <div className="mt-1 max-w-xl text-xs font-normal text-muted-foreground">
+                {row.advisory.summary}
+              </div>
+            ) : null}
+          </>
+        ),
+      },
+      {
+        id: "scope",
+        header: t("advisories.scope"),
+        cell: ({ row: { original: row } }) => (
+          <span className="text-xs font-normal text-muted-foreground">
+            {row.match.scope === "platform"
+              ? t("advisories.platform")
+              : `${row.org_slug ?? "org"} / ${row.app_name ?? row.match.app_id}`}
+          </span>
+        ),
+      },
+      {
+        id: "action",
+        header: () => (
+          <div className="text-right">{t("advisories.action")}</div>
+        ),
+        cell: ({ row: { original: row } }) => (
+          <div className="text-right">
+            <AcknowledgeButton key={row.match.id} matchId={row.match.id} />
+          </div>
+        ),
+      },
+    ],
+    [t]
+  )
 
   if (loading) {
     return (
@@ -142,72 +217,36 @@ export function AdvisoryTable({
   }
 
   return (
-    <TableFrame>
-      <table className="w-full text-left text-sm">
-        <thead className="text-xs text-muted-foreground">
-          <tr>
-            <th className="px-3 py-2">{t("advisories.severity")}</th>
-            <th className="px-3 py-2">{t("advisories.package")}</th>
-            <th className="px-3 py-2">{t("advisories.advisory")}</th>
-            <th className="px-3 py-2">{t("advisories.scope")}</th>
-            <th className="px-3 py-2 text-right">{t("advisories.action")}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr
-              key={row.match.id}
-              className="border-b border-border last:border-b-0"
-            >
-              <td className="px-3 py-3">
-                <SeverityBadge severity={row.match.severity_level} />
-              </td>
-              <td className="px-3 py-3 font-mono text-xs">
-                {row.match.package_name}@{row.match.current_version}
-                <div className="mt-1 text-muted-foreground">
-                  {row.match.ecosystem} · {row.match.manifest_path}
-                </div>
-                <div className="mt-1 font-sans text-foreground">
-                  {row.fixed_version
-                    ? t("advisories.fixedIn", { version: row.fixed_version })
-                    : t("advisories.noFix")}
-                </div>
-              </td>
-              <td className="px-3 py-3">
-                <a
-                  href={`https://osv.dev/vulnerability/${row.advisory.id}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-medium text-primary hover:underline"
-                >
-                  {row.advisory.id}
-                </a>
-                {row.advisory.summary ? (
-                  <div className="mt-1 max-w-xl text-xs text-muted-foreground">
-                    {row.advisory.summary}
-                  </div>
-                ) : null}
-              </td>
-              <td className="px-3 py-3 text-xs text-muted-foreground">
-                {row.match.scope === "platform"
-                  ? t("advisories.platform")
-                  : `${row.org_slug ?? "org"} / ${row.app_name ?? row.match.app_id}`}
-              </td>
-              <td className="px-3 py-3 text-right">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  loading={ack.isPending}
-                  onClick={() => ack.mutate({ matchId: row.match.id })}
-                >
-                  {t("advisories.acknowledge")}
-                </Button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </TableFrame>
+    <DataTable
+      columns={columns}
+      rows={rows}
+      pageSize={PAGE_SIZE}
+      paginate={rows.length > PAGE_SIZE}
+      keepPage
+      paginationLabels={{
+        previous: t("common:previous"),
+        next: t("common:next"),
+      }}
+    />
+  )
+}
+
+function AcknowledgeButton({
+  matchId,
+}: {
+  matchId: string
+}): React.JSX.Element {
+  const { t } = useTranslation("monitoring")
+  const ack = useAcknowledgeAdvisory()
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      loading={ack.isPending}
+      onClick={() => ack.mutate({ matchId })}
+    >
+      {t("advisories.acknowledge")}
+    </Button>
   )
 }
 

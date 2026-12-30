@@ -19,11 +19,17 @@ import { Confirmation, Problem } from "./Controls"
 import { OAuthClientForm } from "./OAuthClientForm"
 import { Row } from "./Section"
 
-function Body({ onPrepared }: { onPrepared: () => void }) {
+function Body({
+  repair,
+  onPrepared,
+}: {
+  repair: boolean
+  onPrepared: () => void
+}) {
   const { t } = useTranslation("cloudflare")
   const client = useCloudflareOAuthClient(true)
   const remove = useRemoveCloudflareOAuthClient()
-  const [editing, setEditing] = React.useState(false)
+  const [editing, setEditing] = React.useState(repair)
   const [confirm, setConfirm] = React.useState(false)
   const configured = client.data?.configured === true
   const form = !!client.data && (!configured || editing)
@@ -31,7 +37,13 @@ function Body({ onPrepared }: { onPrepared: () => void }) {
     <>
       <DialogHeader className="pr-8">
         <DialogTitle>
-          {t(form ? "client.title" : "client.instanceTitle")}
+          {t(
+            !form
+              ? "client.instanceTitle"
+              : repair && configured
+                ? "client.repair"
+                : "client.title"
+          )}
         </DialogTitle>
         <DialogDescription>
           {t(
@@ -48,7 +60,10 @@ function Body({ onPrepared }: { onPrepared: () => void }) {
           {form ? (
             <OAuthClientForm
               client={client.data}
-              onSaved={() => (configured ? setEditing(false) : onPrepared())}
+              credentialsOnly={repair && configured}
+              onSaved={() =>
+                configured && !repair ? setEditing(false) : onPrepared()
+              }
               {...(configured ? { onCancel: () => setEditing(false) } : {})}
             />
           ) : (
@@ -115,9 +130,12 @@ function Body({ onPrepared }: { onPrepared: () => void }) {
  */
 export function OAuthClientDialog({
   children,
+  repair = false,
   onPrepared,
 }: {
   children: React.ReactNode
+  /** Cloudflare refuses the saved credentials: opens on their fields. */
+  repair?: boolean
   /** Runs once the first registration is saved, to lead to the next step. */
   onPrepared?: () => void
 }) {
@@ -136,6 +154,7 @@ export function OAuthClientDialog({
         }}
       >
         <Body
+          repair={repair}
           onPrepared={() => {
             setOpen(false)
             onPrepared?.()

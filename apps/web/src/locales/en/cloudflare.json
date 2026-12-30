@@ -284,6 +284,11 @@
     },
     "manage": "Open settings",
     "shared": "Shared by every workspace.",
+    "refusedTitle": "OAuth application refused",
+    "refused": "Cloudflare no longer accepts the client ID or secret of the OAuth application. Enter the current ones to get DNS, cache and tunnels back. What is already published stays online.",
+    "refusedWait": "Cloudflare no longer accepts the OAuth application of this instance. An instance administrator must update its credentials. What is already published stays online.",
+    "repair": "Update credentials",
+    "zonesUnavailable": "Zones will appear once the OAuth application is accepted again.",
     "name": "Client name",
     "clientUrl": "Client URL",
     "leaveEmpty": "Leave empty",
@@ -332,6 +337,10 @@
     "fixNamed": "Fix the cache of {{name}}",
     "unknown": "Not detected",
     "open": "View applications"
+  },
+  "retrying": {
+    "title": "Checking the connection…",
+    "hint": "Ploydok is asking Cloudflare again. This takes a few seconds."
   },
   "callback": {
     "title": "Connecting to Cloudflare",

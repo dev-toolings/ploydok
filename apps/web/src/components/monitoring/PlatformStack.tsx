@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
 import { useTranslation } from "react-i18next"
-import { TableFrame } from "@workspace/ui/components/table-frame"
+import { DataTable } from "@workspace/ui/components/data-table"
 import { Badge } from "@workspace/ui/components/badge"
 import { Segmented } from "../dashboard/WorkspaceInsights"
+import type { ColumnDef } from "@workspace/ui/components/data-table"
 import type { PlatformStack, StackComponent } from "../../lib/advisories"
 
 type Filter = "attention" | "all"
+
+const PAGE_SIZE = 20
 
 /** Known advisories first, then pending updates; the API order otherwise. */
 function rank(item: StackComponent): number {
@@ -23,6 +26,15 @@ export function PlatformStackTable({
 }): React.JSX.Element {
   const { t, i18n } = useTranslation("monitoring")
   const [filter, setFilter] = React.useState<Filter>("all")
+  const components = stack?.components
+  // Stable between renders: new rows send the table back to its first page.
+  const rows = React.useMemo(
+    () =>
+      (components ?? [])
+        .filter((item) => filter === "all" || rank(item) < 2)
+        .sort((a, b) => rank(a) - rank(b)),
+    [components, filter]
+  )
 
   if (!stack) {
     return (
@@ -36,14 +48,72 @@ export function PlatformStackTable({
   }
 
   const attention = stack.components.filter((item) => rank(item) < 2)
-  const rows = [...(filter === "all" ? stack.components : attention)].sort(
-    (a, b) => rank(a) - rank(b)
-  )
   const date = (value: string, time?: boolean) =>
     new Date(value).toLocaleString(i18n.resolvedLanguage, {
       dateStyle: "medium",
       ...(time ? { timeStyle: "short" } : { timeZone: "UTC" }),
     })
+
+  const columns: Array<ColumnDef<StackComponent>> = [
+    {
+      id: "component",
+      header: t("advisories.stack.component"),
+      cell: ({ row: { original: item } }) => (
+        <>
+          <span className="break-words">{item.name}</span>
+          <div className="text-xs font-normal text-muted-foreground">
+            {t(`advisories.stack.kinds.${KIND_KEYS[item.ecosystem]}`)}
+            {item.eol
+              ? ` · ${t("advisories.stack.eol", { date: date(item.eol) })}`
+              : null}
+          </div>
+        </>
+      ),
+    },
+    {
+      id: "current",
+      header: t("advisories.stack.current"),
+      cell: ({ row: { original: item } }) => (
+        <span className="font-mono text-xs font-normal whitespace-nowrap">
+          {item.current}
+        </span>
+      ),
+    },
+    {
+      id: "latest",
+      header: t("advisories.stack.latest"),
+      cell: ({ row: { original: item } }) => (
+        <span className="font-mono text-xs font-normal whitespace-nowrap">
+          {item.latest ?? t("advisories.stack.unknown")}
+        </span>
+      ),
+    },
+    {
+      id: "status",
+      header: t("advisories.stack.status"),
+      cell: ({ row: { original: item } }) => (
+        <div className="flex flex-wrap gap-1.5">
+          {item.advisories ? (
+            <Badge className="bg-red-100 text-red-900">
+              {t("advisories.stack.advisories", { count: item.advisories })}
+            </Badge>
+          ) : null}
+          {item.updateAvailable ? (
+            <Badge className="bg-yellow-100 text-yellow-900">
+              {t("advisories.stack.update")}
+            </Badge>
+          ) : item.latest && /^\d/.test(item.current) ? (
+            <Badge variant="secondary">{t("advisories.stack.upToDate")}</Badge>
+          ) : null}
+          {item.advisories === null ? (
+            <span className="self-center text-xs font-normal text-muted-foreground">
+              {t("advisories.stack.notCovered")}
+            </span>
+          ) : null}
+        </div>
+      ),
+    },
+  ]
 
   return (
     <div className="space-y-3">
@@ -79,69 +149,16 @@ export function PlatformStackTable({
           {t("advisories.stack.upToDateAll")}
         </p>
       ) : (
-        <TableFrame>
-          <table className="w-full text-left text-sm">
-            <thead className="text-xs text-muted-foreground">
-              <tr>
-                <th className="px-3 py-2">{t("advisories.stack.component")}</th>
-                <th className="px-3 py-2">{t("advisories.stack.current")}</th>
-                <th className="px-3 py-2">{t("advisories.stack.latest")}</th>
-                <th className="px-3 py-2">{t("advisories.stack.status")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((item) => (
-                <tr
-                  key={`${item.ecosystem}:${item.name}@${item.current}`}
-                  className="border-b border-border last:border-b-0"
-                >
-                  <td className="px-3 py-2.5">
-                    <span className="font-medium break-words text-foreground">
-                      {item.name}
-                    </span>
-                    <div className="text-xs text-muted-foreground">
-                      {t(`advisories.stack.kinds.${KIND_KEYS[item.ecosystem]}`)}
-                      {item.eol
-                        ? ` · ${t("advisories.stack.eol", { date: date(item.eol) })}`
-                        : null}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2.5 font-mono text-xs whitespace-nowrap">
-                    {item.current}
-                  </td>
-                  <td className="px-3 py-2.5 font-mono text-xs whitespace-nowrap">
-                    {item.latest ?? t("advisories.stack.unknown")}
-                  </td>
-                  <td className="px-3 py-2.5">
-                    <div className="flex flex-wrap gap-1.5">
-                      {item.advisories ? (
-                        <Badge className="bg-red-100 text-red-900">
-                          {t("advisories.stack.advisories", {
-                            count: item.advisories,
-                          })}
-                        </Badge>
-                      ) : null}
-                      {item.updateAvailable ? (
-                        <Badge className="bg-yellow-100 text-yellow-900">
-                          {t("advisories.stack.update")}
-                        </Badge>
-                      ) : item.latest && /^\d/.test(item.current) ? (
-                        <Badge variant="secondary">
-                          {t("advisories.stack.upToDate")}
-                        </Badge>
-                      ) : null}
-                      {item.advisories === null ? (
-                        <span className="self-center text-xs text-muted-foreground">
-                          {t("advisories.stack.notCovered")}
-                        </span>
-                      ) : null}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </TableFrame>
+        <DataTable
+          columns={columns}
+          rows={rows}
+          pageSize={PAGE_SIZE}
+          paginate={rows.length > PAGE_SIZE}
+          paginationLabels={{
+            previous: t("common:previous"),
+            next: t("common:next"),
+          }}
+        />
       )}
     </div>
   )

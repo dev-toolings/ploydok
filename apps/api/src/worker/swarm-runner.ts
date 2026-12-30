@@ -37,7 +37,7 @@ import {
   ensureProjectDatabasesOnSwarmNetwork,
   ensureProjectSwarmNetwork,
 } from "../services/projects.js"
-import { purgeCloudflareForApp } from "../cloudflare/purge.js"
+import { purgeAppCaches } from "../caddy/purge.js"
 import {
   planComposeSwarmDeploy,
   removeComposeSwarmServices,
@@ -812,7 +812,7 @@ export async function runSwarmDeploy(
       primaryRouteApplied = routeApplied
       if (routeApplied) {
         await fenceDeploySideEffect()
-        await purgeCloudflareForApp(db, appId)
+        await purgeAppCaches(db, appId, caddy)
       } else {
         logBus.publish(
           channel,

@@ -41,25 +41,39 @@ function buildHeadersHandler(headers: Record<string, string>): CaddyHandler {
   return { handler: "headers", response: { deferred: true, set } }
 }
 
-function buildCacheHandler(config: CdnAppConfig): CaddyHandler {
-  const ttl = config.cdn_cache_ttl_s ?? 300
-  return {
-    handler: "cache",
-    ttl: `${ttl}s`,
-    default_cache_control: `public, max-age=${ttl}`,
-  }
-}
+// Files that are the same for every visitor, signed in or not.
+const STATIC_FILE =
+  "(?i)\\.(css|js|mjs|map|json|wasm|png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|webm|ogg|pdf|txt|xml|webmanifest)$"
 
-function buildPathScopedCacheHandler(config: CdnAppConfig): CaddyHandler {
-  const paths = config.cdn_cache_paths ?? []
-  if (paths.length === 0) return buildCacheHandler(config)
-
+/**
+ * Caches the listed paths only. The cache key has no cookie in it, so a page
+ * asked for with a cookie may belong to one visitor: only static files are
+ * cached for those requests, and no answer that sets a cookie is ever stored.
+ */
+function buildCacheHandler(paths: string[], ttl: number): CaddyHandler {
   return {
     handler: "subroute",
     routes: [
       {
-        match: [{ path: paths }],
-        handle: [buildCacheHandler(config)],
+        match: [
+          { path: paths, header: { Cookie: null } },
+          { path: paths, path_regexp: { pattern: STATIC_FILE } },
+        ],
+        handle: [
+          {
+            handler: "cache",
+            // The module silently ignores a ttl set beside "handler".
+            Configuration: { DefaultCache: { ttl: `${ttl}s` } },
+          },
+          // After the cache, so that it sees the header and does not store.
+          {
+            handler: "headers",
+            response: {
+              require: { headers: { "Set-Cookie": ["*"] } },
+              set: { "Cache-Control": ["private, no-store"] },
+            },
+          },
+        ],
       },
     ],
   }
@@ -124,8 +138,10 @@ export function applyCdnHandlers(
       })
     }
 
-    if ((config.cdn_cache_ttl_s ?? 0) > 0) {
-      injected.push(buildPathScopedCacheHandler(config))
+    const paths = config.cdn_cache_paths ?? []
+    const ttl = config.cdn_cache_ttl_s ?? 0
+    if (ttl > 0 && paths.length > 0) {
+      injected.push(buildCacheHandler(paths, ttl))
     }
   }
 

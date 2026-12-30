@@ -70,7 +70,7 @@ export function auditMiddleware(
           target_id: targetId,
           metadata: metadata ? JSON.stringify(metadata) : "{}",
           created_at: new Date(),
-          org_id: orgId ?? null,
+          ...(orgId !== undefined && { org_id: orgId }),
         },
         signFn
       )

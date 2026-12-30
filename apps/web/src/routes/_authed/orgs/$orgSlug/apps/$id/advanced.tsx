@@ -18,6 +18,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "../../../../../../components/i18n/dialog"
+import { CaddyConfigDialog } from "../../../../../../components/apps/CaddyConfigDialog"
 import { createPageHead } from "../../../../../../lib/page-metadata"
 import {
   useAppCaddyExtra,
@@ -216,7 +217,8 @@ function AdvancedSettingsPage() {
         )}
       </div>
 
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
+        <CaddyConfigDialog appId={appId} />
         <Button
           onClick={handleSave}
           loading={updateMutation.isPending}

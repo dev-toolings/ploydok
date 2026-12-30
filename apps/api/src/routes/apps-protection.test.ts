@@ -12,12 +12,18 @@ mock.module("../caddy/client", () => ({
     async setUpstream() {
       steps.push("route")
     }
+
+    async getLiveRoutes(ids: string[]) {
+      if (caddyDown) throw new Error("connection refused")
+      return ids
+    }
   },
 }))
 mock.module("../cloudflare/purge", () => ({
   purgeCloudflareForApp: async () => void steps.push("purge"),
 }))
 const steps: string[] = []
+let caddyDown = false
 
 const { createAppsProtectionRouter } = await import("./apps-protection.js")
 
@@ -215,6 +221,43 @@ describe("GET /apps/:id/caddy-extra", () => {
     const app = makeApp(db)
     const res = await app.request("/apps/not-found/caddy-extra")
     expect(res.status).toBe(404)
+  })
+})
+
+describe("GET /apps/:id/caddy-config", () => {
+  // The app query has joins and a limit; the alias query awaits where().
+  const db = (found: boolean, aliases: Array<{ id: string }>) => {
+    const joined: Record<string, unknown> = {
+      where: () => ({
+        limit: () => Promise.resolve(found ? [{ app: fakeApp }] : []),
+      }),
+    }
+    joined.innerJoin = () => joined
+    return {
+      select: () => ({
+        from: () => ({ ...joined, where: () => Promise.resolve(aliases) }),
+      }),
+    } as unknown as Db
+  }
+
+  test("reads the app route and its domain aliases", async () => {
+    const res = await makeApp(db(true, [{ id: "d1" }])).request(
+      "/apps/app-1/caddy-config"
+    )
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ routes: ["app-1", "domain-d1"] })
+  })
+
+  test("answers 404 for an app the user cannot see", async () => {
+    const res = await makeApp(db(false, [])).request("/apps/x/caddy-config")
+    expect(res.status).toBe(404)
+  })
+
+  test("answers 502 when Caddy does not answer", async () => {
+    caddyDown = true
+    const res = await makeApp(db(true, [])).request("/apps/app-1/caddy-config")
+    caddyDown = false
+    expect(res.status).toBe(502)
   })
 })
 

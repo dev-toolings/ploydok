@@ -2,7 +2,7 @@
 import { Hono } from "hono"
 import { z } from "zod"
 import { eq } from "drizzle-orm"
-import { createDb, apps } from "@ploydok/db"
+import { createDb, apps, domains } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { env } from "../env"
 import { getAppForUser } from "@ploydok/db/queries"
@@ -299,6 +299,38 @@ export function createAppsProtectionRouter(db: Db): Hono {
     }
 
     return c.json({ handlers })
+  })
+
+  // -------------------------------------------------------------------------
+  // GET /:id/caddy-config: routes Caddy serves right now for this app
+  // -------------------------------------------------------------------------
+
+  router.get("/:id/caddy-config", requireScope("apps:read"), async (c) => {
+    const app = await getAppForUser(db, c.req.param("id"), getUser(c).id)
+    if (!app) {
+      return c.json(
+        { error: { code: "NOT_FOUND", message: "App not found" } },
+        404
+      )
+    }
+
+    const aliases = await db
+      .select({ id: domains.id })
+      .from(domains)
+      .where(eq(domains.app_id, app.id))
+    try {
+      const routes = await caddyClient.getLiveRoutes([
+        app.id,
+        ...aliases.map(({ id }) => `domain-${id}`),
+      ])
+      return c.json({ routes })
+    } catch (err) {
+      log.warn({ err, appId: app.id }, "caddy: failed to read live routes")
+      return c.json(
+        { error: { code: "CADDY_UNREACHABLE", message: "Caddy did not answer" } },
+        502
+      )
+    }
   })
 
   // -------------------------------------------------------------------------

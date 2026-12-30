@@ -971,9 +971,14 @@
     "originTarget": "Origin target",
     "chooseHostname": "Choose a hostname of this app",
     "noHostname": "No hostname of this app belongs to a connected zone. Add a domain or publish the app through a tunnel first.",
+    "tunnelNotReady": "The tunnel that publishes this app is not ready. Wait for it to finish, or retry it above, before using the external CDN.",
+    "wildcardOnly": "External CDN needs an exact hostname. This app only has a wildcard domain in the connected zones.",
+    "externalNeedsDomain": "External CDN needs a real domain: this app only has a local test address. Add a domain or publish the app through a tunnel first.",
+    "externalNeedsCloudflare": "External CDN needs Cloudflare: connect it to this workspace, then use a domain from one of its zones.",
     "originTunnel": "Your Cloudflare Tunnel",
     "ttl": "Cache TTL seconds",
     "cachePaths": "Cache paths",
+    "internalPathsHint": "One path per line. Without a path, nothing is cached. Pages requested with a cookie are never cached, only static files are.",
     "compressionDesc": "Enable Brotli, Zstandard, and gzip on eligible responses.",
     "imageOptim": "Image optimization",
     "imageOptimDesc": "Serve resized static images when the request includes a width query.",
@@ -1329,6 +1334,15 @@
     "medium": "Medium",
     "low": "Low",
     "unknown": "Unknown"
+  },
+  "caddyConfig": {
+    "copy": "Copy the configuration of {{host}}",
+    "open": "View Caddy configuration",
+    "title": "Live Caddy configuration",
+    "description": "What Caddy serves right now for this app, read from the server. Password hashes are hidden.",
+    "failed": "Caddy did not answer. Refresh to try again.",
+    "empty": "Caddy serves no route for this app yet. Deploy or start it first.",
+    "listener": "Server {{server}}, listening on {{ports}}"
   },
   "advanced": {
     "title": "Caddy Extra Handlers",

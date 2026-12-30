@@ -16,6 +16,7 @@ import { isAlreadyExists, isNotFound, toAgentError } from "../agent/errors.js"
 import { appRouteMiddlewares } from "../caddy/app-middlewares.js"
 import { ensureCaddyOnProjectNetwork } from "../caddy/attachment.js"
 import { CaddyClient } from "../caddy/client.js"
+import { purgeAppCaches } from "../caddy/purge.js"
 import { getSharedAgent } from "../debug/singletons.js"
 import { publishHealthyAppRoute, syncAppDomainAliases } from "../domains/routing.js"
 import { buildEnvForDeploy } from "../secrets/resolver.js"
@@ -599,6 +600,10 @@ async function publishRoute(
       if (aliases.errors.length) throw new Error("Alias routing requires attention")
     },
   })
+  if (routeApplied) {
+    await fenceDeploySideEffect()
+    await purgeAppCaches(db, app.id, caddy)
+  }
   onLog(
     routeApplied
       ? `[deploy] Caddy upstream ${entrypoint.name}:${entrypoint.port}`

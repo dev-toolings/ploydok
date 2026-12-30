@@ -10,6 +10,7 @@ import type {
   CaddyHandler,
   CaddyLayer4Route,
   CaddyLayer4Server,
+  CaddyLiveRoute,
   CaddyMiddlewares,
   CaddyRoute,
   CaddyServer,
@@ -55,6 +56,9 @@ const tunnelServer: CaddyServer = {
   client_ip_headers: ["Cf-Connecting-Ip"],
 }
 
+const usesCache = (route: CaddyRoute) =>
+  JSON.stringify(route.handle ?? []).includes('"handler":"cache"')
+
 export class CaddyClient {
   private readonly baseUrl: string
   private bootstrapL4InFlight: Promise<void> | null = null
@@ -84,6 +88,69 @@ export class CaddyClient {
     // Caddy returns null when config is empty
     const body = (await res.json()) as CaddyConfig | null
     return body ?? {}
+  }
+
+  /**
+   * The routes Caddy serves right now for these ids, with their tunnel copies.
+   * Password hashes are masked: the caller shows the result to people.
+   */
+  async getLiveRoutes(routeIds: string[]): Promise<CaddyLiveRoute[]> {
+    const res = await fetch(`${this.baseUrl}/config/apps/http/servers`, {
+      signal: AbortSignal.timeout(3_000),
+    })
+    if (!res.ok) throw new Error(`Caddy servers read failed: ${res.status}`)
+    const servers = (await res.json()) as Record<string, CaddyServer> | null
+    const ids = new Set(
+      routeIds.flatMap((id) => [`ploydok-${id}`, tunnelRouteId(id)])
+    )
+    return Object.entries(servers ?? {}).flatMap(([server, config]) =>
+      (config.routes ?? [])
+        .filter((route) => ids.has(route["@id"] ?? ""))
+        .map((route) => ({
+          server,
+          listen: config.listen ?? [],
+          route: JSON.parse(
+            JSON.stringify(route, (key, value: unknown) =>
+              key === "password" ? "[hidden]" : value
+            )
+          ) as CaddyRoute,
+        }))
+    )
+  }
+
+  /**
+   * Forget the cached answers of these routes, on every hostname they serve.
+   * The match is on part of the cache key: a longer hostname that contains
+   * this one is emptied too, and simply fetched again.
+   */
+  async purgeCache(routeIds: string[]): Promise<void> {
+    const hosts = (await this.getLiveRoutes(routeIds))
+      .filter(({ route }) => usesCache(route))
+      .flatMap(({ route }) => route.match?.flatMap((m) => m.host ?? []) ?? [])
+    if (!hosts.length) return
+    const res = await fetch(`${this.baseUrl}/souin-api/souin`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "origin",
+        selectors: hosts.map((host) => host.replace(/^\*/, "")),
+        purge: true,
+      }),
+      signal: AbortSignal.timeout(5_000),
+    })
+    if (!res.ok) throw new Error(`Caddy cache purge failed: ${res.status}`)
+  }
+
+  /** The purge endpoint, on the admin API only. Off unless configured. */
+  private async ensureCachePurge(): Promise<void> {
+    await this.retryOnConflict(async () => {
+      if ((await this.getConfig()).apps?.cache) return
+      await this.putOrFail(
+        "/config/apps/cache",
+        { api: { souin: { enable: true } } },
+        "cache"
+      )
+    })
   }
 
   /**
@@ -300,6 +367,7 @@ export class CaddyClient {
   ): Promise<void> {
     const routeId = route["@id"]
     const hosts = route.match?.flatMap((m) => m.host ?? []) ?? []
+    if (usesCache(route)) await this.ensureCachePurge()
     // On a TLS dashboard with a private sslip.io base, generated and custom
     // hosts live on different listeners. Move an existing route in one PATCH
     // so a host change cannot leave two identical Caddy IDs or a stale redirect.

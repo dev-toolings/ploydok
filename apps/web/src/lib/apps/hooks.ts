@@ -468,6 +468,26 @@ export function useAppCaddyExtra(appId: string) {
   })
 }
 
+export interface CaddyLiveRoute {
+  server: string
+  listen: Array<string>
+  route: { "@id"?: string; match?: Array<{ host?: Array<string> }> }
+}
+
+/** Read from Caddy each time the viewer opens, never from the cache. */
+export function useAppCaddyConfig(appId: string, enabled: boolean) {
+  return useQuery<{ routes: Array<CaddyLiveRoute> }, ApiError>({
+    queryKey: ["apps", appId, "caddy-config"],
+    queryFn: () =>
+      apiFetch<{ routes: Array<CaddyLiveRoute> }>(
+        `/apps/${appId}/caddy-config`
+      ),
+    staleTime: 0,
+    gcTime: 0,
+    enabled,
+  })
+}
+
 export function useUpdateAppCaddyExtra() {
   const qc = useQueryClient()
   return useMutation<

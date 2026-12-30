@@ -91,7 +91,7 @@ import {
   assertDeployableFrameworkEnv,
   ensureFrameworkEnvVars,
 } from "../../services/framework-env"
-import { purgeCloudflareForApp } from "../../cloudflare/purge"
+import { purgeAppCaches } from "../../caddy/purge"
 import { captureAppManifests } from "../../advisories/service"
 import { enqueueImageScan } from "./scan-image"
 import {
@@ -1555,7 +1555,7 @@ export async function handleDeploy(
           )
         } else {
           await fenceDeploySideEffect()
-          await purgeCloudflareForApp(db, app.id)
+          await purgeAppCaches(db, app.id, getSharedCaddy())
           onLog(`[deploy] Caddy static route updated for ${app.domain}`)
         }
       }

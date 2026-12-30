@@ -101,6 +101,71 @@ describe("CaddyClient", () => {
     )
   })
 
+  test("getLiveRoutes returns only the app's routes and hides password hashes", async () => {
+    const route = (id: string) => ({
+      "@id": id,
+      handle: [
+        {
+          handler: "authentication",
+          providers: {
+            http_basic: { accounts: [{ username: "u", password: "$2b$hash" }] },
+          },
+        },
+      ],
+    })
+    handler = () => ({
+      status: 200,
+      body: {
+        srv0: {
+          listen: [":443"],
+          routes: [route("ploydok-a"), route("ploydok-other"), {}],
+        },
+        tunnels: { listen: [":8088"], routes: [route("ploydok-a-tunnels")] },
+      },
+    })
+
+    const live = await client.getLiveRoutes(["a"])
+    expect(live.map((r) => [r.server, r.listen, r.route["@id"]])).toEqual([
+      ["srv0", [":443"], "ploydok-a"],
+      ["tunnels", [":8088"], "ploydok-a-tunnels"],
+    ])
+    expect(JSON.stringify(live)).not.toContain("$2b$hash")
+  })
+
+  test("purgeCache empties the hostnames of cached routes only", async () => {
+    const calls: Array<{ method: string; path: string; body: unknown }> = []
+    const route = (id: string, host: string, cached: boolean) => ({
+      "@id": id,
+      match: [{ host: [host] }],
+      handle: cached
+        ? [{ handler: "subroute", routes: [{ handle: [{ handler: "cache" }] }] }]
+        : [],
+    })
+    const routes = [
+      route("ploydok-a", "a.test", true),
+      route("ploydok-domain-d", "*.d.test", true),
+      route("ploydok-b", "b.test", false),
+    ]
+    handler = (req) => {
+      calls.push(req)
+      return req.method === "GET"
+        ? { status: 200, body: { srv0: { routes } } }
+        : { status: 200, body: null }
+    }
+
+    await client.purgeCache(["b"])
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0)
+
+    await client.purgeCache(["a", "domain-d", "b"])
+    const post = calls.find((c) => c.method === "POST")
+    expect(post?.path).toBe("/souin-api/souin")
+    expect(post?.body).toEqual({
+      type: "origin",
+      selectors: ["a.test", ".d.test"],
+      purge: true,
+    })
+  })
+
   test("uses CADDY_ADMIN_URL as the default base URL", async () => {
     const previous = process.env["CADDY_ADMIN_URL"]
     process.env["CADDY_ADMIN_URL"] = baseUrl
@@ -391,6 +456,8 @@ describe("CaddyClient", () => {
         req.path === "/config/apps/http/servers/srv0/routes"
       )
         return { status: 200, body: null }
+      if (req.method === "PUT" && req.path === "/config/apps/cache")
+        return { status: 200, body: null }
       return { status: 405, body: null }
     }
 
@@ -410,6 +477,9 @@ describe("CaddyClient", () => {
       } },
     })
 
+    expect(calls.find((c) => c.method === "PUT")?.body).toEqual({
+      api: { souin: { enable: true } },
+    })
     const put = calls.find((c) => c.method === "PATCH")
     const routes = put?.body as Array<{
       handle?: Array<{
@@ -437,8 +507,7 @@ describe("CaddyClient", () => {
     })
     expect(handlers[2]?.routes?.[0]?.handle?.[0]).toMatchObject({
       handler: "cache",
-      ttl: "900s",
-      default_cache_control: "public, max-age=900",
+      Configuration: { DefaultCache: { ttl: "900s" } },
     })
     expect(handlers[3]?.response?.set).toEqual({
       "Cache-Control": ["public, max-age=900"],
