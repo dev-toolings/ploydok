@@ -63,16 +63,31 @@ export function useCloudflareApplications(org: string) {
   })
 }
 
-/** Returns the Cloudflare page where the owner grants the chosen access. */
+const RETURN_KEY = "ploydok-cloudflare-return"
+
+/**
+ * Returns the Cloudflare page where the owner grants the chosen access.
+ * `returnTo` is the page to show afterwards, instead of the Cloudflare one.
+ */
 export async function requestCloudflareAccess(
   org: string,
-  features: Array<CloudflareFeature>
+  features: Array<CloudflareFeature>,
+  returnTo?: "storage"
 ): Promise<string> {
   const { url } = await apiFetch<{ url: string }>(
     base(org) + "/connection/oauth",
     { method: "POST", body: { features } }
   )
+  if (returnTo) sessionStorage.setItem(RETURN_KEY, returnTo)
+  else sessionStorage.removeItem(RETURN_KEY)
   return url
+}
+
+/** Works once, so that a later connection does not land there too. */
+export function takeCloudflareReturn(): string | null {
+  const value = sessionStorage.getItem(RETURN_KEY)
+  sessionStorage.removeItem(RETURN_KEY)
+  return value
 }
 
 /** Ends the round trip. `error` is set when Cloudflare or we refused it. */
