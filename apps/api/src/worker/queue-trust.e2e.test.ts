@@ -38,7 +38,7 @@ const stubRegistryClient: RegistryClient = {
   getManifest: async () => null,
   deleteDigest: async () => {},
   diskUsagePct: async () => 0,
-  garbageCollect: async () => ({ ok: true, output: "" }),
+  garbageCollect: async () => ({ status: "succeeded" as const, freedBytes: 0, output: "" }),
 }
 
 interface WorkerHarness {

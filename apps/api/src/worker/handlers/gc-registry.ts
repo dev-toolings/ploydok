@@ -19,17 +19,23 @@ import {
   getManifest,
   listTags,
   runtimeGarbageCollect,
+  COLLECTION_MAX_MS,
 } from "../registry"
+import type { RegistryCollection } from "../registry"
 import type { Db } from "@ploydok/db"
 import type { Agent } from "../../agent"
 import { getSharedAgent } from "../../debug/singletons"
-import { lockAppLeases } from "../app-deploy-lock"
+import { dockerCleanupGate, lockAppLeases } from "../app-deploy-lock"
+import { GateLostError, withGate, type Fence } from "../build-cleanup-gate"
+import { childLogger } from "../../logger"
 import { imageRepoForApp } from "../../services/runtime-containers"
 import {
   createRunningBuildLookup,
   type RuntimeIdentity,
 } from "../../services/runtime-build"
 import { enqueueWithDbRow } from "../queue-enqueue"
+
+const log = childLogger("gc-registry")
 
 // ---------------------------------------------------------------------------
 // Types & Schemas
@@ -50,7 +56,7 @@ export interface RegistryClient {
   deleteDigest: (repo: string, digest: string) => Promise<void>
   diskUsagePct: () => Promise<number>
   /** Reclaim blob storage by running `registry garbage-collect` on the host. */
-  garbageCollect: () => Promise<{ ok: boolean; output: string }>
+  garbageCollect: () => Promise<RegistryCollection>
 }
 
 export interface GcOptions {
@@ -69,14 +75,27 @@ export interface GcOptions {
    * reclaim blobs in batch (e.g. cron tick scanning many apps).
    */
   skipBlobReclaim?: boolean
+  /** Throws once an image publication may have started. */
+  fence?: Fence
 }
+
+/** Excludes every image publication. Returns null when one is running. */
+export type Exclusive = <T>(
+  task: (fence: Fence) => Promise<T>
+) => Promise<{ value: T } | null>
+
+const withoutPublications: Exclusive = (task) =>
+  withGate(dockerCleanupGate, "writer", task)
 
 export interface GcResult {
   reposScanned: number
   tagsDeleted: number
-  bytesFreed: number
-  /** Whether the binary `registry garbage-collect` ran and succeeded. */
-  blobReclaim?: { ok: boolean; output: string }
+  /** Images that should be gone and are still in the registry. */
+  deleteFailures: number
+  /** Null when the collection ran and could not be measured. */
+  bytesFreed: number | null
+  /** Absent when no reclaim was needed. A failed one throws. */
+  blobReclaim?: RegistryCollection
 }
 
 export interface RegistryUsage {
@@ -102,6 +121,19 @@ const defaultRegistryClient: RegistryClient = {
 // ---------------------------------------------------------------------------
 
 /**
+ * `runRegistryGc` while no image is published. A rebuild can push a digest that
+ * is about to be deleted, and a collection can delete layers being pushed.
+ * Returns null, without touching anything, when a publication is running.
+ */
+export async function runExclusiveRegistryGc(
+  opts: GcOptions,
+  exclusive: Exclusive = withoutPublications
+): Promise<GcResult | null> {
+  const done = await exclusive((fence) => runRegistryGc({ ...opts, fence }))
+  return done?.value ?? null
+}
+
+/**
  * Garbage-collect the local registry by keeping only the `keepPerRepo` most
  * recently-built images for each app.
  *
@@ -110,9 +142,10 @@ const defaultRegistryClient: RegistryClient = {
  *  2. Tags with no matching build row → kept (unknown = safe default).
  *  3. Tags with a known `createdAt` from the manifest → newest first.
  *
- * Returns aggregated stats: repos scanned, tags deleted, bytes freed (0 —
- * the registry HTTP API does not expose freed bytes; call `registry gc` CLI
- * for actual reclamation).
+ * The caller must exclude publications: see `runExclusiveRegistryGc`.
+ *
+ * Returns aggregated stats: repos scanned, tags deleted, and the bytes the
+ * registry's own garbage collection freed.
  */
 export async function runRegistryGc(opts: GcOptions): Promise<GcResult> {
   const {
@@ -121,6 +154,7 @@ export async function runRegistryGc(opts: GcOptions): Promise<GcResult> {
     db,
     appFilter,
     skipBlobReclaim,
+    fence = async () => {},
   } = opts
 
   // 1. Load all app ids (or just the filtered one). Pull container_id +
@@ -149,6 +183,7 @@ export async function runRegistryGc(opts: GcOptions): Promise<GcResult> {
 
   let reposScanned = 0
   let tagsDeleted = 0
+  let deleteFailures = 0
 
   for (const app of appRows) {
     const { id: appId, keep_per_repo } = app
@@ -248,12 +283,15 @@ export async function runRegistryGc(opts: GcOptions): Promise<GcResult> {
           continue
         }
         try {
+          await fence()
           await rc.deleteDigest(repo, item.digest)
           deleted++
           // eslint-disable-next-line no-console
           console.log(`[gc-registry] deleted ${label}`)
         } catch (err) {
-          // Non-fatal: log and continue.
+          if (err instanceof GateLostError) throw err
+          // The other images can still go. The job reports the failure.
+          deleteFailures++
           // eslint-disable-next-line no-console
           console.warn(`[gc-registry] failed to delete ${label}:`, err)
         }
@@ -271,14 +309,19 @@ export async function runRegistryGc(opts: GcOptions): Promise<GcResult> {
   // The daily global sweep must also reclaim blobs orphaned by app deletion,
   // even when there are no apps or no additional manifests to prune today.
   if (!skipBlobReclaim && (tagsDeleted > 0 || !appFilter)) {
+    await fence(COLLECTION_MAX_MS)
     blobReclaim = await rc.garbageCollect()
-    // eslint-disable-next-line no-console
-    console.log(
-      `[gc-registry] blob reclaim — ok=${blobReclaim.ok} output=${blobReclaim.output.slice(0, 200)}`
-    )
+    log.info(blobReclaim, "registry blob reclaim")
   }
 
-  const result: GcResult = { reposScanned, tagsDeleted, bytesFreed: 0 }
+  const bytesFreed =
+    blobReclaim?.status === "succeeded" ? blobReclaim.freedBytes : 0
+  const result: GcResult = {
+    reposScanned,
+    tagsDeleted,
+    deleteFailures,
+    bytesFreed,
+  }
   if (blobReclaim) result.blobReclaim = blobReclaim
   return result
 }
@@ -388,6 +431,39 @@ export interface AggressiveGcOptions {
   keepPerRepoUnderPressure?: number
   /** Injected registry client. */
   registryClient?: RegistryClient
+  exclusive?: Exclusive
+}
+
+const RELIEF_COOLDOWN_MS = 60_000
+let lastRelief = 0
+
+/**
+ * Free the registry before a deployment that `diskGuard` would refuse. Must
+ * run before the deployment takes its lease: the lease holds the gate that a
+ * collection needs. A waiting deployment comes back every few seconds, hence
+ * the cooldown. Best effort: `diskGuard` measures again and decides.
+ */
+export async function relieveDiskPressure(
+  opts: AggressiveGcOptions & { buildId: string; retryFailed: boolean },
+  now = Date.now()
+): Promise<void> {
+  if (now - lastRelief < RELIEF_COOLDOWN_MS) return
+  try {
+    // A replayed or cancelled request deploys nothing: it must free nothing.
+    const [build] = await opts.db
+      .select({ status: builds.status })
+      .from(builds)
+      .where(eq(builds.id, opts.buildId))
+      .limit(1)
+    const waiting =
+      build?.status === "pending" ||
+      (opts.retryFailed && build?.status === "failed")
+    if (!waiting) return
+    if (await runAggressiveDiskGuard(opts)) lastRelief = now
+  } catch (err) {
+    lastRelief = now
+    log.warn({ err }, "disk pressure relief failed")
+  }
 }
 
 /**
@@ -395,8 +471,8 @@ export interface AggressiveGcOptions {
  * `thresholdPct`, sweep across all apps with `keepPerRepoUnderPressure`
  * (default 1) and force a blob reclaim. Always honours image protection.
  *
- * Returns the GC result, or `null` when disk usage is below the threshold and
- * nothing ran.
+ * Returns the GC result, or `null` when nothing ran: disk usage is below the
+ * threshold, or an image is being published.
  */
 export async function runAggressiveDiskGuard(
   opts: AggressiveGcOptions
@@ -416,11 +492,10 @@ export async function runAggressiveDiskGuard(
     `[gc-registry] disk pressure ${pct}% >= ${thresholdPct}% — aggressive sweep keep=${keepPerRepoUnderPressure}`
   )
 
-  return runRegistryGc({
-    db,
-    registryClient: rc,
-    keepPerRepo: keepPerRepoUnderPressure,
-  })
+  return runExclusiveRegistryGc(
+    { db, registryClient: rc, keepPerRepo: keepPerRepoUnderPressure },
+    opts.exclusive
+  )
 }
 
 // ---------------------------------------------------------------------------

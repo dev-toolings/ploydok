@@ -636,6 +636,20 @@ export interface RestoreResult {
 }
 
 export interface HostStatsRequest {
+  /**
+   * Also split the used memory between Ploydok and the applications. Reads
+   * every running container, so only a page that shows the split asks for it.
+   */
+  memoryBreakdown: boolean;
+}
+
+/**
+ * Memory that Linux cannot reclaim: the page cache is left out, as it is from
+ * mem_used_bytes. The rest of the used memory belongs to the system.
+ */
+export interface ContainerMemory {
+  platformBytes: number;
+  appsBytes: number;
 }
 
 export interface HostStatsResponse {
@@ -676,6 +690,8 @@ export interface HostStatsResponse {
   memConfiguredBytes: number;
   /** backing block device, 0 if unknown */
   diskDeviceBytes: number;
+  /** Absent unless requested, or when a container could not be measured. */
+  containerMemory: ContainerMemory | undefined;
 }
 
 export interface ImageDfRequest {
@@ -711,7 +727,42 @@ export interface ImageDfResponse {
     | CleanupInventory
     | undefined;
   /** Absent if the agent or engine does not report individual containers. */
-  containerSizes: ContainerSizes | undefined;
+  containerSizes:
+    | ContainerSizes
+    | undefined;
+  /** Who uses the disk. Absent from older agents. */
+  storage:
+    | StorageUsage
+    | undefined;
+  /** Absent when the registry is not running or could not be measured. */
+  registry: RegistryUsage | undefined;
+}
+
+export interface StorageUsage {
+  items: StorageItem[];
+}
+
+/**
+ * Allocated bytes, each counted in exactly one item. What no item covers
+ * belongs to the system or to something Ploydok does not manage.
+ */
+export interface StorageItem {
+  /** "apps" | "platform" | "build_cache" | "shared" */
+  owner: string;
+  /**
+   * "data" | "app_volumes" | "volume" | "images" | "containers" | "registry"
+   * | "build_cache" | "buildkit" | "layers"
+   */
+  kind: string;
+  /** Folder or volume name. Empty for a total. */
+  name: string;
+  bytes: number;
+}
+
+export interface RegistryUsage {
+  totalBytes: number;
+  /** What a garbage collection would free now. */
+  reclaimableBytes: number;
 }
 
 export interface ContainerSizes {
@@ -853,6 +904,8 @@ export interface RegistryGarbageCollectRequest {
 
 export interface RegistryGarbageCollectResponse {
   output: string;
+  /** Measured on the blob storage before and after. Absent from older agents. */
+  freedBytes?: number | undefined;
 }
 
 export interface RegistryImageDigestRequest {
@@ -7467,11 +7520,14 @@ export const RestoreResult: MessageFns<RestoreResult> = {
 };
 
 function createBaseHostStatsRequest(): HostStatsRequest {
-  return {};
+  return { memoryBreakdown: false };
 }
 
 export const HostStatsRequest: MessageFns<HostStatsRequest> = {
-  encode(_: HostStatsRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+  encode(message: HostStatsRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.memoryBreakdown !== false) {
+      writer.uint32(8).bool(message.memoryBreakdown);
+    }
     return writer;
   },
 
@@ -7482,6 +7538,14 @@ export const HostStatsRequest: MessageFns<HostStatsRequest> = {
     while (reader.pos < end) {
       const tag = reader.uint32();
       switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 8) {
+            break;
+          }
+
+          message.memoryBreakdown = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -7491,20 +7555,114 @@ export const HostStatsRequest: MessageFns<HostStatsRequest> = {
     return message;
   },
 
-  fromJSON(_: any): HostStatsRequest {
-    return {};
+  fromJSON(object: any): HostStatsRequest {
+    return {
+      memoryBreakdown: isSet(object.memoryBreakdown)
+        ? globalThis.Boolean(object.memoryBreakdown)
+        : isSet(object.memory_breakdown)
+        ? globalThis.Boolean(object.memory_breakdown)
+        : false,
+    };
   },
 
-  toJSON(_: HostStatsRequest): unknown {
+  toJSON(message: HostStatsRequest): unknown {
     const obj: any = {};
+    if (message.memoryBreakdown !== false) {
+      obj.memoryBreakdown = message.memoryBreakdown;
+    }
     return obj;
   },
 
   create(base?: DeepPartial<HostStatsRequest>): HostStatsRequest {
     return HostStatsRequest.fromPartial(base ?? {});
   },
-  fromPartial(_: DeepPartial<HostStatsRequest>): HostStatsRequest {
+  fromPartial(object: DeepPartial<HostStatsRequest>): HostStatsRequest {
     const message = createBaseHostStatsRequest();
+    message.memoryBreakdown = object.memoryBreakdown ?? false;
+    return message;
+  },
+};
+
+function createBaseContainerMemory(): ContainerMemory {
+  return { platformBytes: 0, appsBytes: 0 };
+}
+
+export const ContainerMemory: MessageFns<ContainerMemory> = {
+  encode(message: ContainerMemory, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.platformBytes !== 0) {
+      writer.uint32(8).uint64(message.platformBytes);
+    }
+    if (message.appsBytes !== 0) {
+      writer.uint32(16).uint64(message.appsBytes);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ContainerMemory {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseContainerMemory();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 8) {
+            break;
+          }
+
+          message.platformBytes = longToNumber(reader.uint64());
+          continue;
+        }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.appsBytes = longToNumber(reader.uint64());
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): ContainerMemory {
+    return {
+      platformBytes: isSet(object.platformBytes)
+        ? globalThis.Number(object.platformBytes)
+        : isSet(object.platform_bytes)
+        ? globalThis.Number(object.platform_bytes)
+        : 0,
+      appsBytes: isSet(object.appsBytes)
+        ? globalThis.Number(object.appsBytes)
+        : isSet(object.apps_bytes)
+        ? globalThis.Number(object.apps_bytes)
+        : 0,
+    };
+  },
+
+  toJSON(message: ContainerMemory): unknown {
+    const obj: any = {};
+    if (message.platformBytes !== 0) {
+      obj.platformBytes = Math.round(message.platformBytes);
+    }
+    if (message.appsBytes !== 0) {
+      obj.appsBytes = Math.round(message.appsBytes);
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<ContainerMemory>): ContainerMemory {
+    return ContainerMemory.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<ContainerMemory>): ContainerMemory {
+    const message = createBaseContainerMemory();
+    message.platformBytes = object.platformBytes ?? 0;
+    message.appsBytes = object.appsBytes ?? 0;
     return message;
   },
 };
@@ -7535,6 +7693,7 @@ function createBaseHostStatsResponse(): HostStatsResponse {
     gpuName: "",
     memConfiguredBytes: 0,
     diskDeviceBytes: 0,
+    containerMemory: undefined,
   };
 }
 
@@ -7611,6 +7770,9 @@ export const HostStatsResponse: MessageFns<HostStatsResponse> = {
     }
     if (message.diskDeviceBytes !== 0) {
       writer.uint32(192).uint64(message.diskDeviceBytes);
+    }
+    if (message.containerMemory !== undefined) {
+      ContainerMemory.encode(message.containerMemory, writer.uint32(202).fork()).join();
     }
     return writer;
   },
@@ -7814,6 +7976,14 @@ export const HostStatsResponse: MessageFns<HostStatsResponse> = {
           message.diskDeviceBytes = longToNumber(reader.uint64());
           continue;
         }
+        case 25: {
+          if (tag !== 202) {
+            break;
+          }
+
+          message.containerMemory = ContainerMemory.decode(reader, reader.uint32());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -7941,6 +8111,11 @@ export const HostStatsResponse: MessageFns<HostStatsResponse> = {
         : isSet(object.disk_device_bytes)
         ? globalThis.Number(object.disk_device_bytes)
         : 0,
+      containerMemory: isSet(object.containerMemory)
+        ? ContainerMemory.fromJSON(object.containerMemory)
+        : isSet(object.container_memory)
+        ? ContainerMemory.fromJSON(object.container_memory)
+        : undefined,
     };
   },
 
@@ -8018,6 +8193,9 @@ export const HostStatsResponse: MessageFns<HostStatsResponse> = {
     if (message.diskDeviceBytes !== 0) {
       obj.diskDeviceBytes = Math.round(message.diskDeviceBytes);
     }
+    if (message.containerMemory !== undefined) {
+      obj.containerMemory = ContainerMemory.toJSON(message.containerMemory);
+    }
     return obj;
   },
 
@@ -8050,6 +8228,9 @@ export const HostStatsResponse: MessageFns<HostStatsResponse> = {
     message.gpuName = object.gpuName ?? "";
     message.memConfiguredBytes = object.memConfiguredBytes ?? 0;
     message.diskDeviceBytes = object.diskDeviceBytes ?? 0;
+    message.containerMemory = (object.containerMemory !== undefined && object.containerMemory !== null)
+      ? ContainerMemory.fromPartial(object.containerMemory)
+      : undefined;
     return message;
   },
 };
@@ -8221,6 +8402,8 @@ function createBaseImageDfResponse(): ImageDfResponse {
     cleanupReclaimableBytes: undefined,
     cleanupInventory: undefined,
     containerSizes: undefined,
+    storage: undefined,
+    registry: undefined,
   };
 }
 
@@ -8243,6 +8426,12 @@ export const ImageDfResponse: MessageFns<ImageDfResponse> = {
     }
     if (message.containerSizes !== undefined) {
       ContainerSizes.encode(message.containerSizes, writer.uint32(50).fork()).join();
+    }
+    if (message.storage !== undefined) {
+      StorageUsage.encode(message.storage, writer.uint32(58).fork()).join();
+    }
+    if (message.registry !== undefined) {
+      RegistryUsage.encode(message.registry, writer.uint32(66).fork()).join();
     }
     return writer;
   },
@@ -8302,6 +8491,22 @@ export const ImageDfResponse: MessageFns<ImageDfResponse> = {
           message.containerSizes = ContainerSizes.decode(reader, reader.uint32());
           continue;
         }
+        case 7: {
+          if (tag !== 58) {
+            break;
+          }
+
+          message.storage = StorageUsage.decode(reader, reader.uint32());
+          continue;
+        }
+        case 8: {
+          if (tag !== 66) {
+            break;
+          }
+
+          message.registry = RegistryUsage.decode(reader, reader.uint32());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -8341,6 +8546,8 @@ export const ImageDfResponse: MessageFns<ImageDfResponse> = {
         : isSet(object.container_sizes)
         ? ContainerSizes.fromJSON(object.container_sizes)
         : undefined,
+      storage: isSet(object.storage) ? StorageUsage.fromJSON(object.storage) : undefined,
+      registry: isSet(object.registry) ? RegistryUsage.fromJSON(object.registry) : undefined,
     };
   },
 
@@ -8364,6 +8571,12 @@ export const ImageDfResponse: MessageFns<ImageDfResponse> = {
     if (message.containerSizes !== undefined) {
       obj.containerSizes = ContainerSizes.toJSON(message.containerSizes);
     }
+    if (message.storage !== undefined) {
+      obj.storage = StorageUsage.toJSON(message.storage);
+    }
+    if (message.registry !== undefined) {
+      obj.registry = RegistryUsage.toJSON(message.registry);
+    }
     return obj;
   },
 
@@ -8382,6 +8595,264 @@ export const ImageDfResponse: MessageFns<ImageDfResponse> = {
     message.containerSizes = (object.containerSizes !== undefined && object.containerSizes !== null)
       ? ContainerSizes.fromPartial(object.containerSizes)
       : undefined;
+    message.storage = (object.storage !== undefined && object.storage !== null)
+      ? StorageUsage.fromPartial(object.storage)
+      : undefined;
+    message.registry = (object.registry !== undefined && object.registry !== null)
+      ? RegistryUsage.fromPartial(object.registry)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseStorageUsage(): StorageUsage {
+  return { items: [] };
+}
+
+export const StorageUsage: MessageFns<StorageUsage> = {
+  encode(message: StorageUsage, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.items) {
+      StorageItem.encode(v!, writer.uint32(10).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): StorageUsage {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseStorageUsage();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.items.push(StorageItem.decode(reader, reader.uint32()));
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): StorageUsage {
+    return {
+      items: globalThis.Array.isArray(object?.items) ? object.items.map((e: any) => StorageItem.fromJSON(e)) : [],
+    };
+  },
+
+  toJSON(message: StorageUsage): unknown {
+    const obj: any = {};
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => StorageItem.toJSON(e));
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<StorageUsage>): StorageUsage {
+    return StorageUsage.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<StorageUsage>): StorageUsage {
+    const message = createBaseStorageUsage();
+    message.items = object.items?.map((e) => StorageItem.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseStorageItem(): StorageItem {
+  return { owner: "", kind: "", name: "", bytes: 0 };
+}
+
+export const StorageItem: MessageFns<StorageItem> = {
+  encode(message: StorageItem, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.owner !== "") {
+      writer.uint32(10).string(message.owner);
+    }
+    if (message.kind !== "") {
+      writer.uint32(18).string(message.kind);
+    }
+    if (message.name !== "") {
+      writer.uint32(26).string(message.name);
+    }
+    if (message.bytes !== 0) {
+      writer.uint32(32).int64(message.bytes);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): StorageItem {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseStorageItem();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.owner = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.kind = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.name = reader.string();
+          continue;
+        }
+        case 4: {
+          if (tag !== 32) {
+            break;
+          }
+
+          message.bytes = longToNumber(reader.int64());
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): StorageItem {
+    return {
+      owner: isSet(object.owner) ? globalThis.String(object.owner) : "",
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      bytes: isSet(object.bytes) ? globalThis.Number(object.bytes) : 0,
+    };
+  },
+
+  toJSON(message: StorageItem): unknown {
+    const obj: any = {};
+    if (message.owner !== "") {
+      obj.owner = message.owner;
+    }
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.bytes !== 0) {
+      obj.bytes = Math.round(message.bytes);
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<StorageItem>): StorageItem {
+    return StorageItem.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<StorageItem>): StorageItem {
+    const message = createBaseStorageItem();
+    message.owner = object.owner ?? "";
+    message.kind = object.kind ?? "";
+    message.name = object.name ?? "";
+    message.bytes = object.bytes ?? 0;
+    return message;
+  },
+};
+
+function createBaseRegistryUsage(): RegistryUsage {
+  return { totalBytes: 0, reclaimableBytes: 0 };
+}
+
+export const RegistryUsage: MessageFns<RegistryUsage> = {
+  encode(message: RegistryUsage, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.totalBytes !== 0) {
+      writer.uint32(8).int64(message.totalBytes);
+    }
+    if (message.reclaimableBytes !== 0) {
+      writer.uint32(16).int64(message.reclaimableBytes);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): RegistryUsage {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseRegistryUsage();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 8) {
+            break;
+          }
+
+          message.totalBytes = longToNumber(reader.int64());
+          continue;
+        }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.reclaimableBytes = longToNumber(reader.int64());
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): RegistryUsage {
+    return {
+      totalBytes: isSet(object.totalBytes)
+        ? globalThis.Number(object.totalBytes)
+        : isSet(object.total_bytes)
+        ? globalThis.Number(object.total_bytes)
+        : 0,
+      reclaimableBytes: isSet(object.reclaimableBytes)
+        ? globalThis.Number(object.reclaimableBytes)
+        : isSet(object.reclaimable_bytes)
+        ? globalThis.Number(object.reclaimable_bytes)
+        : 0,
+    };
+  },
+
+  toJSON(message: RegistryUsage): unknown {
+    const obj: any = {};
+    if (message.totalBytes !== 0) {
+      obj.totalBytes = Math.round(message.totalBytes);
+    }
+    if (message.reclaimableBytes !== 0) {
+      obj.reclaimableBytes = Math.round(message.reclaimableBytes);
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<RegistryUsage>): RegistryUsage {
+    return RegistryUsage.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<RegistryUsage>): RegistryUsage {
+    const message = createBaseRegistryUsage();
+    message.totalBytes = object.totalBytes ?? 0;
+    message.reclaimableBytes = object.reclaimableBytes ?? 0;
     return message;
   },
 };
@@ -10025,13 +10496,16 @@ export const RegistryGarbageCollectRequest: MessageFns<RegistryGarbageCollectReq
 };
 
 function createBaseRegistryGarbageCollectResponse(): RegistryGarbageCollectResponse {
-  return { output: "" };
+  return { output: "", freedBytes: undefined };
 }
 
 export const RegistryGarbageCollectResponse: MessageFns<RegistryGarbageCollectResponse> = {
   encode(message: RegistryGarbageCollectResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
     if (message.output !== "") {
       writer.uint32(10).string(message.output);
+    }
+    if (message.freedBytes !== undefined) {
+      writer.uint32(16).int64(message.freedBytes);
     }
     return writer;
   },
@@ -10051,6 +10525,14 @@ export const RegistryGarbageCollectResponse: MessageFns<RegistryGarbageCollectRe
           message.output = reader.string();
           continue;
         }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.freedBytes = longToNumber(reader.int64());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -10061,13 +10543,23 @@ export const RegistryGarbageCollectResponse: MessageFns<RegistryGarbageCollectRe
   },
 
   fromJSON(object: any): RegistryGarbageCollectResponse {
-    return { output: isSet(object.output) ? globalThis.String(object.output) : "" };
+    return {
+      output: isSet(object.output) ? globalThis.String(object.output) : "",
+      freedBytes: isSet(object.freedBytes)
+        ? globalThis.Number(object.freedBytes)
+        : isSet(object.freed_bytes)
+        ? globalThis.Number(object.freed_bytes)
+        : undefined,
+    };
   },
 
   toJSON(message: RegistryGarbageCollectResponse): unknown {
     const obj: any = {};
     if (message.output !== "") {
       obj.output = message.output;
+    }
+    if (message.freedBytes !== undefined) {
+      obj.freedBytes = Math.round(message.freedBytes);
     }
     return obj;
   },
@@ -10078,6 +10570,7 @@ export const RegistryGarbageCollectResponse: MessageFns<RegistryGarbageCollectRe
   fromPartial(object: DeepPartial<RegistryGarbageCollectResponse>): RegistryGarbageCollectResponse {
     const message = createBaseRegistryGarbageCollectResponse();
     message.output = object.output ?? "";
+    message.freedBytes = object.freedBytes ?? undefined;
     return message;
   },
 };

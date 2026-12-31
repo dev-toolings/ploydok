@@ -7,7 +7,10 @@
  * Provides the disk-guard threshold check.
  */
 import { env } from "../env";
+import { status as GrpcStatus } from "@grpc/grpc-js";
+import { AgentError } from "../agent/errors";
 import { getSharedAgent } from "../debug/singletons";
+import { StillRunningError } from "./build-cleanup-gate";
 
 // ---------------------------------------------------------------------------
 // Internal HTTP helpers
@@ -281,38 +284,13 @@ export class DiskFullError extends Error {
 }
 
 /**
- * Throw if disk usage exceeds `thresholdPct` (default 80%) AND no recovery is
- * possible. The optional `onPressure` callback is invoked when the threshold
- * is hit, giving the caller a chance to run an aggressive GC sweep before we
- * decide to throw. Re-checks disk after the callback; only throws if still
- * above the threshold.
- *
- * Call this before starting a new build to prevent filling the disk.
+ * Throw if disk usage exceeds `thresholdPct` (default 80%). Call this before
+ * starting a new build to prevent filling the disk. Nothing is freed here: the
+ * deployment holds the gate a cleanup needs (see `relieveDiskPressure`).
  */
-export async function diskGuard(
-  thresholdPct = 80,
-  onPressure?: () => Promise<void>,
-): Promise<void> {
+export async function diskGuard(thresholdPct = 80): Promise<void> {
   const pct = await diskUsagePct();
   if (pct < thresholdPct) return;
-
-  if (onPressure) {
-    try {
-      await onPressure();
-    } catch (err) {
-      // The recovery hook should not mask the original disk-pressure error.
-      // eslint-disable-next-line no-console
-      console.warn(`[registry] diskGuard onPressure callback failed:`, err);
-    }
-    const after = await diskUsagePct();
-    if (after < thresholdPct) return;
-    throw new DiskFullError(
-      after,
-      `Host disk usage is at ${after}% (was ${pct}%), above threshold (${thresholdPct}%). ` +
-        `Aggressive GC ran but didn't reclaim enough space. Free disk before retrying.`,
-    );
-  }
-
   throw new DiskFullError(
     pct,
     `Host disk usage is at ${pct}%, above threshold (${thresholdPct}%). ` +
@@ -327,33 +305,55 @@ export async function diskGuard(
 const REGISTRY_CONTAINER_CONFIG =
   process.env.PLOYDOK_REGISTRY_CONFIG ?? "/etc/docker/registry/config.yml";
 
-export interface GarbageCollectResult {
-  ok: boolean;
-  output: string;
-}
+const LOST_CALL_CODES: number[] = [
+  GrpcStatus.UNAVAILABLE,
+  GrpcStatus.DEADLINE_EXCEEDED,
+  GrpcStatus.CANCELLED,
+  GrpcStatus.UNKNOWN,
+];
+
+/** The agent stops a collection after 290 seconds, even without its caller. */
+export const COLLECTION_MAX_MS = 5 * 60_000;
+
+export type RegistryCollection =
+  | {
+      status: "succeeded";
+      /** Null when the agent is too old to measure it. */
+      freedBytes: number | null;
+      output: string;
+    }
+  | { status: "skipped"; reason: string };
 
 /**
  * Reclaim disk space occupied by orphan blobs in the registry. The HTTP
- * `DELETE /manifests/<digest>` only removes the manifest reference — the
+ * `DELETE /manifests/<digest>` only removes the manifest reference: the
  * underlying blobs stay on disk until the registry binary is invoked with
  * `garbage-collect`.
  *
- * Delegates registry container discovery and execution to the privileged agent.
- *
- * Returns `{ ok: false, output }` instead of throwing so callers can log and
- * continue (the registry may simply be offline in dev).
+ * A push during the collection can lose blobs, so the caller must hold the
+ * writer side of the build/cleanup gate. The agent excludes the installer.
  */
-export async function runtimeGarbageCollect(): Promise<GarbageCollectResult> {
+export async function runtimeGarbageCollect(): Promise<RegistryCollection> {
   try {
     const result = await getSharedAgent().registryGarbageCollect(
       { configPath: REGISTRY_CONTAINER_CONFIG },
-      5 * 60_000,
+      COLLECTION_MAX_MS,
     );
-    return { ok: true, output: result.output };
-  } catch (err) {
     return {
-      ok: false,
-      output: err instanceof Error ? err.message : String(err),
+      status: "succeeded",
+      freedBytes: result.freedBytes ?? null,
+      output: result.output,
     };
+  } catch (err) {
+    if (!(err instanceof AgentError)) throw err;
+    // A platform upgrade is publishing its images: the next run collects.
+    const upgrading = err.code === GrpcStatus.ABORTED;
+    // A workstation can run without a registry. A server cannot.
+    const absent = err.code === GrpcStatus.NOT_FOUND && env.NODE_ENV !== "prod";
+    if (upgrading || absent)
+      return { status: "skipped", reason: err.message };
+    // The agent finishes a collection that lost its caller.
+    if (LOST_CALL_CODES.includes(err.code)) throw new StillRunningError(err);
+    throw err;
   }
 }

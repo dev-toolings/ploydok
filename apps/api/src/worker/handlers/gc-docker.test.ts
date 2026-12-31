@@ -47,8 +47,9 @@ describe("Docker cleanup summary", () => {
           imagesSpaceReclaimedBytes: 100, builderCacheSpaceReclaimedBytes: 10,
         },
         localCaches: { removedBytes: 5 },
+        registry: { status: "succeeded", freedBytes: 1000 },
       })
-    ).toEqual({ containers: 2, images: 3, freedBytes: 115 })
+    ).toEqual({ containers: 2, images: 3, freedBytes: 1115 })
     expect(
       cleanupSummary({ docker: { status: "skipped_active_builds" }, localCaches: { status: "pending" } })
     ).toBeNull()

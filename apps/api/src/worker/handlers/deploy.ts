@@ -1366,18 +1366,10 @@ export async function handleDeploy(
       }
     }
 
-    // Guard: abort early if registry disk is too full (threshold = 80 %).
-    // Under pressure, kick an aggressive sweep (keep 1 per repo) before
-    // giving up — most builds will recover instead of failing the deploy.
+    // Guard: abort early if the disk is too full (threshold = 80 %). The
+    // worker already tried to free the registry, before the lease was taken.
     await fenceDeploySideEffect()
-    await diskGuard(80, async () => {
-      const { runAggressiveDiskGuard } = await import("./gc-registry")
-      await runAggressiveDiskGuard({
-        db,
-        thresholdPct: 80,
-        keepPerRepoUnderPressure: 1,
-      })
-    }).catch(async (err: unknown) => {
+    await diskGuard(80).catch(async (err: unknown) => {
       if (err instanceof DiskFullError)
         await notifyPlatform(db, "system.builds.blocked", err.message, {
           app: app.name,
