@@ -26,10 +26,13 @@ import {
   getConnectionPassword,
   recreateDatabaseContainer,
   resumeDatabaseCreation,
-  removeDatabasePublicProxy,
   startDatabaseContainer,
   stopDatabaseContainer,
 } from "../databases/spawner"
+import {
+  DatabaseAgentTooOldError,
+  removeDatabaseRuntime,
+} from "../databases/teardown"
 import {
   rotatePassword,
   RotationInProgressError,
@@ -1248,28 +1251,24 @@ export function createDatabasesRouter(db: Db): Hono<any, any, any> {
       )
     }
 
-    const agent = getSharedAgent()
-
-    if (row.container_id) {
+    if (!isExternalDatabase(row)) {
       try {
-        await agent.containerStop({
-          containerId: row.container_id,
-          timeoutSeconds: 10,
-        })
-        await agent.containerRemove({
-          containerId: row.container_id,
-          force: false,
-          removeVolumes: false,
-        })
+        const eraseData = await removeDatabaseRuntime(db, row)
+        await eraseData()
       } catch (err) {
-        log.warn(
-          { err, dbId, containerId: row.container_id },
-          "container stop/remove warning"
-        )
+        log.error({ err, dbId }, "delete database failed")
+        const error =
+          err instanceof DatabaseAgentTooOldError
+            ? { code: "DATABASE_AGENT_TOO_OLD", message: err.message }
+            : {
+                code: "DATABASE_DELETE_FAILED",
+                message:
+                  "The database was not fully deleted. It stays listed: try again.",
+              }
+        // Not a 5xx: the interface would hide what to do next.
+        return c.json({ error }, 409)
       }
     }
-
-    await removeDatabasePublicProxy(row)
 
     await db.delete(databases).where(eq(databases.id, dbId!))
 

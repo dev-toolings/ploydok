@@ -1338,12 +1338,57 @@ impl Validator for StrictValidator {
     }
 }
 
-/// The directory must be the one the mount rules reserve for this service.
+/// The directory names the API gives to a database: `volumeName()` in
+/// `apps/api/src/databases/spawner.ts`, and the unmodified id that its first
+/// version used. Rows created then keep that name in `volume_name`.
+fn database_directories(database_id: &str) -> Option<[String; 2]> {
+    let plain = database_id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
+    let mut token = String::new();
+    for c in database_id.to_ascii_lowercase().chars() {
+        let c = if c.is_ascii_alphanumeric() { c } else { '-' };
+        if c != '-' || !token.ends_with('-') {
+            token.push(c);
+        }
+    }
+    let token: String = token.trim_matches('-').chars().take(120).collect();
+    // The API falls back to "db" here, a name several ids would share.
+    (plain && !token.is_empty()).then(|| {
+        [
+            format!("ploydok-db-{token}"),
+            format!("ploydok-db-{database_id}"),
+        ]
+    })
+}
+
+/// The directory must be the one the mount rules reserve for this service, or
+/// the one the API reserves for this database.
 fn validate_purge_scope(
     req: &ServicePurgeRequest,
     volume_prefix: &str,
     app_volume_prefix: &str,
 ) -> ValidatorResult {
+    if !req.database_id.is_empty() {
+        let base = volume_prefix.trim_end_matches('/');
+        let owned = database_directories(&req.database_id).is_some_and(|names| {
+            names
+                .iter()
+                .any(|name| req.volume_root == format!("{base}/{name}"))
+        });
+        if req.service_id.is_empty() && owned {
+            return Ok(());
+        }
+        return Err(deny(
+            tonic::Code::PermissionDenied,
+            "database_purge_scope",
+            serde_json::json!({
+                "service_id": req.service_id,
+                "database_id": req.database_id,
+                "volume_root": req.volume_root,
+            }),
+        ));
+    }
     let plain = |value: &str| {
         !value.is_empty()
             && value

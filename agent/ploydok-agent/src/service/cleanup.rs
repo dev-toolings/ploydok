@@ -31,6 +31,9 @@ pub(super) struct DiskUsage {
     pub containers: Option<Vec<ContainerSummary>>,
     pub volumes: Option<Vec<Volume>>,
     pub build_cache: Option<Vec<BuildCache>>,
+    /// Ids of the images Swarm services run, not part of Docker's answer.
+    #[serde(skip)]
+    pub service_images: HashSet<String>,
 }
 
 pub(super) fn container_sizes(df: &DiskUsage) -> Option<ContainerSizes> {
@@ -63,8 +66,58 @@ pub(super) async fn disk_usage(docker: &bollard::Docker) -> Result<DiskUsage, St
         .bytes()
         .await
         .map_err(|e| Status::internal(format!("read Docker disk usage: {e}")))?;
-    serde_json::from_slice(&body)
-        .map_err(|e| Status::internal(format!("decode Docker disk usage: {e}")))
+    let mut df: DiskUsage = serde_json::from_slice(&body)
+        .map_err(|e| Status::internal(format!("decode Docker disk usage: {e}")))?;
+    df.service_images = service_images(docker).await?;
+    Ok(df)
+}
+
+async fn swarm_services(docker: &bollard::Docker) -> Result<Vec<Service>, Status> {
+    match docker.list_services(None::<ListServicesOptions>).await {
+        Ok(services) => Ok(services),
+        // The engine is not a Swarm manager: it has no service.
+        Err(DockerError::DockerResponseServerError {
+            status_code: 503, ..
+        }) => Ok(Vec::new()),
+        Err(error) => Err(bollard_err("list_services", error)),
+    }
+}
+
+/// A service scaled to 0 has no container to hold the image it starts from.
+async fn service_images(docker: &bollard::Docker) -> Result<HashSet<String>, Status> {
+    let references: HashSet<String> = swarm_services(docker)
+        .await?
+        .into_iter()
+        .filter_map(|service| service.spec?.task_template?.container_spec?.image)
+        .collect();
+    let mut ids = HashSet::new();
+    for reference in references {
+        // Once its tag moved, Docker no longer finds `name:tag@digest` although
+        // the image is still there. Its containerd store uses the digest as id.
+        ids.extend(reference.split_once('@').map(|(_, digest)| digest.into()));
+        match docker.inspect_image(&reference).await {
+            Ok(image) => ids.extend(image.id),
+            Err(error) if already_gone(&error) => {}
+            Err(error) => return Err(bollard_err("inspect service image", error)),
+        }
+    }
+    Ok(ids)
+}
+
+async fn images_in_use(docker: &bollard::Docker) -> Result<HashSet<String>, Status> {
+    let mut used = service_images(docker).await?;
+    used.extend(
+        docker
+            .list_containers(Some(ListContainersOptions {
+                all: true,
+                ..Default::default()
+            }))
+            .await
+            .map_err(|e| bollard_err("list_containers", e))?
+            .into_iter()
+            .filter_map(|container| container.image_id),
+    );
+    Ok(used)
 }
 
 /// Docker's `dangling` network filter only looks at running containers on this
@@ -87,14 +140,7 @@ pub async fn unused_networks(docker: &bollard::Docker) -> Result<Vec<Network>, S
         }))
         .await
         .map_err(|e| bollard_err("list_containers", e))?;
-    let services = match docker.list_services(None::<ListServicesOptions>).await {
-        Ok(services) => services,
-        // The engine is not a Swarm manager: it has no service.
-        Err(DockerError::DockerResponseServerError {
-            status_code: 503, ..
-        }) => Vec::new(),
-        Err(error) => return Err(bollard_err("list_services", error)),
-    };
+    let services = swarm_services(docker).await?;
     Ok(removable_networks(networks, &containers, &services))
 }
 
@@ -212,7 +258,7 @@ pub(super) async fn remove_stopped_containers(docker: &bollard::Docker) -> Resul
 }
 
 /// Same scope as the full cleanup: stopped containers that never start again,
-/// images no other container uses, unused networks and the build cache. No volumes.
+/// images no other container or service uses, unused networks and the build cache. No volumes.
 pub(super) fn candidates(df: &DiskUsage, networks: &[Network]) -> Vec<CleanupCandidate> {
     let mut found = Vec::new();
     // Image id -> (containers using it, whether one of them stays).
@@ -245,7 +291,7 @@ pub(super) fn candidates(df: &DiskUsage, networks: &[Network]) -> Vec<CleanupCan
 
     for image in df.images.iter().flatten() {
         let (blocked_by, in_use) = image_users.remove(image.id.as_str()).unwrap_or_default();
-        if in_use {
+        if in_use || df.service_images.contains(&image.id) {
             continue;
         }
         found.push(CleanupCandidate {
@@ -343,6 +389,64 @@ async fn remove_image(docker: &bollard::Docker, image: &ImageSummary) -> Result<
     Ok(())
 }
 
+#[derive(Default)]
+struct RemovedImages {
+    count: i32,
+    bytes: i64,
+    /// Image id and reason.
+    skipped: Vec<(String, String)>,
+}
+
+/// Untagging succeeds on an image a container still uses, so usage is read
+/// again here, once the containers to clean are gone.
+async fn remove_images(
+    docker: &bollard::Docker,
+    df: &DiskUsage,
+    ids: Vec<String>,
+) -> Result<RemovedImages, Status> {
+    let mut removed = RemovedImages::default();
+    if ids.is_empty() {
+        return Ok(removed);
+    }
+    let sizes: HashMap<String, i64> = candidates(df, &[])
+        .into_iter()
+        .filter(|item| item.kind == "images")
+        .map(|item| (item.id, item.size_bytes))
+        .collect();
+    let used = images_in_use(docker).await?;
+    for id in ids {
+        let image = df.images.iter().flatten().find(|image| image.id == id);
+        let (Some(size), Some(image), false) = (sizes.get(&id), image, used.contains(&id)) else {
+            removed.skipped.push((id, NOT_UNUSED.to_string()));
+            continue;
+        };
+        match remove_image(docker, image).await {
+            Ok(()) => {
+                removed.count += 1;
+                removed.bytes += size;
+            }
+            Err(error) => removed.skipped.push((id, error.to_string())),
+        }
+    }
+    Ok(removed)
+}
+
+/// Docker's own prune also keeps a tag that a container names with the digest
+/// of another image, and ignores services. Returns the count and the bytes.
+pub(super) async fn remove_unused_images(docker: &bollard::Docker) -> Result<(i32, i64), Status> {
+    let df = disk_usage(docker).await?;
+    let ids = candidates(&df, &[])
+        .into_iter()
+        .filter(|item| item.kind == "images")
+        .map(|item| item.id)
+        .collect();
+    let removed = remove_images(docker, &df, ids).await?;
+    for (id, reason) in &removed.skipped {
+        tracing::warn!(%id, %reason, "unused image kept by the cleanup");
+    }
+    Ok((removed.count, removed.bytes))
+}
+
 /// One resource failing never stops the others: it is reported as skipped.
 pub async fn clean_selected(
     docker: &bollard::Docker,
@@ -383,35 +487,11 @@ pub async fn clean_selected(
         }
     }
 
-    if !request.image_ids.is_empty() {
-        // Untagging succeeds on an image a container still uses, so usage is
-        // read again once the selected containers are gone.
-        let used: HashSet<String> = docker
-            .list_containers(Some(ListContainersOptions {
-                all: true,
-                ..Default::default()
-            }))
-            .await
-            .map_err(|e| bollard_err("list_containers", e))?
-            .into_iter()
-            .filter_map(|container| container.image_id)
-            .collect();
-        for id in request.image_ids {
-            let image = df.images.iter().flatten().find(|image| image.id == id);
-            let (Some(size), Some(image), false) =
-                (allowed_size("images", &id), image, used.contains(&id))
-            else {
-                skip("images", id, NOT_UNUSED.to_string());
-                continue;
-            };
-            match remove_image(docker, image).await {
-                Ok(()) => {
-                    cleaned.unused_images_deleted += 1;
-                    cleaned.images_space_reclaimed_bytes += size;
-                }
-                Err(error) => skip("images", id, error.to_string()),
-            }
-        }
+    let images = remove_images(docker, &df, request.image_ids).await?;
+    cleaned.unused_images_deleted = images.count;
+    cleaned.images_space_reclaimed_bytes = images.bytes;
+    for (id, reason) in images.skipped {
+        skip("images", id, reason);
     }
 
     for id in request.network_ids {
@@ -546,13 +626,14 @@ mod tests {
                 "Created": 0, "Size": size, "SharedSize": shared, "Labels": {}, "Containers": 0
             })
         };
-        let df: DiskUsage = serde_json::from_value(json!({
+        let mut df: DiskUsage = serde_json::from_value(json!({
             "LayersSize": 1700,
             "Images": [
                 image("sha256:live", &["live:1"], 900, 0),
                 image("sha256:held", &["held:1"], 500, 100),
                 image("sha256:free", &["<none>:<none>"], 300, 0),
                 image("sha256:db", &["postgres:16"], 800, 0),
+                image("sha256:scaled", &["caddy:2"], 700, 0),
             ],
             "Containers": [
                 { "Id": "run", "Names": ["/run"], "ImageID": "sha256:live", "State": "running" },
@@ -574,6 +655,8 @@ mod tests {
             ],
         }))
         .unwrap();
+        // A service scaled to 0: no container uses its image.
+        df.service_images = HashSet::from(["sha256:scaled".to_string()]);
         let networks = vec![Network {
             id: Some("net".to_string()),
             name: Some("old_default".to_string()),
@@ -599,5 +682,101 @@ mod tests {
         );
         assert_eq!(found[0].blocked_by, ["idle"]);
         assert!(found[1].blocked_by.is_empty());
+    }
+
+    /// Needs Docker as a Swarm manager and `redis:7-alpine`. Creates and removes
+    /// only its own images, containers and services.
+    #[tokio::test]
+    #[ignore]
+    async fn an_image_whose_tag_moved_is_removed_and_the_used_ones_stay() {
+        let docker = bollard::Docker::connect_with_local_defaults().unwrap();
+        let name = format!("ploydok-cleanup-test-{}", std::process::id());
+        let tag = format!("{name}:1");
+        let scaled = format!("{name}-scaled:1");
+        let moved = format!("{name}-moved:1");
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("docker")
+                .args(args)
+                .output()
+                .unwrap();
+            let error = String::from_utf8_lossy(&output.stderr).to_string();
+            let text = String::from_utf8(output.stdout).unwrap();
+            (output.status.success(), text.trim().to_string(), error)
+        };
+        // A commit gives a distinct image without pulling anything.
+        let build = |tag: &str, label: &str| {
+            let source = format!("{name}-source");
+            run(&["create", "--name", &source, "redis:7-alpine"]);
+            let change = format!("LABEL ploydok.test={label}");
+            let built = run(&["commit", "--change", &change, &source, tag]);
+            run(&["rm", &source]);
+            assert!(built.0, "{}", built.2);
+            built.1
+        };
+
+        let old = build(&tag, "old");
+        // A stopped database: its container names the tag together with the
+        // digest of the old image.
+        let created = run(&[
+            "create",
+            "--label",
+            "ploydok.kind=database",
+            "--name",
+            &name,
+            &format!("{tag}@{old}"),
+        ]);
+        let new = build(&tag, "new");
+        let by_tag = build(&scaled, "by-tag");
+        let pinned = build(&moved, "pinned");
+        let service = |suffix: &str, image: &str| {
+            let name = format!("{name}-{suffix}");
+            let options = ["--detach", "--no-resolve-image", "--replicas", "0"];
+            let args = [
+                &["service", "create"],
+                &options[..],
+                &["--name", &name, image],
+            ]
+            .concat();
+            run(&args)
+        };
+        let services = [
+            service("tag", &scaled),
+            service("digest", &format!("{moved}@{pinned}")),
+        ];
+        let unpinned = build(&moved, "unpinned");
+
+        let ids = [&old, &new, &by_tag, &pinned, &unpinned].map(String::clone);
+        let result = async {
+            let df = disk_usage(&docker).await?;
+            let listed: HashSet<String> = candidates(&df, &[])
+                .into_iter()
+                .map(|item| item.id)
+                .filter(|id| ids.contains(id))
+                .collect();
+            let removed = remove_images(&docker, &df, ids.to_vec()).await?;
+            Ok::<_, Status>((listed, removed))
+        }
+        .await;
+        let left = ids.clone().map(|id| run(&["image", "inspect", &id]).0);
+
+        run(&[
+            "service",
+            "rm",
+            &format!("{name}-tag"),
+            &format!("{name}-digest"),
+        ]);
+        run(&["rm", "-f", &name]);
+        for id in &ids {
+            run(&["image", "rm", "-f", id]);
+        }
+        for (ok, _, error) in services.iter().chain([&created]) {
+            assert!(ok, "{error}");
+        }
+        let (listed, removed) = result.unwrap();
+        assert_eq!(listed, HashSet::from([new, unpinned]));
+        assert_eq!(left, [true, false, true, true, false]);
+        assert_eq!(removed.count, 2);
+        let skipped: Vec<_> = removed.skipped.into_iter().map(|(id, _)| id).collect();
+        assert_eq!(skipped, [old, by_tag, pinned]);
     }
 }

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! What a deleted marketplace service leaves on the host.
+//! What a deleted marketplace service or managed database leaves on the host.
 
 use std::collections::{HashMap, HashSet};
 
 use bollard::{
-    models::{ContainerCreateBody, HostConfig},
+    models::{ContainerCreateBody, ContainerSummary, HostConfig},
     query_parameters::{
         ListContainersOptions, RemoveContainerOptions, RemoveImageOptions, StartContainerOptions,
         WaitContainerOptions,
@@ -145,10 +145,63 @@ async fn remove_unused_images(docker: &Docker, images: &[String]) -> Result<Vec<
     Ok(removed)
 }
 
+fn is_mounted(sources: &[String], path: &str) -> bool {
+    sources.iter().any(|source| {
+        source
+            .strip_prefix(path)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
+}
+
+/// Why the directory of a database cannot be erased yet. A stopped container
+/// counts: it can start again on this data.
+fn database_in_use(
+    containers: &[ContainerSummary],
+    request: &ServicePurgeRequest,
+) -> Option<&'static str> {
+    let owned = containers.iter().any(|container| {
+        container
+            .labels
+            .as_ref()
+            .and_then(|labels| labels.get("ploydok.db_id"))
+            .is_some_and(|id| *id == request.database_id)
+    });
+    if owned {
+        return Some("the database still has a container");
+    }
+    let sources: Vec<String> = containers
+        .iter()
+        .flat_map(|container| container.mounts.iter().flatten())
+        .filter_map(|mount| mount.source.clone())
+        .collect();
+    is_mounted(&sources, &request.volume_root).then_some("a container still mounts this database")
+}
+
+async fn run_database(
+    docker: &Docker,
+    request: &ServicePurgeRequest,
+) -> Result<Vec<String>, Status> {
+    let containers = docker
+        .list_containers(Some(ListContainersOptions {
+            all: true,
+            ..Default::default()
+        }))
+        .await
+        .map_err(|e| bollard_err("list_containers", e))?;
+    if let Some(reason) = database_in_use(&containers, request) {
+        return Err(Status::failed_precondition(reason));
+    }
+    erase_directory(docker, &request.volume_root).await?;
+    remove_unused_images(docker, &request.images).await
+}
+
 pub(super) async fn run(
     docker: &Docker,
     request: &ServicePurgeRequest,
 ) -> Result<Vec<String>, Status> {
+    if !request.database_id.is_empty() {
+        return run_database(docker, request).await;
+    }
     let running = docker
         .list_containers(Some(ListContainersOptions {
             filters: Some(HashMap::from([(
@@ -180,6 +233,64 @@ mod tests {
         assert_eq!(own_container(&line), Some(id));
         assert_eq!(own_container("1 2 0:1 / / rw - ext4 /dev/sda1 rw"), None);
         assert_eq!(own_container("/containers/short"), None);
+    }
+
+    #[test]
+    fn a_database_directory_waits_for_every_container_that_could_use_it() {
+        let request = ServicePurgeRequest {
+            database_id: "db1".into(),
+            volume_root: "/v/ploydok-db-db1".into(),
+            ..Default::default()
+        };
+        let in_use = |id: &str, source: &str| {
+            let containers: Vec<ContainerSummary> = serde_json::from_value(serde_json::json!([{
+                "State": "exited",
+                "Labels": { "ploydok.db_id": id },
+                "Mounts": [{ "Source": source }],
+            }]))
+            .unwrap();
+            database_in_use(&containers, &request).is_some()
+        };
+        assert!(in_use("db1", "/elsewhere"));
+        assert!(in_use("other", "/v/ploydok-db-db1"));
+        assert!(in_use("other", "/v/ploydok-db-db1/data"));
+        assert!(!in_use("other", "/v/ploydok-db-db10"));
+        // The agent itself mounts the parent of every volume.
+        assert!(!in_use("other", "/v"));
+    }
+
+    /// Needs Docker and `redis:7-alpine`.
+    #[tokio::test]
+    #[ignore]
+    async fn a_database_purge_waits_for_a_stopped_container_and_spares_its_neighbour() {
+        let docker = Docker::connect_with_local_defaults().unwrap();
+        let root = format!("/tmp/ploydok-db-purge-{}", std::process::id());
+        for dir in ["ploydok-db-one", "ploydok-db-one-more"] {
+            std::fs::create_dir_all(format!("{root}/{dir}")).unwrap();
+        }
+        let request = ServicePurgeRequest {
+            database_id: "one".into(),
+            volume_root: format!("{root}/ploydok-db-one"),
+            ..Default::default()
+        };
+        let created = Command::new("docker")
+            .args(["create", "-v", &format!("{}:/data", request.volume_root)])
+            .arg("redis:7-alpine")
+            .output()
+            .unwrap();
+        let container = String::from_utf8(created.stdout).unwrap();
+        let refused = run(&docker, &request).await;
+        let kept = std::path::Path::new(&request.volume_root).exists();
+        Command::new("docker")
+            .args(["rm", "-f", container.trim()])
+            .output()
+            .unwrap();
+        let erased = run(&docker, &request).await;
+        let gone = !std::path::Path::new(&request.volume_root).exists();
+        let spared = std::path::Path::new(&format!("{root}/ploydok-db-one-more")).exists();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(refused.unwrap_err().code(), tonic::Code::FailedPrecondition);
+        assert!(kept && erased.is_ok() && gone && spared);
     }
 
     /// Needs Docker, `redis:7-alpine` and `debian:bookworm-slim`.

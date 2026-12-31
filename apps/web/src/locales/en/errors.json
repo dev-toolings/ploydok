@@ -42,6 +42,8 @@
   "configure": "Configure",
   "unexpected": "Something went wrong.\nTry again.",
   "codes": {
+    "DATABASE_DELETE_FAILED": "The database was not fully deleted, so it stays in the list. Try again. If it keeps failing, check that Docker and the Ploydok agent are running.",
+    "DATABASE_AGENT_TOO_OLD": "The Ploydok agent refused to erase the data, so the database stays in the list. An agent that is too old does this: update it, then try again. If it is up to date, its log gives the reason.",
     "SERVICE_DELETE_FAILED": "The service was not fully deleted, so it stays in the list. Try again. If it keeps failing, check that Docker and the Ploydok agent are running.",
     "invalid_private_key": "The private key must be a valid RSA PEM key.",
     "github_app_credentials_invalid": "GitHub rejected the App ID or private key. Your existing configuration was preserved.",

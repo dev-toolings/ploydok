@@ -926,14 +926,18 @@ message ServiceRemoveRequest {
 
 message ServiceRemoveResponse {}
 
-// Erases what a deleted marketplace service leaves on the host. Refused while
-// one of its containers runs. Repeating it is safe.
+// Erases what a deleted marketplace service or managed database leaves on the
+// host. Refused while one of its containers runs. Repeating it is safe.
 message ServicePurgeRequest {
+  // Empty for a database.
   string service_id = 1;
-  // Directory holding every volume and configuration file of the service.
+  // Directory holding every volume and configuration file of the resource.
   string volume_root = 2;
   // Removed only when no container uses them.
   repeated string images = 3;
+  // Set instead of service_id. An older agent ignores it, finds no service id
+  // and refuses the request with PERMISSION_DENIED.
+  string database_id = 4;
 }
 
 message ServicePurgeResponse {
