@@ -13,7 +13,7 @@
 #   - Caddy declares 80/443 in mode: host so ACME's same-source-IP rule
 #     still works (the Swarm routing-mesh would otherwise NAT inbound
 #     traffic to a random task).
-#   - web runs with replicas: 2 + start-first updates. API stays at one task
+#   - web runs one task with start-first updates. API stays at one task
 #     while its WebAuthn/setup challenge state is process-local.
 #   - postgres / redis / registry / agent stay at replicas: 1.
 #     The agent starts one BuildKit worker with its required profile.
@@ -52,7 +52,6 @@ services:
       - ploydok
       - ploydok-management
       - ploydok-build
-      - ploydok-monitoring
     healthcheck:
       # Liveness only: /health/ready also probes the agent and Caddy, and a
       # dependency restart must not get the API killed. The installer and the
@@ -117,7 +116,7 @@ services:
       retries: 3
       start_period: 20s
     deploy:
-      replicas: 2
+      replicas: 1
       update_config:
         parallelism: 1
         order: start-first
@@ -248,22 +247,6 @@ services:
         ploydok.kind: infra
         ploydok.component: caddy-admin
 
-  adminer:
-    image: ${PLOYDOK_ADMINER_IMAGE}
-    networks:
-      - ploydok
-    deploy:
-      replicas: 1
-      update_config:
-        parallelism: 1
-        order: start-first
-        failure_action: rollback
-      restart_policy:
-        condition: any
-      labels:
-        ploydok.kind: infra
-        ploydok.component: adminer
-
   postgres:
     image: postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
     environment:
@@ -361,69 +344,6 @@ services:
         ploydok.kind: infra
         ploydok.component: buildkitd
 
-  prometheus:
-    image: prom/prometheus:v3.13.1@sha256:3c42b892cf723fa54d2f262c37a0e1f80aa8c8ddb1da7b9b0df9455a35a7f893
-    user: "65534:65534"
-    read_only: true
-    cap_drop: ["ALL"]
-    security_opt:
-      - no-new-privileges:true
-    command:
-      - --config.file=/etc/prometheus/prometheus.yml
-      - --storage.tsdb.path=/prometheus
-      - --storage.tsdb.retention.time=30d
-    volumes:
-      - ${PLOYDOK_DATA_DIR}/config/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ${PLOYDOK_DATA_DIR}/config/ploydok-alerts.yml:/etc/prometheus/rules/ploydok-alerts.yml:ro
-      - ${PLOYDOK_DATA_DIR}/secrets/metrics-token:/run/ploydok-secrets/metrics-token:ro
-      - prometheus-data:/prometheus
-    networks:
-      - ploydok-monitoring
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
-      interval: 10s
-      timeout: 3s
-      retries: 6
-      start_period: 20s
-    deploy:
-      replicas: 1
-      restart_policy:
-        condition: any
-      labels:
-        ploydok.kind: infra
-        ploydok.component: prometheus
-
-  alertmanager:
-    image: prom/alertmanager:v0.33.1@sha256:9e082985f56f4c8c9f724e18f2288c6708f472e56a5286b8863d080434ea065d
-    user: "65534:65534"
-    read_only: true
-    cap_drop: ["ALL"]
-    security_opt:
-      - no-new-privileges:true
-    command:
-      - --config.file=/etc/alertmanager/alertmanager.yml
-      - --storage.path=/alertmanager
-    volumes:
-      - ${PLOYDOK_DATA_DIR}/config/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
-      - ${PLOYDOK_DATA_DIR}/secrets/alert-webhook-url:/run/ploydok-secrets/alert-webhook-url:ro
-      - alertmanager-data:/alertmanager
-    networks:
-      - ploydok-monitoring
-      - ploydok-alerting
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9093/-/ready"]
-      interval: 10s
-      timeout: 3s
-      retries: 6
-      start_period: 20s
-    deploy:
-      replicas: 1
-      restart_policy:
-        condition: any
-      labels:
-        ploydok.kind: infra
-        ploydok.component: alertmanager
-
 networks:
   ploydok:
     driver: overlay
@@ -440,15 +360,6 @@ networks:
     driver: overlay
     internal: false
     attachable: false
-  ploydok-monitoring:
-    driver: overlay
-    internal: true
-    attachable: false
-  ploydok-alerting:
-    driver: overlay
-    internal: false
-    attachable: false
-
 volumes:
   caddy-data:
   caddy-config:
@@ -457,5 +368,3 @@ volumes:
   redis-data:
   registry-data:
   buildkit-rootless-cache:
-  prometheus-data:
-  alertmanager-data:

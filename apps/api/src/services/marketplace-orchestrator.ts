@@ -6,6 +6,7 @@ import {
   secureConnectorCompose,
 } from "../cloudflare/connector"
 import { protectServiceSecrets, resolveServiceCompose } from "./service-secrets"
+import { ADMINER_TEMPLATE_ID, adminerTemplateFiles } from "../adminer/template"
 import { nanoid } from "nanoid"
 import { status as GrpcStatus } from "@grpc/grpc-js"
 import { eq } from "drizzle-orm"
@@ -265,10 +266,16 @@ export async function installFromTemplate(
       code: "VALIDATION_ERROR",
     })
   }
+  // Ploydok signs database access with the secret of this service, so its files
+  // come from this release and never from the request.
+  const files =
+    input.templateId === ADMINER_TEMPLATE_ID
+      ? adminerTemplateFiles
+      : { dockerCompose: input.compose, templateToml: input.templateToml }
   const prepared = prepareTemplateInstall({
-    compose: connector ? connectorCompose : input.compose,
-    ...(!connector && input.templateToml !== undefined
-      ? { templateToml: input.templateToml }
+    compose: connector ? connectorCompose : files.dockerCompose,
+    ...(!connector && files.templateToml !== undefined
+      ? { templateToml: files.templateToml }
       : {}),
     projectSlug: slug,
     serviceId,

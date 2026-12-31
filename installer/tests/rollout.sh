@@ -26,7 +26,7 @@ printf '#!/bin/sh\necho copy >> "$events"\nexit 1\n' > "$root/bin/cp"
 printf '#!/bin/sh\nexit 0\n' > "$root/bin/sleep"
 export digest="sha256:$(printf 'a%.0s' {1..64})"
 export old_caddy="127.0.0.1:5000/ploydok-caddy@sha256:$(printf 'b%.0s' {1..64})"
-for component in api web agent caddy adminer; do
+for component in api web agent caddy; do
   echo "PLOYDOK_${component^^}_IMAGE=127.0.0.1:5000/ploydok-$component@$digest" >> "$root/images"
 done
 cat > "$active" <<'YAML'
@@ -62,6 +62,15 @@ original="$(sha256sum "$active")"
 cat > "$root/bin/docker" <<'SH'
 #!/usr/bin/env bash
 set -eu
+# Only a promoted stack may lose the services of older releases.
+case "$1 $2" in
+  'service ls'|'network inspect'|'volume inspect')
+    if [[ "${!#}" != *caddy-admin-socket ]]; then
+      grep -q ':old$' "$TEST_ACTIVE_STACK" && { echo early-removal >> "$events"; exit 1; }
+      echo id; exit
+    fi ;;
+  'service rm'|'network rm'|'volume rm') echo "$3" >> "$events.removed"; exit ;;
+esac
 grep -q ':old$' "$TEST_ACTIVE_STACK" || { echo early-promotion >> "$events"; exit 1; }
 case "$1 $2" in
   'info --format')
@@ -115,7 +124,8 @@ case "$1 $2" in
     if [[ "$(grep -c ':old$' <<<"$stack")" == 6 ]]; then
       echo rollback >> "$events"
     else
-      [[ "$(grep -c "@$digest" <<<"$stack")" == 6 ]]
+      [[ "$(grep -c "@$digest" <<<"$stack")" == 5 ]]
+      if grep -Eq 'adminer|prometheus|alertmanager' <<<"$stack"; then exit 1; fi
       echo deploy >> "$events"
       [[ "$FAIL" != deploy && "$FAIL" != handoff-deploy ]]
     fi ;;
@@ -188,8 +198,6 @@ case "$1 $2" in
         [[ "$FAIL" != dump-failed ]] || { echo partial; exit 1; }
         [[ "$FAIL" == dump-empty ]] || echo 'CREATE TABLE users();' ;;
       *'SELECT count(*) FROM users'*) echo "${TEST_USERS:-0}" ;;
-      *alertmanagers*) echo '{"activeAlertmanagers":[{}]}' ;;
-      *query*) echo '{"result":[{}]}' ;;
       *health/ready*) echo ready >> "$events"; [[ "$FAIL" != health ]] || grep -qx rollback "$events" ;;
       *) exit 1 ;;
     esac ;;
@@ -209,7 +217,7 @@ if [[ "$FAIL" != unlocked ]]; then exec 9>"$PLOYDOK_INSTALL_ROOT/var/lock/ploydo
 if [[ "$FAIL" == wrong-lock ]]; then exec 9>"$PLOYDOK_INSTALL_ROOT/var/lock/other"; fi
 if [[ "$FAIL" != missing-array ]]; then
   declare -A server_images
-  for component in api web agent caddy adminer; do
+  for component in api web agent caddy; do
     server_images[$component]="127.0.0.1:5000/ploydok-$component@$digest"
   done
   case "$FAIL" in
@@ -223,10 +231,12 @@ SH
 upgrade() { bash "$root/server-release" "$@"; }
 expect_failure() {
   : > "$events"
+  rm -f "$events.removed"
   if upgrade "$@" > "$root/log" 2>&1; then echo "unexpected success for $FAIL"; exit 1; fi
   [[ "$(sha256sum "$active")" == "$original" && "$(sha256sum "$data/.env")" == "$env_before" ]]
   [[ -z "$(find "$(dirname "$active")" "$data/backups" -type f ! -name docker-stack.yml ! -name 'pre-upgrade-*.sql')" ]]
-  ! grep -Eq '^(copy|early-promotion|unexpected|worker-redeployed)$' "$events" || exit 1
+  ! grep -Eq '^(copy|early-promotion|early-removal|unexpected|worker-redeployed)$' "$events" || exit 1
+  [[ ! -e "$events.removed" ]]
   if grep -qx rollback "$events"; then grep -qx worker-recovered "$events"; fi
 }
 # A real digest change must warm the bridge and data plane before deployment.
@@ -323,7 +333,7 @@ sed -i "s/@$digest/:old/" "$active"
 : > "$events"
 FAIL=handoff-success upgrade
 grep -qx '    image: buildkit-rootless@sha256:fixture' "$active"
-[[ "$(grep -c "@$digest" "$active")" == 6 && "$(stat -c '%a' "$active")" == 640 ]]
+[[ "$(grep -c "@$digest" "$active")" == 5 && "$(stat -c '%a' "$active")" == 640 ]]
 [[ "$(sha256sum "$data/.env")" == "$env_before" ]]
 [[ "$(tail -12 "$events" | xargs)" == 'validate migrate agent-update agent-check bridge warm deploy primary ready primary retired-new ready' ]]
 sed -i "s/@$digest/:old/" "$active"
@@ -366,7 +376,7 @@ grep -qx signed "$events"
 ! grep -Eq '^(migrate|deploy|copy|dump)$' "$events" || exit 1
 : > "$events"
 signed_upgrade
-[[ "$(grep -c '^signed$' "$events")" == 5 && "$(grep -c '^dump$' "$events")" == 1 ]]
+[[ "$(grep -c '^signed$' "$events")" == 4 && "$(grep -c '^dump$' "$events")" == 1 ]]
 [[ "$(tail -5 "$events" | xargs)" == 'validate migrate agent-check deploy ready' ]]
 echo "Signed disposable upgrade tests OK"
 
@@ -415,11 +425,12 @@ case "$1 $2" in
     case "$*" in
       *buildctl*) echo worker ;;
       *pg_dump*) echo dump >> "$events"; echo sql ;;
-      *alertmanagers*) echo '{"activeAlertmanagers":[{}]}' ;;
-      *query*) echo '{"result":[{}]}' ;;
       *health/ready*) ;;
       *) exit 1 ;;
     esac ;;
+  'service ls') echo id ;;
+  'service rm'|'network rm'|'volume rm') echo "removed $3" >> "$state/removed" ;;
+  'network inspect'|'volume inspect') ;;
   *) echo "unexpected docker call: $*" >&2; exit 1 ;;
 esac
 SH
@@ -439,4 +450,5 @@ grep -q 'BuildKit did not recover; restoring previous stack descriptor' "$root/l
 FAIL=none direct_upgrade
 [[ "$(xargs < "$events")" == 'dump migrate agent-update deploy' && "$(<"$root/state/worker")" == 1 ]]
 grep -A3 '^  buildkitd:' "$active" | grep -qx '      replicas: 0'
+[[ "$(grep -c '^removed ' "$root/state/removed")" == 7 ]]
 echo "Direct upgrade BuildKit tests OK"

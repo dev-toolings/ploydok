@@ -13,7 +13,6 @@ while IFS='=' read -r key value; do
     PLOYDOK_API_IMAGE) service=api ;;
     PLOYDOK_WEB_IMAGE) service=web ;;
     PLOYDOK_AGENT_IMAGE) service=agent ;;
-    PLOYDOK_ADMINER_IMAGE) service=adminer ;;
     PLOYDOK_CADDY_IMAGE) service=caddy ;;
     *) echo "unexpected release image manifest key: $key" >&2; exit 2 ;;
   esac
@@ -28,7 +27,7 @@ while IFS='=' read -r key value; do
   expected[$service]="$value"
 done <"$manifest"
 
-for service in api web agent adminer caddy; do
+for service in api web agent caddy; do
   [[ -n "${expected[$service]:-}" ]] || {
     echo "release image manifest is missing $service" >&2
     exit 2
@@ -43,7 +42,7 @@ if [[ -f "$install_dir/docker-stack.yml" ]]; then
        "$(declare -p server_images 2>/dev/null)" == 'declare -A server_images='* ]] || exit 2
     declare -gA server_images
   fi
-  for service in api web agent adminer caddy; do
+  for service in api web agent caddy; do
     if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
       [[ "${expected[$service]}" == "${server_images[$service]:-}" ]] || exit 2
     fi
@@ -82,7 +81,7 @@ else
     exit 2
   }
   compose=(docker compose --env-file "$data_dir/.env" -f "$descriptor")
-  for service in api web agent adminer caddy; do
+  for service in api web agent caddy; do
     container_id="$("${compose[@]}" ps -q "$service")"
     [[ -n "$container_id" ]] || { echo "$service has no active container" >&2; exit 1; }
     active="$(docker inspect --format '{{.Config.Image}}' "$container_id")"

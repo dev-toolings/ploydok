@@ -22,6 +22,7 @@ mock.module("../cloudflare/connector", () => ({
 }))
 mock.module("../marketplace/catalog", () => ({
   isSafeTemplateId: () => true,
+  UpstreamUnavailableError: class extends Error {},
   getCatalog: async () => ({ templates: [{ id: "demo", version: "2.0" }] }),
   getTemplateFiles: async () => ({
     dockerCompose: compose("2.0"),

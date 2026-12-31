@@ -117,7 +117,10 @@ FAIL=handoff-deploy expect_failure
 [[ "$(grep -E '^(bridge|warm|deploy|rollback|retired-old|ready)$' "$events" | xargs)" == 'bridge warm deploy rollback retired-old ready' ]]
 : > "$events"
 FAIL=handoff-drain upgrade
-[[ "$(grep -cx pull "$events")" == 5 && "$(grep -c "@$digest" "$active")" == 6 ]]
+[[ "$(grep -cx pull "$events")" == 4 && "$(grep -c "@$digest" "$active")" == 5 ]]
+# The services of older releases leave last, with their data and settings.
+[[ "$(xargs < "$events.removed")" == 'ploydok_prometheus ploydok_alertmanager ploydok_adminer ploydok_ploydok-monitoring ploydok_ploydok-alerting ploydok_prometheus-data ploydok_alertmanager-data' ]]
+[[ -z "$(ls -A "$data/config" "$data/secrets" | grep -E 'yml|metrics-token|alert')" ]]
 [[ "$(tail -12 "$events" | xargs)" == 'validate migrate agent-update agent-check bridge warm deploy primary ready primary retired-new ready' ]]
 [[ "$(sha256sum "$data/.env")" == "$env_before" ]]
 grep -qx dump "$events"

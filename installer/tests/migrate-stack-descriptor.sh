@@ -135,6 +135,22 @@ cmp -s "$TMP/current.yml" "$TMP/worker.yml" || fail "worker migration changed ot
 [[ -z "$(bash "$MIGRATE" "$TMP/current.yml")" ]] || fail "current template must not need migration"
 cmp -s "$ROOT/installer/templates/docker-stack.yml" "$TMP/current.yml" || fail "current template was rewritten"
 
+# A host installed with monitoring, a permanent Adminer and two web tasks ends
+# up with the current template. A web count set later is not touched.
+awk '
+  /^  postgres:$/ { print "  adminer:\n    image: registry/ploydok-adminer@sha256:abc\n    networks:\n      - ploydok\n    deploy:\n      replicas: 2\n" }
+  /^networks:$/ { print "  prometheus:\n    networks:\n      - ploydok-monitoring\n    volumes:\n      - prometheus-data:/prometheus\n\n  alertmanager:\n    networks:\n      - ploydok-alerting\n" }
+  /^volumes:$/ { print "  ploydok-monitoring:\n    driver: overlay\n    internal: true\n  ploydok-alerting:\n    driver: overlay\n" }
+  /^  [a-z-]*:$/ { svc = $1 }
+  svc == "web:" && $0 == "      replicas: 1" { $0 = "      replicas: 2" }
+  { print }
+  svc == "api:" && $0 == "      - ploydok" { print "      - ploydok-monitoring" }
+  END { print "  prometheus-data:\n  alertmanager-data:" }
+' "$TMP/current.yml" >"$TMP/monitoring.yml"
+[[ "$(bash "$MIGRATE" "$TMP/monitoring.yml")" == migrated ]] || fail "retired services not migrated"
+diff -B "$TMP/current.yml" "$TMP/monitoring.yml" || fail "retired services left something behind"
+[[ -z "$(bash "$MIGRATE" "$TMP/monitoring.yml")" ]] || fail "retired services migration must be idempotent"
+
 # HTTP/3: only a public port 443 gains a UDP entry, once, and never when
 # another program already listens on it.
 mkdir "$TMP/bin"

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
-import { apiFetch } from "./api"
+import { ApiError, apiFetch } from "./api"
 import i18n from "./i18n"
 import { DEFAULT_DATABASE_ENV_PREFIX } from "./database-env"
 import { getDatabaseListRefreshInterval } from "./database-list"
 import { notifyMutationError } from "./second-factor-toast"
+import { servicesKeys } from "./services"
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -101,7 +102,9 @@ export interface DatabaseStats {
 }
 
 export interface AdminerSessionLaunch {
-  path: string
+  /** Origin of the installed Adminer service, which receives `token` by POST. */
+  url: string
+  token: string
   expires_at: string
   driver: "pgsql" | "server"
   server: string
@@ -241,8 +244,17 @@ export function useRevealDatabaseCredentials() {
   })
 }
 
+const adminerErrors: Record<string, string> = {
+  ADMINER_NOT_INSTALLED: "databases:adminer.notInstalled",
+  ADMINER_NOT_RUNNING: "databases:adminer.notRunning",
+  ADMINER_NO_DOMAIN: "databases:adminer.noDomain",
+}
+
 export function useCreateAdminerSession() {
+  const qc = useQueryClient()
   return useMutation({
+    // The result holds a token: it is not kept once the dialog is gone.
+    gcTime: 0,
     mutationFn: async ({ id, totpCode }: { id: string; totpCode: string }) => {
       return apiFetch<AdminerSessionLaunch>(
         `/databases/${id}/adminer/session`,
@@ -253,6 +265,13 @@ export function useCreateAdminerSession() {
       )
     },
     onError: (err: Error) => {
+      const key = err instanceof ApiError ? adminerErrors[err.code] : undefined
+      if (key) {
+        // The dialog reads the state of the service again and offers a way out.
+        void qc.invalidateQueries({ queryKey: servicesKeys.all })
+        toast.error(i18n.t(key))
+        return
+      }
       notifyMutationError(err, i18n.t("databases:toasts.adminerFailed"))
     },
   })

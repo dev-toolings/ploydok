@@ -17,8 +17,6 @@ sleep() {
     echo 'waited on terminal update state' >&2; exit 1
   fi
 }
-wait_swarm_service_healthy() { :; }
-wait_monitoring_pipeline_swarm() { :; }
 docker() {
   case "$1 $2" in
     "service inspect")

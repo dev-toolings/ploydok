@@ -58,7 +58,6 @@ class Selection(unittest.TestCase):
             "packages/agent-proto/proto/agent.proto": {"api", "agent"},
             ".dockerignore": {"api", "web", "agent"},
             "infra/caddy/Dockerfile": {"caddy"},
-            "infra/adminer/index.php": {"adminer"},
             "installer/templates/Caddyfile": set(),
             "deploy/README.md": set(),
         }
@@ -66,7 +65,7 @@ class Selection(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(pve.affected(path), want)
 
-    def test_inventory_must_have_five_matching_pinned_repositories(self):
+    def test_inventory_must_have_four_matching_pinned_repositories(self):
         lines = [f"{name} {ref}" for name, ref in REFS.items()]
         self.assertEqual(pve.inventory("\n".join(lines))[0], REFS)
         receipt = "receipt " + "a" * 40
@@ -297,7 +296,7 @@ class Deployment(unittest.TestCase):
             raise RuntimeError(result.stderr)
         return result.stdout
 
-    def test_only_web_crosses_the_wire_and_all_five_are_checked(self):
+    def test_only_web_crosses_the_wire_and_all_four_are_checked(self):
         bundle = pve.prepare(self.output, self.base, ["web"], REFS)
         with tarfile.open(bundle) as archive:
             self.assertEqual(
@@ -321,10 +320,10 @@ class Deployment(unittest.TestCase):
         log = (self.tmp / "calls").read_text()
         self.assertEqual(log.count("buildx build"), 1)
         self.assertEqual(
-            log.count("--exit-code 1 --ignore-unfixed --severity CRITICAL"), 5
+            log.count("--exit-code 1 --ignore-unfixed --severity CRITICAL"), 4
         )
         self.assertEqual(
-            log.count("image save --platform linux/amd64 -o scan/image.tar"), 4
+            log.count("image save --platform linux/amd64 -o scan/image.tar"), 3
         )
         self.assertEqual(log.count("image load --input web.tar"), 1)
         self.assertEqual(log.count("install\n"), 1)
@@ -367,7 +366,7 @@ class Deployment(unittest.TestCase):
         log = (self.tmp / "calls").read_text()
         self.assertIn("image save --platform", log)
         self.assertNotIn("install\n", log)
-        self.assertEqual(log.count("image rm ghcr.io/"), 5)
+        self.assertEqual(log.count("image rm ghcr.io/"), 4)
 
     def test_registry_config_must_match_the_package(self):
         os.environ["WRONG_CONFIG"] = "1"

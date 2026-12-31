@@ -8,7 +8,7 @@ platform_csv=linux/amd64,linux/arm64
 images=()
 help() {
   cat <<'HELP'
-Usage: release.sh --version VERSION [--image api|web|agent|caddy|adminer]...
+Usage: release.sh --version VERSION [--image api|web|agent|caddy]...
                   [--root PATH] [--platform PLATFORMS] [--push] [--allow-stable] [--smoke-api]
 Build and scan selected platforms, then optionally push all.
 Default platforms: linux/amd64,linux/arm64 (CI).
@@ -39,9 +39,9 @@ while (($#)); do
 done
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'use a semantic version'
 [[ "$version" == *-* || "$stable" == 1 ]] || die 'stable versions require --allow-stable'
-((${#images[@]})) || images=(api web agent caddy adminer)
+((${#images[@]})) || images=(api web agent caddy)
 for image in "${images[@]}"; do
-  case "$image" in api|web|agent|caddy|adminer) ;; *) die "unknown image: $image" ;; esac
+  case "$image" in api|web|agent|caddy) ;; *) die "unknown image: $image" ;; esac
 done
 [[ "$platform_csv" =~ ^linux/(amd64|arm64)(,linux/(amd64|arm64))*$ ]] || die 'platform must be linux/amd64 and/or linux/arm64'
 IFS=',' read -r -a platforms <<< "$platform_csv"
@@ -61,7 +61,7 @@ if [[ -n "$export_dir" ]]; then
 fi
 if [[ -n "$preview" ]]; then
   [[ "$push" == 0 && "$version" == 0.1.0-rc.local && ${#platforms[@]} == 1 &&
-     "${images[*]}" == "api web agent caddy adminer" && "$preview" == /* ]] ||
+     "${images[*]}" == "api web agent caddy" && "$preview" == /* ]] ||
     die 'local bundles require all five images, one platform, 0.1.0-rc.local, an absolute output directory and no push'
   command -v jq >/dev/null || die 'jq is required for server bundles'
 fi
@@ -99,7 +99,7 @@ for image in "${images[@]}"; do
   case "$image" in
     api|web) dockerfile="$root/apps/$image/Dockerfile" ;;
     agent) dockerfile="$root/agent/Dockerfile.prod" ;;
-    caddy|adminer) context="$root/infra/$image"; dockerfile="$context/Dockerfile" ;;
+    caddy) context="$root/infra/$image"; dockerfile="$context/Dockerfile" ;;
   esac
   target="ghcr.io/dev-toolings/ploydok-$image:$version"
   log "Building $target for $platform_csv"
@@ -136,7 +136,7 @@ for image in "${images[@]}"; do
   fi
 done
 if [[ -n "$export_dir" ]]; then
-  # Hand off only the selected, scanned OCI files. The guest assembles all five.
+  # Hand off only the selected, scanned OCI files. The guest assembles all four.
   for image in "${images[@]}"; do
     [[ ! -e "$export_dir/$image.tar" ]] || die "archive already exists: $image"
     mv "$tmp/$image.tar" "$export_dir/$image.tar"

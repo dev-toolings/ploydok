@@ -37,10 +37,10 @@ proves an image's inputs, that image is rebuilt. Keep the input list and
 [its tests](ansible/test_pve.py) aligned with the Dockerfiles.
 
 With unchanged images and installer, the playbook exits without a rollout.
-Installer-only changes reuse all five images. During an upgrade, the controller
+Installer-only changes reuse all four images. During an upgrade, the controller
 scans new images and the [guest](ansible/pve-guest.sh) scans the pinned
 images it reuses. The guest verifies the transfer checksum, checks that the
-running references are unchanged, assembles the standard five-image package
+running references are unchanged, assembles the standard four-image package
 and runs the [server installer](../installer/server-release). It verifies
 the platform config digests after installation. The readiness version identifies
 the API build and can stay the same after a web-only update.
@@ -48,7 +48,7 @@ the API build and can stay the same after a web-only update.
 On the VM, run `sudo ploydok status --json | jq '{current, commit, auto}'`
 to check the installed package against the playbook revision. The local
 package keeps the version `0.1.0-rc.local` across rollouts. Use the commit
-to tell them apart. Run `sudo ploydok doctor` to check the five image
+to tell them apart. Run `sudo ploydok doctor` to check the four image
 digests, API readiness and BuildKit discovery from the API container.
 Keep using Ansible for this host. Only stable packages enable the update timer.
 
@@ -77,7 +77,7 @@ other than `ploydok-staging-01`. Use the [fresh install procedure](#fresh-host-i
 for a new host.
 
 Ansible runs the [local packaging pipeline](../scripts/release-local/README.md)
-for Linux AMD64. Trivy must pass for all five images. The controller checks the
+for Linux AMD64. Trivy must pass for all four images. The controller checks the
 archive SHA-256 after transfer and runs the same [server installer](../installer/server-release)
 used by releases. The operator trusts the local checkout and authenticated SSH
 transfer for this unsigned lab package. No image or tag is published to GitHub.

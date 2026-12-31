@@ -5,7 +5,6 @@ set -Eeuo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-export PLOYDOK_ALERT_WEBHOOK_URL="https://alerts.example.test/ploydok"
 
 assert_file() {
   [[ -f "$1" ]] || { echo "missing file: $1" >&2; exit 1; }
@@ -47,11 +46,6 @@ assert_file "$TMP/root/opt/ploydok/docker-compose.yml"
 assert_file "$TMP/root/opt/ploydok/Caddyfile"
 assert_file "$TMP/root/var/lib/ploydok/.env"
 assert_file "$TMP/root/var/lib/ploydok/config/buildkitd.toml"
-assert_file "$TMP/root/var/lib/ploydok/config/prometheus.yml"
-assert_file "$TMP/root/var/lib/ploydok/config/ploydok-alerts.yml"
-assert_file "$TMP/root/var/lib/ploydok/config/alertmanager.yml"
-assert_file "$TMP/root/var/lib/ploydok/secrets/metrics-token"
-assert_file "$TMP/root/var/lib/ploydok/secrets/alert-webhook-url"
 assert_file "$TMP/root/etc/nginx/snippets/ploydok.conf"
 assert_file "$TMP/root/etc/apache2/conf-available/ploydok.conf"
 assert_file "$TMP/root/etc/systemd/system/ploydok.service"
@@ -128,16 +122,6 @@ assert_contains "$TMP/root/var/lib/ploydok/.env" "PLOYDOK_AGENT_CLIENT_CERT=/var
 assert_contains "$TMP/root/var/lib/ploydok/.env" "PLOYDOK_RUNTIME_UID=1000"
 assert_contains "$TMP/root/var/lib/ploydok/.env" "PLOYDOK_RUNTIME_GID=1000"
 assert_contains "$TMP/root/var/lib/ploydok/.env" "PLOYDOK_METRICS_TOKEN="
-assert_contains "$TMP/root/var/lib/ploydok/config/prometheus.yml" "credentials_file: /run/ploydok-secrets/metrics-token"
-assert_contains "$TMP/root/var/lib/ploydok/config/prometheus.yml" "# ploydok-monitoring-schema: 1"
-assert_contains "$TMP/root/var/lib/ploydok/config/ploydok-alerts.yml" "# ploydok-monitoring-schema: 1"
-assert_contains "$TMP/root/var/lib/ploydok/config/alertmanager.yml" "# ploydok-monitoring-schema: 1"
-assert_contains "$TMP/root/var/lib/ploydok/config/ploydok-alerts.yml" "alert: ControlPlaneNotReady"
-assert_contains "$TMP/root/var/lib/ploydok/config/ploydok-alerts.yml" "runbook_url: https://github.com/dev-toolings/ploydok/blob/main/OPERATIONS.md"
-assert_contains "$TMP/root/var/lib/ploydok/config/alertmanager.yml" "url_file: /run/ploydok-secrets/alert-webhook-url"
-assert_contains "$TMP/root/var/lib/ploydok/secrets/alert-webhook-url" "https://alerts.example.test/ploydok"
-assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "prom/prometheus:v3.13.1@sha256:"
-assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "prom/alertmanager:v0.33.1@sha256:"
 assert_contains "$TMP/root/etc/nginx/snippets/ploydok.conf" "proxy_pass http://127.0.0.1:18080;"
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" 'POSTGRES_PASSWORD: ${PLOYDOK_PG_PASSWORD}'
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" '"${PLOYDOK_REDIS_PASSWORD}"'
@@ -151,8 +135,7 @@ chmod 0444 "$TMP/root/var/lib/ploydok/backups/control-plane.last-success"
 configured_mtime_before="$(stat -c %Y "$TMP/root/var/lib/ploydok/backups/control-plane.configured")"
 success_stamp_before="$(cat "$TMP/root/var/lib/ploydok/backups/control-plane.last-success")"
 
-env -u PLOYDOK_ALERT_WEBHOOK_URL \
-  PLOYDOK_INSTALL_DRY_RUN=1 \
+PLOYDOK_INSTALL_DRY_RUN=1 \
   PLOYDOK_INSTALL_ROOT="$TMP/root" \
   PLOYDOK_PUBLIC_HOST="ploydok.test" \
   bash "$ROOT/installer/install.sh" \
@@ -173,7 +156,6 @@ env -u PLOYDOK_ALERT_WEBHOOK_URL \
   echo ".env changed on idempotent install" >&2
   exit 1
 }
-assert_contains "$TMP/root/var/lib/ploydok/secrets/alert-webhook-url" "https://alerts.example.test/ploydok"
 [[ "$(stat -c %Y "$TMP/root/var/lib/ploydok/backups/control-plane.configured")" == "$configured_mtime_before" ]] || {
   echo "control-plane configured stamp changed on idempotent install" >&2
   exit 1
@@ -187,17 +169,12 @@ upgrade_output="$(
   PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_INSTALL_ROOT="$TMP/root" PLOYDOK_INSTALL_SKIP_COSIGN=1 \
     bash "$ROOT/installer/ploydok-cli" upgrade --data-dir=/var/lib/ploydok --version=test2 2>&1
 )"
-assert_text_contains "$upgrade_output" "update $TMP/root/opt/ploydok/docker-compose.yml api/web/agent/adminer images to test2"
+assert_text_contains "$upgrade_output" "update $TMP/root/opt/ploydok/docker-compose.yml api/web/agent images to test2"
 assert_text_contains "$upgrade_output" "docker pull ghcr.io/dev-toolings/ploydok-api:test2"
 assert_text_contains "$upgrade_output" "docker pull ghcr.io/dev-toolings/ploydok-web:test2"
 assert_text_contains "$upgrade_output" "docker pull ghcr.io/dev-toolings/ploydok-agent:test2"
-assert_text_contains "$upgrade_output" "docker pull ghcr.io/dev-toolings/ploydok-adminer:test2"
-assert_text_contains "$upgrade_output" "up -d --no-deps api web agent adminer"
+assert_text_contains "$upgrade_output" "up -d --no-deps api web agent"
 assert_text_contains "$upgrade_output" "run --rm --no-deps api bun run /app/packages/db/src/migrate.ts"
-assert_text_contains "$upgrade_output" "chmod 0400"
-assert_text_contains "$upgrade_output" "chown 65534:65534"
-assert_text_contains "$upgrade_output" "--force-recreate prometheus alertmanager"
-assert_text_contains "$upgrade_output" "send explicit test notification"
 assert_text_not_contains "$upgrade_output" "ploydok-caddy:test2"
 
 pki_rotation_output="$(
@@ -212,7 +189,6 @@ cat >"$release_manifest" <<EOF
 PLOYDOK_API_IMAGE=ghcr.io/dev-toolings/ploydok-api@$release_digest
 PLOYDOK_WEB_IMAGE=ghcr.io/dev-toolings/ploydok-web@$release_digest
 PLOYDOK_AGENT_IMAGE=ghcr.io/dev-toolings/ploydok-agent@$release_digest
-PLOYDOK_ADMINER_IMAGE=ghcr.io/dev-toolings/ploydok-adminer@$release_digest
 PLOYDOK_CADDY_IMAGE=ghcr.io/dev-toolings/ploydok-caddy@$release_digest
 EOF
 release_upgrade_output="$(
@@ -247,9 +223,9 @@ upgrade_data_plane_output="$(
     bash "$ROOT/installer/ploydok-cli" upgrade --data-dir=/var/lib/ploydok --version=test3 --include-data-plane 2>&1
 )"
 assert_text_contains "$upgrade_data_plane_output" "ploydok-caddy:test3"
-assert_text_contains "$upgrade_data_plane_output" "update $TMP/root/opt/ploydok/docker-compose.yml api/web/agent/adminer/caddy images to test3"
+assert_text_contains "$upgrade_data_plane_output" "update $TMP/root/opt/ploydok/docker-compose.yml api/web/agent/caddy images to test3"
 assert_text_contains "$upgrade_data_plane_output" "docker pull ghcr.io/dev-toolings/ploydok-caddy:test3"
-assert_text_contains "$upgrade_data_plane_output" "up -d --no-deps api web agent adminer caddy"
+assert_text_contains "$upgrade_data_plane_output" "up -d --no-deps api web agent caddy"
 
 backup_output="$(
   PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_DR_HELPER="$ROOT/installer/ploydok-dr" \
@@ -281,7 +257,7 @@ restore_output="$(
       --verify-command=/usr/local/lib/ploydok/verify-restored-platform \
       --yes 2>&1
 )"
-assert_text_contains "$restore_output" "restore Postgres, Redis, registry, Caddy, monitoring, app volumes, keys, certificates and config"
+assert_text_contains "$restore_output" "restore Postgres, Redis, registry, Caddy, app volumes, keys, certificates and config"
 assert_text_contains "$restore_output" "require readiness then run /usr/local/lib/ploydok/verify-restored-platform"
 
 PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_INSTALL_ROOT="$TMP/root" \
@@ -395,31 +371,29 @@ assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" 'entrypoint: ["/u
 assert_text_contains "$(sed -n '/^  api:/,/^  web:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "type: tmpfs"
 assert_text_contains "$(sed -n '/^  web:/,/^  agent:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "type: tmpfs"
 assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "buildkit-rootless-cache:/home/user/.local/share/buildkit"
-assert_text_contains "$(sed -n '/^  buildkitd:/,/^  prometheus:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "moby/buildkit:v0.35.2-rootless@sha256:"
-assert_text_contains "$(sed -n '/^  buildkitd:/,/^  prometheus:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "--oci-worker-no-process-sandbox"
+assert_text_contains "$(sed -n '/^  buildkitd:/,/^networks:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "moby/buildkit:v0.35.2-rootless@sha256:"
+assert_text_contains "$(sed -n '/^  buildkitd:/,/^networks:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "--oci-worker-no-process-sandbox"
 assert_text_not_contains "$(cat "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" ":/var/lib/buildkit"
 assert_contains "$TMP/swarm-root/opt/ploydok/Caddyfile" "admin unix//run/caddy-admin/admin.sock|0660"
 assert_text_not_contains "$(cat "$TMP/swarm-root/opt/ploydok/Caddyfile")" "admin 0.0.0.0:2019"
 assert_contains "$TMP/swarm-root/opt/ploydok/CaddyAdminProxyfile" "reverse_proxy unix//run/caddy-admin/admin.sock"
 assert_contains "$TMP/swarm-root/var/lib/ploydok/.env" "CADDY_ADMIN_URL=http://caddy-admin:2019"
-assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "prom/prometheus:v3.13.1@sha256:"
-assert_contains "$TMP/swarm-root/opt/ploydok/docker-stack.yml" "prom/alertmanager:v0.33.1@sha256:"
-[[ "$(stat -c %a "$TMP/swarm-root/var/lib/ploydok/secrets/metrics-token")" == "400" ]] || { echo "metrics token must be mode 0400" >&2; exit 1; }
-[[ "$(stat -c %a "$TMP/swarm-root/var/lib/ploydok/secrets/alert-webhook-url")" == "400" ]] || { echo "alert webhook secret must be mode 0400" >&2; exit 1; }
 [[ "$(stat -c %a "$TMP/swarm-root/var/lib/ploydok/backups/control-plane.configured")" == "444" ]] || { echo "control-plane configured stamp must be readable by API" >&2; exit 1; }
 [[ "$(stat -c %a "$TMP/swarm-root/var/lib/ploydok/backups/control-plane.last-success")" == "444" ]] || { echo "control-plane success stamp must be readable by API" >&2; exit 1; }
 [[ "$(stat -c %a "$TMP/swarm-root/var/lib/ploydok/backups/control-plane.last-failure")" == "444" ]] || { echo "control-plane failure stamp must be readable by API" >&2; exit 1; }
+# The platform runs one web task and no monitoring or database console.
+assert_text_not_contains "$(cat "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "adminer"
+assert_text_not_contains "$(cat "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "prometheus"
 api_block="$(sed -n '/^  api:/,/^  web:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")"
 web_block="$(sed -n '/^  web:/,/^  postgres:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")"
 agent_block="$(sed -n '/^  agent:/,/^  caddy:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")"
 registry_block="$(sed -n '/^  registry:/,/^  buildkitd:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")"
 buildkit_block="$(sed -n '/^  buildkitd:/,/^networks:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")"
 caddy_block="$(sed -n '/^  caddy:$/,/^  caddy-admin:$/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")"
-caddy_admin_block="$(sed -n '/^  caddy-admin:/,/^  adminer:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")"
+caddy_admin_block="$(sed -n '/^  caddy-admin:/,/^  postgres:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")"
 management_block="$(sed -n '/^  ploydok-management:/,/^volumes:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")"
 assert_text_contains "$api_block" "- ploydok-management"
 assert_text_contains "$api_block" "- ploydok-build"
-assert_text_contains "$api_block" "- ploydok-monitoring"
 assert_text_contains "$registry_block" "- ploydok-build"
 assert_text_contains "$buildkit_block" "- ploydok-build"
 ! grep -Fxq -- "      - ploydok" <<<"$buildkit_block" || { echo "buildkitd must not join the general ploydok network" >&2; exit 1; }
@@ -464,14 +438,6 @@ build_network_block="$(sed -n '/^  ploydok-build:/,/^volumes:/p' "$TMP/swarm-roo
 assert_text_contains "$build_network_block" "internal: false"
 assert_text_contains "$build_network_block" "attachable: false"
 [[ "$(grep -Fc -- "- ploydok-build" "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" -eq 3 ]] || { echo "ploydok-build must be attached only to api, registry and buildkitd" >&2; exit 1; }
-monitoring_network_block="$(sed -n '/^  ploydok-monitoring:/,/^volumes:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")"
-assert_text_contains "$monitoring_network_block" "internal: true"
-assert_text_contains "$monitoring_network_block" "attachable: false"
-[[ "$(grep -Fc -- "- ploydok-monitoring" "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" -eq 3 ]] || { echo "ploydok-monitoring must be attached only to api, prometheus and alertmanager" >&2; exit 1; }
-alerting_network_block="$(sed -n '/^  ploydok-alerting:/,/^volumes:/p' "$TMP/swarm-root/opt/ploydok/docker-stack.yml")"
-assert_text_contains "$alerting_network_block" "internal: false"
-assert_text_contains "$alerting_network_block" "attachable: false"
-[[ "$(grep -Fc -- "- ploydok-alerting" "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" -eq 1 ]] || { echo "ploydok-alerting must be attached only to alertmanager" >&2; exit 1; }
 assert_text_not_contains "$(cat "$TMP/swarm-root/opt/ploydok/docker-stack.yml")" "host_ip:"
 assert_contains "$TMP/swarm-root/usr/local/lib/ploydok/port-isolation.sh" 'MODE="takeover"'
 assert_contains "$TMP/swarm-root/usr/local/lib/ploydok/port-isolation.sh" 'ports=(5000)'
@@ -492,7 +458,7 @@ swarm_upgrade_output="$(
   PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_INSTALL_ROOT="$TMP/swarm-root" PLOYDOK_INSTALL_SKIP_COSIGN=1 \
     bash "$ROOT/installer/ploydok-cli" upgrade --data-dir=/var/lib/ploydok --version=test2 2>&1
 )"
-assert_text_contains "$swarm_upgrade_output" "update $TMP/swarm-root/opt/ploydok/docker-stack.yml api/web/agent/adminer images to test2"
+assert_text_contains "$swarm_upgrade_output" "update $TMP/swarm-root/opt/ploydok/docker-stack.yml api/web/agent images to test2"
 assert_text_contains "$swarm_upgrade_output" "docker pull ghcr.io/dev-toolings/ploydok-api:test2"
 assert_text_contains "$swarm_upgrade_output" "--network ploydok_ploydok ghcr.io/dev-toolings/ploydok-api:test2"
 assert_text_contains "$swarm_upgrade_output" "bun run /app/packages/db/src/migrate.ts"
@@ -576,46 +542,6 @@ set -e
 [[ "$abort_status" -eq 2 ]] || { echo "abort mode returned $abort_status, expected 2" >&2; exit 1; }
 assert_not_exists "$TMP/abort-root/opt/ploydok/docker-compose.yml"
 
-for runtime in compose swarm; do
-  no_alert_output="$(
-    env -u PLOYDOK_ALERT_WEBHOOK_URL PLOYDOK_INSTALL_DRY_RUN=1 \
-      PLOYDOK_INSTALL_ROOT="$TMP/no-alert-$runtime-root" \
-      bash "$ROOT/installer/install.sh" --mode=coexist --runtime="$runtime" \
-        --public-host=ploydok.test --skip-docker-install --yes --version=test 2>&1
-  )"
-  assert_text_contains "$no_alert_output" "WARN: alerting disabled"
-  assert_text_contains "$no_alert_output" "--alert-webhook-url"
-  assert_contains "$TMP/no-alert-$runtime-root/var/lib/ploydok/config/alertmanager.yml" "receiver: disabled"
-  assert_text_not_contains "$(cat "$TMP/no-alert-$runtime-root/var/lib/ploydok/config/alertmanager.yml")" "url_file:"
-  upgrade_no_alert_output="$(PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_INSTALL_ROOT="$TMP/no-alert-$runtime-root" \
-    bash "$ROOT/installer/ploydok-cli" upgrade --version=test2 2>&1)"
-  assert_text_contains "$upgrade_no_alert_output" "WARN: alerting disabled"
-  PLOYDOK_ALERT_WEBHOOK_URL=https://alerts.example.test/enabled PLOYDOK_INSTALL_DRY_RUN=1 \
-    PLOYDOK_INSTALL_ROOT="$TMP/no-alert-$runtime-root" \
-    bash "$ROOT/installer/install.sh" --mode=coexist --runtime="$runtime" \
-      --public-host=ploydok.test --skip-docker-install --yes --version=test >/dev/null 2>&1
-  assert_contains "$TMP/no-alert-$runtime-root/var/lib/ploydok/config/alertmanager.yml" "url_file:"
-  preserved_output="$(env -u PLOYDOK_ALERT_WEBHOOK_URL PLOYDOK_INSTALL_DRY_RUN=1 \
-    PLOYDOK_INSTALL_ROOT="$TMP/no-alert-$runtime-root" \
-    bash "$ROOT/installer/install.sh" --mode=coexist --runtime="$runtime" \
-      --public-host=ploydok.test --skip-docker-install --yes --version=test 2>&1)"
-  assert_text_not_contains "$preserved_output" "alerting disabled"
-  assert_contains "$TMP/no-alert-$runtime-root/var/lib/ploydok/secrets/alert-webhook-url" "https://alerts.example.test/enabled"
-done
-
-for receiver in 'http://alerts.test' $'https://alerts.test\ninvalid'; do
-  set +e
-  invalid_alert_output="$(PLOYDOK_ALERT_WEBHOOK_URL="$receiver" PLOYDOK_INSTALL_DRY_RUN=1 \
-    PLOYDOK_INSTALL_ROOT="$TMP/invalid-alert-root" \
-    bash "$ROOT/installer/install.sh" --mode=coexist --runtime=compose \
-      --public-host=ploydok.test --skip-docker-install --yes --version=test 2>&1)"
-  invalid_alert_status=$?
-  set -e
-  [[ "$invalid_alert_status" -eq 2 ]] || { echo "invalid alert receiver accepted" >&2; exit 1; }
-  assert_text_contains "$invalid_alert_output" "must be an HTTPS Alertmanager-compatible receiver"
-  assert_not_exists "$TMP/invalid-alert-root/opt/ploydok/docker-compose.yml"
-done
-
 mkdir -p "$TMP/cosign-bin"
 cat >"$TMP/cosign-bin/cosign" <<'SH'
 #!/usr/bin/env bash
@@ -653,7 +579,7 @@ assert_contains "$TMP/swarm-root/usr/local/lib/ploydok/update-stack.sh" 'PLOYDOK
   active_proxy_services() { echo nginx; }
   stage_server_images() {
     local service
-    for service in api web agent caddy adminer; do
+    for service in api web agent caddy; do
       printf -v "PLOYDOK_${service^^}_IMAGE" "127.0.0.1:5000/ploydok-$service@sha256:%064d" 3
     done
   }
@@ -682,7 +608,7 @@ assert_file "$TMP/server-root/usr/local/lib/ploydok/server-updates"
 assert_file "$TMP/server-root/usr/local/lib/ploydok/server-security"
 assert_file "$TMP/server-root/usr/local/lib/ploydok/docker-engine"
 assert_file "$TMP/server-root/etc/systemd/system/ploydok-updates.socket"
-[[ "$(grep -c 'image: 127.0.0.1:5000/ploydok-.*@sha256:' "$TMP/server-root/opt/ploydok/docker-stack.yml")" == 6 ]]
+[[ "$(grep -c 'image: 127.0.0.1:5000/ploydok-.*@sha256:' "$TMP/server-root/opt/ploydok/docker-stack.yml")" == 5 ]]
 
 bash "$ROOT/installer/tests/migrate-stack-descriptor.sh"
 bash "$ROOT/installer/tests/bootstrap.sh"

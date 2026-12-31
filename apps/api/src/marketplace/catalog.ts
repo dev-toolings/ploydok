@@ -17,6 +17,11 @@ import type {
 } from "@ploydok/shared"
 import { env } from "../env"
 import { childLogger } from "../logger"
+import {
+  ADMINER_TEMPLATE_ID,
+  adminerTemplate,
+  adminerTemplateFiles,
+} from "../adminer/template"
 import { repairMojibake } from "./text-repair"
 
 const log = childLogger("marketplace.catalog")
@@ -106,9 +111,29 @@ async function upstreamFetch(url: string, etag?: string): Promise<Response> {
 export interface CatalogResult {
   templates: Array<MarketplaceTemplate>
   stale: boolean
+  /** The registry never answered: only the built-in templates are listed. */
+  unavailable?: true
 }
 
+/** The built-in templates come first and do not depend on the registry. */
 export async function getCatalog(): Promise<CatalogResult> {
+  try {
+    const { templates, stale } = await getUpstreamCatalog()
+    return {
+      // An upstream entry can never take the id of a built-in template.
+      templates: [
+        adminerTemplate,
+        ...templates.filter(({ id }) => id !== ADMINER_TEMPLATE_ID),
+      ],
+      stale,
+    }
+  } catch (err) {
+    if (!(err instanceof UpstreamUnavailableError)) throw err
+    return { templates: [adminerTemplate], stale: true, unavailable: true }
+  }
+}
+
+async function getUpstreamCatalog(): Promise<CatalogResult> {
   const now = Date.now()
   if (catalogCache && catalogCache.expiresAt > now) {
     return { templates: catalogCache.data, stale: false }
@@ -190,6 +215,7 @@ async function fetchText(url: string): Promise<string> {
 export async function getTemplateFiles(
   id: string
 ): Promise<MarketplaceTemplateFiles> {
+  if (id === ADMINER_TEMPLATE_ID) return adminerTemplateFiles
   const now = Date.now()
   const cached = filesCache.get(id)
   if (cached && cached.expiresAt > now) return cached.data

@@ -72,7 +72,16 @@
     "revealPassword": "Reveal password",
     "revealing": "Revealing…",
     "opening": "Opening…",
-    "createSession": "Create session"
+    "createSession": "Create session",
+    "checking": "Looking for Adminer in this workspace…",
+    "checkFailed": "Unable to read the services of this workspace: {{message}}",
+    "notInstalled": "Adminer is not installed in this workspace. Install it once: it then opens every PostgreSQL, MySQL and MariaDB database of the workspace.",
+    "install": "Install Adminer",
+    "installing": "Installing…",
+    "settling": "Adminer is being installed. This dialog continues by itself.",
+    "notRunning": "The Adminer service is not running. Start it from its page, then come back here.",
+    "noDomain": "The Adminer service has no domain, so a browser cannot reach it. Reinstall it once a domain is configured on this server.",
+    "openService": "View the service"
   },
   "progress": {
     "watch": "Track import",

@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 umask 077
 
-components=(api web agent adminer caddy)
+components=(api web agent caddy)
 declare -A configs=() server_images=() previous_images=()
 loaded=() local_tags=() seed='' volume_created=0
 registry=127.0.0.1:5000
@@ -29,7 +29,7 @@ check_contents() {
   [[ "$commit" =~ ^[0-9a-f]{40}$ && "$(<VERSION)" == "$version" && "$(<ARCH)" == "$arch" ]] ||
     fail 'wrong build, version or architecture'
   while IFS='=' read -r key value || [[ -n "$key" ]]; do
-    [[ "$key" =~ ^PLOYDOK_(API|WEB|AGENT|ADMINER|CADDY)_IMAGE$ ]] || fail 'unknown image key'
+    [[ "$key" =~ ^PLOYDOK_(API|WEB|AGENT|CADDY)_IMAGE$ ]] || fail 'unknown image key'
     component="${BASH_REMATCH[1],,}"
     [[ "$value" =~ ^sha256:[0-9a-f]{64}$ && -z "${configs[$component]:-}" ]] ||
       fail "invalid or duplicate $component"
@@ -42,7 +42,7 @@ check_contents() {
     tag="ploydok-bundle/ploydok-$component:$commit-$arch"
     [[ -n "${configs[$component]:-}" ]] || fail "missing $component"
     jq -e --arg tag "$tag" --arg digest "${configs[$component]#sha256:}" '
-      length == 5 and ([.[] | select(.RepoTags == [$tag]) | .Config] |
+      length == 4 and ([.[] | select(.RepoTags == [$tag]) | .Config] |
         . == ["blobs/sha256/" + $digest] or . == [$digest + ".json"])
     ' <<<"$saved" >/dev/null || fail "missing or changed $component image"
   done
@@ -224,6 +224,22 @@ prune_server_images() {
   done
 }
 
+# Releases before the Adminer service shipped their own Adminer image.
+remove_retired_image() {
+  local base="http://$registry/v2/ploydok-adminer" tags tag digest
+  local accept='Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
+  # The registry answers 404 once the repository is gone.
+  tags="$(curl -q --noproxy '*' -fsS "$base/tags/list" 2>/dev/null | jq -r '.tags[]?')" || return 0
+  while read -r tag; do
+    [[ "$tag" =~ ^[0-9a-f]{40}-(amd64|arm64)$ ]] || continue
+    digest="$(curl -q --noproxy '*' -fsSI -H "$accept" "$base/manifests/$tag" |
+      tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" {print $2}')" || continue
+    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || continue
+    curl -q --noproxy '*' -fsS -o /dev/null -X DELETE "$base/manifests/$digest" || return 1
+    echo "Removed ploydok-adminer $digest"
+  done <<<"$tags"
+}
+
 server_release() {
   [[ "$EUID" == 0 ]] || fail 'run the verified installer as root'
   [[ ( "${1:-}" == install || "${1:-}" == upgrade ) && "${2:-}" == --version=* ]] ||
@@ -305,7 +321,7 @@ server_release() {
   bash installer/server-updates record "$version" "$commit" "$previous"
   rm -f -- "$unfinished"
   if [[ "$action" == upgrade ]]; then
-    prune_server_images ||
+    { prune_server_images && remove_retired_image; } ||
       echo 'Ploydok release: old platform images were not all removed. The next upgrade tries again' >&2
   fi
   if [[ "$version" != *-* ]]; then

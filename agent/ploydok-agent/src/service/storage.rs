@@ -23,12 +23,11 @@ const DATA_ROOT: &str = "/var/lib/ploydok/volumes";
 const APP_VOLUMES_ROOT: &str = "/var/lib/ploydok/app-volumes";
 /// The cgroup tree of the host, mounted read-only.
 const HOST_CGROUP: &str = "/var/lib/ploydok/host-cgroup";
-const PLATFORM_IMAGES: [&str; 5] = [
+const PLATFORM_IMAGES: [&str; 4] = [
     "ploydok-api",
     "ploydok-web",
     "ploydok-agent",
     "ploydok-caddy",
-    "ploydok-adminer",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
