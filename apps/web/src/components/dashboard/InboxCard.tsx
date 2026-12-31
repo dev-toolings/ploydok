@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type * as React from "react"
 import { RiArrowRightLine, RiCheckDoubleLine } from "@remixicon/react"
 import { Link } from "@tanstack/react-router"
 import { Badge } from "@workspace/ui/components/badge"
@@ -8,6 +7,7 @@ import { useTranslation } from "react-i18next"
 import { resolveNotificationHref } from "../../lib/notification-destinations"
 import { useNotifications } from "../../lib/notifications"
 import { NotificationRow } from "../notifications/NotificationRow"
+import type * as React from "react"
 
 const MAX_MESSAGES = 5
 const LIST = "overflow-hidden rounded-[10px] bg-panel-inset"
