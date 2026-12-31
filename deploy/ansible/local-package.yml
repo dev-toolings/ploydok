@@ -48,7 +48,7 @@
         prefix: ploydok-local.
       register: local_stage
 
-    - name: Build and scan all five images without publishing
+    - name: Build and scan all four images without publishing
       delegate_to: localhost
       become: false
       ansible.builtin.command:

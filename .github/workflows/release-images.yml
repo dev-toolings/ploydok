@@ -327,7 +327,7 @@ jobs:
             grep -Eq "^PLOYDOK_[A-Z_]+_IMAGE=${REGISTRY}/${OWNER}/${image}@sha256:[0-9a-f]{64}$" "$fragment"
             cat "$fragment" >>release-images.env
           done
-          [[ "$(wc -l <release-images.env)" -eq 5 ]]
+          [[ "$(wc -l <release-images.env)" -eq 4 ]]
 
       - name: Upload immutable release image manifest
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
