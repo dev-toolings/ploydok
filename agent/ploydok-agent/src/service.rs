@@ -47,9 +47,9 @@ use bollard::models::{
 };
 use bollard::query_parameters::{
     BuildImageOptions, CreateContainerOptions, CreateImageOptions, InspectServiceOptions,
-    ListContainersOptions, ListImagesOptions, LogsOptions, PruneImagesOptions,
-    PruneNetworksOptions, PushImageOptions, RemoveContainerOptions, RemoveImageOptions,
-    StatsOptions, StopContainerOptions, UpdateServiceOptions,
+    ListContainersOptions, ListImagesOptions, LogsOptions, PruneImagesOptions, PushImageOptions,
+    RemoveContainerOptions, RemoveImageOptions, StatsOptions, StopContainerOptions,
+    UpdateServiceOptions,
 };
 use futures::StreamExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1919,11 +1919,7 @@ impl Agent for AgentService {
 
         let builder_reclaimed = prune_docker_build_cache().await?;
 
-        let networks = self
-            .docker
-            .prune_networks(Some(PruneNetworksOptions::default()))
-            .await
-            .map_err(|e| bollard_err("prune_networks", e))?;
+        let unused_networks_deleted = cleanup::remove_unused_networks(&self.docker).await?;
 
         audit(
             "docker_cleanup",
@@ -1935,7 +1931,7 @@ impl Agent for AgentService {
             unused_images_deleted: images.images_deleted.map(|v| v.len() as i32).unwrap_or(0),
             images_space_reclaimed_bytes: images.space_reclaimed.unwrap_or(0),
             builder_cache_space_reclaimed_bytes: builder_reclaimed,
-            unused_networks_deleted: networks.networks_deleted.unwrap_or_default().len() as i32,
+            unused_networks_deleted,
         }))
     }
 

@@ -5,10 +5,11 @@ use std::collections::{HashMap, HashSet};
 
 use bollard::errors::Error as DockerError;
 use bollard::models::{
-    BuildCache, ContainerSummary, ContainerSummaryStateEnum, ImageSummary, Network, Volume,
+    BuildCache, ContainerSummary, ContainerSummaryStateEnum, ImageSummary, Network, Service, Volume,
 };
 use bollard::query_parameters::{
-    ListContainersOptions, ListNetworksOptions, RemoveContainerOptions, RemoveImageOptions,
+    ListContainersOptions, ListNetworksOptions, ListServicesOptions, RemoveContainerOptions,
+    RemoveImageOptions,
 };
 use ploydok_proto::agent::{
     CleanupCandidate, CleanupSkipped, ContainerSizes, DockerCleanupResponse,
@@ -66,10 +67,11 @@ pub(super) async fn disk_usage(docker: &bollard::Docker) -> Result<DiskUsage, St
         .map_err(|e| Status::internal(format!("decode Docker disk usage: {e}")))
 }
 
-/// Docker's `dangling` network filter leaves out the predefined networks and
-/// every network with a container or a service attached.
+/// Docker's `dangling` network filter only looks at running containers on this
+/// host. It also lists the Swarm routing mesh, the networks of services and
+/// those a stopped database needs to start again.
 pub async fn unused_networks(docker: &bollard::Docker) -> Result<Vec<Network>, Status> {
-    docker
+    let networks = docker
         .list_networks(Some(ListNetworksOptions {
             filters: Some(HashMap::from([(
                 "dangling".to_string(),
@@ -77,7 +79,87 @@ pub async fn unused_networks(docker: &bollard::Docker) -> Result<Vec<Network>, S
             )])),
         }))
         .await
-        .map_err(|e| bollard_err("list_networks", e))
+        .map_err(|e| bollard_err("list_networks", e))?;
+    let containers = docker
+        .list_containers(Some(ListContainersOptions {
+            all: true,
+            ..Default::default()
+        }))
+        .await
+        .map_err(|e| bollard_err("list_containers", e))?;
+    let services = match docker.list_services(None::<ListServicesOptions>).await {
+        Ok(services) => services,
+        // The engine is not a Swarm manager: it has no service.
+        Err(DockerError::DockerResponseServerError {
+            status_code: 503, ..
+        }) => Vec::new(),
+        Err(error) => return Err(bollard_err("list_services", error)),
+    };
+    Ok(removable_networks(networks, &containers, &services))
+}
+
+/// A network takes no disk space, so any doubt keeps it. Ploydok removes its
+/// own networks with the project or the platform they belong to.
+fn removable_networks(
+    networks: Vec<Network>,
+    containers: &[ContainerSummary],
+    services: &[Service],
+) -> Vec<Network> {
+    // Containers and services refer to a network by name or by id.
+    let mut used: HashSet<&str> = HashSet::new();
+    for attached in containers
+        .iter()
+        .filter_map(|container| container.network_settings.as_ref()?.networks.as_ref())
+    {
+        for (name, endpoint) in attached {
+            used.insert(name);
+            used.extend(endpoint.network_id.as_deref());
+        }
+    }
+    for spec in services.iter().filter_map(|service| service.spec.as_ref()) {
+        let task = spec.task_template.as_ref();
+        for target in task
+            .and_then(|task| task.networks.as_ref())
+            .into_iter()
+            .chain(spec.networks.as_ref())
+            .flatten()
+            .filter_map(|network| network.target.as_deref())
+        {
+            used.insert(target);
+        }
+    }
+    let kept = |network: &Network| {
+        let owned = network.labels.as_ref().is_some_and(|labels| {
+            labels.contains_key("ploydok.kind") || labels.contains_key("com.docker.stack.namespace")
+        });
+        let attached = [network.id.as_deref(), network.name.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|reference| used.contains(reference));
+        owned || attached || network.ingress == Some(true)
+    };
+    networks
+        .iter()
+        .filter(|network| !kept(network))
+        .cloned()
+        .collect()
+}
+
+pub(super) async fn remove_unused_networks(docker: &bollard::Docker) -> Result<i32, Status> {
+    let mut deleted = 0;
+    for id in unused_networks(docker)
+        .await?
+        .into_iter()
+        .filter_map(|network| network.id)
+    {
+        // Docker refuses a network attached since the listing.
+        match docker.remove_network(&id).await {
+            Ok(()) => deleted += 1,
+            Err(error) if already_gone(&error) => {}
+            Err(error) => tracing::warn!(%id, %error, "unused network kept by the cleanup"),
+        }
+    }
+    Ok(deleted)
 }
 
 /// A database, service or application stopped from the dashboard starts again
@@ -411,6 +493,49 @@ mod tests {
             ..df
         })
         .is_none());
+    }
+
+    #[test]
+    fn keeps_networks_docker_wrongly_calls_dangling() {
+        let network = |name: &str, extra: serde_json::Value| -> Network {
+            let mut value = json!({ "Name": name, "Id": format!("id-{name}") });
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(value).unwrap()
+        };
+        let networks = vec![
+            network("ingress", json!({ "Ingress": true })),
+            network("service-by-id", json!({})),
+            network("service-by-name", json!({})),
+            network("stopped-database", json!({})),
+            network(
+                "project",
+                json!({ "Labels": { "ploydok.kind": "project-network" } }),
+            ),
+            network(
+                "platform",
+                json!({ "Labels": { "com.docker.stack.namespace": "ploydok" } }),
+            ),
+            network("free", json!({ "Labels": {} })),
+        ];
+        let containers: Vec<ContainerSummary> = serde_json::from_value(json!([
+            { "Id": "db", "State": "exited",
+              "NetworkSettings": { "Networks": { "stopped-database": { "NetworkID": "" } } } },
+            { "Id": "bare", "State": "running" }
+        ]))
+        .unwrap();
+        let services: Vec<Service> = serde_json::from_value(json!([
+            { "Spec": { "TaskTemplate": { "Networks": [{ "Target": "id-service-by-id" }] } } },
+            { "Spec": { "Networks": [{ "Target": "service-by-name" }] } }
+        ]))
+        .unwrap();
+        let found: Vec<_> = removable_networks(networks, &containers, &services)
+            .into_iter()
+            .filter_map(|network| network.name)
+            .collect();
+        assert_eq!(found, ["free"]);
     }
 
     #[test]
