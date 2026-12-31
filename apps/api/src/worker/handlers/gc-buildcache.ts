@@ -10,7 +10,7 @@ import type { Db } from "@ploydok/db"
 import { childLogger } from "../../logger"
 import { claimQueuedRow } from "../queue-claim"
 import { auditClaimed, auditUnauthorized } from "../queue-audit"
-import { pruneBuildKitCache } from "../jobs/cleanup-build-caches"
+import { buildCacheRetention, pruneBuildKitCache } from "../jobs/cleanup-build-caches"
 
 const log = childLogger("gc-buildcache")
 
@@ -58,7 +58,7 @@ export async function handleGcBuildcacheJob(
   })
 
   try {
-    const result = await pruneBuildKitCache()
+    const result = await pruneBuildKitCache(await buildCacheRetention(db))
     if (!result.ok) {
       throw new Error(
         result.error ??

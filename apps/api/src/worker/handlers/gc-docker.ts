@@ -14,7 +14,11 @@ import type { DockerCleanupResponse } from "@ploydok/agent-proto"
 import { getSharedAgent } from "../../debug/singletons"
 import { claimQueuedRow } from "../queue-claim"
 import { auditClaimed, auditUnauthorized } from "../queue-audit"
-import { cleanupBuildCaches, pruneBuildKitCache } from "../jobs/cleanup-build-caches"
+import {
+  buildCacheRetention,
+  cleanupBuildCaches,
+  pruneBuildKitCache,
+} from "../jobs/cleanup-build-caches"
 import { env } from "../../env"
 import { StillRunningError, acquireGate } from "../build-cleanup-gate"
 import { COLLECTION_MAX_MS, runtimeGarbageCollect } from "../registry"
@@ -209,7 +213,7 @@ export async function handleDockerCleanupJob(
     await persist()
     await fence()
     if (cleansCache("buildkit")) {
-      const dedicated = await pruneBuildKitCache()
+      const dedicated = await pruneBuildKitCache(await buildCacheRetention(db))
       if (!dedicated.ok) {
         result.dedicatedBuildKit = { status: "failed", error: dedicated.error ?? "unknown" }
         await persist()
