@@ -41,6 +41,10 @@ export function resolveNotificationHref(
     return "/settings/git-providers"
   }
 
+  if (orgSlug && item.type.startsWith("system.")) {
+    return `/orgs/${orgSlug}/disk`
+  }
+
   if (!orgSlug || !item.appId) return null
 
   if (BUILD_NOTIFICATION_TYPES.has(item.type)) {

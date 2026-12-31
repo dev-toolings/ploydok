@@ -84,6 +84,16 @@
       "title": "Latest deployments",
       "count_one": "{{count}} deployment",
       "count_other": "{{count}} deployments"
+    },
+    "inbox": {
+      "title": "Inbox",
+      "unread_one": "{{count}} unread",
+      "unread_other": "{{count}} unread",
+      "markAllRead": "Mark all as read",
+      "empty": "Nothing new",
+      "emptyHint": "Failures, completed deployments and what the platform does on its own will show up here.",
+      "loadFailed": "The inbox could not be loaded.",
+      "readFailed": "Could not mark the messages as read. Try again."
     }
   },
   "members": {

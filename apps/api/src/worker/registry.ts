@@ -269,6 +269,17 @@ export async function diskUsagePct(): Promise<number> {
   return Math.round((usedBytes / totalBytes) * 100);
 }
 
+/** The disk is measured and too full, unlike a failed measurement. */
+export class DiskFullError extends Error {
+  constructor(
+    readonly usedPct: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "DiskFullError";
+  }
+}
+
 /**
  * Throw if disk usage exceeds `thresholdPct` (default 80%) AND no recovery is
  * possible. The optional `onPressure` callback is invoked when the threshold
@@ -295,13 +306,15 @@ export async function diskGuard(
     }
     const after = await diskUsagePct();
     if (after < thresholdPct) return;
-    throw new Error(
+    throw new DiskFullError(
+      after,
       `Host disk usage is at ${after}% (was ${pct}%), above threshold (${thresholdPct}%). ` +
         `Aggressive GC ran but didn't reclaim enough space. Free disk before retrying.`,
     );
   }
 
-  throw new Error(
+  throw new DiskFullError(
+    pct,
     `Host disk usage is at ${pct}%, above threshold (${thresholdPct}%). ` +
       `Run GC or free disk space before starting a new build.`,
   );

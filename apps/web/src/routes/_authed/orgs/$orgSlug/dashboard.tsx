@@ -18,6 +18,7 @@ import { createPageHead } from "../../../../lib/page-metadata"
 import { CreateAppModal } from "../../../../components/apps/CreateAppModal"
 import { GettingStartedPanel } from "../../../../components/apps/GettingStartedPanel"
 import { ShellPage } from "../../../../components/layout/AppShell"
+import { InboxCard } from "../../../../components/dashboard/InboxCard"
 import {
   AppsShowcaseCard,
   DeploymentActivityCard,
@@ -341,6 +342,8 @@ function DashboardPage(): React.JSX.Element {
           loading={appsLoading}
         />
       </div>
+
+      <InboxCard orgSlug={orgSlug} />
 
       {isAdmin ? (
         <div className="grid gap-4 xl:grid-cols-[1.4fr_1fr]">

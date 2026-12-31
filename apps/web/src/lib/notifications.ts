@@ -61,6 +61,19 @@ export function describeNotification(item: NotificationEvent): {
   title: string
   detail?: string
 } {
+  if (item.type.startsWith("system.")) {
+    const key = `settings:notifications.platform.${item.type.slice("system.".length)}`
+    const { freedBytes, ...values } = item.data ?? {}
+    const freed = new Intl.NumberFormat(i18n.language, {
+      style: "unit",
+      unit: "gigabyte",
+      maximumFractionDigits: 1,
+    }).format(Number(freedBytes ?? 0) / 1024 ** 3)
+    return {
+      title: i18n.t(`${key}.title`, { ...values, freed }),
+      detail: i18n.t(`${key}.detail`, { ...values, freed }),
+    }
+  }
   const name = item.data?.name
   const labelKey = `settings:notifications.events.${item.type}`
   if (typeof name !== "string" || !i18n.exists(labelKey)) {
@@ -74,6 +87,22 @@ export function describeNotification(item: NotificationEvent): {
     }),
     ...(typeof detail === "string" ? { detail } : {}),
   }
+}
+
+// Steps of a work in progress: its outcome follows as an event of its own.
+const PROGRESS_TYPES = new Set<NotificationType>([
+  "build.started",
+  "deploy.status_change",
+  "provider.sync.started",
+  "app.delete.queued",
+  "app.stop.queued",
+])
+
+/** The inbox keeps outcomes. The bell and the history keep every step. */
+export function inboxMessages(
+  items: ReadonlyArray<NotificationEvent>
+): Array<NotificationEvent> {
+  return items.filter((item) => !PROGRESS_TYPES.has(item.type))
 }
 
 type Action =
@@ -168,10 +197,12 @@ export function useNotifications(): {
   markAllRead: () => void
   markReadFailed: boolean
   historyLoading: boolean
+  historyFailed: boolean
 } {
   const [state, dispatch] = useReducer(notificationsReducer, initialState)
   const [markReadFailed, setMarkReadFailed] = useState(false)
   const [historyLoading, setHistoryLoading] = useState(true)
+  const [historyFailed, setHistoryFailed] = useState(false)
   const connected = useEventsConnected()
   // The parent EventsProvider is keyed by this same account.
   const { me } = useRouteContext({ from: "/_authed" })
@@ -252,6 +283,7 @@ export function useNotifications(): {
       })
       .catch((err: unknown) => {
         console.warn("notifications: failed to load history", err)
+        if (!cancelled) setHistoryFailed(true)
       })
       .finally(() => {
         if (!cancelled) setHistoryLoading(false)
@@ -307,5 +339,5 @@ export function useNotifications(): {
       }
     )
   }
-  return { state, markAllRead, markReadFailed, historyLoading }
+  return { state, markAllRead, markReadFailed, historyLoading, historyFailed }
 }

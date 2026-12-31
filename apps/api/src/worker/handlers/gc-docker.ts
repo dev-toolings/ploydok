@@ -17,6 +17,24 @@ import { auditClaimed, auditUnauthorized } from "../queue-audit"
 import { cleanupBuildCaches, pruneBuildKitCache } from "../jobs/cleanup-build-caches"
 import { env } from "../../env"
 import { acquireGate } from "../build-cleanup-gate"
+import { notifyPlatform } from "../../notify/platform"
+
+/** What a finished cleanup removed, or null when there was nothing to remove. */
+export function cleanupSummary(
+  result: Record<string, unknown>
+): { containers: number; images: number; freedBytes: number } | null {
+  const count = (stage: string, key: string): number =>
+    Number((result[stage] as Record<string, unknown> | undefined)?.[key] ?? 0)
+  const summary = {
+    containers: count("docker", "stoppedContainersDeleted"),
+    images: count("docker", "unusedImagesDeleted"),
+    freedBytes:
+      count("docker", "imagesSpaceReclaimedBytes") +
+      count("docker", "builderCacheSpaceReclaimedBytes") +
+      count("localCaches", "removedBytes"),
+  }
+  return Object.values(summary).some((value) => value > 0) ? summary : null
+}
 
 /** Gate TTL is 60s; renew at 20s to leave two full retries of margin. */
 export const DOCKER_CLEANUP_GATE_TTL_MS = 60_000
@@ -198,6 +216,14 @@ export async function handleDockerCleanupJob(
         result,
       })
       .where(eq(system_jobs.id, jobId))
+    const summary = cleanupSummary(result)
+    if (summary)
+      await notifyPlatform(
+        db,
+        "system.cleanup.completed",
+        `Docker cleanup: ${summary.containers} containers and ${summary.images} images removed`,
+        summary
+      )
   } catch (err) {
     await db
       .update(system_jobs)
@@ -208,6 +234,13 @@ export async function handleDockerCleanupJob(
           err instanceof Error ? err.message.slice(0, 1000) : String(err),
       })
       .where(eq(system_jobs.id, jobId))
+    const reason = err instanceof Error ? err.message.slice(0, 200) : String(err)
+    await notifyPlatform(
+      db,
+      "system.cleanup.failed",
+      `Docker cleanup failed: ${reason}`,
+      { reason }
+    )
     throw err
   } finally {
     clearInterval(heartbeat)
