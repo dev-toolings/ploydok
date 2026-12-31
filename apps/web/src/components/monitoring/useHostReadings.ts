@@ -46,7 +46,7 @@ export function useHostReadings(data?: HostStats) {
     }
   }
 
-  /** The system is what the containers do not explain. */
+  /** What the containers do not explain: Linux and the Docker engine. */
   function memorySplit(stats: HostStats): string | undefined {
     const { mem_platform_bytes: platform, mem_apps_bytes: apps } = stats
     if (platform == null || apps == null) return undefined

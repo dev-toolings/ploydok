@@ -115,7 +115,7 @@
     "loadAvg": "Charge moy.",
     "gpu": "GPU",
     "partial": "partiel : {{error}}",
-    "memorySplit": "Ploydok {{platform}} · Applications {{apps}} · Système {{system}}",
+    "memorySplit": "Ploydok {{platform}} · Applications {{apps}} · Système et Docker {{system}}",
     "diskDetails": "Détail du disque"
   },
   "system": {

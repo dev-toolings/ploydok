@@ -115,7 +115,7 @@
     "loadAvg": "Load avg",
     "gpu": "GPU",
     "partial": "partial: {{error}}",
-    "memorySplit": "Ploydok {{platform}} · Applications {{apps}} · System {{system}}",
+    "memorySplit": "Ploydok {{platform}} · Applications {{apps}} · System and Docker {{system}}",
     "diskDetails": "Disk details"
   },
   "system": {

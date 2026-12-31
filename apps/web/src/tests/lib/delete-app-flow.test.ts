@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 import * as React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, cleanup, renderHook } from "@testing-library/react"
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import { toast } from "sonner"
 import { invalidateGetCache, resetCsrfToken } from "../../lib/api"
 import { useDeleteApp } from "../../lib/apps-mutations"
@@ -18,6 +18,8 @@ const toastMock = toast as unknown as {
 const originalFetch = globalThis.fetch
 let successCalls = 0
 let loadingCalls = 0
+/** Answers the job status request, which stays open until then. */
+let finishJob: () => void = () => undefined
 
 describe("useDeleteApp", () => {
   beforeEach(() => {
@@ -47,6 +49,10 @@ describe("useDeleteApp", () => {
           JSON.stringify({ ok: true, jobId: "job-1", status: "queued" }),
           { status: 202 }
         )
+      }
+      if (url === `${BASE}/apps/deletion-jobs/job-1`) {
+        await new Promise<void>((resolve) => (finishJob = resolve))
+        return Response.json({ job: { status: "succeeded", errorMessage: null } })
       }
       throw new Error(`Unexpected fetch: ${url}`)
     }) as typeof fetch
@@ -104,5 +110,12 @@ describe("useDeleteApp", () => {
     // loading toast: only the outcome gets a toast.
     expect(loadingCalls).toBe(0)
     expect(successCalls).toBe(0)
+
+    // An unfinished job is polled for minutes, inside the tests that follow.
+    finishJob()
+    await waitFor(() => expect(successCalls).toBe(1))
+    expect(
+      qc.getQueryData<Array<AppListItem>>(["apps", "org-1"])?.map(({ id }) => id)
+    ).toEqual(["app-2"])
   })
 })
