@@ -11,7 +11,7 @@ mock.module("../../debug/singletons", () => ({
   getSharedCaddy: () => ({}),
 }))
 
-const { DOCKER_CLEANUP_GATE_HEARTBEAT_MS, DOCKER_CLEANUP_GATE_TTL_MS, cleanDocker, persistDockerCleanupProgress } =
+const { DOCKER_CLEANUP_GATE_HEARTBEAT_MS, DOCKER_CLEANUP_GATE_TTL_MS, cleanDocker, cleanupSummary, persistDockerCleanupProgress } =
   await import("./gc-docker")
 
 describe("Docker cleanup selection", () => {
@@ -35,6 +35,23 @@ describe("Docker cleanup selection", () => {
   it("keeps the full cleanup when there is no selection", async () => {
     await cleanDocker(undefined)
     expect(dockerCleanup).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("Docker cleanup summary", () => {
+  it("adds what each stage freed and stays silent when nothing was removed", () => {
+    expect(
+      cleanupSummary({
+        docker: {
+          stoppedContainersDeleted: 2, unusedImagesDeleted: 3,
+          imagesSpaceReclaimedBytes: 100, builderCacheSpaceReclaimedBytes: 10,
+        },
+        localCaches: { removedBytes: 5 },
+      })
+    ).toEqual({ containers: 2, images: 3, freedBytes: 115 })
+    expect(
+      cleanupSummary({ docker: { status: "skipped_active_builds" }, localCaches: { status: "pending" } })
+    ).toBeNull()
   })
 })
 

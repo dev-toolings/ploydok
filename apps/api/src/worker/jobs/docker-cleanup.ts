@@ -8,6 +8,7 @@ import { enqueueWithDbRow } from "../queue-enqueue"
 import { diskUsagePct } from "../registry"
 import { childLogger } from "../../logger"
 import { logAgentDependentFailure } from "../../agent/availability"
+import { notifyPlatform } from "../../notify/platform"
 
 const log = childLogger("docker-cleanup")
 
@@ -75,7 +76,14 @@ export async function cleanupUnderPressure(
     .limit(1)
   if (recent) return null
   log.warn({ pct, threshold: PRESSURE_PCT }, "disk pressure, Docker cleanup requested")
-  return enqueueDockerCleanup(db, queue, "system")
+  const jobId = await enqueueDockerCleanup(db, queue, "system")
+  await notifyPlatform(
+    db,
+    "system.disk.pressure",
+    `Host disk ${pct}% full: Docker cleanup started`,
+    { pct }
+  )
+  return jobId
 }
 
 function delayUntil2350Utc(now = new Date()): number {

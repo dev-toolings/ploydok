@@ -47,7 +47,8 @@ import { detectDockerfilePort } from "../detect-port"
 import { buildImage } from "../buildkit"
 import { logBus } from "../log-bus"
 import { nixpacksBuild } from "../nixpacks"
-import { diskGuard, tagManifest } from "../registry"
+import { DiskFullError, diskGuard, tagManifest } from "../registry"
+import { notifyPlatform } from "../../notify/platform"
 import { workerLog } from "../logger"
 import { eventBus } from "../event-bus"
 import { runSwarmDeploy } from "../swarm-runner"
@@ -1376,6 +1377,13 @@ export async function handleDeploy(
         thresholdPct: 80,
         keepPerRepoUnderPressure: 1,
       })
+    }).catch(async (err: unknown) => {
+      if (err instanceof DiskFullError)
+        await notifyPlatform(db, "system.builds.blocked", err.message, {
+          app: app.name,
+          pct: err.usedPct,
+        })
+      throw err
     })
 
     // 3. Build

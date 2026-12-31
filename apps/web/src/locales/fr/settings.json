@@ -503,6 +503,30 @@
       "loadMore": "Charger plus",
       "loadFailed": "Échec du chargement des notifications : {{message}}",
       "withName": "{{label}} : {{name}}"
+    },
+    "platform": {
+      "cleanup": {
+        "completed": {
+          "title": "Nettoyage Docker : {{freed}} libérés",
+          "detail": "Conteneurs inutiles supprimés : {{containers}}. Images inutiles supprimées : {{images}}."
+        },
+        "failed": {
+          "title": "Échec du nettoyage Docker",
+          "detail": "{{reason}}"
+        }
+      },
+      "disk": {
+        "pressure": {
+          "title": "Disque rempli à {{pct}} %",
+          "detail": "Un nettoyage a démarré sans attendre la nuit."
+        }
+      },
+      "builds": {
+        "blocked": {
+          "title": "Build refusé : disque rempli à {{pct}} %",
+          "detail": "{{app}} n’a pas été construite. Libérez de l’espace, puis relancez le déploiement."
+        }
+      }
     }
   },
   "security": {

@@ -52,6 +52,11 @@ export const IN_APP_EVENT_TYPES = [
   "app.autohealed",
   "app.autoheal_failed",
   "image.auto_updated",
+  // The platform itself, for instance administrators only.
+  "system.cleanup.completed",
+  "system.cleanup.failed",
+  "system.disk.pressure",
+  "system.builds.blocked",
 ] as const satisfies ReadonlyArray<NotificationEvent | `${string}.${string}`>
 export type InAppEventType = (typeof IN_APP_EVENT_TYPES)[number]
 

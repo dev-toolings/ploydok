@@ -503,6 +503,30 @@
       "loadMore": "Load more",
       "loadFailed": "Failed to load notifications: {{message}}",
       "withName": "{{label}}: {{name}}"
+    },
+    "platform": {
+      "cleanup": {
+        "completed": {
+          "title": "Docker cleanup: {{freed}} freed",
+          "detail": "Unused containers removed: {{containers}}. Unused images removed: {{images}}."
+        },
+        "failed": {
+          "title": "Docker cleanup failed",
+          "detail": "{{reason}}"
+        }
+      },
+      "disk": {
+        "pressure": {
+          "title": "Disk {{pct}}% full",
+          "detail": "A cleanup started without waiting for the night."
+        }
+      },
+      "builds": {
+        "blocked": {
+          "title": "Build refused: disk {{pct}}% full",
+          "detail": "{{app}} was not built. Free some space, then deploy again."
+        }
+      }
     }
   },
   "security": {

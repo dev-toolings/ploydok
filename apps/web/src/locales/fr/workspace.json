@@ -84,6 +84,16 @@
       "title": "Derniers déploiements",
       "count_one": "{{count}} déploiement",
       "count_other": "{{count}} déploiements"
+    },
+    "inbox": {
+      "title": "Boîte de réception",
+      "unread_one": "{{count}} non lu",
+      "unread_other": "{{count}} non lus",
+      "markAllRead": "Tout marquer comme lu",
+      "empty": "Rien de nouveau",
+      "emptyHint": "Les échecs, les déploiements terminés et ce que la plateforme fait d’elle-même apparaîtront ici.",
+      "loadFailed": "La boîte de réception n’a pas pu être chargée.",
+      "readFailed": "Les messages n’ont pas pu être marqués comme lus. Réessayez."
     }
   },
   "members": {
