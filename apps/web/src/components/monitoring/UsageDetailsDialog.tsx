@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
+import { RiArrowRightSLine } from "@remixicon/react"
 import { useQuery } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import { diskShares } from "@ploydok/shared"
@@ -151,7 +152,7 @@ function UsageDetailsDialog({
           </DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        <div className="-mx-4 min-h-0 flex-1 scrollbar-thin space-y-4 overflow-y-auto overscroll-contain border-t px-4 pt-4">
+        <div className="-mx-4 min-h-0 flex-1 scrollbar-thin space-y-2 overflow-y-auto overscroll-contain border-t px-4 pt-4">
           {groups ? (
             groups.map((group) => (
               <GroupSection key={group.key} group={group} total={total} />
@@ -187,19 +188,29 @@ function GroupSection({
     return pct > 0 && pct < 1 ? "<1%" : `${Math.round(pct)}%`
   }
   return (
-    <section aria-label={group.label}>
-      <h3 className="flex items-center gap-3 rounded-lg bg-muted px-3 py-2 text-[13px] font-medium">
-        <span className="min-w-0 flex-1 truncate">{group.label}</span>
+    // Native disclosure: keyboard and screen readers work without any code.
+    <details className="group/usage">
+      <summary className="flex cursor-pointer list-none items-center gap-3 rounded-lg bg-muted px-3 py-2 text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+        <RiArrowRightSLine
+          aria-hidden="true"
+          className="size-4 shrink-0 text-muted-foreground transition-transform group-open/usage:rotate-90 motion-reduce:transition-none"
+        />
+        <span className="min-w-0 flex-1 truncate">
+          {group.label}
+          <span className="ml-2 font-normal text-muted-foreground tabular-nums">
+            {group.rows.length}
+          </span>
+        </span>
         <span className="tabular-nums">{formatBytes(group.bytes)}</span>
         <span className="w-9 text-right text-muted-foreground tabular-nums">
           {share(group.bytes)}
         </span>
-      </h3>
+      </summary>
       <ul className="divide-y divide-border/60">
         {group.rows.map((row) => (
           <li
             key={row.key}
-            className="flex items-baseline gap-3 px-3 py-2 text-[13px]"
+            className="flex items-baseline gap-3 py-2 pr-3 pl-10 text-[13px]"
           >
             <span className="min-w-0 flex-1">
               <span className="block break-words">{row.name}</span>
@@ -218,7 +229,7 @@ function GroupSection({
           </li>
         ))}
       </ul>
-    </section>
+    </details>
   )
 }
 
