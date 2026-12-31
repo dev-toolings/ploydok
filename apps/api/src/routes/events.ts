@@ -59,11 +59,11 @@ eventsRouter.get("/", async (c) => {
 const HistoryQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
   before: z.string().datetime().optional(),
-  // The latest outcomes, on a single page: the dashboard links to the rest.
+  // Outcomes only: what the bell, the dashboard and the page show by default.
   scope: z.enum(["all", "inbox"]).default("all"),
 })
 
-/** Rows read to fill the inbox, past the noise of a restart. */
+/** Rows read per inbox page, past the noise of a restart. */
 const INBOX_WINDOW = 300
 
 eventsRouter.get("/history", async (c) => {
@@ -88,9 +88,15 @@ eventsRouter.get("/history", async (c) => {
     limit: inbox ? INBOX_WINDOW : limit + 1,
     ...(before ? { before: new Date(before) } : {}),
   })
-  const rows = inbox ? found.filter(isInboxEvent).slice(0, limit) : found
+  const rows = inbox ? found.filter(isInboxEvent) : found
   const page = rows.slice(0, limit)
-  const last = page.at(-1)
+  // A full window of noise may hide older outcomes: the next page starts there.
+  const last =
+    rows.length > limit
+      ? page.at(-1)
+      : inbox && found.length === INBOX_WINDOW
+        ? found.at(-1)
+        : undefined
   return c.json({
     items: page.map((row) => ({
       id: row.id,
@@ -101,8 +107,7 @@ eventsRouter.get("/history", async (c) => {
       ...(row.build_id ? { buildId: row.build_id } : {}),
       ...(row.data ? { data: row.data } : {}),
     })),
-    nextBefore:
-      rows.length > limit && last ? last.created_at.toISOString() : null,
+    nextBefore: last?.created_at.toISOString() ?? null,
   })
 })
 

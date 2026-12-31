@@ -70,7 +70,7 @@ const PROGRESS_EVENT_TYPES: ReadonlySet<string> = new Set<InAppEventType>([
 ])
 
 /**
- * The inbox keeps outcomes, the bell and the history keep every step. Every
+ * The inbox keeps outcomes, only the full history keeps every step. Every
  * restart or deployment replaces containers, so those changes are noise. A
  * database that stops is not: nothing else reports it.
  */

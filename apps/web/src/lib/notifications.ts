@@ -43,13 +43,21 @@ export interface NotificationHistoryPage {
   nextBefore: string | null
 }
 
-/** The inbox keeps outcomes. The bell and the history keep every step. */
+/** The inbox keeps outcomes. "all" adds every step, for the history only. */
 export type NotificationScope = "all" | "inbox"
+
+/** The one definition of unread. The cursor is unknown until hydrated. */
+export function isUnread(
+  item: NotificationEvent,
+  state: Pick<NotificationsState, "hydrated" | "lastReadAt">
+): boolean {
+  return state.hydrated && item.t > state.lastReadAt && isInboxEvent(item)
+}
 
 export function fetchNotificationHistory(
   limit: number,
-  before?: string | null,
-  scope: NotificationScope = "all"
+  before: string | null,
+  scope: NotificationScope
 ): Promise<NotificationHistoryPage> {
   const query = new URLSearchParams({ limit: String(limit), scope })
   if (before) query.set("before", before)
@@ -145,11 +153,11 @@ export function notificationsReducer(
       // event, and a future at-least-once bus would too.
       if (state.items.some((it) => it.id === action.payload.id)) return state
       const items = [action.payload, ...state.items].slice(0, MAX_ITEMS)
-      const isUnread = action.payload.t > state.lastReadAt
+      const fresh = action.payload.t > state.lastReadAt
       return {
         ...state,
         items,
-        unreadCount: isUnread ? state.unreadCount + 1 : state.unreadCount,
+        unreadCount: fresh ? state.unreadCount + 1 : state.unreadCount,
       }
     }
 
@@ -180,7 +188,8 @@ export function notificationsReducer(
 // que le compteur ne se ré-incrémente pas après refresh.
 // ---------------------------------------------------------------------------
 
-export function useNotifications(scope: NotificationScope = "all"): {
+/** The inbox, shared by the bell, the dashboard card and the page. */
+export function useNotifications(): {
   state: NotificationsState
   markAllRead: () => void
   markReadFailed: boolean
@@ -265,7 +274,7 @@ export function useNotifications(scope: NotificationScope = "all"): {
   // than the API process stay visible. The live stream still works without it.
   useEffect(() => {
     let cancelled = false
-    fetchNotificationHistory(MAX_ITEMS, null, scope)
+    fetchNotificationHistory(MAX_ITEMS, null, "inbox")
       .then((page) => {
         if (!cancelled) dispatch({ type: "seed", items: page.items })
       })
@@ -279,7 +288,7 @@ export function useNotifications(scope: NotificationScope = "all"): {
     return () => {
       cancelled = true
     }
-  }, [scope])
+  }, [])
 
   // host.stats and provider.sync.progress share the stream but are telemetry:
   // they are not in IN_APP_EVENT_TYPES, and the reducer drops host.stats too.
@@ -290,14 +299,13 @@ export function useNotifications(scope: NotificationScope = "all"): {
     const unsubscribers = IN_APP_EVENT_TYPES.map((type) =>
       subscribe(type, (data) => {
         const event = data as NotificationEvent
-        if (scope === "all" || isInboxEvent(event))
-          dispatch({ type: "push", payload: event })
+        if (isInboxEvent(event)) dispatch({ type: "push", payload: event })
       })
     )
     return () => {
       for (const unsubscribe of unsubscribers) unsubscribe()
     }
-  }, [subscribe, scope])
+  }, [subscribe])
 
   const markAllRead = () => {
     if (state.unreadCount === 0) return

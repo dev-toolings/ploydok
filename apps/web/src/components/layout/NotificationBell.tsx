@@ -9,7 +9,7 @@ import { Link } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { resolveNotificationHref } from "../../lib/notification-destinations"
-import { useNotifications } from "../../lib/notifications"
+import { isUnread, useNotifications } from "../../lib/notifications"
 import { useCurrentOrganizationSlug } from "../../lib/organizations"
 import { NotificationRow } from "../notifications/NotificationRow"
 
@@ -25,12 +25,8 @@ export function NotificationBell(): React.JSX.Element {
   const [open, setOpen] = React.useState(false)
   const containerRef = React.useRef<HTMLDivElement>(null)
 
-  const badgeLabel =
-    state.unreadCount > 9
-      ? "9+"
-      : state.unreadCount > 0
-        ? String(state.unreadCount)
-        : null
+  const unread = state.items.filter((item) => isUnread(item, state)).length
+  const badgeLabel = unread > 9 ? "9+" : unread > 0 ? String(unread) : null
 
   const close = React.useCallback((): void => setOpen(false), [])
 
@@ -64,8 +60,8 @@ export function NotificationBell(): React.JSX.Element {
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-label={
-          state.unreadCount > 0
-            ? t("notifications.inApp.bellUnread", { count: state.unreadCount })
+          unread > 0
+            ? t("notifications.inApp.bellUnread", { count: unread })
             : t("notifications.inApp.title")
         }
         aria-expanded={open}
@@ -153,7 +149,7 @@ export function NotificationBell(): React.JSX.Element {
                     <NotificationRow
                       item={item}
                       href={resolveNotificationHref(item, orgSlug)}
-                      read={item.t <= state.lastReadAt}
+                      unread={isUnread(item, state)}
                       onNavigate={close}
                     />
                   </li>
