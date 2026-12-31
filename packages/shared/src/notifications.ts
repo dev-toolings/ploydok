@@ -60,6 +60,32 @@ export const IN_APP_EVENT_TYPES = [
 ] as const satisfies ReadonlyArray<NotificationEvent | `${string}.${string}`>
 export type InAppEventType = (typeof IN_APP_EVENT_TYPES)[number]
 
+// Steps of a work in progress: its outcome follows as an event of its own.
+const PROGRESS_EVENT_TYPES: ReadonlySet<string> = new Set<InAppEventType>([
+  "build.started",
+  "deploy.status_change",
+  "provider.sync.started",
+  "app.delete.queued",
+  "app.stop.queued",
+])
+
+/**
+ * The inbox keeps outcomes, the bell and the history keep every step. Every
+ * restart or deployment replaces containers, so those changes are noise. A
+ * database that stops is not: nothing else reports it.
+ */
+export function isInboxEvent(event: {
+  type: string
+  data?: Record<string, unknown> | null
+}): boolean {
+  if (event.type !== "container.health")
+    return !PROGRESS_EVENT_TYPES.has(event.type)
+  const container = event.data?.container as
+    | { kind?: unknown; status?: unknown }
+    | undefined
+  return container?.kind === "database" && container.status !== "running"
+}
+
 // ── Per-kind config schemas ──────────────────────────────────────────────────
 
 export const DiscordConfigSchema = z.object({

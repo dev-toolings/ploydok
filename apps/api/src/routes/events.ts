@@ -9,6 +9,7 @@ import { Hono } from "hono"
 import { streamSSE } from "hono/streaming"
 import { z } from "zod"
 import { createDb } from "@ploydok/db"
+import { isInboxEvent } from "@ploydok/shared"
 import {
   getReadState,
   listNotifications,
@@ -58,7 +59,12 @@ eventsRouter.get("/", async (c) => {
 const HistoryQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
   before: z.string().datetime().optional(),
+  // The latest outcomes, on a single page: the dashboard links to the rest.
+  scope: z.enum(["all", "inbox"]).default("all"),
 })
+
+/** Rows read to fill the inbox, past the noise of a restart. */
+const INBOX_WINDOW = 300
 
 eventsRouter.get("/history", async (c) => {
   const user = c.get("user") as AuthUser | undefined
@@ -71,16 +77,18 @@ eventsRouter.get("/history", async (c) => {
   const parsed = HistoryQuery.safeParse(c.req.query())
   if (!parsed.success) {
     return c.json(
-      { error: { code: "BAD_REQUEST", message: "invalid 'limit' or 'before'" } },
+      { error: { code: "BAD_REQUEST", message: "invalid 'limit', 'before' or 'scope'" } },
       400,
     )
   }
-  const { limit, before } = parsed.data
+  const { limit, before, scope } = parsed.data
+  const inbox = scope === "inbox"
   // One extra row tells whether another page exists.
-  const rows = await listNotifications(db, user.id, {
-    limit: limit + 1,
+  const found = await listNotifications(db, user.id, {
+    limit: inbox ? INBOX_WINDOW : limit + 1,
     ...(before ? { before: new Date(before) } : {}),
   })
+  const rows = inbox ? found.filter(isInboxEvent).slice(0, limit) : found
   const page = rows.slice(0, limit)
   const last = page.at(-1)
   return c.json({

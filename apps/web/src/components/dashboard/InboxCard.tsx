@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import * as React from "react"
 import { RiArrowRightLine, RiCheckDoubleLine } from "@remixicon/react"
 import { Link } from "@tanstack/react-router"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import { useTranslation } from "react-i18next"
 import { resolveNotificationHref } from "../../lib/notification-destinations"
-import { inboxMessages, useNotifications } from "../../lib/notifications"
+import { useNotifications } from "../../lib/notifications"
 import { NotificationRow } from "../notifications/NotificationRow"
+import type * as React from "react"
 
 const MAX_MESSAGES = 5
 const LIST = "overflow-hidden rounded-[10px] bg-panel-inset"
@@ -19,8 +19,8 @@ export function InboxCard({
 }): React.JSX.Element {
   const { t } = useTranslation("workspace")
   const { state, markAllRead, markReadFailed, historyLoading, historyFailed } =
-    useNotifications()
-  const messages = inboxMessages(state.items)
+    useNotifications("inbox")
+  const messages = state.items
   const unread = messages.filter((item) => item.t > state.lastReadAt).length
 
   return (
