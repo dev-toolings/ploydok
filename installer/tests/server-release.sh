@@ -378,3 +378,54 @@ echo 'Resumed Caddy configuration OK'
   [[ -f digest-present && ! -e bundle-present && ! -e tag-present ]]
 )
 echo 'Active digest retained after release cleanup'
+
+# An upgrade keeps the running image set and the one it replaced, whatever
+# their tags, and reports a registry it cannot read.
+(
+  # shellcheck source=installer/server-release
+  source "$root/installer/server-release"
+  components=(api)
+  digest() { printf 'sha256:%064d' "$1"; }
+  tag() { printf '%040d-amd64' "$1"; }
+  server_images[api]="$registry/ploydok-api@$(digest 4)"
+  previous_images[api]="$registry/ploydok-api@$(digest 2)"
+  # Tag n holds image n, except tag 5: a reused image has several tags.
+  jq -n --arg a "$(tag 1)" --arg b "$(tag 2)" --arg c "$(tag 3)" --arg d "$(tag 4)" --arg e "$(tag 5)" \
+    '{tags: [$a, $b, $c, $d, $e, "custom"]}' >"$tmp/tags.json"
+  curl() {
+    local url="${*: -1}" n
+    case "$*" in
+      *tags/list) [[ -z "${registry_down:-}" ]] && cat "$tmp/tags.json" ;;
+      *'-X DELETE'*) echo "${url##*/}" >>"$tmp/deleted" ;;
+      *) n="${url##*/}" n="${n%-amd64}" n=$((10#$n)); [[ "$n" == 5 ]] && n=2
+         printf 'HTTP/1.1 200 OK\r\nDocker-Content-Digest: %s\r\n' "$(digest "$n")" ;;
+    esac
+  }
+  prune_server_images >/dev/null
+  diff <(digest 1; echo; digest 3; echo) "$tmp/deleted"
+  rm "$tmp/deleted"
+  if registry_down=1 prune_server_images; then exit 1; fi
+  # Without the previous image nothing is safe to remove.
+  previous_images[api]=''
+  if prune_server_images; then exit 1; fi
+  [[ ! -e "$tmp/deleted" ]]
+)
+echo 'Old platform images removal OK'
+
+# Cache limits reach an installed host once, then restart nothing.
+(
+  # shellcheck source=installer/server-release
+  source "$root/installer/server-release"
+  data_root="$tmp/limits"
+  mkdir -p "$data_root/config"
+  echo 'maxUsedSpace = "3GB"' >"$data_root/config/buildkitd.toml"
+  render_template() { cat "$root/installer/templates/$1"; }
+  write_file() { cat >"$1"; }
+  wait_build_worker() { :; }
+  docker() { echo "$*" >>"$tmp/restarts"; }
+  refresh_build_cache_limits
+  refresh_build_cache_limits
+  cmp "$root/installer/templates/buildkitd.toml" "$data_root/config/buildkitd.toml"
+  [[ "$(<"$tmp/restarts")" == 'service update --force ploydok_buildkitd' ]]
+)
+echo 'Build cache limits refresh OK'
