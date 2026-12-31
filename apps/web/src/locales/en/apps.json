@@ -326,11 +326,6 @@
     }
   },
   "actions": {
-    "deleteConsequences": "This permanently removes the containers, registry images, build artifacts, Caddy route, and database row. This action cannot be undone.",
-    "deleteConfirmLabel": "To confirm deletion, enter the application name below. Click the name to copy it.",
-    "copyName": "Copy {{name}}",
-    "nameCopied": "{{name}} copied",
-    "copyNameFailed": "Unable to copy the name. Select it and copy it manually.",
     "runtimeControls": "Application actions",
     "deploy": "Deploy",
     "deployHint": "Pull source from git, build, and deploy",
@@ -345,10 +340,6 @@
     "stopPreserved": "Volumes and registry images are preserved.",
     "redeploy": "Redeploy",
     "deleteApp": "Delete app",
-    "deleting": "Deleting…",
-    "deleteTitle": "Delete {{name}}?",
-    "deleteHint": "This permanently removes the containers, registry images, build artifacts, Caddy route, and database row. Type {{name}} to confirm.",
-    "deleteFailed": "Delete failed",
     "need2fa": "Set up a second factor to unlock this action.",
     "restartConfirm": "Restart application?",
     "restartConfirmHint": "The running version starts again with the current environment variables. An app with one container stays online during the switch; a service with files on disk stops briefly.",
@@ -610,8 +601,7 @@
       "toDirectTitle": "Point this domain to this server?",
       "switchHint": "{{hostname}} may be unreachable for a few minutes while its DNS changes.",
       "switch": "Change access",
-      "removeTitle": "Take this address offline?",
-      "removeHint": "{{hostname}} and its Cloudflare DNS record will be removed. The app keeps running."
+      "removeHint": "Its Cloudflare DNS record is removed too. The app keeps running."
     },
     "access": {
       "direct": "Direct",
@@ -1078,8 +1068,6 @@
     "name": "Environment name",
     "create": "Create environment",
     "remove": "Delete this environment",
-    "delete": "Delete “{{name}}”?",
-    "deleteHint": "Only environments without resources or environment variables can be deleted.",
     "hint": "The new environment starts empty and inherits project variables. Existing resources and connections stay unchanged.",
     "duplicate": "This name is already in use in this project.",
     "occupied": "Move the resources and remove this environment’s variables before deleting it.",
@@ -1166,7 +1154,6 @@
     "created": "Project created",
     "deleted": "Project deleted",
     "moved": "Resources moved",
-    "deleteHint": "Resources will remain under “No project”. Project environments and shared variables will be deleted.",
     "moveHint": "Existing connections remain in place. Destination variables apply on the next deployment.",
     "createHint": "Group applications, databases and services in this organization.",
     "name": "Project name",
@@ -1185,8 +1172,6 @@
     "deleteSelected_other": "Delete {{count}} resources",
     "deleteSelectedTitle_one": "Delete {{count}} resource?",
     "deleteSelectedTitle_other": "Delete {{count}} resources?",
-    "deleteSelectedHint": "These resources and their containers will be permanently deleted. This cannot be undone.",
-    "deleteSelectedConfirm": "Type “{{expected}}” to confirm.",
     "deletionStarted_one": "Deletion of {{count}} resource accepted",
     "deletionStarted_other": "Deletion of {{count}} resources accepted"
   },

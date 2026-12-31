@@ -2,17 +2,7 @@
 import * as React from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
-import { Button } from "@workspace/ui/components/button"
-import { Input } from "@workspace/ui/components/input"
-import { Label } from "@workspace/ui/components/label"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "../i18n/dialog"
+import { DeleteDialog } from "../i18n/delete-dialog"
 import { useMe } from "../../lib/auth"
 import { useDeleteResources } from "../../lib/resource-deletion"
 import type { NamedResource } from "../../lib/resource-deletion"
@@ -25,55 +15,35 @@ export function DeleteResourcesDialog({
   close: (changed: boolean) => void
 }) {
   const { t } = useTranslation("apps")
-  const [confirm, setConfirm] = React.useState("")
-  const confirmId = React.useId()
   const { data: me } = useMe()
   const deletion = useDeleteResources()
   // After a partial failure, only the refused resources are left to retry.
   const failures = deletion.data ?? []
   const [remaining, setRemaining] = React.useState(resources)
-  const expected = `delete ${remaining.length}`
   const needs2FA =
     Boolean(me?.needs_second_factor) &&
     remaining.some(({ type }) => type === "app")
-  const cancel = () => {
-    if (!deletion.isPending) close(remaining.length < resources.length)
-  }
   return (
-    <Dialog
+    <DeleteDialog
+      kind="resources"
+      title={t("projects.deleteSelectedTitle", { count: remaining.length })}
+      name={`delete ${remaining.length}`}
       open
       onOpenChange={(open) => {
-        if (!open) cancel()
+        if (!open) close(remaining.length < resources.length)
+      }}
+      blocked={needs2FA}
+      onConfirm={async () => {
+        const failed = await deletion.mutateAsync(remaining)
+        const accepted = remaining.length - failed.length
+        if (accepted > 0)
+          toast.success(t("projects.deletionStarted", { count: accepted }))
+        // The parent unmounts the dialog on success.
+        if (!failed.length) close(true)
+        else setRemaining(failed.map(({ resource }) => resource))
+        return false
       }}
     >
-      <DialogContent className="sm:max-w-md">
-        <form
-          className="grid min-w-0 gap-5"
-          onSubmit={(event) => {
-            event.preventDefault()
-            if (confirm !== expected || needs2FA || deletion.isPending) return
-            deletion.mutate(remaining, {
-              onSuccess: (failed) => {
-                const accepted = remaining.length - failed.length
-                if (accepted > 0)
-                  toast.success(
-                    t("projects.deletionStarted", { count: accepted })
-                  )
-                if (!failed.length) return close(true)
-                setRemaining(failed.map(({ resource }) => resource))
-                setConfirm("")
-              },
-            })
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>
-              {t("projects.deleteSelectedTitle", { count: remaining.length })}
-            </DialogTitle>
-            <DialogDescription>
-              {t("projects.deleteSelectedHint")}
-            </DialogDescription>
-          </DialogHeader>
           <ul className="grid scrollbar-thin max-h-48 min-w-0 gap-2 overflow-y-auto rounded-xl border border-border p-3 text-sm">
             {remaining.map((resource) => {
               const failure = failures.find(
@@ -100,47 +70,11 @@ export function DeleteResourcesDialog({
               )
             })}
           </ul>
-          {needs2FA ? (
-            <p role="alert" className="text-sm text-destructive">
-              {t("actions.need2fa")}
-            </p>
-          ) : (
-            <div className="grid gap-2">
-              <Label htmlFor={confirmId}>
-                {t("projects.deleteSelectedConfirm", { expected })}
-              </Label>
-              <Input
-                id={confirmId}
-                value={confirm}
-                placeholder={expected}
-                autoComplete="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                disabled={deletion.isPending}
-                onChange={(event) => setConfirm(event.target.value)}
-              />
-            </div>
-          )}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={deletion.isPending}
-              onClick={cancel}
-            >
-              {t("common:cancel")}
-            </Button>
-            <Button
-              type="submit"
-              variant="destructive"
-              loading={deletion.isPending}
-              disabled={confirm !== expected || needs2FA}
-            >
-              {t("common:delete")}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+      {needs2FA ? (
+        <p role="alert" className="text-sm text-destructive">
+          {t("actions.need2fa")}
+        </p>
+      ) : null}
+    </DeleteDialog>
   )
 }

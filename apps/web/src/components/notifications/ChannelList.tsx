@@ -22,6 +22,7 @@ import {
   useTestChannel,
   useToggleChannel,
 } from "../../lib/notification-channels"
+import { DeleteDialog } from "../i18n/delete-dialog"
 import { ChannelDialog } from "./ChannelDialog"
 import type { NotificationChannel } from "../../lib/notification-channels"
 
@@ -61,16 +62,7 @@ function ChannelRow({ channel, appId, onEdit }: ChannelRowProps) {
   const testChannel = useTestChannel()
   const toggleChannel = useToggleChannel(appId)
 
-  async function handleDelete() {
-    if (!confirm(t("notifications.deleteConfirm", { name: channel.name })))
-      return
-    try {
-      await deleteChannel.mutateAsync(channel.id)
-      toast.success(t("notifications.channelDeleted"))
-    } catch {
-      toast.error(t("notifications.deleteFailed"))
-    }
-  }
+  const [deleting, setDeleting] = React.useState(false)
 
   async function handleTest() {
     try {
@@ -141,8 +133,7 @@ function ChannelRow({ channel, appId, onEdit }: ChannelRowProps) {
           type="button"
           variant="ghost"
           size="sm"
-          onClick={() => void handleDelete()}
-          loading={deleteChannel.isPending}
+          onClick={() => setDeleting(true)}
           className="text-destructive hover:text-destructive"
           title={t("notifications.delete")}
         >
@@ -151,6 +142,17 @@ function ChannelRow({ channel, appId, onEdit }: ChannelRowProps) {
             {t("notifications.deleteNamed", { name: channel.name })}
           </span>
         </Button>
+        <DeleteDialog
+          kind="channel"
+          name={channel.name}
+          open={deleting}
+          onOpenChange={setDeleting}
+          errorMessage={() => t("notifications.deleteFailed")}
+          onConfirm={async () => {
+            await deleteChannel.mutateAsync(channel.id)
+            toast.success(t("notifications.channelDeleted"))
+          }}
+        />
         <Switch
           checked={channel.enabled}
           onCheckedChange={(v) => void handleToggle(v)}

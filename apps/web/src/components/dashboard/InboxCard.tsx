@@ -5,7 +5,7 @@ import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import { useTranslation } from "react-i18next"
 import { resolveNotificationHref } from "../../lib/notification-destinations"
-import { useNotifications } from "../../lib/notifications"
+import { isUnread, useNotifications } from "../../lib/notifications"
 import { NotificationRow } from "../notifications/NotificationRow"
 import type * as React from "react"
 
@@ -19,51 +19,42 @@ export function InboxCard({
 }): React.JSX.Element {
   const { t } = useTranslation("workspace")
   const { state, markAllRead, markReadFailed, historyLoading, historyFailed } =
-    useNotifications("inbox")
+    useNotifications()
   const messages = state.items
-  const unread = messages.filter((item) => item.t > state.lastReadAt).length
+  const unread = messages.filter((item) => isUnread(item, state)).length
 
   return (
     <section
       aria-labelledby="dashboard-inbox"
-      className="flex min-w-0 flex-col gap-3 rounded-2xl bg-panel p-4"
+      className="flex min-w-0 flex-col gap-3 rounded-2xl bg-panel p-4 xl:col-span-2 2xl:col-span-1"
     >
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <div className="flex items-center gap-2">
-          <h2
-            id="dashboard-inbox"
-            className="text-sm font-medium text-muted-foreground"
-          >
-            {t("dashboard.inbox.title")}
-          </h2>
-          {/* The cursor is unknown until hydrated: every message would count. */}
-          {state.hydrated && unread > 0 ? (
-            <Badge variant="secondary" className="tabular-nums">
-              {t("dashboard.inbox.unread", { count: unread })}
-            </Badge>
-          ) : null}
-        </div>
-        <div className="flex items-center gap-4">
-          {state.hydrated && unread > 0 ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={markAllRead}
-            >
-              <RiCheckDoubleLine aria-hidden="true" className="size-4" />
-              {t("dashboard.inbox.markAllRead")}
-            </Button>
-          ) : null}
-          <Link
-            to="/notifications"
-            className="inline-flex items-center gap-1 rounded-sm text-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {t("dashboard.viewAll")}
-            <RiArrowRightLine aria-hidden="true" className="size-4" />
-          </Link>
-        </div>
+      <div className="flex items-start justify-between gap-3">
+        <h2
+          id="dashboard-inbox"
+          className="text-sm font-medium text-muted-foreground"
+        >
+          {t("dashboard.inbox.title")}
+        </h2>
+        <Link
+          to="/notifications"
+          className="inline-flex shrink-0 items-center gap-1 rounded-sm text-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {t("dashboard.viewAll")}
+          <RiArrowRightLine aria-hidden="true" className="size-4" />
+        </Link>
       </div>
+
+      {unread > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Badge variant="destructive" className="tabular-nums">
+            {t("dashboard.inbox.unread", { count: unread })}
+          </Badge>
+          <Button type="button" variant="ghost" size="sm" onClick={markAllRead}>
+            <RiCheckDoubleLine aria-hidden="true" className="size-4" />
+            {t("dashboard.inbox.markAllRead")}
+          </Button>
+        </div>
+      ) : null}
 
       {markReadFailed ? (
         <p role="alert" className="text-sm text-destructive">
@@ -78,7 +69,7 @@ export function InboxCard({
               <NotificationRow
                 item={item}
                 href={resolveNotificationHref(item, orgSlug)}
-                read={state.hydrated && item.t <= state.lastReadAt}
+                unread={isUnread(item, state)}
               />
             </li>
           ))}

@@ -3,20 +3,29 @@ import * as React from "react"
 import { Link, createFileRoute } from "@tanstack/react-router"
 import { useInfiniteQuery } from "@tanstack/react-query"
 import {
+  RiCheckDoubleLine,
   RiErrorWarningLine,
   RiNotification3Line,
   RiSettings3Line,
 } from "@remixicon/react"
+import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
+import { Tabs, TabsList, TabsTrigger } from "@workspace/ui/components/tabs"
 import { useTranslation } from "react-i18next"
 import { createPageHead } from "../../lib/page-metadata"
 import { ShellPage } from "../../components/layout/AppShell"
 import { NotificationRow } from "../../components/notifications/NotificationRow"
 import { resolveNotificationHref } from "../../lib/notification-destinations"
-import { fetchNotificationHistory } from "../../lib/notifications"
+import {
+  fetchNotificationHistory,
+  isUnread,
+  useNotifications,
+} from "../../lib/notifications"
 import { useCurrentOrganizationSlug } from "../../lib/organizations"
 
 export const Route = createFileRoute("/_authed/notifications")({
+  validateSearch: (search: Record<string, unknown>): { view?: "all" } =>
+    search.view === "all" ? { view: "all" } : {},
   head: createPageHead("notificationHistory"),
   component: NotificationHistoryPage,
 })
@@ -27,13 +36,26 @@ const PANEL = "overflow-hidden rounded-2xl bg-panel"
 function NotificationHistoryPage(): React.JSX.Element {
   const { t } = useTranslation("settings")
   const orgSlug = useCurrentOrganizationSlug()
+  const { view = "inbox" } = Route.useSearch()
+  const navigate = Route.useNavigate()
+  const { state, markAllRead, markReadFailed } = useNotifications()
   const history = useInfiniteQuery({
-    queryKey: ["notifications", "history"],
-    queryFn: ({ pageParam }) => fetchNotificationHistory(PAGE_SIZE, pageParam),
+    queryKey: ["notifications", "history", view],
+    queryFn: ({ pageParam }) =>
+      fetchNotificationHistory(PAGE_SIZE, pageParam, view),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextBefore,
   })
-  const items = history.data?.pages.flatMap((page) => page.items) ?? []
+  const stored = history.data?.pages.flatMap((page) => page.items) ?? []
+  // Messages received since the list was loaded, so it matches the bell.
+  const newest = stored[0]?.t ?? 0
+  const items = [...state.items.filter((item) => item.t > newest), ...stored]
+  // The bell holds the latest messages only, this list can hold more of them.
+  const unread = Math.max(
+    ...[items, state.items].map(
+      (list) => list.filter((item) => isUnread(item, state)).length
+    )
+  )
 
   return (
     <ShellPage
@@ -48,6 +70,46 @@ function NotificationHistoryPage(): React.JSX.Element {
         </Button>
       }
     >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Tabs
+          value={view}
+          onValueChange={(value) =>
+            void navigate({ search: value === "all" ? { view: "all" } : {} })
+          }
+        >
+          <TabsList aria-label={t("notifications.inApp.historyTitle")}>
+            <TabsTrigger value="inbox">
+              {t("workspace:dashboard.inbox.title")}
+            </TabsTrigger>
+            <TabsTrigger value="all">
+              {t("notifications.inApp.allActivity")}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+        {unread > 0 ? (
+          <div className="flex items-center gap-2">
+            <Badge variant="destructive" className="tabular-nums">
+              {t("workspace:dashboard.inbox.unread", { count: unread })}
+            </Badge>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={markAllRead}
+            >
+              <RiCheckDoubleLine aria-hidden="true" className="size-4" />
+              {t("workspace:dashboard.inbox.markAllRead")}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+
+      {markReadFailed ? (
+        <p role="alert" className="text-sm text-destructive">
+          {t("workspace:dashboard.inbox.readFailed")}
+        </p>
+      ) : null}
+
       {history.isPending ? (
         <div aria-busy="true" className={PANEL}>
           {Array.from({ length: 6 }).map((_, i) => (
@@ -85,7 +147,7 @@ function NotificationHistoryPage(): React.JSX.Element {
             {t("common:retry")}
           </Button>
         </div>
-      ) : items.length === 0 ? (
+      ) : items.length === 0 && !history.hasNextPage ? (
         <div
           className={`${PANEL} flex flex-col items-center gap-3 px-6 py-16 text-center`}
         >
@@ -109,6 +171,7 @@ function NotificationHistoryPage(): React.JSX.Element {
                 <NotificationRow
                   item={item}
                   href={resolveNotificationHref(item, orgSlug)}
+                  unread={isUnread(item, state)}
                   showDate
                 />
               </li>

@@ -12,17 +12,6 @@ import {
   AlertDescription,
   AlertTitle,
 } from "@workspace/ui/components/alert"
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@workspace/ui/components/alert-dialog"
 import { TableFrame } from "@workspace/ui/components/table-frame"
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -33,6 +22,7 @@ import {
 } from "@workspace/ui/components/tabs"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
+import { DeleteDialog } from "../../../../../components/i18n/delete-dialog"
 import { CronForm, NextRuns } from "../../../../../components/crons/CronForm"
 import { CronLoadError } from "../../../../../components/crons/CronLoadError"
 import { CronStatusBadge } from "../../../../../components/crons/CronStatusBadge"
@@ -42,7 +32,6 @@ import {
   crontabBreakdown,
   describeCrontab,
 } from "../../../../../lib/cron-reading"
-import { usePendingAction } from "../../../../../lib/hooks/use-pending-action"
 import { useCurrentOrganization } from "../../../../../lib/organizations"
 import { createPageHead } from "../../../../../lib/page-metadata"
 import {
@@ -534,14 +523,7 @@ function Settings({
   const navigate = useNavigate()
   const update = useUpdateCron(orgSlug, job.id)
   const remove = useDeleteCron(orgSlug, job.id)
-  const removal = usePendingAction(
-    async () => {
-      await remove.mutateAsync()
-      toast.success(t("toasts.deleted"))
-      await navigate({ to: "/orgs/$orgSlug/crons", params: { orgSlug } })
-    },
-    { keepPendingOnSuccess: true }
-  )
+  const [deleting, setDeleting] = React.useState(false)
 
   return (
     <div className="flex max-w-5xl min-w-0 flex-col gap-6">
@@ -562,42 +544,26 @@ function Settings({
         <p className="text-sm text-muted-foreground">
           {t("detail.deleteHint")}
         </p>
-        <AlertDialog>
-          <AlertDialogTrigger asChild>
-            <Button
-              variant="destructive"
-              size="sm"
-              className="self-start"
-              loading={removal.pending}
-            >
-              <RiDeleteBinLine className="size-4" aria-hidden="true" />
-              {t("detail.deleteTitle")}
-            </Button>
-          </AlertDialogTrigger>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>
-                {t("detail.deleteConfirm", { name: job.name })}
-              </AlertDialogTitle>
-              <AlertDialogDescription>
-                {t("detail.deleteHint")}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>{t("common:cancel")}</AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                onClick={() =>
-                  void removal
-                    .run()
-                    .catch((error: Error) => toast.error(error.message))
-                }
-              >
-                {t("common:delete")}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+        <Button
+          variant="destructive"
+          size="sm"
+          className="self-start"
+          onClick={() => setDeleting(true)}
+        >
+          <RiDeleteBinLine className="size-4" aria-hidden="true" />
+          {t("detail.deleteTitle")}
+        </Button>
+        <DeleteDialog
+          kind="cron"
+          name={job.name}
+          open={deleting}
+          onOpenChange={setDeleting}
+          onConfirm={async () => {
+            await remove.mutateAsync()
+            toast.success(t("toasts.deleted"))
+            await navigate({ to: "/orgs/$orgSlug/crons", params: { orgSlug } })
+          }}
+        />
       </Section>
     </div>
   )

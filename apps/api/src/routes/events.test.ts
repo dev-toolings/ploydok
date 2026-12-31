@@ -331,6 +331,38 @@ describe.skipIf(skip)("GET /events/history", () => {
     expect(body.nextBefore).toBeNull()
   })
 
+  test("inbox scope pages through outcomes, even past a full window of noise", async () => {
+    const { insertNotification } = await import("@ploydok/db/queries")
+    const { id, email } = await createTestUser(db)
+    const cookie = await makeAuthCookie(db, id, email)
+    const base = Date.now() - 1_000_000
+    const types = [
+      "backup.failed",
+      ...Array.from({ length: 300 }, () => "build.started"),
+      "build.failed",
+      "build.succeeded",
+    ]
+    for (const [index, type] of types.entries())
+      await insertNotification(db, {
+        id: nanoid(), user_id: id, message: "m", type, created_at: new Date(base + index * 1000),
+      })
+
+    const app = buildHistoryApp()
+    const seen: Array<string> = []
+    let before: string | null = null
+    let pages = 0
+    do {
+      const query = new URLSearchParams({ limit: "1", scope: "inbox", ...(before ? { before } : {}) })
+      const res = await app.request(`/events/history?${query}`, { headers: { cookie } })
+      const body = (await res.json()) as HistoryBody
+      seen.push(...body.items.map((item) => item.type))
+      before = body.nextBefore
+      pages += 1
+    } while (before && pages < 10)
+    expect(seen).toEqual(["build.succeeded", "build.failed", "backup.failed"])
+    expect(before).toBeNull()
+  })
+
   test("rejects a malformed query with 400 and an anonymous caller with 401", async () => {
     const { id, email } = await createTestUser(db)
     const cookie = await makeAuthCookie(db, id, email)

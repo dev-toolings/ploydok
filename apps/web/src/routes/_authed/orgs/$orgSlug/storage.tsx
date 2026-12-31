@@ -15,6 +15,7 @@ import {
   AlertDialogTitle,
 } from "@workspace/ui/components/alert-dialog"
 import { Skeleton } from "@workspace/ui/components/skeleton"
+import { DeleteDialog } from "../../../../components/i18n/delete-dialog"
 import { DestinationFormDialog } from "../../../../components/storage/DestinationFormDialog"
 import { DestinationsTable } from "../../../../components/storage/DestinationsTable"
 import { ShellPage, ShellPanel } from "../../../../components/layout/AppShell"
@@ -73,11 +74,9 @@ function StorageDestinationsPage(): React.JSX.Element {
     if (provider) void navigate({ search: {}, replace: true })
   }
   const [editing, setEditing] = React.useState<StorageDestination | null>(null)
-  // Kept after close so the dialog does not empty itself while animating out.
   const [deleting, setDeleting] = React.useState<StorageDestination | null>(
     null
   )
-  const [deleteOpen, setDeleteOpen] = React.useState(false)
   // Cloudflare did not revoke the key: the owner may delete anyway.
   const [keyLeft, setKeyLeft] = React.useState(false)
   const [checking, setChecking] = React.useState<{
@@ -100,7 +99,6 @@ function StorageDestinationsPage(): React.JSX.Element {
   const openDelete = React.useCallback((destination: StorageDestination) => {
     setDeleting(destination)
     setKeyLeft(false)
-    setDeleteOpen(true)
   }, [])
 
   const openCheck = React.useCallback(
@@ -173,20 +171,19 @@ function StorageDestinationsPage(): React.JSX.Element {
     handleCreated(destination, options)
   }
 
-  const handleDelete = (): void => {
-    if (!deleting) return
-    deleteDestination.mutate(
-      { destinationId: deleting.id, force: keyLeft },
-      {
-        onError: (failure) => {
-          if (!isR2KeyLeft(failure)) return
-          setDeleting(deleting)
-          setKeyLeft(true)
-          setDeleteOpen(true)
-        },
-      }
-    )
-    setDeleteOpen(false)
+  const handleDelete = async (): Promise<boolean> => {
+    if (!deleting) return false
+    try {
+      await deleteDestination.mutateAsync({
+        destinationId: deleting.id,
+        force: keyLeft,
+      })
+      return true
+    } catch (failure) {
+      if (!isR2KeyLeft(failure as Error)) throw failure
+      setKeyLeft(true)
+      return false
+    }
   }
 
   const savePending = createDestination.isPending || updateDestination.isPending
@@ -307,39 +304,23 @@ function StorageDestinationsPage(): React.JSX.Element {
         </AlertDialogContent>
       </AlertDialog>
 
-      <AlertDialog
-        open={deleteOpen}
-        onOpenChange={setDeleteOpen}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {deleting ? t("deleteTitle", { name: deleting.name }) : null}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {deleting
-                ? keyLeft
-                  ? t("r2Connected.keyLeft", { bucket: deleting.bucket })
-                  : t("deleteDescription", { name: deleting.name })
-                : null}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleteDestination.isPending}>
-              {t("cancel")}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={(event) => {
-                event.preventDefault()
-                handleDelete()
-              }}
-              className="bg-none bg-destructive text-white hover:bg-none hover:bg-destructive/90 active:bg-none"
-            >
-              {t(keyLeft ? "r2Connected.deleteAnyway" : "deleteConfirm")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <DeleteDialog
+        kind="destination"
+        name={deleting?.name ?? ""}
+        description={
+          deleting && keyLeft
+            ? t("r2Connected.keyLeft", { bucket: deleting.bucket })
+            : undefined
+        }
+        action={keyLeft ? t("r2Connected.deleteAnyway") : undefined}
+        open={deleting !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleting(null)
+        }}
+        // The mutation reports its own failure.
+        errorMessage={() => null}
+        onConfirm={handleDelete}
+      />
     </ShellPage>
   )
 }

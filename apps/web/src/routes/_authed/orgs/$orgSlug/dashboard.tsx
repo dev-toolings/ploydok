@@ -334,16 +334,15 @@ function DashboardPage(): React.JSX.Element {
         />
       ) : null}
 
-      <div className="grid gap-4 xl:grid-cols-[1.4fr_1fr]">
+      <div className="grid gap-4 xl:grid-cols-[1.4fr_1fr] 2xl:grid-cols-[1.2fr_1fr_1fr]">
         <DeploymentActivityCard orgSlug={orgSlug} />
         <AppsShowcaseCard
           apps={appsWithRuntimeStatus}
           orgSlug={orgSlug}
           loading={appsLoading}
         />
+        <InboxCard orgSlug={orgSlug} />
       </div>
-
-      <InboxCard orgSlug={orgSlug} />
 
       {isAdmin ? (
         <div className="grid gap-4 xl:grid-cols-[1.4fr_1fr]">

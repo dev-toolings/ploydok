@@ -8,10 +8,10 @@ import {
   RiPlugLine,
 } from "@remixicon/react"
 import { Button } from "@workspace/ui/components/button"
-import { cn } from "@workspace/ui/lib/utils"
 import { useTranslation } from "react-i18next"
 import { createPageHead } from "../../../lib/page-metadata"
 import { ShellPage } from "../../../components/layout/AppShell"
+import { DeleteDialog } from "../../../components/i18n/delete-dialog"
 import { RegistryCredentialDialog } from "../../../components/registry/RegistryCredentialDialog"
 import { RegistryMark } from "../../../components/registry/RegistryMark"
 import { RegistryProviderPicker } from "../../../components/registry/RegistryProviderPicker"
@@ -122,17 +122,9 @@ function CredentialRow({
   const { t } = useTranslation(["settings", "common"])
   const del = useDeleteRegistryCredential()
   const test = useTestRegistryCredential()
-  const [confirming, setConfirming] = React.useState(false)
+  const [deleting, setDeleting] = React.useState(false)
   const [editing, setEditing] = React.useState(false)
   const result = test.data?.result
-
-  const handleDelete = (): void => {
-    if (!confirming) {
-      setConfirming(true)
-      return
-    }
-    del.mutate(credential.id)
-  }
 
   return (
     <li className="flex flex-wrap items-center gap-3 px-4 py-3">
@@ -188,23 +180,23 @@ function CredentialRow({
           type="button"
           variant="outline"
           size="xs"
-          onClick={handleDelete}
-          loading={del.isPending}
-          aria-label={t(
-            confirming ? "registry.confirmDeleteNamed" : "registry.deleteNamed",
-            { name: credential.label }
-          )}
-          className={cn(
-            "h-8 gap-1.5 px-2.5",
-            confirming
-              ? "border-destructive/40 bg-neg-100 dark:bg-[#4d0218]/60 text-neg-700 dark:text-[#ff637e] hover:bg-destructive/15"
-              : "text-muted-foreground hover:text-foreground"
-          )}
+          onClick={() => setDeleting(true)}
+          aria-label={t("registry.deleteNamed", { name: credential.label })}
+          className="h-8 gap-1.5 px-2.5 text-muted-foreground hover:text-foreground"
         >
           <RiDeleteBinLine className="size-3.5" />
-          {t(confirming ? "common:confirm" : "common:delete")}
+          {t("common:delete")}
         </Button>
       </div>
+      <DeleteDialog
+        kind="registry"
+        name={credential.label}
+        open={deleting}
+        onOpenChange={setDeleting}
+        // The mutation reports its own failure.
+        errorMessage={() => null}
+        onConfirm={() => del.mutateAsync(credential.id)}
+      />
       <RegistryCredentialDialog
         open={editing}
         onOpenChange={(next) => {

@@ -10,6 +10,7 @@ import { TableFrame } from "@workspace/ui/components/table-frame"
 import { Button } from "@workspace/ui/components/button"
 import { Badge } from "@workspace/ui/components/badge"
 import { useDeleteSecret } from "../../lib/secrets"
+import { DeleteDialog } from "../i18n/delete-dialog"
 import { LocalDateTime } from "../../lib/time-zone"
 import type { SecretMeta, SecretPhase, SecretScope } from "../../lib/secrets"
 
@@ -28,7 +29,8 @@ export function SecretsTable({
   onReveal,
   onEdit = () => {},
 }: SecretsTableProps): React.JSX.Element {
-  const { mutate: deleteSecret, isPending: isDeleting } = useDeleteSecret(appId)
+  const deletion = useDeleteSecret(appId)
+  const [deleting, setDeleting] = React.useState<SecretMeta | null>(null)
 
   if (secrets.length === 0) {
     return (
@@ -42,6 +44,23 @@ export function SecretsTable({
 
   return (
     <TableFrame>
+      <DeleteDialog
+        kind="secret"
+        name={deleting?.key ?? ""}
+        open={deleting !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleting(null)
+        }}
+        onConfirm={() =>
+          deleting
+            ? deletion.mutateAsync({
+                key: deleting.key,
+                scope,
+                phase: deleting.phase,
+              })
+            : undefined
+        }
+      />
       <table className="w-full text-sm">
         <thead>
           <tr>
@@ -120,14 +139,7 @@ export function SecretsTable({
                   <Button
                     variant="ghost"
                     size="icon"
-                    onClick={() =>
-                      deleteSecret({
-                        key: secret.key,
-                        scope,
-                        phase: secret.phase,
-                      })
-                    }
-                    loading={isDeleting}
+                    onClick={() => setDeleting(secret)}
                     disabled={secret.managed_by === "database"}
                     title={
                       secret.managed_by === "database"

@@ -326,11 +326,6 @@
     }
   },
   "actions": {
-    "deleteConsequences": "Cela supprime définitivement les conteneurs, les images du registre, les artefacts de build, la route Caddy et la ligne en base. Cette action est irréversible.",
-    "deleteConfirmLabel": "Pour confirmer la suppression, saisissez le nom de l’application ci-dessous. Cliquez sur le nom pour le copier.",
-    "copyName": "Copier {{name}}",
-    "nameCopied": "{{name}} copié",
-    "copyNameFailed": "Impossible de copier le nom. Sélectionnez-le et copiez-le manuellement.",
     "runtimeControls": "Actions de l'application",
     "deploy": "Déployer",
     "deployHint": "Récupérer la source Git, construire et déployer",
@@ -345,10 +340,6 @@
     "stopPreserved": "Les volumes et les images du registre sont conservés.",
     "redeploy": "Redéployer",
     "deleteApp": "Supprimer l'application",
-    "deleting": "Suppression…",
-    "deleteTitle": "Supprimer {{name}} ?",
-    "deleteHint": "Cela retire définitivement les conteneurs, les images du registre, les artefacts de build, la route Caddy et la ligne en base. Saisissez {{name}} pour confirmer.",
-    "deleteFailed": "Suppression échouée",
     "need2fa": "Configurez un second facteur pour débloquer cette action.",
     "restartConfirm": "Redémarrer l'application ?",
     "restartConfirmHint": "La version en ligne redémarre avec les variables d'environnement actuelles. Une application à un seul conteneur reste en ligne pendant la bascule ; un service qui écrit sur le disque s'arrête brièvement.",
@@ -610,8 +601,7 @@
       "toDirectTitle": "Faire pointer ce domaine vers ce serveur ?",
       "switchHint": "{{hostname}} peut être injoignable quelques minutes, le temps que son DNS change.",
       "switch": "Changer l’accès",
-      "removeTitle": "Retirer cette adresse ?",
-      "removeHint": "{{hostname}} et son enregistrement DNS chez Cloudflare seront supprimés. L’application continue de tourner."
+      "removeHint": "Son enregistrement DNS chez Cloudflare est supprimé aussi. L’application continue de tourner."
     },
     "access": {
       "direct": "Direct",
@@ -1078,8 +1068,6 @@
     "name": "Nom de l’environnement",
     "create": "Créer un environnement",
     "remove": "Supprimer cet environnement",
-    "delete": "Supprimer « {{name}} » ?",
-    "deleteHint": "Seuls les environnements sans ressources ni variables propres peuvent être supprimés.",
     "hint": "Le nouvel environnement est vide. Il hérite des variables du projet. Les ressources et leurs connexions restent inchangées.",
     "duplicate": "Ce nom est déjà utilisé dans ce projet.",
     "occupied": "Déplacez les ressources et supprimez les variables propres à cet environnement avant de le supprimer.",
@@ -1166,7 +1154,6 @@
     "created": "Projet créé",
     "deleted": "Projet supprimé",
     "moved": "Classement mis à jour",
-    "deleteHint": "Les ressources resteront dans « Sans projet ». Les environnements et les variables partagées de ce projet seront supprimés.",
     "moveHint": "Les connexions actuelles restent en place. Les variables de destination s’appliqueront au prochain déploiement.",
     "createHint": "Regroupez les applications, bases de données et services de cette organisation.",
     "name": "Nom du projet",
@@ -1185,8 +1172,6 @@
     "deleteSelected_other": "Supprimer {{count}} ressources",
     "deleteSelectedTitle_one": "Supprimer {{count}} ressource ?",
     "deleteSelectedTitle_other": "Supprimer {{count}} ressources ?",
-    "deleteSelectedHint": "Ces ressources et leurs conteneurs seront supprimés définitivement. Cette action est irréversible.",
-    "deleteSelectedConfirm": "Saisissez « {{expected}} » pour confirmer.",
     "deletionStarted_one": "Suppression de {{count}} ressource acceptée",
     "deletionStarted_other": "Suppression de {{count}} ressources acceptée"
   },

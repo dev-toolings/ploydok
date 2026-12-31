@@ -28,6 +28,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../i18n/dialog"
+import { DeleteDialog } from "../i18n/delete-dialog"
 import { usePendingAction } from "../../lib/hooks/use-pending-action"
 import { ApiError, apiFetch } from "../../lib/api"
 import type { ApplicationEnvironment, ProjectOverview } from "@ploydok/shared"
@@ -43,17 +44,20 @@ export function ProjectEnvironments({
 }) {
   const { t } = useTranslation("apps")
   const client = useQueryClient()
-  const [dialog, setDialog] = React.useState<"create" | "delete" | null>(null)
+  const [creating, setCreating] = React.useState(false)
+  const [deleting, setDeleting] = React.useState<ApplicationEnvironment | null>(
+    null
+  )
   const [name, setName] = React.useState("")
   const { project, environmentId, canManage } = overview
   const options = project.environments ?? []
   const current = options.find((e) => e.id === environmentId)
   const change = useMutation({
-    mutationFn: async (kind: "create" | "delete") => {
+    mutationFn: async (removed?: ApplicationEnvironment) => {
       const url = `/application-projects/${encodeURIComponent(project.id)}/environments`
       const query = "?organizationId=" + encodeURIComponent(organizationId)
-      if (kind === "delete" && current) {
-        await apiFetch(url + "/" + encodeURIComponent(current.id) + query, {
+      if (removed) {
+        await apiFetch(url + "/" + encodeURIComponent(removed.id) + query, {
           method: "DELETE",
         })
         return undefined
@@ -70,21 +74,10 @@ export function ProjectEnvironments({
         queryKey: ["application-projects", organizationId],
       })
       toast.success(t(id ? "environments.created" : "environments.deleted"))
-      setDialog(null)
+      setCreating(false)
     },
   })
-  const submit = usePendingAction((kind: "create" | "delete") =>
-    change.mutateAsync(kind)
-  )
-  function open(kind: "create" | "delete") {
-    change.reset()
-    setName("")
-    setDialog(kind)
-  }
-  const removing = dialog === "delete"
-  const title = removing
-    ? t("environments.delete", { name: current?.name })
-    : t("environments.create")
+  const submit = usePendingAction(() => change.mutateAsync(undefined))
   const error = change.error
   return (
     <>
@@ -112,14 +105,18 @@ export function ProjectEnvironments({
           {canManage && (
             <>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => open("create")}>
+              <DropdownMenuItem onSelect={() => {
+                  change.reset()
+                  setName("")
+                  setCreating(true)
+                }}>
                 <RiAddLine />
                 {t("environments.create")}
               </DropdownMenuItem>
               {current && (
                 <DropdownMenuItem
                   variant="destructive"
-                  onSelect={() => open("delete")}
+                  onSelect={() => setDeleting(current)}
                 >
                   <RiDeleteBinLine />
                   {t("environments.remove")}
@@ -130,9 +127,9 @@ export function ProjectEnvironments({
         </DropdownMenuContent>
       </DropdownMenu>
       <Dialog
-        open={dialog !== null}
+        open={creating}
         onOpenChange={(v) => {
-          if (!v && !change.isPending) setDialog(null)
+          if (!v && !change.isPending) setCreating(false)
         }}
       >
         <DialogContent className="sm:max-w-md">
@@ -140,60 +137,65 @@ export function ProjectEnvironments({
             className="grid min-w-0 gap-4"
             onSubmit={(event) => {
               event.preventDefault()
-              if (dialog && !submit.pending)
-                void submit.run(dialog).catch(() => undefined)
+              if (!submit.pending) void submit.run().catch(() => undefined)
             }}
           >
             <DialogHeader>
-              <DialogTitle className="break-all">{title}</DialogTitle>
-              <DialogDescription>
-                {t(removing ? "environments.deleteHint" : "environments.hint")}
-              </DialogDescription>
+              <DialogTitle>{t("environments.create")}</DialogTitle>
+              <DialogDescription>{t("environments.hint")}</DialogDescription>
             </DialogHeader>
-            {!removing && (
-              <div className="grid gap-2">
-                <Label htmlFor="env-name">{t("environments.name")}</Label>
-                <Input
-                  required
-                  id="env-name"
-                  maxLength={64}
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                />
-              </div>
-            )}
+            <div className="grid gap-2">
+              <Label htmlFor="env-name">{t("environments.name")}</Label>
+              <Input
+                required
+                id="env-name"
+                maxLength={64}
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+              />
+            </div>
             {error && (
               <p role="alert" className="text-sm text-destructive">
                 {error instanceof ApiError &&
                 error.code === "ENVIRONMENT_NAME_TAKEN"
                   ? t("environments.duplicate")
-                  : error instanceof ApiError &&
-                      error.code === "ENVIRONMENT_NOT_EMPTY"
-                    ? t("environments.occupied")
-                    : error.message}
+                  : error.message}
               </p>
             )}
             <DialogFooter>
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setDialog(null)}
+                onClick={() => setCreating(false)}
                 disabled={change.isPending}
               >
                 {t("common:cancel")}
               </Button>
               <Button
-                variant={removing ? "destructive" : "default"}
                 loading={submit.pending}
                 type="submit"
-                disabled={!removing && !name.trim()}
+                disabled={!name.trim()}
               >
-                {removing ? t("common:delete") : title}
+                {t("environments.create")}
               </Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
+      <DeleteDialog
+        kind="environment"
+        name={deleting?.name ?? ""}
+        open={deleting !== null}
+        onOpenChange={(v) => {
+          if (!v) setDeleting(null)
+        }}
+        errorMessage={(failure) =>
+          failure instanceof ApiError && failure.code === "ENVIRONMENT_NOT_EMPTY"
+            ? t("environments.occupied")
+            : (failure as Error).message
+        }
+        onConfirm={() => (deleting ? change.mutateAsync(deleting) : undefined)}
+      />
     </>
   )
 }

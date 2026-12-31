@@ -27,6 +27,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../i18n/dialog"
+import { DeleteDialog } from "../i18n/delete-dialog"
 import { CreateDatabaseDialog } from "../databases/CreateDatabaseDialog"
 import { ApiError } from "../../lib/api"
 import { useProjectAction } from "../../lib/application-projects"
@@ -166,12 +167,28 @@ export function ProjectActions({
   if (dialog.kind === "delete-resources") {
     return <DeleteResourcesDialog resources={dialog.resources} close={close} />
   }
+  if (dialog.kind === "delete") {
+    return (
+      <DeleteDialog
+        kind="project"
+        name={dialog.project.name}
+        open
+        onOpenChange={(open) => {
+          if (!open) close(false)
+        }}
+        onConfirm={async () => {
+          await action.mutateAsync(dialog)
+          toast.success(t("projects.deleted"))
+          close(true)
+          return false
+        }}
+      />
+    )
+  }
   const title =
-    dialog.kind === "delete"
-      ? t("projects.deleteTitle", { name: dialog.project.name })
-      : dialog.kind === "move"
-        ? t("projects.moveTitle", { count: dialog.resources.length })
-        : t("projects.create")
+    dialog.kind === "move"
+      ? t("projects.moveTitle", { count: dialog.resources.length })
+      : t("projects.create")
   return (
     <Dialog
       open
@@ -192,17 +209,13 @@ export function ProjectActions({
                     projectId: destination || null,
                     environmentId: environmentId || null,
                   }
-                : dialog.kind === "delete"
-                  ? dialog
-                  : { kind: "create", name: name.trim() },
+                : { kind: "create", name: name.trim() },
               {
                 onSuccess: () => {
                   toast.success(
                     dialog.kind === "move"
                       ? t("projects.moved")
-                      : dialog.kind === "delete"
-                        ? t("projects.deleted")
-                        : t("projects.created")
+                      : t("projects.created")
                   )
                   close(true)
                 },
@@ -213,11 +226,9 @@ export function ProjectActions({
           <DialogHeader>
             <DialogTitle className="break-all">{title}</DialogTitle>
             <DialogDescription>
-              {dialog.kind === "delete"
-                ? t("projects.deleteHint")
-                : dialog.kind === "move"
-                  ? t("projects.moveHint")
-                  : t("projects.createHint")}
+              {dialog.kind === "move"
+                ? t("projects.moveHint")
+                : t("projects.createHint")}
             </DialogDescription>
           </DialogHeader>
           {dialog.kind === "create" && (
@@ -257,14 +268,11 @@ export function ProjectActions({
             <Button
               type="submit"
               loading={action.isPending}
-              variant={dialog.kind === "delete" ? "destructive" : "default"}
               disabled={dialog.kind === "create" && !name.trim()}
             >
-              {dialog.kind === "delete"
-                ? t("common:delete")
-                : dialog.kind === "move"
-                  ? t("projects.move")
-                  : t("projects.create")}
+              {dialog.kind === "move"
+                ? t("projects.move")
+                : t("projects.create")}
             </Button>
           </DialogFooter>
         </form>

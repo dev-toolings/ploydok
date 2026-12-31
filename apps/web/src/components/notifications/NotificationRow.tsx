@@ -8,6 +8,7 @@ import {
   RiRefreshLine,
 } from "@remixicon/react"
 import { Link } from "@tanstack/react-router"
+import { Badge } from "@workspace/ui/components/badge"
 import { cn } from "@workspace/ui/lib/utils"
 import { useTranslation } from "react-i18next"
 import { describeNotification } from "../../lib/notifications"
@@ -82,20 +83,20 @@ const ROW =
 export function NotificationRow({
   item,
   href,
-  read = false,
+  unread,
   showDate = false,
   onNavigate,
 }: {
   item: NotificationEvent
   /** Destination of the notification, null when it has none. */
   href: string | null
-  /** Dims the row: the user has already seen it. */
-  read?: boolean
+  /** Marks the row with a badge. The others are dimmed. */
+  unread: boolean
   /** Adds the absolute date next to the relative time. */
   showDate?: boolean
   onNavigate?: () => void
 }): React.JSX.Element {
-  const { i18n } = useTranslation()
+  const { t, i18n } = useTranslation("settings")
   const tone = TONE_ICON[TONE_BY_TYPE[item.type] ?? "neutral"]
   const { title, detail } = describeNotification(item)
   const absolute = new Intl.DateTimeFormat(i18n.language, {
@@ -109,7 +110,7 @@ export function NotificationRow({
         aria-hidden="true"
         className={cn("mt-0.5 size-4 shrink-0", tone.className)}
       />
-      <div className={cn("min-w-0 flex-1", read && "opacity-60")}>
+      <div className={cn("min-w-0 flex-1", !unread && "opacity-60")}>
         <p className="text-[13px] leading-5 break-words text-foreground">
           {title}
         </p>
@@ -125,6 +126,9 @@ export function NotificationRow({
           {showDate ? ` · ${absolute}` : null}
         </p>
       </div>
+      {unread ? (
+        <Badge variant="destructive">{t("notifications.inApp.unread")}</Badge>
+      ) : null}
     </>
   )
 

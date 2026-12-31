@@ -20,6 +20,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../i18n/dialog"
+import { DeleteDialog } from "../i18n/delete-dialog"
 import { RestoreDialog } from "./RestoreDialog"
 import type { Backup, BackupTarget, useRestoreBackup } from "../../lib/backups"
 
@@ -45,6 +46,13 @@ function formatDate(
 ): string {
   if (!iso) return unavailable
   return new Date(iso).toLocaleString(lng)
+}
+
+/** A backup has no name: its local date, in digits that any keyboard types. */
+function backupStamp(backup: Backup): string {
+  return backup.startedAt
+    ? new Date(backup.startedAt).toLocaleString("sv-SE")
+    : backup.id
 }
 
 function formatAge(
@@ -92,6 +100,7 @@ export function BackupsList({
   const inventory = useTargetBackupInventory(target)
   const deleteBackup = useDeleteBackup(target)
   const verify = useVerifyBackup(target)
+  const [toDelete, setToDelete] = React.useState<Backup | null>(null)
   const [toVerify, setToVerify] = React.useState<Backup | null>(null)
   const [restoreBackup, setRestoreBackup] = React.useState<Backup | null>(null)
   const [isRefreshing, setIsRefreshing] = React.useState(false)
@@ -308,8 +317,7 @@ export function BackupsList({
                       variant="ghost"
                       size="sm"
                       className="text-destructive hover:text-destructive"
-                      onClick={() => deleteBackup.mutate(backup.id)}
-                      loading={deleteBackup.isPending}
+                      onClick={() => setToDelete(backup)}
                     >
                       {t("common:delete")}
                     </Button>
@@ -320,6 +328,19 @@ export function BackupsList({
           </tbody>
         </table>
       </TableFrame>
+      <DeleteDialog
+        kind="backup"
+        name={toDelete ? backupStamp(toDelete) : ""}
+        open={toDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setToDelete(null)
+        }}
+        // The mutation reports its own failure.
+        errorMessage={() => null}
+        onConfirm={() =>
+          toDelete ? deleteBackup.mutateAsync(toDelete.id) : undefined
+        }
+      />
       {toVerify && (
         <Dialog
           open
