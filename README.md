@@ -28,7 +28,7 @@ limits, then follow the rollout and inspect logs in the same workspace.
 > [!IMPORTANT]
 > Use the [signed server packages](https://github.com/dev-toolings/ploydok/releases)
 > for development and controlled staging.
-> [Production readiness](PRD-PLAN.md) is still in progress.
+> [Production readiness](OPERATIONS.md#stable-release-gate) is still in progress.
 
 ## Install on a VPS
 

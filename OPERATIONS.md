@@ -158,7 +158,7 @@ separately from retryable or unknown platform failures. Paging uses only the
 
 The initial recovery targets are **RPO 24 hours** and **RTO 4 hours**. They are
 not considered achieved until the encrypted off-host backup and fresh-host
-restore drill in `PRD-PLAN.md` pass with release-candidate artifacts.
+restore drill in the [stable release gate](#stable-release-gate) pass with release-candidate artifacts.
 
 ## Disaster recovery
 
@@ -648,6 +648,27 @@ both recreate/force-update Prometheus and Alertmanager so replaced bind-mounted
 configs and corrected secret modes take effect. They then require the
 authenticated API scrape, active Alertmanager discovery, an alert accepted by
 Alertmanager and receiver reachability from its egress network.
+
+## Stable release gate
+
+The release is Go only when all conditions below are true:
+
+- No open release-blocking security, release or operations issue.
+- No unaccepted exploitable critical runtime vulnerability.
+- API and web run non-root without direct Docker access.
+- Workloads cannot reach Caddy administration or host Docker.
+- Owner/member/unaccepted/cross-workspace authorization tests pass.
+- Default CI is deterministic and green from a clean checkout.
+- Release-critical Postgres suites run without skip.
+- Images are deployed by verified digest from a gated release.
+- Fresh install, upgrade, rollback and fresh-host restore have passed using the
+  release candidate artifacts.
+- GitHub and OCI critical journeys pass; GitLab is either equally proven or
+  clearly excluded from the stable feature set.
+- Metrics and paging alerts are active during burn-in.
+- README, SECURITY and in-product feature labels match the actual release.
+
+Any failed condition is an automatic No-Go, not a documentation exception.
 
 ## Burn-in evidence
 
