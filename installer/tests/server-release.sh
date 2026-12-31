@@ -412,20 +412,25 @@ echo 'Active digest retained after release cleanup'
 )
 echo 'Old platform images removal OK'
 
-# Cache limits reach an installed host once, then restart nothing.
+# Cache limits reach an installed host once, then restart nothing. Same setup as
+# an upgrade: the real install.sh, without the settings of a new installation.
 (
+  export PLOYDOK_INSTALL_ROOT="$tmp/limits"
+  cd "$root"
   # shellcheck source=installer/server-release
-  source "$root/installer/server-release"
-  data_root="$tmp/limits"
-  mkdir -p "$data_root/config"
-  echo 'maxUsedSpace = "3GB"' >"$data_root/config/buildkitd.toml"
-  render_template() { cat "$root/installer/templates/$1"; }
-  write_file() { cat >"$1"; }
+  source installer/server-release
+  # shellcheck source=installer/install.sh
+  source installer/install.sh --version=0.1.0-rc.local --yes
+  config="$tmp/limits$data_root/config/buildkitd.toml"
+  mkdir -p "$(dirname "$config")"
+  echo 'maxUsedSpace = "3GB"' >"$config"
   wait_build_worker() { :; }
-  docker() { echo "$*" >>"$tmp/restarts"; }
+  docker() { echo "$*" >>"$tmp/restarts"; [[ -z "${restart_fails:-}" ]]; }
+  if (restart_fails=1 refresh_build_cache_limits) 2>/dev/null; then exit 1; fi
+  [[ "$(<"$config")" == 'maxUsedSpace = "3GB"' ]]
   refresh_build_cache_limits
   refresh_build_cache_limits
-  cmp "$root/installer/templates/buildkitd.toml" "$data_root/config/buildkitd.toml"
-  [[ "$(<"$tmp/restarts")" == 'service update --force ploydok_buildkitd' ]]
+  cmp installer/templates/buildkitd.toml "$config"
+  [[ "$(sort -u "$tmp/restarts")" == 'service update --force ploydok_buildkitd' && "$(wc -l <"$tmp/restarts")" == 2 ]]
 )
 echo 'Build cache limits refresh OK'
