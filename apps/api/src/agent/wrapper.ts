@@ -465,7 +465,7 @@ export class Agent {
 
   dockerCleanup(
     req: DockerCleanupRequest = {},
-    timeoutMs?: number
+    timeoutMs = 10 * 60_000
   ): Promise<DockerCleanupResponse> {
     return callUnary(
       (r, m, opts, cb) => this.client.dockerCleanup(r, m, opts, cb),
