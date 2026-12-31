@@ -339,7 +339,9 @@ migrate_stack_descriptor() {
   (svc == "agent:" || svc == "caddy-admin:") && /^        order: stop-first$/ { print }
   svc == "caddy:" && /^        published: 443$/ { https = 1 }
   svc == "caddy:" && /^        protocol: udp$/ { http3 = 1 }
-  END { if (https && !http3) print "http3" }
+  /:\/var\/lib\/ploydok\/host-data:ro$/ { data = 1 }
+  /:\/var\/lib\/ploydok\/host-cgroup:ro$/ { mounted = 1 }
+  END { if (https && !http3) print "http3"; if (data && !mounted) print "cgroup" }
 ' "$descriptor")"
   if [[ -z "$legacy_services" ]] && ! grep -qE "^    tmpfs:[[:space:]]*$|^        condition: on-failure[[:space:]]*$|127\.0\.0\.1:3335/health/ready'" "$descriptor"; then return 0; fi
   if [[ "$DRY_RUN" == "1" ]]; then

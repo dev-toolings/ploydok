@@ -85,6 +85,8 @@ services:
       - ${PLOYDOK_DATA_DIR}/pki/server.key:/var/lib/ploydok/pki/server.key:ro
       - ${PLOYDOK_DATA_DIR}/keys:/var/lib/ploydok/keys
       - ${PLOYDOK_DATA_DIR}/data:/var/lib/ploydok/host-data:ro
+      # Memory of the Docker engine and of the other services of the host.
+      - /sys/fs/cgroup:/var/lib/ploydok/host-cgroup:ro
     networks:
       - ploydok
 

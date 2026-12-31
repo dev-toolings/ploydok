@@ -650,6 +650,28 @@ export interface HostStatsRequest {
 export interface ContainerMemory {
   platformBytes: number;
   appsBytes: number;
+  /**
+   * Every container, then every service of the host when the agent sees them.
+   * Absent from older agents.
+   */
+  items: MemoryItem[];
+}
+
+export interface MemoryItem {
+  /** "apps" | "platform" | "system" */
+  owner: string;
+  /**
+   * "app" | "database" | "service" | "preview" ... from the container label,
+   * "platform", "host" for a systemd unit, or "reserve" for what Linux keeps.
+   */
+  kind: string;
+  /** Application, database or service id. Empty for the platform and the host. */
+  resourceId: string;
+  /** Swarm service, container or systemd unit name. */
+  name: string;
+  bytes: number;
+  /** Containers merged in this item: the replicas of one service. */
+  count: number;
 }
 
 export interface HostStatsResponse {
@@ -754,7 +776,7 @@ export interface StorageItem {
    * | "build_cache" | "buildkit" | "layers"
    */
   kind: string;
-  /** Folder or volume name. Empty for a total. */
+  /** Folder, volume or image repository name. Empty for a total. */
   name: string;
   bytes: number;
 }
@@ -7584,7 +7606,7 @@ export const HostStatsRequest: MessageFns<HostStatsRequest> = {
 };
 
 function createBaseContainerMemory(): ContainerMemory {
-  return { platformBytes: 0, appsBytes: 0 };
+  return { platformBytes: 0, appsBytes: 0, items: [] };
 }
 
 export const ContainerMemory: MessageFns<ContainerMemory> = {
@@ -7594,6 +7616,9 @@ export const ContainerMemory: MessageFns<ContainerMemory> = {
     }
     if (message.appsBytes !== 0) {
       writer.uint32(16).uint64(message.appsBytes);
+    }
+    for (const v of message.items) {
+      MemoryItem.encode(v!, writer.uint32(26).fork()).join();
     }
     return writer;
   },
@@ -7621,6 +7646,14 @@ export const ContainerMemory: MessageFns<ContainerMemory> = {
           message.appsBytes = longToNumber(reader.uint64());
           continue;
         }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.items.push(MemoryItem.decode(reader, reader.uint32()));
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -7642,6 +7675,7 @@ export const ContainerMemory: MessageFns<ContainerMemory> = {
         : isSet(object.apps_bytes)
         ? globalThis.Number(object.apps_bytes)
         : 0,
+      items: globalThis.Array.isArray(object?.items) ? object.items.map((e: any) => MemoryItem.fromJSON(e)) : [],
     };
   },
 
@@ -7653,6 +7687,9 @@ export const ContainerMemory: MessageFns<ContainerMemory> = {
     if (message.appsBytes !== 0) {
       obj.appsBytes = Math.round(message.appsBytes);
     }
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => MemoryItem.toJSON(e));
+    }
     return obj;
   },
 
@@ -7663,6 +7700,151 @@ export const ContainerMemory: MessageFns<ContainerMemory> = {
     const message = createBaseContainerMemory();
     message.platformBytes = object.platformBytes ?? 0;
     message.appsBytes = object.appsBytes ?? 0;
+    message.items = object.items?.map((e) => MemoryItem.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseMemoryItem(): MemoryItem {
+  return { owner: "", kind: "", resourceId: "", name: "", bytes: 0, count: 0 };
+}
+
+export const MemoryItem: MessageFns<MemoryItem> = {
+  encode(message: MemoryItem, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.owner !== "") {
+      writer.uint32(10).string(message.owner);
+    }
+    if (message.kind !== "") {
+      writer.uint32(18).string(message.kind);
+    }
+    if (message.resourceId !== "") {
+      writer.uint32(26).string(message.resourceId);
+    }
+    if (message.name !== "") {
+      writer.uint32(34).string(message.name);
+    }
+    if (message.bytes !== 0) {
+      writer.uint32(40).uint64(message.bytes);
+    }
+    if (message.count !== 0) {
+      writer.uint32(48).uint32(message.count);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): MemoryItem {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseMemoryItem();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.owner = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.kind = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.resourceId = reader.string();
+          continue;
+        }
+        case 4: {
+          if (tag !== 34) {
+            break;
+          }
+
+          message.name = reader.string();
+          continue;
+        }
+        case 5: {
+          if (tag !== 40) {
+            break;
+          }
+
+          message.bytes = longToNumber(reader.uint64());
+          continue;
+        }
+        case 6: {
+          if (tag !== 48) {
+            break;
+          }
+
+          message.count = reader.uint32();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): MemoryItem {
+    return {
+      owner: isSet(object.owner) ? globalThis.String(object.owner) : "",
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+      resourceId: isSet(object.resourceId)
+        ? globalThis.String(object.resourceId)
+        : isSet(object.resource_id)
+        ? globalThis.String(object.resource_id)
+        : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      bytes: isSet(object.bytes) ? globalThis.Number(object.bytes) : 0,
+      count: isSet(object.count) ? globalThis.Number(object.count) : 0,
+    };
+  },
+
+  toJSON(message: MemoryItem): unknown {
+    const obj: any = {};
+    if (message.owner !== "") {
+      obj.owner = message.owner;
+    }
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    if (message.resourceId !== "") {
+      obj.resourceId = message.resourceId;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.bytes !== 0) {
+      obj.bytes = Math.round(message.bytes);
+    }
+    if (message.count !== 0) {
+      obj.count = Math.round(message.count);
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<MemoryItem>): MemoryItem {
+    return MemoryItem.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<MemoryItem>): MemoryItem {
+    const message = createBaseMemoryItem();
+    message.owner = object.owner ?? "";
+    message.kind = object.kind ?? "";
+    message.resourceId = object.resourceId ?? "";
+    message.name = object.name ?? "";
+    message.bytes = object.bytes ?? 0;
+    message.count = object.count ?? 0;
     return message;
   },
 };

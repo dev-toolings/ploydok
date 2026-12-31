@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use bollard::models::{ContainerMemoryStats, ContainerSummary, ImageSummary};
+use bollard::models::{ContainerSummary, ImageSummary};
 use bollard::query_parameters::{ListContainersOptions, StatsOptions};
 use futures::StreamExt;
-use ploydok_proto::agent::{ContainerMemory, RegistryUsage, StorageItem};
+use ploydok_proto::agent::{ContainerMemory, MemoryItem, RegistryUsage, StorageItem};
 use tonic::Status;
 
 use super::bollard_err;
@@ -21,6 +21,8 @@ const PROJECT: &str = "ploydok";
 /// Data of the managed databases and services, one folder each.
 const DATA_ROOT: &str = "/var/lib/ploydok/volumes";
 const APP_VOLUMES_ROOT: &str = "/var/lib/ploydok/app-volumes";
+/// The cgroup tree of the host, mounted read-only.
+const HOST_CGROUP: &str = "/var/lib/ploydok/host-cgroup";
 const PLATFORM_IMAGES: [&str; 5] = [
     "ploydok-api",
     "ploydok-web",
@@ -81,6 +83,18 @@ fn image_owner(image: &ImageSummary, users: &HashMap<&str, Owner>) -> Option<Own
     users.get(image.id.as_str()).copied()
 }
 
+/// Versions of one image are added together: the reader looks for the app.
+fn image_name(image: &ImageSummary) -> String {
+    image
+        .repo_tags
+        .iter()
+        .chain(image.repo_digests.iter())
+        .map(|reference| repository(reference))
+        .find(|name| !name.starts_with('<'))
+        .unwrap_or_default()
+        .to_string()
+}
+
 fn exclusive_size(image: &ImageSummary) -> i64 {
     if image.shared_size < 0 {
         return 0;
@@ -100,7 +114,8 @@ fn item(owner: &str, kind: &str, name: &str, bytes: i64) -> StorageItem {
 pub(super) struct Folders {
     /// Folder name and allocated bytes.
     pub data: Vec<(String, i64)>,
-    pub app_volumes: i64,
+    /// One folder per application.
+    pub app_volumes: Vec<(String, i64)>,
 }
 
 pub(super) fn items(
@@ -131,13 +146,13 @@ pub(super) fn items(
         }
     }
 
-    let mut images: BTreeMap<Owner, i64> = BTreeMap::new();
+    let mut images: BTreeMap<(Owner, String), i64> = BTreeMap::new();
     let mut exclusive = 0_i64;
     for image in df.images.iter().flatten() {
         let size = exclusive_size(image);
         exclusive = exclusive.saturating_add(size);
         if let Some(owner) = image_owner(image, &users) {
-            *images.entry(owner).or_default() += size;
+            *images.entry((owner, image_name(image))).or_default() += size;
         }
     }
 
@@ -146,14 +161,22 @@ pub(super) fn items(
         .iter()
         .map(|(name, bytes)| item("apps", "data", name, *bytes))
         .collect();
-    found.push(item("apps", "app_volumes", "", folders.app_volumes));
-    for (kind, totals) in [("images", images), ("containers", containers)] {
-        found.extend(
-            totals
-                .into_iter()
-                .map(|(owner, bytes)| item(owner.as_str(), kind, "", bytes)),
-        );
-    }
+    found.extend(
+        folders
+            .app_volumes
+            .iter()
+            .map(|(name, bytes)| item("apps", "app_volumes", name, *bytes)),
+    );
+    found.extend(
+        images
+            .iter()
+            .map(|((owner, name), bytes)| item(owner.as_str(), "images", name, *bytes)),
+    );
+    found.extend(
+        containers
+            .into_iter()
+            .map(|(owner, bytes)| item(owner.as_str(), "containers", "", bytes)),
+    );
     found.push(item(
         "shared",
         "layers",
@@ -197,35 +220,26 @@ pub(super) fn items(
 /// Allocated size of the data Docker does not measure, because Ploydok mounts
 /// host folders and not Docker volumes. `None` when one of them is not measured.
 pub(super) async fn folders() -> Option<Folders> {
-    let (data, app_volumes) = tokio::join!(du(DATA_ROOT, true), du(APP_VOLUMES_ROOT, false));
+    let (data, app_volumes) = tokio::join!(du(DATA_ROOT), du(APP_VOLUMES_ROOT));
     Some(Folders {
         data: data?,
-        app_volumes: app_volumes?.first().map_or(0, |(_, bytes)| *bytes),
+        app_volumes: app_volumes?,
     })
 }
 
-async fn du(root: &str, per_folder: bool) -> Option<Vec<(String, i64)>> {
+async fn du(root: &str) -> Option<Vec<(String, i64)>> {
     if !Path::new(root).is_dir() {
         return Some(Vec::new());
     }
     let output = tokio::process::Command::new("du")
-        .args([
-            "-xk",
-            "--max-depth",
-            if per_folder { "1" } else { "0" },
-            root,
-        ])
+        .args(["-xk", "--max-depth", "1", root])
         .kill_on_drop(true)
         .output();
     // The whole inventory has 30 seconds, and the cleanup needs it.
     match tokio::time::timeout(Duration::from_secs(20), output).await {
         // A database removes files while it is measured: `du` then exits with 1
         // and still prints every total.
-        Ok(Ok(output)) => Some(parse_du(
-            &String::from_utf8_lossy(&output.stdout),
-            root,
-            per_folder,
-        )),
+        Ok(Ok(output)) => Some(parse_du(&String::from_utf8_lossy(&output.stdout), root)),
         Ok(Err(error)) => {
             tracing::warn!(%root, %error, "folder size unavailable");
             None
@@ -237,14 +251,13 @@ async fn du(root: &str, per_folder: bool) -> Option<Vec<(String, i64)>> {
     }
 }
 
-fn parse_du(output: &str, root: &str, per_folder: bool) -> Vec<(String, i64)> {
+fn parse_du(output: &str, root: &str) -> Vec<(String, i64)> {
     output
         .lines()
         .filter_map(|line| {
             let (kib, path) = line.split_once('\t')?;
-            let name = path.strip_prefix(root)?.trim_start_matches('/');
-            (name.is_empty() != per_folder)
-                .then(|| Some((name.to_string(), kib.parse::<i64>().ok()? * 1024)))?
+            let name = path.strip_prefix(root)?.strip_prefix('/')?;
+            Some((name.to_string(), kib.parse::<i64>().ok()? * 1024))
         })
         .collect()
 }
@@ -264,8 +277,12 @@ impl MemorySplit {
     /// Answers at once and refreshes behind the answer. `None` until the first
     /// measurement, and when nobody asked for a while.
     pub(super) fn read(self: &Arc<Self>, docker: &bollard::Docker) -> Option<ContainerMemory> {
-        let latest = *self.latest.lock().unwrap_or_else(PoisonError::into_inner);
-        let age = latest.map(|(at, _)| at.elapsed());
+        let latest = self
+            .latest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let age = latest.as_ref().map(|(at, _)| at.elapsed());
         if age.is_none_or(|age| age >= MEMORY_FRESH) && !self.refreshing.swap(true, Relaxed) {
             let (split, docker) = (Arc::clone(self), docker.clone());
             tokio::spawn(async move {
@@ -291,58 +308,178 @@ async fn container_memory(docker: &bollard::Docker) -> Result<Option<ContainerMe
         .list_containers(Some(ListContainersOptions::default()))
         .await
         .map_err(|e| bollard_err("list_containers", e))?;
-    let owned: Vec<(String, Owner)> = running
+    let owned: Vec<(String, MemoryItem)> = running
         .into_iter()
-        .filter_map(|container| Some((container.id.clone()?, container_owner(&container)?)))
+        .filter_map(|container| Some((container.id.clone()?, memory_item(&container)?)))
         .collect();
-    let samples: Vec<Option<(Owner, u64)>> = futures::stream::iter(owned)
-        .map(|(id, owner)| async move {
+    let samples: Vec<Option<MemoryItem>> = futures::stream::iter(owned)
+        .map(|(id, item)| async move {
             let options = StatsOptions {
                 stream: false,
                 one_shot: true,
             };
             match docker.stats(&id, Some(options)).next().await? {
-                Ok(stats) => Some((owner, unreclaimable(stats.memory_stats.as_ref()?)?)),
+                Ok(stats) => {
+                    let memory = stats.memory_stats.as_ref()?;
+                    let bytes = unreclaimable(memory.usage, memory.stats.as_ref()?)?;
+                    Some(MemoryItem { bytes, ..item })
+                }
                 // Gone since the listing: it uses no memory any more.
                 Err(bollard::errors::Error::DockerResponseServerError {
                     status_code: 404, ..
-                }) => Some((owner, 0)),
+                }) => Some(item),
                 Err(_) => None,
             }
         })
         .buffer_unordered(16)
         .collect()
         .await;
-    Ok(sum_memory(samples))
+    let mut total = sum_memory(samples);
+    if let Some(total) = total.as_mut() {
+        total.items.extend(host_memory(Path::new(HOST_CGROUP)));
+        let reserve = std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|meminfo| linux_reserve(&meminfo));
+        total
+            .items
+            .extend(reserve.map(|bytes| system_item("reserve", String::new(), bytes)));
+    }
+    Ok(total)
 }
 
-fn sum_memory(samples: Vec<Option<(Owner, u64)>>) -> Option<ContainerMemory> {
+fn memory_item(container: &ContainerSummary) -> Option<MemoryItem> {
+    let owner = container_owner(container)?;
+    let labels = container.labels.as_ref()?;
+    let label = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| labels.get(*key))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let service = label(&[
+        "com.docker.swarm.service.name",
+        "com.docker.compose.service",
+    ]);
+    let name = if service.is_empty() {
+        let names = container.names.as_ref()?;
+        names.first()?.trim_start_matches('/').to_string()
+    } else {
+        service
+    };
+    let apps = owner == Owner::Apps;
+    Some(MemoryItem {
+        owner: owner.as_str().to_string(),
+        kind: if apps {
+            label(&["ploydok.kind"])
+        } else {
+            "platform".to_string()
+        },
+        // A managed database repeats its own id in `ploydok.app_id`.
+        resource_id: if apps {
+            label(&["ploydok.db_id", "ploydok.service_id", "ploydok.app_id"])
+        } else {
+            String::new()
+        },
+        name,
+        bytes: 0,
+        count: 1,
+    })
+}
+
+fn sum_memory(samples: Vec<Option<MemoryItem>>) -> Option<ContainerMemory> {
     let mut total = ContainerMemory::default();
+    let mut items: BTreeMap<(String, String), MemoryItem> = BTreeMap::new();
     for sample in samples {
-        let (owner, bytes) = sample?;
-        match owner {
-            Owner::Apps => total.apps_bytes += bytes,
-            Owner::Platform => total.platform_bytes += bytes,
+        let sample = sample?;
+        if sample.owner == Owner::Apps.as_str() {
+            total.apps_bytes += sample.bytes;
+        } else {
+            total.platform_bytes += sample.bytes;
         }
+        items
+            .entry((sample.owner.clone(), sample.name.clone()))
+            .and_modify(|item| {
+                item.bytes += sample.bytes;
+                item.count += 1;
+            })
+            .or_insert(sample);
     }
+    total.items = items.into_values().collect();
     Some(total)
 }
 
-fn unreclaimable(memory: &ContainerMemoryStats) -> Option<u64> {
-    let counters = memory.stats.as_ref();
+/// The Docker engine and the other services of the host. Empty without the
+/// mount, on cgroup v1 or without systemd: the rest then stays one figure.
+fn host_memory(root: &Path) -> Vec<MemoryItem> {
+    let units = std::fs::read_dir(root.join("system.slice"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        // Containers are `docker-<id>.scope`, already counted one by one.
+        .filter(|name| name.ends_with(".service"))
+        .map(|name| (root.join("system.slice").join(&name), name))
+        .chain(["user.slice", "init.scope"].map(|name| (root.join(name), name.to_string())));
+    units
+        .filter_map(|(path, name)| {
+            let usage = std::fs::read_to_string(path.join("memory.current")).ok()?;
+            let stat = std::fs::read_to_string(path.join("memory.stat")).ok()?;
+            let counters = stat
+                .lines()
+                .filter_map(|line| {
+                    let (key, value) = line.split_once(' ')?;
+                    Some((key.to_string(), value.parse().ok()?))
+                })
+                .collect();
+            let bytes = unreclaimable(usage.trim().parse().ok(), &counters)?;
+            Some(system_item("host", name, bytes))
+        })
+        .filter(|item| item.bytes > 0)
+        .collect()
+}
+
+/// What `MemAvailable` leaves out although no process uses it: the free pages
+/// and the part of the cache that Linux keeps for itself.
+fn linux_reserve(meminfo: &str) -> Option<u64> {
+    let kib = |key: &str| {
+        meminfo
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))?
+            .trim()
+            .trim_end_matches(" kB")
+            .parse::<u64>()
+            .ok()
+    };
+    let cache = kib("Active(file)")? + kib("Inactive(file)")? + kib("SReclaimable")?;
+    (kib("MemFree")? + cache)
+        .checked_sub(kib("MemAvailable")?)
+        .map(|reserve| reserve * 1024)
+}
+
+fn system_item(kind: &str, name: String, bytes: u64) -> MemoryItem {
+    MemoryItem {
+        owner: "system".to_string(),
+        kind: kind.to_string(),
+        resource_id: String::new(),
+        name,
+        bytes,
+        count: 1,
+    }
+}
+
+fn unreclaimable(usage: Option<u64>, counters: &HashMap<String, u64>) -> Option<u64> {
     let counter = |names: [&str; 2]| {
         names
             .iter()
-            .find_map(|name| counters?.get(*name).copied())
+            .find_map(|name| counters.get(*name).copied())
             .unwrap_or(0)
     };
     let cache = counter(["inactive_file", "total_inactive_file"])
         + counter(["active_file", "total_active_file"])
         + counter(["slab_reclaimable", "slab_reclaimable"]);
     // Rootless cgroup v2 may only report the individual counters.
-    let usage = match memory.usage {
+    let usage = match usage {
         Some(usage) => usage,
-        None => counters?.get("anon")? + counters?.get("file").copied().unwrap_or(0),
+        None => counters.get("anon")? + counters.get("file").copied().unwrap_or(0),
     };
     Some(usage.saturating_sub(cache))
 }
@@ -392,7 +529,7 @@ mod tests {
         }));
         let folders = Folders {
             data: vec![("ploydok-db-a".to_string(), 80)],
-            app_volumes: 0,
+            app_volumes: vec![("abc".to_string(), 3)],
         };
         let found: Vec<_> = items(&usage, &folders, None)
             .into_iter()
@@ -405,8 +542,10 @@ mod tests {
             found,
             vec![
                 expect("apps", "data", "ploydok-db-a", 80),
-                expect("apps", "images", "", 200),
-                expect("platform", "images", "", 500),
+                expect("apps", "app_volumes", "abc", 3),
+                expect("apps", "images", "app-abc", 200),
+                expect("platform", "images", "ploydok-api", 300),
+                expect("platform", "images", "postgres", 200),
                 expect("apps", "containers", "", 7),
                 expect("platform", "containers", "", 5),
                 // 1000 on disk, 800 exclusive to one image.
@@ -421,35 +560,109 @@ mod tests {
     fn reads_du_totals() {
         let output = "4\t/data/a\n8\t/data/b\n12\t/data\n";
         assert_eq!(
-            parse_du(output, "/data", true),
+            parse_du(output, "/data"),
             vec![("a".to_string(), 4096), ("b".to_string(), 8192)]
-        );
-        assert_eq!(
-            parse_du(output, "/data", false),
-            vec![(String::new(), 12_288)]
         );
     }
 
     #[test]
     fn memory_leaves_the_page_cache_out() {
-        let memory: ContainerMemoryStats = serde_json::from_value(serde_json::json!({
-            "usage": 1000,
-            "stats": { "inactive_file": 300, "active_file": 200, "slab_reclaimable": 50 }
-        }))
-        .expect("memory stats");
-        assert_eq!(unreclaimable(&memory), Some(450));
+        let counters = [
+            ("inactive_file", 300),
+            ("active_file", 200),
+            ("slab_reclaimable", 50),
+        ]
+        .map(|(key, value)| (key.to_string(), value))
+        .into();
+        assert_eq!(unreclaimable(Some(1000), &counters), Some(450));
     }
 
     #[test]
-    fn an_unread_container_hides_the_split() {
-        let read = Some((Owner::Apps, 10));
-        assert_eq!(
-            sum_memory(vec![read, Some((Owner::Platform, 5))]),
-            Some(ContainerMemory {
-                platform_bytes: 5,
-                apps_bytes: 10
+    fn separates_what_linux_keeps_for_itself() {
+        // Read on the production server: 290 MiB.
+        let meminfo = "MemTotal: 6067364 kB\nMemFree: 1124136 kB\nMemAvailable: 4592152 kB\n\
+                       Active(file): 952424 kB\nInactive(file): 2238428 kB\nSReclaimable: 574680 kB\n";
+        assert_eq!(linux_reserve(meminfo), Some(297_516 * 1024));
+        assert_eq!(linux_reserve("MemFree: 1 kB\n"), None);
+    }
+
+    fn sample(labels: serde_json::Value, bytes: u64) -> MemoryItem {
+        let container = serde_json::from_value(serde_json::json!({
+            "Id": "1", "Names": ["/standalone"], "Labels": labels
+        }))
+        .expect("container");
+        MemoryItem {
+            bytes,
+            ..memory_item(&container).expect("owned container")
+        }
+    }
+
+    #[test]
+    fn names_each_container_and_merges_replicas() {
+        let web = || {
+            serde_json::json!({
+                "com.docker.stack.namespace": "ploydok", "com.docker.swarm.service.name": "ploydok_web"
             })
+        };
+        let database = serde_json::json!({
+            "ploydok.kind": "database", "ploydok.db_id": "DB", "ploydok.app_id": "DB"
+        });
+        let memory = sum_memory(vec![
+            Some(sample(web(), 5)),
+            Some(sample(web(), 7)),
+            Some(sample(database, 10)),
+        ])
+        .expect("every container read");
+        assert_eq!((memory.platform_bytes, memory.apps_bytes), (12, 10));
+        let found: Vec<_> = memory
+            .items
+            .iter()
+            .map(|i| {
+                (
+                    i.kind.as_str(),
+                    i.resource_id.as_str(),
+                    i.name.as_str(),
+                    i.bytes,
+                    i.count,
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("database", "DB", "standalone", 10, 1),
+                ("platform", "", "ploydok_web", 12, 2),
+            ]
         );
-        assert_eq!(sum_memory(vec![read, None]), None);
+        // A partial total would be charged to the system.
+        assert_eq!(sum_memory(vec![Some(sample(web(), 5)), None]), None);
+    }
+
+    #[test]
+    fn reads_the_services_of_the_host_and_not_its_containers() {
+        let root = std::env::temp_dir().join(format!("ploydok-cgroup-{}", std::process::id()));
+        assert!(host_memory(&root).is_empty());
+        for (unit, usage) in [
+            ("system.slice/docker.service", 1000),
+            ("system.slice/docker-abc.scope", 5000),
+            ("init.scope", 60),
+        ] {
+            let dir = root.join(unit);
+            std::fs::create_dir_all(&dir).expect("unit");
+            std::fs::write(dir.join("memory.current"), format!("{usage}\n")).expect("usage");
+            std::fs::write(dir.join("memory.stat"), "anon 1\ninactive_file 50\n").expect("stat");
+        }
+        let found: Vec<_> = host_memory(&root)
+            .into_iter()
+            .map(|item| (item.owner, item.name, item.bytes))
+            .collect();
+        std::fs::remove_dir_all(&root).expect("cleanup");
+        assert_eq!(
+            found,
+            vec![
+                ("system".to_string(), "docker.service".to_string(), 950),
+                ("system".to_string(), "init.scope".to_string(), 10),
+            ]
+        );
     }
 }

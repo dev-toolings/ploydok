@@ -8,12 +8,18 @@ import { HostStatsLive } from "../observability/host-stats-live"
 import { EventBus } from "../worker/event-bus"
 
 let agentCalls = 0
+let containerMemory: HostStatsResponse["containerMemory"]
 mock.module("../debug/singletons", () => ({
   getSharedAgent: () => ({
     hostStats: async (_request: unknown, timeout: number) => {
       expect(timeout).toBe(5000)
       agentCalls++
-      return HostStatsResponse.create({ cpuCount: 8 })
+      return HostStatsResponse.create({
+        cpuCount: 8,
+        memTotalBytes: 1000,
+        memAvailableBytes: 600,
+        containerMemory,
+      })
     },
   }),
 }))
@@ -149,4 +155,49 @@ test("GET serves a fresh collector body and falls back to the agent after 3 seco
   ).toBe(8)
   expect(agentCalls).toBe(2)
   await f.watch("DELETE")
+})
+
+test("the memory detail names each resource and is kept for instance admins", async () => {
+  const request = (admin: boolean) => {
+    const db = {
+      select: (fields: Record<string, unknown>) => ({
+        from: () =>
+          "is_instance_admin" in fields
+            ? { where: () => ({ limit: async () => [{ is_instance_admin: admin }] }) }
+            : Promise.resolve([{ id: "App_1", name: "website" }]),
+      }),
+    } as unknown as Db
+    const app = new Hono<{ Variables: { user?: AuthUser } }>()
+    app.use("*", async (c, next) => {
+      c.set("user", { id: "u1" } as AuthUser)
+      await next()
+    })
+    app.route("/host-stats", createHostStatsRouter(db))
+    return app.request("/host-stats/memory")
+  }
+  expect((await request(false)).status).toBe(403)
+  expect(await (await request(true)).json()).toEqual({
+    usedBytes: 400,
+    totalBytes: 1000,
+    items: null,
+  })
+  const item = (owner: string, resourceId: string, name: string, bytes: number) => ({
+    owner, kind: owner, resourceId, name, bytes, count: 1,
+  })
+  containerMemory = {
+    appsBytes: 100,
+    platformBytes: 50,
+    items: [
+      item("apps", "App_1", "ploydok-app-website-app1", 100),
+      item("platform", "", "ploydok_api", 50),
+    ],
+  }
+  const { items } = (await (await request(true)).json()) as {
+    items: { name: string; kind: string; bytes: number }[]
+  }
+  expect(items.map(({ name, kind, bytes }) => [name, kind, bytes])).toEqual([
+    ["", "rest", 250],
+    ["website", "apps", 100],
+    ["ploydok_api", "platform", 50],
+  ])
 })

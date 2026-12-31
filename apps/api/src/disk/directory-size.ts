@@ -3,19 +3,34 @@ import { childLogger } from "../logger"
 
 const log = childLogger("disk.directory-size")
 
-/** Allocated size, measured outside the event loop. Null when unavailable. */
-export async function directoryBytes(dir: string): Promise<number | null> {
+export interface DirectorySize {
+  name: string
+  bytes: number
+}
+
+/**
+ * Allocated size of each folder in `root`, measured outside the event loop.
+ * Null when `root` cannot be measured.
+ */
+export async function directorySizes(
+  root: string
+): Promise<DirectorySize[] | null> {
   try {
-    const du = Bun.spawn(["du", "-sxk", dir], {
+    const du = Bun.spawn(["du", "-xk", "--max-depth=1", root], {
       stdout: "pipe",
       stderr: "ignore",
       timeout: 60_000,
     })
-    // A build that removes files meanwhile only changes the exit code.
-    const kib = Number.parseInt(await new Response(du.stdout).text(), 10)
-    return Number.isFinite(kib) ? kib * 1024 : null
+    // A build that removes files meanwhile only changes the exit code. The
+    // total comes last: without it, the measurement did not finish.
+    const lines = (await new Response(du.stdout).text()).trim().split("\n")
+    if (lines.pop()?.split("\t")[1] !== root) return null
+    return lines.map((line) => {
+      const [kib, path] = line.split("\t")
+      return { name: path!.slice(root.length + 1), bytes: Number(kib) * 1024 }
+    })
   } catch (err) {
-    log.warn({ err }, "build folder size unavailable")
+    log.warn({ err, root }, "folder size unavailable")
     return null
   }
 }

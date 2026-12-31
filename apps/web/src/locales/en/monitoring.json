@@ -115,8 +115,7 @@
     "loadAvg": "Load avg",
     "gpu": "GPU",
     "partial": "partial: {{error}}",
-    "memorySplit": "Ploydok {{platform}} · Applications {{apps}} · System and Docker {{system}}",
-    "diskDetails": "Disk details"
+    "memorySplit": "Ploydok {{platform}} · Applications {{apps}} · System and Docker {{system}}"
   },
   "system": {
     "title": "System status",
@@ -328,5 +327,37 @@
         "crates": "Rust (crates.io)"
       }
     }
+  },
+  "usageDetails": {
+    "trigger": "Details",
+    "memoryTrigger": "Memory details",
+    "diskTrigger": "Disk details",
+    "memoryTitle": "Memory used",
+    "diskTitle": "Disk used",
+    "memoryHint": "Memory that Linux cannot reclaim, without the file cache. Read every 10 seconds.",
+    "diskHint": "All the used space of the server, counted once.",
+    "unavailable": "The details could not be measured. Try again in a minute.",
+    "openDisk": "Open the Disk page",
+    "owners": {
+      "apps": "Applications and databases",
+      "platform": "Ploydok",
+      "system": "System and Docker"
+    },
+    "kinds": {
+      "app": "Application",
+      "database": "Database",
+      "service": "Service",
+      "preview": "Preview"
+    },
+    "units": {
+      "docker": "Docker engine",
+      "containerd": "Docker engine (containerd)",
+      "sessions": "User sessions",
+      "systemd": "systemd",
+      "kernel": "Linux kernel and drivers",
+      "reserve": "Reserve that Linux keeps free"
+    },
+    "replicas_one": "{{count}} instance",
+    "replicas_other": "{{count}} instances"
   }
 }

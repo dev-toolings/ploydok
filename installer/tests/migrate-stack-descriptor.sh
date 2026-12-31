@@ -51,6 +51,15 @@ cp "$TMP/legacy.yml" "$TMP/once.yml"
 [[ -z "$(bash "$MIGRATE" "$TMP/legacy.yml")" ]] || fail "second run must be a no-op"
 cmp -s "$TMP/legacy.yml" "$TMP/once.yml" || fail "second run changed the descriptor"
 
+# The current template needs nothing. Without the cgroup mount, only the agent
+# gets it, once, and nothing else changes.
+template="$ROOT/installer/templates/docker-stack.yml"
+grep -v 'host-cgroup' "$template" >"$TMP/cgroup.yml"
+[[ "$(bash "$MIGRATE" "$TMP/cgroup.yml")" == "migrated" ]] || fail "cgroup mount not added"
+diff "$template" "$TMP/cgroup.yml" | grep -vE '^([0-9]|< +# Memory of the Docker engine)' && fail "unexpected change besides the cgroup mount"
+[[ "$(grep -c ':/var/lib/ploydok/host-cgroup:ro$' "$TMP/cgroup.yml")" == 1 ]] || fail "expected one cgroup mount"
+[[ -z "$(bash "$MIGRATE" "$TMP/cgroup.yml")" ]] || fail "second cgroup run must be a no-op"
+
 # A descriptor rendered before the restart fix: readiness probe on the API,
 # `on-failure` restarts, and no tmpfs to migrate.
 cat >"$TMP/restart.yml" <<'YAML'
