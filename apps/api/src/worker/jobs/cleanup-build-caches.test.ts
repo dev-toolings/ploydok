@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { Db } from "@ploydok/db"
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test"
 import { mkdtemp, mkdir, rm, stat, utimes, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import {
+  buildCacheRetention,
   cleanupBuildCaches,
   pruneBuildKitCache,
   stopCleanupBuildCachesCron,
@@ -155,6 +157,38 @@ describe("cleanupBuildCaches", () => {
         "until=24h",
         "--reserved-space",
         "5GB",
+      ],
+      { stdout: "pipe", stderr: "pipe" }
+    )
+  })
+
+  it("empties the cache only when no app is left", async () => {
+    const dbWith = (rows: { id: string }[]) =>
+      ({
+        select: () => ({ from: () => ({ limit: async () => rows }) }),
+      }) as unknown as Db
+    expect(await buildCacheRetention(dbWith([{ id: "app" }]))).toEqual({})
+
+    const spawn = mock(() => ({
+      stdout: new Response("Total: 42B\n").body!,
+      stderr: new Response("").body!,
+      exited: Promise.resolve(0),
+    }))
+    await pruneBuildKitCache({
+      ...(await buildCacheRetention(dbWith([]))),
+      address: "tcp://buildkitd:1234",
+      spawn,
+    })
+    expect(spawn).toHaveBeenCalledWith(
+      [
+        "buildctl",
+        "--addr",
+        "tcp://buildkitd:1234",
+        "prune",
+        "--keep-duration",
+        "0h",
+        "--keep-storage",
+        "0",
       ],
       { stdout: "pipe", stderr: "pipe" }
     )

@@ -2,6 +2,8 @@
 import { lstat, readdir, rm } from "node:fs/promises"
 import type { Stats } from "node:fs"
 import path from "node:path"
+import { apps } from "@ploydok/db"
+import type { Db } from "@ploydok/db"
 import { env } from "../../env"
 import { childLogger } from "../../logger"
 import { buildxBuilderName } from "../buildkit"
@@ -134,6 +136,15 @@ export async function cleanupBuildCaches(
   }
 
   return result
+}
+
+/** The warm share only speeds up the next build of an existing app. Without any
+ * app, nothing can reuse the cache, so a cleanup empties it. */
+export async function buildCacheRetention(
+  db: Db
+): Promise<{ keepDuration?: string; keepStorage?: string }> {
+  const [app] = await db.select({ id: apps.id }).from(apps).limit(1)
+  return app ? {} : { keepDuration: "0h", keepStorage: "0m" }
 }
 
 export async function pruneBuildKitCache(opts?: {

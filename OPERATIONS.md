@@ -440,7 +440,7 @@ Ploydok frees disk space on its own. Every limit follows the size of the disk:
 
 | What | Limit |
 | --- | --- |
-| Build cache (BuildKit) | 15% of the disk, less when under 20% is free. 5% when unused for seven days |
+| Build cache (BuildKit) | 15% of the disk, less when under 20% is free. 5% when unused for seven days. Emptied by the nightly cleanup when no application is left |
 | Application images (registry) | 3 per application, or its own setting. 1 when a build starts above 80% |
 | Platform images (registry) | The running version and the one it replaced |
 | Layers of removed images (registry) | Freed every night at 23:50 and 04:00 UTC, above 75%, or from the Disk page. Never while an image is published |
