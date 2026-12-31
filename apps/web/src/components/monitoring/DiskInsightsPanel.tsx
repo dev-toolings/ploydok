@@ -45,12 +45,20 @@ export function reclaimedBytes(job: DiskJobStatus | undefined): number | null {
   const result = job?.result
   if (!result) return null
   if ("spaceReclaimedBytes" in result) return result.spaceReclaimedBytes
+  if ("bytesFreed" in result) return result.bytesFreed
   if ("imagesSpaceReclaimedBytes" in result)
     return (
       result.imagesSpaceReclaimedBytes +
       result.builderCacheSpaceReclaimedBytes +
       result.localCacheSpaceReclaimedBytes
     )
+  if ("docker" in result && result.docker["status"] !== "skipped_active_builds")
+    return [
+      result.docker["imagesSpaceReclaimedBytes"],
+      result.docker["builderCacheSpaceReclaimedBytes"],
+      result.localCaches["removedBytes"],
+      result.registry?.["freedBytes"],
+    ].reduce<number>((sum, bytes) => sum + Number(bytes ?? 0), 0)
   return null
 }
 

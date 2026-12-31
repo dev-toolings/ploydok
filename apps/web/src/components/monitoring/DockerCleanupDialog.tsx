@@ -56,9 +56,10 @@ export function DockerCleanupDialog({
   const [picked, setPicked] = React.useState<ReadonlySet<string>>(new Set())
 
   const candidates = usage?.cleanupCandidates ?? null
+  const registryBytes = usage?.registryReclaimableBytes ?? null
   const items = React.useMemo(
-    () => (candidates ? toItems(candidates, t) : []),
-    [candidates, t]
+    () => (candidates ? toItems(candidates, registryBytes, t) : []),
+    [candidates, registryBytes, t]
   )
   const names = new Map(items.map((item) => [item.key, item.name]))
   const isBlocked = (item: CleanupItem, keys: ReadonlySet<string>) =>
@@ -341,6 +342,7 @@ function Checkbox({
 
 function toItems(
   candidates: Array<CleanupCandidate>,
+  registryBytes: number | null,
   t: ReturnType<typeof useTranslation<"monitoring">>["t"]
 ): Array<CleanupItem> {
   const caches: Array<CleanupItem> = []
@@ -364,6 +366,7 @@ function toItems(
       blockedBy: candidate.blockedBy.map(containerKey),
     })
   }
+  caches.push(cacheItem("registry", registryBytes, t))
   // Ploydok's own caches live outside Docker's inventory and have no size.
   caches.push(cacheItem("local", null, t), cacheItem("buildkit", null, t))
   return [...items, ...caches]
