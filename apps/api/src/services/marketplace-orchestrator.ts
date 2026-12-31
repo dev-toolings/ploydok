@@ -989,6 +989,7 @@ export async function removeServiceRuntime(
     try {
       await agent.servicePurge({
         serviceId,
+        databaseId: "",
         volumeRoot: serviceVolumeRoot(svc),
         images: serviceImages(svc),
       })

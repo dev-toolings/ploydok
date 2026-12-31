@@ -2,8 +2,7 @@
 import { and, eq, inArray, ne } from "drizzle-orm"
 import { apps, databases, preview_deployments, services } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
-import { isNotFound, toAgentError } from "../agent"
-import { removeDatabasePublicProxy } from "../databases/spawner"
+import { removeDatabaseRuntime } from "../databases/teardown"
 import { getSharedAgent } from "../debug/singletons"
 import {
   removeAppRuntime,
@@ -25,6 +24,7 @@ export async function removeOrganizationRuntime(
   const agent = getSharedAgent()
   const purgeAppIds: string[] = []
   const eraseServices: Array<() => Promise<void>> = []
+  const eraseDatabases: Array<() => Promise<void>> = []
   const appIds = db
     .select({ id: apps.id })
     .from(apps)
@@ -60,12 +60,7 @@ export async function removeOrganizationRuntime(
     eraseServices.push(await removeServiceRuntime({ db, agent }, userId, id))
   }
   const managed = await db
-    .select({
-      id: databases.id,
-      container_id: databases.container_id,
-      public_enabled: databases.public_enabled,
-      exposure_mode: databases.exposure_mode,
-    })
+    .select()
     .from(databases)
     .where(
       and(
@@ -74,30 +69,12 @@ export async function removeOrganizationRuntime(
       )
     )
   for (const row of managed) {
-    await removeDatabasePublicProxy(row)
-    if (!row.container_id) continue
-    const containerId = row.container_id
-    try {
-      await agent.containerStop({ containerId, timeoutSeconds: 10 })
-    } catch (error) {
-      if (isNotFound(toAgentError(error))) continue
-      // Docker can reject stop for an already stopped container. A normal
-      // (non-forced) remove below must still succeed or the deletion fails.
-    }
-    try {
-      // As for DELETE /databases/:id, never recursively erase host bind mounts.
-      await agent.containerRemove({
-        containerId,
-        force: false,
-        removeVolumes: false,
-      })
-    } catch (error) {
-      if (!isNotFound(toAgentError(error))) throw error
-    }
+    eraseDatabases.push(await removeDatabaseRuntime(db, row))
   }
 
   return async () => {
     for (const erase of eraseServices) await erase()
+    for (const erase of eraseDatabases) await erase()
     for (const id of purgeAppIds) {
       const failed = Object.entries(await purgeAppStorage(id))
         .filter(([, step]) => !step.ok)

@@ -488,6 +488,7 @@ describe("deleteService", () => {
     const { agent, outcome } = await deleteWith(running, {})
     expect(outcome).toBe("deleted")
     expect(agent.servicePurge).toHaveBeenCalledWith({
+      databaseId: "",
       serviceId: "svc-1",
       volumeRoot: "/var/lib/ploydok/volumes/ploydok-svc-svc-1",
       images: ["redis:7", "nginx:1"],
@@ -500,6 +501,7 @@ describe("deleteService", () => {
     const { agent } = await deleteWith(service, {}, { swarm })
     expect(swarm.serviceRemove).toHaveBeenCalledTimes(1)
     expect(agent.servicePurge).toHaveBeenCalledWith({
+      databaseId: "",
       serviceId: "svc-1",
       volumeRoot: "/var/lib/ploydok/volumes/tmp-svc-svc-1-pb",
       images: [],

@@ -441,15 +441,21 @@ Ploydok frees disk space on its own. Every limit follows the size of the disk:
 | What | Limit |
 | --- | --- |
 | Build cache (BuildKit) | 15% of the disk, less when under 20% is free. 5% when unused for seven days. Emptied by the nightly cleanup when no application is left |
-| Application images (registry) | 3 per application, or its own setting. 1 when a build starts above 80% |
+| Application images (registry) | 3 per application, or its own setting. 1 when a build starts above 80%. The version online and the one a rollback returns to always stay |
 | Platform images (registry) | The running version and the one it replaced |
 | Layers of removed images (registry) | Freed every night at 23:50 and 04:00 UTC, above 75%, or from the Disk page. Never while an image is published |
-| Unused images, containers and networks | Removed every night at 23:50 UTC, and within minutes above 75% |
+| Unused images, containers and networks | Removed about ten minutes after an update, after an application deletion, every night at 23:50 UTC, and within minutes above 75%. A pass that a build prevented is tried again every five minutes |
 | Container logs | 3 files of 10 MB per container created by the agent |
 | New builds | Refused above 80% when the cleanup did not free enough |
 
-Volumes and backups are never removed. `PLOYDOK_DOCKER_CLEANUP_ENABLED=off`
-stops the nightly and the 75% cleanup. They run by default on a server only.
+No cleanup ever removes volumes, data folders or backups. Deleting a managed
+database is different: once confirmed, it erases the data folder of that
+database at once and for good. Its backup files stay. When the folder cannot be
+erased, the database stays listed and the deletion can be requested again.
+Folders left by databases deleted with an older version are not removed: compare
+`/var/lib/ploydok/volumes` with the listed databases before erasing one by hand.
+`PLOYDOK_DOCKER_CLEANUP_ENABLED=off` stops every automatic cleanup. They run by
+default on a server only.
 
 The installer and `ploydok-cli upgrade` set Swarm task history to two tasks per
 slot (the current task and one previous task), preserving recent diagnostics

@@ -26,6 +26,7 @@ import type { Db } from "@ploydok/db"
 import type { Agent } from "../../agent"
 import { getSharedAgent } from "../../debug/singletons"
 import { dockerCleanupGate, lockAppLeases } from "../app-deploy-lock"
+import { rollbackImages } from "../app-lifecycle"
 import { GateLostError, withGate, type Fence } from "../build-cleanup-gate"
 import { childLogger } from "../../logger"
 import { imageRepoForApp } from "../../services/runtime-containers"
@@ -335,7 +336,8 @@ function tagOf(image: string): string {
  * Identify images that must never be deleted by GC for a given app:
  *   - the image of the build that is online
  *   - the images its containers run, whatever the database recorded
- *   - the latest succeeded build (so a rollback always has a fallback)
+ *   - the latest succeeded build
+ *   - the build a rollback would put back online
  *   - the image of the deployment, restart or rollback in progress
  *
  * A null result defers the repo when the Swarm revision is ambiguous.
@@ -379,9 +381,10 @@ async function loadImageProtection(
     )
   for (const { image_tag } of active) if (image_tag) protect(image_tag)
 
-  const build = await createRunningBuildLookup(db, {
+  const runningBuild = createRunningBuildLookup(db, {
     listContainers: async () => inventory,
-  })(runtime)
+  })
+  const build = await runningBuild(runtime)
   if (build?.image_tag) {
     protect(build.image_tag)
   } else if (
@@ -393,8 +396,8 @@ async function loadImageProtection(
     return null
   }
 
-  // Latest succeeded build (rollback safety net). Filter on status so a
-  // pending/failed build can't shadow the real rollback target.
+  // Latest succeeded build. Filter on status so a pending/failed build can't
+  // shadow it.
   const latestSucceeded = await db
     .select({ image_tag: builds.image_tag })
     .from(builds)
@@ -408,6 +411,8 @@ async function loadImageProtection(
     .limit(1)
   const latestImage = latestSucceeded[0]?.image_tag
   if (latestImage) protect(latestImage)
+  // Often the build online itself: the one before it is what a rollback needs.
+  for (const image of await rollbackImages(db, runtime, runningBuild)) protect(image)
 
   return (image) =>
     digests.has(image.digest) ||

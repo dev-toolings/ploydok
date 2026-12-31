@@ -1911,26 +1911,17 @@ impl Agent for AgentService {
 
     // ── DockerCleanup ───────────────────────────────────────────────────────
     //
-    // Fixed policy, deliberately not a generic Docker command endpoint. Docker
-    // itself protects every image a container references, running or kept
-    // stopped; volumes are never passed to any prune operation.
+    // Fixed policy, deliberately not a generic Docker command endpoint. Images
+    // of a container, running or kept stopped, and of a Swarm service stay;
+    // volumes are never passed to any prune operation.
     async fn docker_cleanup(
         &self,
         _request: Request<DockerCleanupRequest>,
     ) -> Result<Response<DockerCleanupResponse>, Status> {
         let stopped_containers_deleted = cleanup::remove_stopped_containers(&self.docker).await?;
 
-        let mut image_filters = HashMap::new();
-        // `dangling=false` is Docker's equivalent of `image prune --all`: it
-        // includes tagged images that are no longer referenced by a container.
-        image_filters.insert("dangling".to_string(), vec!["false".to_string()]);
-        let images = self
-            .docker
-            .prune_images(Some(PruneImagesOptions {
-                filters: Some(image_filters),
-            }))
-            .await
-            .map_err(|e| bollard_err("prune_images", e))?;
+        let (unused_images_deleted, images_space_reclaimed_bytes) =
+            cleanup::remove_unused_images(&self.docker).await?;
 
         let builder_reclaimed = prune_docker_build_cache().await?;
 
@@ -1943,8 +1934,8 @@ impl Agent for AgentService {
         );
         Ok(Response::new(DockerCleanupResponse {
             stopped_containers_deleted,
-            unused_images_deleted: images.images_deleted.map(|v| v.len() as i32).unwrap_or(0),
-            images_space_reclaimed_bytes: images.space_reclaimed.unwrap_or(0),
+            unused_images_deleted,
+            images_space_reclaimed_bytes,
             builder_cache_space_reclaimed_bytes: builder_reclaimed,
             unused_networks_deleted,
         }))
@@ -2988,7 +2979,11 @@ impl Agent for AgentService {
         let result = purge::run(&self.docker, &req).await;
         audit(
             "service_purge",
-            &req.service_id,
+            if req.database_id.is_empty() {
+                &req.service_id
+            } else {
+                &req.database_id
+            },
             result.as_ref().map(|_| ()).map_err(|e| e.message()),
         );
         Ok(Response::new(ServicePurgeResponse {
