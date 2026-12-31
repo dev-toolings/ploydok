@@ -11,7 +11,11 @@ import { Badge } from "@workspace/ui/components/badge"
 import { Switch } from "@workspace/ui/components/switch"
 import { Label } from "@workspace/ui/components/label"
 import { Skeleton } from "@workspace/ui/components/skeleton"
-import { useCloudflareAction, useDnsRecords } from "../../lib/cloudflare"
+import {
+  cloudflareMessage,
+  useCloudflareAction,
+  useDnsRecords,
+} from "../../lib/cloudflare"
 import {
   Dialog,
   DialogContent,
@@ -20,8 +24,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../i18n/dialog"
+import { DeleteDialog } from "../i18n/delete-dialog"
 import { ShellPanel } from "../layout/AppShell"
-import { Choice, Confirmation, Problem, TextField } from "./Controls"
+import { Choice, Problem, TextField } from "./Controls"
 import type { CloudflareDnsRecord, CloudflareZone } from "@ploydok/shared"
 
 type DnsProps = { org: string; zone: CloudflareZone }
@@ -67,33 +72,31 @@ function RecordDialog({
   })
   if (editor.kind === "delete")
     return (
-      <Confirmation
-        title={t("deleteDns", { name: editor.item.name })}
+      <DeleteDialog
+        kind="dnsRecord"
+        name={editor.item.name}
         description={t("deleteDnsHint", {
           type: editor.item.type,
           zone: zone.name,
         })}
-        confirm={t("common:delete")}
-        destructive
-        pending={mutation.isPending}
-        error={mutation.error}
-        onClose={close}
+        open
+        onOpenChange={(open) => {
+          if (!open) close()
+        }}
+        errorMessage={cloudflareMessage}
         onConfirm={() =>
-          mutation.mutate(
-            {
-              method: "DELETE",
-              path,
-              body: original!,
-              success: "recordRemoved",
-            },
-            { onSuccess: close }
-          )
+          mutation.mutateAsync({
+            method: "DELETE",
+            path,
+            body: original!,
+            success: "recordRemoved",
+          })
         }
       >
         <p className="max-h-36 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs break-all">
           {editor.item.content}
         </p>
-      </Confirmation>
+      </DeleteDialog>
     )
   const submit = (event: React.FormEvent) => {
     event.preventDefault()

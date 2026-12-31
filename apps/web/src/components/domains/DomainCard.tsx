@@ -4,7 +4,6 @@ import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
   RiCloudLine,
-  RiDeleteBinLine,
   RiExternalLinkLine,
   RiFileCopyLine,
   RiLoopRightLine,
@@ -14,6 +13,7 @@ import {
 import { toast } from "sonner"
 import { copyToClipboard, notifyCopyFailed } from "../../lib/clipboard"
 import { ConfirmIconButton } from "./ConfirmIconButton"
+import { DeleteAddressButton } from "./DeleteAddressButton"
 import type * as React from "react"
 import type { Domain, DomainAccess, TlsStatus } from "../../lib/domains"
 
@@ -183,16 +183,10 @@ export function DomainCard({
             />
           )}
 
-          <ConfirmIconButton
-            destructive
+          <DeleteAddressButton
             hostname={domain.hostname}
             cdn={cdn}
             lockReason={lockReason}
-            label={t("domains.removeDomain")}
-            icon={<RiDeleteBinLine className="size-4" aria-hidden="true" />}
-            title={t("domains.removeConfirm")}
-            description={t("domains.removeHint", { hostname: domain.hostname })}
-            action={t("domains.remove")}
             loading={isDeleting}
             onConfirm={() => onDelete(domain.id)}
           />

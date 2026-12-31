@@ -46,12 +46,6 @@
       "probes": "Run health probes"
     }
   },
-  "delete": {
-    "title": "Delete database",
-    "confirm": "Type {{name}} to confirm.",
-    "confirmation": "Confirmation",
-    "deleting": "Deleting…"
-  },
   "link": {
     "title": "Link database",
     "description": "Inject database connection variables into this app at deploy time.",

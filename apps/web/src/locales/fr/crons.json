@@ -138,8 +138,7 @@
     "logsPending": "La sortie apparaîtra à la fin de l’exécution.",
     "noLogs": "Cette exécution n’a rien écrit.",
     "deleteTitle": "Supprimer le cron",
-    "deleteHint": "Le cron et tout son historique seront supprimés définitivement.",
-    "deleteConfirm": "Supprimer {{name}} ?"
+    "deleteHint": "Le cron et tout son historique seront supprimés définitivement."
   },
   "cronField_minute": "Minute",
   "cronField_hour": "Heure",

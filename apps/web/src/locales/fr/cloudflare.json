@@ -79,7 +79,7 @@
   "editNamed": "Modifier {{name}}",
   "editDns": "Modifier l’enregistrement DNS",
   "deleteDns": "Supprimer {{name}} ?",
-  "deleteDnsHint": "Retirer cet enregistrement {{type}} de {{zone}} ? Les services qui en dépendent risquent de devenir indisponibles.",
+  "deleteDnsHint": "Cet enregistrement {{type}} appartient à {{zone}}. Les services qui en dépendent risquent de devenir indisponibles.",
   "addDns": "Ajouter un enregistrement",
   "dnsScope": "Les modifications concernent {{zone}}.",
   "recordSaved": "Enregistrement DNS enregistré.",
@@ -161,27 +161,23 @@
     "new": "Créer un tunnel",
     "manual": "Installer un connecteur existant",
     "route": "Publier via {{name}}",
-    "remove": "Retirer une route de {{name}}",
     "install": "Installer un connecteur pour {{name}}",
     "start": "Démarrer {{name}}",
-    "stop": "Arrêter {{name}}",
-    "delete": "Supprimer {{name}} ?"
+    "stop": "Arrêter {{name}}"
   },
   "tunnelHint": {
     "new": "Cloudflare créera un tunnel sans route publique. Vous choisissez où exécuter le connecteur.",
     "manual": "Installez cloudflared {{version}} comme service local géré. Utilisez le jeton d’un tunnel géré à distance. Aucun jeton API n’est requis.",
     "route": "Dirigez un nom d’hôte public vers une application en marche. Réutiliser le même nom modifie sa route.",
-    "remove": "Retirez la route de {{host}}. L’enregistrement DNS restera en place sauf demande explicite ci-dessous.",
+    "remove": "L’enregistrement DNS de {{host}} reste en place, sauf si vous demandez sa suppression ci-dessous.",
     "install": "Démarrer cloudflared {{version}} sur le réseau Docker privé de cet espace ? Cela ajoute un connecteur sur cet hôte.",
     "start": "Redémarrer le connecteur local de {{name}} ?",
-    "stop": "L’arrêt de ce connecteur peut interrompre toutes les routes s’il s’agit de la dernière réplique.",
-    "delete": "Le tunnel Cloudflare et son connecteur local seront supprimés définitivement. Les enregistrements DNS existants sont conservés."
+    "stop": "L’arrêt de ce connecteur peut interrompre toutes les routes s’il s’agit de la dernière réplique."
   },
   "tunnelSubmit": {
     "new": "Créer le tunnel",
     "manual": "Installer le connecteur",
-    "route": "Publier la route",
-    "delete": "Supprimer le tunnel"
+    "route": "Publier la route"
   },
   "connectorChanged": "Action demandée sur le connecteur.",
   "tunnelCreated": "Tunnel créé sans connecteur local.",
@@ -201,7 +197,6 @@
   "accessHint": "Créez d’abord une application Access et sa politique pour cet hôte. Le connecteur vérifiera les jetons Access.",
   "publicHint": "Un enregistrement DNS proxifié sera créé. Cette URL sera publique sauf restriction d’accès.",
   "accessLink": "Ouvrir Zero Trust",
-  "confirmName": "Saisissez {{name}} pour confirmer",
   "tunnelName": "Nom",
   "nameHint": "Lettres minuscules, chiffres et tirets.",
   "connectorToken": "Jeton du tunnel",

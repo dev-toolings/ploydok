@@ -16,8 +16,6 @@
   "stop": "Arrêter",
   "delete": "Supprimer",
   "deleting": "Suppression…",
-  "deleteTitle": "Supprimer {{name}}",
-  "deleteBody": "Cette action est irréversible. Les conteneurs, leurs volumes et toutes leurs données, les fichiers de configuration et les secrets sont effacés. Les images sont supprimées si rien d’autre ne les utilise. Saisissez {{expected}} pour confirmer.",
   "installedOn": "Installé le {{date}}",
   "empty": "Aucun service installé",
   "emptyHint": "Allez sur la",

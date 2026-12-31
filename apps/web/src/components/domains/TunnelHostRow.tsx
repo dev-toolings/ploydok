@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useTranslation } from "react-i18next"
 import {
-  RiDeleteBinLine,
   RiExternalLinkLine,
   RiLoopRightLine,
   RiServerLine,
@@ -14,6 +13,7 @@ import {
   useUnpublishTunnel,
 } from "../../lib/domains"
 import { ConfirmIconButton } from "./ConfirmIconButton"
+import { DeleteAddressButton } from "./DeleteAddressButton"
 import { AccessBadge } from "./DomainCard"
 import type * as React from "react"
 import type { DomainAccessRow } from "../../lib/domains"
@@ -93,14 +93,9 @@ export function TunnelHostRow({
                 }
               />
             )}
-            <ConfirmIconButton
+            <DeleteAddressButton
               {...locked}
-              destructive
-              label={t("domains.removeDomain")}
-              icon={<RiDeleteBinLine className="size-4" aria-hidden="true" />}
-              title={t("domains.tunnel.removeTitle")}
-              description={t("domains.tunnel.removeHint", { hostname })}
-              action={t("domains.remove")}
+              description={t("domains.tunnel.removeHint")}
               loading={unpublish.isPending}
               onConfirm={() => unpublish.mutate({ hostname, removeCdn: cdn })}
             />

@@ -46,12 +46,6 @@
       "probes": "Exécuter les sondes de santé"
     }
   },
-  "delete": {
-    "title": "Supprimer la base",
-    "confirm": "Saisissez {{name}} pour confirmer.",
-    "confirmation": "Confirmation",
-    "deleting": "Suppression…"
-  },
   "link": {
     "title": "Lier une base",
     "description": "Injecte les variables de connexion dans cette application au moment du déploiement.",

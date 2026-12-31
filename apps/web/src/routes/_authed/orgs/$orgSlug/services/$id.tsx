@@ -11,19 +11,11 @@ import {
   RiStopLine,
 } from "@remixicon/react"
 import { Button } from "@workspace/ui/components/button"
-import { Input } from "@workspace/ui/components/input"
 import { formatTemplateVersion } from "@ploydok/shared"
 import { useTranslation } from "react-i18next"
 import { createPageHead } from "../../../../../lib/page-metadata"
 import { copyToClipboard, notifyCopyFailed } from "../../../../../lib/clipboard"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "../../../../../components/i18n/dialog"
+import { DeleteDialog } from "../../../../../components/i18n/delete-dialog"
 import {
   ShellPage,
   ShellPanel,
@@ -128,7 +120,7 @@ function ServiceDetailPage(): React.JSX.Element {
         </div>
       </div>
 
-      <DeleteDialog
+      <DeleteServiceDialog
         open={deleteOpen}
         serviceName={service.name}
         serviceId={id}
@@ -398,7 +390,7 @@ function GeneratedEnvPanel({
   )
 }
 
-function DeleteDialog({
+function DeleteServiceDialog({
   open,
   serviceName,
   serviceId,
@@ -409,55 +401,27 @@ function DeleteDialog({
   serviceId: string
   onClose: () => void
 }): React.JSX.Element {
-  const { t } = useTranslation("services")
   const router = useRouter()
   const { orgSlug } = Route.useParams()
   const deleteService = useDeleteService()
-  const [confirm, setConfirm] = React.useState("")
-  const expected = `delete ${serviceName}`
-
-  const handleDelete = async (): Promise<void> => {
-    await deleteService.mutateAsync({ id: serviceId, name: serviceName })
-    onClose()
-    await router.navigate({
-      to: "/orgs/$orgSlug/services",
-      params: { orgSlug },
-    })
-  }
 
   return (
-    <Dialog open={open} onOpenChange={(o) => (!o ? onClose() : undefined)}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{t("deleteTitle", { name: serviceName })}</DialogTitle>
-          <DialogDescription>{t("deleteBody", { expected })}</DialogDescription>
-        </DialogHeader>
-        <Input
-          value={confirm}
-          onChange={(e) => setConfirm(e.target.value)}
-          placeholder={expected}
-          className="font-mono text-sm"
-        />
-        <DialogFooter className="gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={onClose}
-            disabled={deleteService.isPending}
-          >
-            {t("common:cancel")}
-          </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            onClick={() => void handleDelete()}
-            loading={deleteService.isPending}
-            disabled={confirm !== expected}
-          >
-            {deleteService.isPending ? t("deleting") : t("delete")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <DeleteDialog
+      kind="service"
+      name={serviceName}
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose()
+      }}
+      // The mutation reports its own failure.
+      errorMessage={() => null}
+      onConfirm={async () => {
+        await deleteService.mutateAsync({ id: serviceId, name: serviceName })
+        await router.navigate({
+          to: "/orgs/$orgSlug/services",
+          params: { orgSlug },
+        })
+      }}
+    />
   )
 }

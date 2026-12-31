@@ -79,7 +79,7 @@
   "editNamed": "Edit {{name}}",
   "editDns": "Edit DNS record",
   "deleteDns": "Delete {{name}}?",
-  "deleteDnsHint": "Remove this {{type}} record from {{zone}}? Services using it may become unavailable.",
+  "deleteDnsHint": "This {{type}} record belongs to {{zone}}. Services that use it may become unavailable.",
   "addDns": "Add record",
   "dnsScope": "Changes apply to {{zone}}.",
   "recordSaved": "DNS record saved.",
@@ -161,27 +161,23 @@
     "new": "Create tunnel",
     "manual": "Install an existing connector",
     "route": "Publish through {{name}}",
-    "remove": "Remove route from {{name}}",
     "install": "Install a connector for {{name}}",
     "start": "Start {{name}}",
-    "stop": "Stop {{name}}",
-    "delete": "Delete {{name}}?"
+    "stop": "Stop {{name}}"
   },
   "tunnelHint": {
     "new": "Cloudflare will create a tunnel with no public routes. You decide where to run the connector.",
     "manual": "Install cloudflared {{version}} as a local managed service. Use a remotely managed tunnel token from Cloudflare. No API token is needed.",
     "route": "Route a public hostname to a running application. Reusing the same hostname updates its route.",
-    "remove": "Remove the route for {{host}}. Its DNS record will remain unless you select removal below.",
+    "remove": "The DNS record of {{host}} stays in place unless you choose to delete it below.",
     "install": "Start cloudflared {{version}} in this workspace’s private Docker network? This adds a connector on this host.",
     "start": "Restart the local connector for {{name}}?",
-    "stop": "Stopping this connector can interrupt all routes if it is the last replica.",
-    "delete": "This permanently removes the tunnel in Cloudflare and its local connector. Existing DNS records are kept."
+    "stop": "Stopping this connector can interrupt all routes if it is the last replica."
   },
   "tunnelSubmit": {
     "new": "Create tunnel",
     "manual": "Install connector",
-    "route": "Publish route",
-    "delete": "Delete tunnel"
+    "route": "Publish route"
   },
   "connectorChanged": "Connector action requested.",
   "tunnelCreated": "Tunnel created without a local connector.",
@@ -201,7 +197,6 @@
   "accessHint": "Create an Access application and policy for this hostname first. The connector will verify Access tokens.",
   "publicHint": "This creates a proxied DNS record. Anyone may reach this URL unless you restrict access.",
   "accessLink": "Open Zero Trust",
-  "confirmName": "Type {{name}} to confirm",
   "tunnelName": "Name",
   "nameHint": "Lowercase letters, digits and hyphens.",
   "connectorToken": "Tunnel token",

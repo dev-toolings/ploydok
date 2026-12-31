@@ -12,7 +12,6 @@ import {
   AlertDialogTrigger,
 } from "@workspace/ui/components/alert-dialog"
 import { Button } from "@workspace/ui/components/button"
-import { cn } from "@workspace/ui/lib/utils"
 import { CdnRemovalAlert } from "./CdnRemovalAlert"
 import type * as React from "react"
 
@@ -24,7 +23,6 @@ export function ConfirmIconButton({
   title,
   description,
   action,
-  destructive = false,
   cdn = false,
   loading,
   lockReason,
@@ -36,7 +34,6 @@ export function ConfirmIconButton({
   title: string
   description: string
   action: string
-  destructive?: boolean
   /** The CDN of the app uses this hostname: warn that it goes away too. */
   cdn?: boolean
   loading?: boolean
@@ -50,9 +47,6 @@ export function ConfirmIconButton({
         <Button
           size="icon-sm"
           variant="ghost"
-          className={cn(
-            destructive && "text-destructive hover:text-destructive"
-          )}
           loading={loading}
           disabled={Boolean(lockReason)}
           title={lockReason ?? label}
@@ -70,19 +64,9 @@ export function ConfirmIconButton({
         <AlertDialogFooter>
           <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
           <AlertDialogAction
-            className={cn(
-              destructive &&
-                "bg-destructive bg-none text-white hover:bg-destructive/90 hover:bg-none active:bg-none"
-            )}
             onClick={onConfirm}
           >
-            {cdn
-              ? t(
-                  destructive
-                    ? "apps:domains.removeWithCdn"
-                    : "apps:domains.switchWithCdn"
-                )
-              : action}
+            {cdn ? t("apps:domains.switchWithCdn") : action}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

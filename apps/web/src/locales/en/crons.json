@@ -138,8 +138,7 @@
     "logsPending": "The output appears when the run ends.",
     "noLogs": "This run wrote nothing.",
     "deleteTitle": "Delete cron",
-    "deleteHint": "The cron and its whole history will be permanently deleted.",
-    "deleteConfirm": "Delete {{name}}?"
+    "deleteHint": "The cron and its whole history will be permanently deleted."
   },
   "cronField_minute": "Minute",
   "cronField_hour": "Hour",

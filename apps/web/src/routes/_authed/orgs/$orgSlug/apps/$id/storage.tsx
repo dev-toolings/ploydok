@@ -24,6 +24,7 @@ import { Label } from "@workspace/ui/components/label"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { createPageHead } from "../../../../../../lib/page-metadata"
 import { BackupConfigPanel } from "../../../../../../components/databases/BackupConfigPanel"
+import { DeleteDialog } from "../../../../../../components/i18n/delete-dialog"
 import { BackupsList } from "../../../../../../components/databases/BackupsList"
 import {
   useAppVolumes,
@@ -366,6 +367,7 @@ function VolumePanel({
   const { t } = useTranslation(["apps", "common"])
   const updateVolume = useUpdateAppVolume(appId)
   const deleteVolume = useDeleteAppVolume(appId)
+  const [deleting, setDeleting] = React.useState(false)
   const backupNow = useTargetBackupNow({
     kind: "app-volume",
     appId,
@@ -446,12 +448,20 @@ function VolumePanel({
               variant="ghost"
               size="sm"
               className="gap-1.5 text-destructive hover:text-destructive"
-              onClick={() => deleteVolume.mutate(volume.id)}
-              loading={deleteVolume.isPending}
+              onClick={() => setDeleting(true)}
             >
               <RiDeleteBinLine className="size-3.5" aria-hidden="true" />
               Delete
             </Button>
+            <DeleteDialog
+              kind="volume"
+              name={volume.name}
+              open={deleting}
+              onOpenChange={setDeleting}
+              // The mutation reports its own failure.
+              errorMessage={() => null}
+              onConfirm={() => deleteVolume.mutateAsync(volume.id)}
+            />
           </div>
         </div>
 

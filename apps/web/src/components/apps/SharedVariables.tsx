@@ -23,6 +23,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../i18n/dialog"
+import { DeleteDialog } from "../i18n/delete-dialog"
 import { apiFetch } from "../../lib/api"
 import { projectPath } from "../../lib/application-projects"
 import { LocalDateTime } from "../../lib/time-zone"
@@ -109,7 +110,6 @@ export default function SharedVariables({
       </div>
     )
   const variables = query.data.variables
-  const removing = dialog?.kind === "delete"
   const duplicate =
     dialog?.kind === "create" &&
     variables.some(
@@ -205,7 +205,16 @@ export default function SharedVariables({
           </ShellPanel>
         )
       })}
-      {dialog && (
+      <DeleteDialog
+        kind="variable"
+        name={dialog?.kind === "delete" ? dialog.key : ""}
+        open={dialog?.kind === "delete"}
+        onOpenChange={(v) => {
+          if (!v) setDialog(null)
+        }}
+        onConfirm={() => (dialog ? change.mutateAsync(dialog) : undefined)}
+      />
+      {dialog && dialog.kind !== "delete" && (
         <Dialog
           open
           onOpenChange={(v) => {
@@ -259,21 +268,19 @@ export default function SharedVariables({
                   )}
                 </div>
               )}
-              {!removing && (
-                <div className="grid gap-2">
-                  <Label htmlFor="shared-value">{t("variables.value")}</Label>
-                  <Input
-                    ref={input}
-                    id="shared-value"
-                    name="value"
-                    className="font-mono"
-                    type="password"
-                    autoComplete="new-password"
-                    maxLength={16384}
-                    required
-                  />
-                </div>
-              )}
+              <div className="grid gap-2">
+                <Label htmlFor="shared-value">{t("variables.value")}</Label>
+                <Input
+                  ref={input}
+                  id="shared-value"
+                  name="value"
+                  className="font-mono"
+                  type="password"
+                  autoComplete="new-password"
+                  maxLength={16384}
+                  required
+                />
+              </div>
               {change.error && (
                 <p role="alert" className="text-sm text-destructive">
                   {change.error.message}
@@ -290,11 +297,10 @@ export default function SharedVariables({
                 </Button>
                 <Button
                   type="submit"
-                  variant={removing ? "destructive" : "default"}
                   loading={change.isPending}
                   disabled={!dialog.key || duplicate}
                 >
-                  {t(removing ? "common:delete" : "common:save")}
+                  {t("common:save")}
                 </Button>
               </DialogFooter>
             </form>

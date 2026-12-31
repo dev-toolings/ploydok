@@ -14,6 +14,7 @@ import { Input } from "@workspace/ui/components/input"
 import { Label } from "@workspace/ui/components/label"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { Textarea } from "@workspace/ui/components/textarea"
+import { DeleteDialog } from "../../../../../components/i18n/delete-dialog"
 import { createPageHead } from "../../../../../lib/page-metadata"
 import {
   createSSOConfig,
@@ -50,6 +51,7 @@ function SSOSettingsPage() {
     scopes: "openid email profile",
   })
 
+  const [deleting, setDeleting] = useState(false)
   const [showSecret, setShowSecret] = useState(false)
   const [testLoading, setTestLoading] = useState(false)
 
@@ -145,38 +147,29 @@ function SSOSettingsPage() {
   }
 
   const handleDelete = async () => {
-    if (
-      !window.confirm("Are you sure you want to delete the SSO configuration?")
-    ) {
-      return
-    }
-
-    setLoading(true)
     setError(null)
-
-    try {
-      if (await deleteSSOConfig(orgSlug)) {
-        setConfig(null)
-        setFormData({
-          issuer: "",
-          client_id: "",
-          client_secret: "",
-          redirect_uri: "",
-          scopes: "openid email profile",
-        })
-        setSuccess("SSO configuration deleted")
-      } else {
-        setError("Failed to delete SSO configuration")
-      }
-    } catch (err) {
-      setError("An error occurred")
-    } finally {
-      setLoading(false)
-    }
+    if (!(await deleteSSOConfig(orgSlug)))
+      throw new Error("Failed to delete SSO configuration")
+    setConfig(null)
+    setFormData({
+      issuer: "",
+      client_id: "",
+      client_secret: "",
+      redirect_uri: "",
+      scopes: "openid email profile",
+    })
+    setSuccess("SSO configuration deleted")
   }
 
   return (
     <div className="space-y-6">
+      <DeleteDialog
+        kind="sso"
+        name={config?.issuer ?? ""}
+        open={deleting}
+        onOpenChange={setDeleting}
+        onConfirm={handleDelete}
+      />
       <div>
         <h1 className="text-xl leading-[26px] font-medium text-foreground">SSO Configuration</h1>
         <p className="mt-2 text-gray-600">
@@ -309,8 +302,7 @@ function SSOSettingsPage() {
                 <Button
                   type="button"
                   variant="destructive"
-                  onClick={handleDelete}
-                  loading={loading}
+                  onClick={() => setDeleting(true)}
                 >
                   Delete
                 </Button>

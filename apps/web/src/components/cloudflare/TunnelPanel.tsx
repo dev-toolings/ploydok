@@ -13,7 +13,11 @@ import {
   CloudflareHostnameSchema,
   cloudflareZoneForHostname,
 } from "@ploydok/shared"
-import { useCloudflareAction, useTunnels } from "../../lib/cloudflare"
+import {
+  cloudflareMessage,
+  useCloudflareAction,
+  useTunnels,
+} from "../../lib/cloudflare"
 import { ShellPanel } from "../layout/AppShell"
 import {
   Dialog,
@@ -23,6 +27,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../i18n/dialog"
+import { DeleteDialog } from "../i18n/delete-dialog"
 import { CdnRemovalAlert } from "../domains/CdnRemovalAlert"
 import { Choice, Confirmation, Problem, TextField } from "./Controls"
 import type {
@@ -73,39 +78,32 @@ export function TunnelDialog({
   const path = "/tunnels/" + (tunnel?.id ?? "")
   const kind = action.kind
   const version = CLOUDFLARED_VERSION
-  const title = t("tunnelAction." + kind, { name: tunnel?.name })
-  const description = t("tunnelHint." + kind, {
-    name: tunnel?.name,
-    version,
-    host: action.kind === "remove" ? action.route.hostname : "",
-  })
   const config = { onSuccess: close }
 
   if (action.kind === "remove") {
     const route = action.route
     return (
-      <Confirmation
-        title={title}
-        description={description}
-        pending={active}
-        error={mutate.error}
-        destructive
-        confirm={t(route.cdn ? "removeRouteCdn" : "removeRoute")}
-        onClose={close}
+      <DeleteDialog
+        kind="route"
+        name={route.hostname}
+        description={t("tunnelHint.remove", { host: route.hostname })}
+        action={route.cdn ? t("removeRouteCdn") : undefined}
+        open
+        onOpenChange={(open) => {
+          if (!open) close()
+        }}
+        errorMessage={cloudflareMessage}
         onConfirm={() =>
-          mutate.mutate(
-            {
-              method: "DELETE",
-              path: path + "/routes/" + route.hostname,
-              body: {
-                confirm: route.hostname,
-                deleteDns,
-                removeCdn: route.cdn,
-              },
-              success: deleteDns ? "routeDeleted" : "routeKeptDns",
+          mutate.mutateAsync({
+            method: "DELETE",
+            path: path + "/routes/" + route.hostname,
+            body: {
+              confirm: route.hostname,
+              deleteDns,
+              removeCdn: route.cdn,
             },
-            config
-          )
+            success: deleteDns ? "routeDeleted" : "routeKeptDns",
+          })
         }
       >
         {route.cdn && <CdnRemovalAlert hostname={route.hostname} />}
@@ -122,9 +120,34 @@ export function TunnelDialog({
         ) : (
           <p className="text-sm text-muted-foreground">{t("dnsRetained")}</p>
         )}
-      </Confirmation>
+      </DeleteDialog>
     )
   }
+
+  if (action.kind === "delete") {
+    return (
+      <DeleteDialog
+        kind="tunnel"
+        name={action.tunnel.name}
+        open
+        onOpenChange={(open) => {
+          if (!open) close()
+        }}
+        errorMessage={cloudflareMessage}
+        onConfirm={() =>
+          mutate.mutateAsync({
+            method: "DELETE",
+            path,
+            body: { confirm: action.tunnel.name },
+            success: "tunnelDeleted",
+          })
+        }
+      />
+    )
+  }
+
+  const title = t("tunnelAction." + kind, { name: tunnel?.name })
+  const description = t("tunnelHint." + kind, { name: tunnel?.name, version })
 
   if (kind === "install" || kind === "start" || kind === "stop") {
     return (
@@ -150,14 +173,12 @@ export function TunnelDialog({
   }
 
   const valid =
-    kind === "delete"
-      ? name === tunnel?.name
-      : kind === "route"
-        ? !!zone &&
-          !!target &&
-          CloudflareHostnameSchema.safeParse(domain).success
-        : /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(name) &&
-          (kind === "new" || token.trim().length >= 20)
+    kind === "route"
+      ? !!zone &&
+        !!target &&
+        CloudflareHostnameSchema.safeParse(domain).success
+      : /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(name) &&
+        (kind === "new" || token.trim().length >= 20)
   const submit = (event: React.FormEvent) => {
     event.preventDefault()
     if (!valid || active) return
@@ -174,16 +195,6 @@ export function TunnelDialog({
             previousOrigin: editing?.origin,
           },
           success: "routeAdded",
-        },
-        config
-      )
-    } else if (kind === "delete") {
-      mutate.mutate(
-        {
-          method: "DELETE",
-          path,
-          body: { confirm: name },
-          success: "tunnelDeleted",
         },
         config
       )
@@ -287,16 +298,12 @@ export function TunnelDialog({
           ) : (
             <>
               <TextField
-                label={
-                  kind === "delete"
-                    ? t("confirmName", { name: tunnel?.name })
-                    : t("tunnelName")
-                }
+                label={t("tunnelName")}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 autoComplete="off"
                 maxLength={63}
-                hint={kind !== "delete" ? t("nameHint") : undefined}
+                hint={t("nameHint")}
                 required
               />
               {kind === "manual" && (
@@ -342,7 +349,6 @@ export function TunnelDialog({
               type="submit"
               disabled={!valid}
               loading={active}
-              variant={kind === "delete" ? "destructive" : "default"}
             >
               {t("tunnelSubmit." + kind)}
             </Button>

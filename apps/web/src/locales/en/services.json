@@ -16,8 +16,6 @@
   "stop": "Stop",
   "delete": "Delete",
   "deleting": "Deleting…",
-  "deleteTitle": "Delete {{name}}",
-  "deleteBody": "This action cannot be undone. The containers, their volumes and all their data, the configuration files and the secrets are erased. Images are removed when nothing else uses them. Type {{expected}} to confirm.",
   "installedOn": "Installed on {{date}}",
   "empty": "No service installed",
   "emptyHint": "Go to the",

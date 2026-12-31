@@ -11,18 +11,6 @@ import {
   RiSmartphoneLine,
   RiUsbLine,
 } from "@remixicon/react"
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogMedia,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@workspace/ui/components/alert-dialog"
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
 import { Label } from "@workspace/ui/components/label"
@@ -36,6 +24,7 @@ import {
   useRemovePasskey,
 } from "../../lib/passkeys"
 import i18n from "../../lib/i18n"
+import { DeleteDialog } from "../i18n/delete-dialog"
 import { useDateFormat } from "../../lib/time-zone"
 import type { PasskeyInfo } from "@ploydok/shared"
 
@@ -251,23 +240,12 @@ function PasskeyRow({
 }): React.JSX.Element {
   const { t } = useTranslation("settings")
   const removePasskey = useRemovePasskey()
-  const [removeError, setRemoveError] = React.useState<string | null>(null)
+  const [removing, setRemoving] = React.useState(false)
   const { icon: Icon, tagKey } = inferDevice(passkey.device_name)
   const displayName = passkey.device_name ?? t("passkeys.unnamed")
   const format = useDateFormat()
   const createdAbs = format.dateTime(passkey.created_at)
   const lastUsedAbs = format.dateTime(passkey.last_used_at)
-
-  const handleRemove = async (): Promise<void> => {
-    setRemoveError(null)
-    try {
-      await removePasskey.mutateAsync(passkey.id)
-    } catch (err) {
-      setRemoveError(
-        err instanceof Error ? err.message : t("passkeys.removeFailed")
-      )
-    }
-  }
 
   return (
     <li className="group relative rounded-2xl bg-panel transition-colors hover:bg-muted/30">
@@ -297,54 +275,30 @@ function PasskeyRow({
               </dd>
             </div>
           </dl>
-          {removeError ? (
-            <p role="alert" className="text-xs text-destructive">
-              {removeError}
-            </p>
-          ) : null}
         </div>
 
         <div className="shrink-0">
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <Button
-                variant="ghost"
-                size="sm"
-                loading={removePasskey.isPending}
-                disabled={!canRemove}
-                aria-label={t("passkeys.removeAria", { name: displayName })}
-                className={cn(
-                  "text-muted-foreground hover:text-destructive",
-                  !canRemove && "cursor-not-allowed"
-                )}
-              >
-                <RiDeleteBin6Line />
-                {t("passkeys.remove")}
-              </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogMedia>
-                  <RiDeleteBin6Line />
-                </AlertDialogMedia>
-                <AlertDialogTitle>
-                  {t("passkeys.removeConfirm")}
-                </AlertDialogTitle>
-                <AlertDialogDescription>
-                  {t("passkeys.removeHint", { name: displayName })}
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>{t("passkeys.keep")}</AlertDialogCancel>
-                <AlertDialogAction
-                  variant="destructive"
-                  onClick={() => void handleRemove()}
-                >
-                  {t("passkeys.removePasskey")}
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={!canRemove}
+            onClick={() => setRemoving(true)}
+            aria-label={t("passkeys.removeAria", { name: displayName })}
+            className={cn(
+              "text-muted-foreground hover:text-destructive",
+              !canRemove && "cursor-not-allowed"
+            )}
+          >
+            <RiDeleteBin6Line />
+            {t("passkeys.remove")}
+          </Button>
+          <DeleteDialog
+            kind="passkey"
+            name={displayName}
+            open={removing}
+            onOpenChange={setRemoving}
+            onConfirm={() => removePasskey.mutateAsync(passkey.id)}
+          />
         </div>
       </div>
     </li>
