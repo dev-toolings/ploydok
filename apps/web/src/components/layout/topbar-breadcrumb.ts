@@ -205,7 +205,7 @@ export function resolveTopbarBreadcrumb(
   }
 
   if (normalized === "/cloudflare") {
-    return [integrations, navItem("cloudflare")]
+    return [integrations]
   }
 
   if (normalized === "/storage") {

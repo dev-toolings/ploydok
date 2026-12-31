@@ -21,8 +21,10 @@ import { Row } from "./Section"
 
 function Body({
   repair,
+  close,
   onPrepared,
 }: {
+  close: () => void
   repair: boolean
   onPrepared: () => void
 }) {
@@ -31,21 +33,31 @@ function Body({
   const remove = useRemoveCloudflareOAuthClient()
   const [editing, setEditing] = React.useState(repair)
   const [confirm, setConfirm] = React.useState(false)
+  const removeTrigger = React.useRef<HTMLButtonElement>(null)
+  const title = React.useRef<HTMLHeadingElement>(null)
+  const edit = (value: boolean) => {
+    setEditing(value)
+    title.current?.focus()
+  }
   const configured = client.data?.configured === true
   const form = !!client.data && (!configured || editing)
   return (
     <>
-      <DialogHeader className="pr-8">
-        <DialogTitle>
+      <DialogHeader className="pr-10">
+        <DialogTitle
+          tabIndex={-1}
+          ref={title}
+          className="leading-6 outline-none"
+        >
           {t(
             !form
               ? "client.instanceTitle"
-              : repair && configured
+              : configured
                 ? "client.repair"
                 : "client.title"
           )}
         </DialogTitle>
-        <DialogDescription>
+        <DialogDescription className="[@media(max-height:460px)]:sr-only">
           {t(
             !form
               ? "client.instanceHint"
@@ -56,18 +68,18 @@ function Body({
         </DialogDescription>
       </DialogHeader>
       {client.data ? (
-        <div className="min-w-0 rounded-2xl bg-panel p-4">
+        <>
           {form ? (
             <OAuthClientForm
               client={client.data}
-              credentialsOnly={repair && configured}
+              credentialsOnly={configured}
               onSaved={() =>
-                configured && !repair ? setEditing(false) : onPrepared()
+                configured && !repair ? edit(false) : onPrepared()
               }
-              {...(configured ? { onCancel: () => setEditing(false) } : {})}
+              onCancel={configured && !repair ? () => edit(false) : close}
             />
           ) : (
-            <>
+            <div className="min-w-0 overflow-y-auto rounded-2xl bg-panel p-4">
               <Row label={t("client.id")}>
                 <code className="font-mono text-xs break-all text-muted-foreground">
                   {client.data.clientId}
@@ -78,6 +90,7 @@ function Body({
                   type="button"
                   size="sm"
                   variant="outline"
+                  ref={removeTrigger}
                   onClick={() => {
                     remove.reset()
                     setConfirm(true)
@@ -89,14 +102,14 @@ function Body({
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() => setEditing(true)}
+                  onClick={() => edit(true)}
                 >
                   {t("client.replace")}
                 </Button>
               </div>
-            </>
+            </div>
           )}
-        </div>
+        </>
       ) : client.error ? (
         <Problem
           error={client.error}
@@ -108,6 +121,7 @@ function Body({
       )}
       {confirm && (
         <Confirmation
+          returnFocus={removeTrigger}
           title={t("client.removeTitle")}
           description={t("client.removeHint")}
           confirm={t("client.remove")}
@@ -115,9 +129,7 @@ function Body({
           pending={remove.isPending}
           error={remove.error}
           onClose={() => setConfirm(false)}
-          onConfirm={() =>
-            remove.mutate(undefined, { onSuccess: () => setConfirm(false) })
-          }
+          onConfirm={() => remove.mutate(undefined, { onSuccess: close })}
         />
       )}
     </>
@@ -130,23 +142,38 @@ function Body({
  */
 export function OAuthClientDialog({
   children,
+  open: controlled,
+  onOpenChange,
+  returnFocus,
   repair = false,
   onPrepared,
 }: {
-  children: React.ReactNode
+  children?: React.ReactNode
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  returnFocus?: React.RefObject<HTMLElement | null>
   /** Cloudflare refuses the saved credentials: opens on their fields. */
   repair?: boolean
   /** Runs once the first registration is saved, to lead to the next step. */
   onPrepared?: () => void
 }) {
-  const [open, setOpen] = React.useState(false)
+  const [localOpen, setLocalOpen] = React.useState(false)
+  const setOpen = (value: boolean) => {
+    if (controlled === undefined) setLocalOpen(value)
+    onOpenChange?.(value)
+  }
   const content = React.useRef<HTMLDivElement>(null)
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>{children}</DialogTrigger>
+    <Dialog open={controlled ?? localOpen} onOpenChange={setOpen}>
+      {children && <DialogTrigger asChild>{children}</DialogTrigger>}
       <DialogContent
         ref={content}
-        className="max-h-[90dvh] overflow-y-auto overscroll-contain sm:max-w-2xl"
+        className="max-h-[94dvh] grid-cols-1 grid-rows-[auto_minmax(0,1fr)] sm:max-w-xl max-sm:[&>[data-slot=dialog-close]]:size-11"
+        onCloseAutoFocus={(event) => {
+          if (!returnFocus?.current?.isConnected) return
+          event.preventDefault()
+          returnFocus.current.focus()
+        }}
         onInteractOutside={(event) => {
           // The steps alternate with Cloudflare's own page: a stray click must
           // not lose them.
@@ -155,6 +182,7 @@ export function OAuthClientDialog({
       >
         <Body
           repair={repair}
+          close={() => setOpen(false)}
           onPrepared={() => {
             setOpen(false)
             onPrepared?.()

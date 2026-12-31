@@ -54,7 +54,6 @@
   "tokenHint": "Ploydok encrypts it and never displays it again.",
   "accountId": "Account ID (optional for user tokens)",
   "accountHint": "Enter 32 hexadecimal characters to limit this connection to one account.",
-  "invalidCredentials": "Check the token format and account ID.",
   "testConnection": "Test connection",
   "createToken": "Create a token in Cloudflare",
   "checked_one": "{{count}} accessible zone",
@@ -62,17 +61,14 @@
   "replace": "Replace token",
   "connected": "Cloudflare is connected.",
   "disconnect": "Disconnect",
-  "disconnectHint": "Ploydok revokes its access and forgets the credentials of this workspace. DNS records stay at Cloudflare. Disable linked CDNs and remove managed tunnels first.",
+  "disconnectHint": "Ploydok will forget all Cloudflare credentials for this workspace. DNS records stay at Cloudflare. Disable linked CDNs and remove managed tunnels first.",
   "disconnected": "Cloudflare is disconnected.",
   "zone": "DNS zone",
   "active": "Active",
   "notActive": "Not active",
-  "reloadZones": "Refresh zones",
   "noZones": "No zones available. Check Zone Read permission or refresh the connection.",
-  "dnsTitle": "Records for {{zone}}",
-  "dnsHint": "Review each change before publishing it. Other record types are read-only.",
   "search": "Search records",
-  "searchHint": "Name, type or value",
+  "searchHint": "Search by name, type or value",
   "noSearch": "No records match this search.",
   "noRecords": "No DNS records in this zone.",
   "readOnly": "Read-only",
@@ -84,7 +80,6 @@
   "dnsScope": "Changes apply to {{zone}}.",
   "recordSaved": "DNS record saved.",
   "recordRemoved": "DNS record removed.",
-  "previous": "Previous value: {{value}}",
   "reviewDns": "Review DNS change",
   "publishDns": "Publish DNS change",
   "dnsOnly": "DNS only",
@@ -110,9 +105,7 @@
   "hostNetwork": "This template requests host networking, which Ploydok does not permit.",
   "dockerSocket": "This template requires direct access to the Docker socket. Use a managed integration instead.",
   "openIntegration": "Open Cloudflare",
-  "tunnelsIntro": "Cloudflare reports the connector state. Origin status comes from Ploydok and Caddy. Data refreshes every 30 seconds.",
   "manual": "Use a tunnel token",
-  "connectForTunnels": "Without this access, you can still install the connector of an existing tunnel with its token.",
   "health": {
     "healthy": "Healthy",
     "inactive": "Inactive",
@@ -169,6 +162,8 @@
     "new": "Cloudflare will create a tunnel with no public routes. You decide where to run the connector.",
     "manual": "Install cloudflared {{version}} as a local managed service. Use a remotely managed tunnel token from Cloudflare. No API token is needed.",
     "route": "Route a public hostname to a running application. Reusing the same hostname updates its route.",
+    "edit": "Change the application or access rules for this route on tunnel {{name}}. The hostname stays the same.",
+    "public": "This URL is public unless you restrict access.",
     "remove": "The DNS record of {{host}} stays in place unless you choose to delete it below.",
     "install": "Start cloudflared {{version}} in this workspace’s private Docker network? This adds a connector on this host.",
     "start": "Restart the local connector for {{name}}?",
@@ -213,11 +208,11 @@
     "always": "always included",
     "continue": "Continue to Cloudflare",
     "reconnect": "Reconnect Cloudflare",
-    "expired": "The authorization given to this workspace is no longer valid. Reconnect it to manage DNS, cache and tunnels again. What is already published stays online.",
+    "expired": "Authorization for this workspace expired. Published sites stay online.",
     "missing": "This connection does not include “{{feature}}” access.",
     "update": "Update at Cloudflare",
     "add": "Add access",
-    "unavailable": "Zones will appear once reconnected."
+    "unavailable": "Records will appear when Ploydok can read your zones."
   },
   "feature": {
     "dns": {
@@ -242,17 +237,14 @@
     }
   },
   "client": {
-    "title": "Prepare the Cloudflare connection",
-    "hint": "Needed once. Workspaces then connect in a few clicks.",
-    "stepCreate": "Create an OAuth client at Cloudflare with these settings:",
-    "open": "Open OAuth clients",
+    "title": "Set up OAuth for this instance",
+    "hint": "This app is shared. Each workspace then authorizes its own access.",
+    "open": "Open Cloudflare",
     "response": "Response type",
-    "grants": "Grant type",
-    "auth": "Token authentication method",
-    "stepCopy": "Copy the URL and select these scopes in the Cloudflare form:",
+    "grants": "Grant Types",
+    "auth": "Client authentication",
     "redirect": "Redirect URL (callback)",
     "httpsOnly": "Cloudflare only accepts https URLs, except on the local machine. Set up an https domain for this instance.",
-    "stepPaste": "Paste the credentials shown after creation:",
     "id": "Client ID",
     "secret": "Client secret",
     "visibility": "Only members of the Cloudflare account that created a private client can authorize it. Make it public at Cloudflare if other accounts must connect.",
@@ -260,13 +252,12 @@
     "saved": "OAuth application checked and saved.",
     "instanceTitle": "OAuth application of the instance",
     "instanceHint": "Shared by every workspace. Visible to instance administrators.",
-    "replace": "Replace",
-    "replaceHint": "With another client ID, every connected workspace must reconnect. A new secret for the same ID changes nothing for them.",
+    "replace": "Edit credentials",
+    "replaceHint": "All workspaces on this instance share these credentials.",
     "remove": "Remove",
     "removeTitle": "Remove the OAuth application?",
     "removeHint": "Every workspace connected with OAuth loses access to Cloudflare until it connects again. What is already published stays online.",
     "removed": "OAuth application removed.",
-    "progress": "Preparation steps",
     "step": {
       "configure": "Configure the client",
       "scopes": "Select the scopes",
@@ -274,20 +265,18 @@
     },
     "stepHint": {
       "configure": "Fill in the first Cloudflare screen with these values. Leave the advanced options alone.",
-      "scopes": "On the next Cloudflare screen, find these {{total}} names and tick the box shown on the right. They follow the order of the page, except the optional ones, listed last. Match the exact name, several look alike. On the last screen, turn off “Required” for the optional ones only, then create the client.",
+      "scopes": "In Cloudflare, search for these {{total}} exact names and check the box shown for each.",
       "check": "Paste the credentials Cloudflare shows at the end. The secret is only shown once."
     },
     "manage": "Open settings",
     "shared": "Shared by every workspace.",
-    "refusedTitle": "OAuth application refused",
-    "refused": "Cloudflare no longer accepts the client ID or secret of the OAuth application. Enter the current ones to get DNS, cache and tunnels back. What is already published stays online.",
-    "refusedWait": "Cloudflare no longer accepts the OAuth application of this instance. An instance administrator must update its credentials. What is already published stays online.",
+    "refusedTitle": "Connection needs attention",
+    "refused": "Cloudflare rejected the instance’s OAuth credentials. Published sites stay online.",
+    "refusedWait": "An instance administrator needs to update the OAuth credentials. Published sites stay online.",
     "repair": "Update credentials",
-    "zonesUnavailable": "Zones will appear once the OAuth application is accepted again.",
     "name": "Client name",
     "clientUrl": "Client URL",
-    "leaveEmpty": "Leave empty",
-    "optional": "R2, optional"
+    "leaveEmpty": "Leave empty"
   },
   "details": {
     "method": "Method",
@@ -305,37 +294,33 @@
   "token": {
     "title": "Use an API token",
     "hint": "Without OAuth: create a token at Cloudflare and paste it here.",
-    "dnsTitle": "Wildcard certificates (*.example.com)",
-    "dnsHint": "They need an API token: the web server keeps it for months, while an OAuth access expires within hours. Sufficient permissions: Zone Read and DNS Edit.",
+    "dnsTitle": "Wildcard certificates",
+    "dnsHint": "Renewing wildcard certificates requires an API token with Zone Read and DNS Edit permissions.",
     "stored": "API token stored",
     "notStored": "No API token",
     "add": "Add a token",
     "remove": "Remove the token",
     "removeHint": "Ploydok will forget this token. Delete it at Cloudflare too if nothing else uses it.",
     "removed": "API token removed.",
-    "keep": "Keep the API token and continue without OAuth",
     "replaceHint": "Ploydok checks that the new token reaches every zone in use."
   },
   "apps": {
-    "empty": "No application in this workspace. Deploy one to link it to Cloudflare.",
+    "empty": "Deploy an application to see its domains, access and cache here.",
     "noHost": "No domain",
-    "outside": "Outside Cloudflare",
+    "outside": "Outside accessible zones",
     "tunnel": "Tunnel {{name}}",
     "purge": "Purge cache",
     "configure": "Domains and CDN",
-    "domain": "Domain",
-    "access": "Access",
     "cache": "Cache",
     "actions": "Actions",
     "actionsNamed": "Actions for {{name}}",
     "fix": "Fix",
     "fixNamed": "Fix the cache of {{name}}",
     "unknown": "Not detected",
-    "open": "View applications"
-  },
-  "retrying": {
-    "title": "Checking the connection…",
-    "hint": "Ploydok is asking Cloudflare again. This takes a few seconds."
+    "open": "View applications",
+    "emptyTitle": "No applications in this workspace",
+    "domainsAccess": "Domains and access",
+    "unverified": "Access unverified"
   },
   "callback": {
     "title": "Connecting to Cloudflare",
@@ -346,40 +331,31 @@
   "account": "Cloudflare account",
   "connect": "Connect Cloudflare",
   "saveToken": "Save token",
-  "manageTitle": "Manage connection",
-  "manageHint": "Account, access and API token of this workspace.",
+  "manageTitle": "Workspace connection",
+  "manageHint": "Account and permissions used by this workspace.",
   "summary_one": "{{account}}, {{count}} zone",
   "summary_other": "{{account}}, {{count}} zones",
   "pending": {
     "title": "Finish the Cloudflare connection",
-    "hint": "One step left: authorize this workspace at Cloudflare.",
-    "step": "Step",
-    "status": "Status",
-    "action": "Action",
-    "client": {
-      "title": "OAuth application",
-      "hint": "Shared by every workspace.",
-      "status": "Saved"
-    },
+    "hint": "The OAuth app for this instance is ready.",
     "workspace": {
       "title": "Workspace authorization",
-      "hint": "Choose the access, then the account at Cloudflare.",
-      "status": "To do"
+      "hint": "Choose access for this workspace, then confirm the account in Cloudflare."
     }
   },
   "welcome": {
     "title": "Link your applications to Cloudflare",
     "hint": "One authorization for the whole workspace.",
-    "prepare": "Prepare the connection",
+    "prepare": "Set up OAuth",
     "next": {
-      "prepare": "This instance has no OAuth application yet. You create it once, in three steps.",
+      "prepare": "Create an OAuth app for this instance in three steps. Each workspace then chooses its own access.",
       "wait": "To connect with OAuth, an instance administrator must prepare the connection first. An API token works right now."
     },
     "tunnel": "Already have a tunnel?",
     "connector": "Install the connector",
     "tunnelHint": "Its token is enough, without another connection."
   },
-  "disconnectShort": "What is already published at Cloudflare stays in place.",
+  "disconnectShort": "Removes all Cloudflare credentials saved for this workspace.",
   "errors": {
     "CF_TUNNEL_TOKEN": "Provide a valid tunnel token, not a Cloudflare API key.",
     "CF_TUNNEL": "Cloudflare could not provide the connector. Check tunnel permissions.",
@@ -425,5 +401,77 @@
     "CF_OAUTH_NO_REFRESH": "The OAuth application does not allow renewal. Add the “Refresh Token” grant type at Cloudflare, then try again.",
     "CF_OAUTH_STATE": "This connection request expired or comes from another session. Start again from the Cloudflare page of your workspace.",
     "CF_OAUTH_DENIED": "Authorization cancelled at Cloudflare. Nothing changed."
+  },
+  "dnsPanel": {
+    "title": "DNS records",
+    "before": "Before",
+    "after": "After",
+    "proxy": "Proxy",
+    "refresh": "Refresh zones and DNS records",
+    "refreshed": "Zones and DNS records refreshed.",
+    "failed": "Could not refresh all DNS data. Try again.",
+    "clear": "Clear search",
+    "empty": "Add the first record for this zone.",
+    "seconds": "{{ttl}} s"
+  },
+  "tunnelPanel": {
+    "actions": "Actions for {{name}}",
+    "follow": "Track connector installation"
+  },
+  "onboarding": {
+    "alternatives": "Other options",
+    "required": "Required permissions",
+    "optional": "Optional permissions for R2",
+    "requiredHint": "On the last screen, uncheck “Required” only for these R2 permissions, then create the client.",
+    "guide": "OAuth client setup guide",
+    "method": "In Cloudflare, check that the authentication method is “Client Secret Basic”.",
+    "sameId": "If you only rotate the secret, workspaces stay connected.",
+    "changedId": "With this new client ID, all workspaces connected through OAuth will need to reconnect.",
+    "invalidId": "Use 8 to 256 characters (English letters, digits or . _ ~ -).",
+    "invalidSecret": "Paste the full secret (8 to 512 printable ASCII characters without spaces).",
+    "invalidToken": "Use 20 to 512 characters (English letters, digits or . _ -).",
+    "invalidAccount": "Enter the 32 characters of the account ID (0 to 9 and a to f).",
+    "progress": "Step {{step}} of {{total}}"
+  },
+  "workspace": {
+    "connected": "Connected",
+    "settings": "Settings",
+    "connection": "Workspace connection",
+    "certificates": "Certificates",
+    "addTunnels": "Enable tunnels",
+    "dnsUnavailable": "DNS records unavailable",
+    "checkAgain": "Check again",
+    "useToken": "Switch to the API token",
+    "useTokenHint": "Keep this workspace connected with its saved token.",
+    "keepHint": "Ploydok will remove OAuth access. This workspace will stay connected using the API token and its permissions.",
+    "removeOAuth": "Remove OAuth",
+    "oauthRemoved": "OAuth removed. This workspace is still connected with its API token.",
+    "disconnect": "Disconnect this workspace",
+    "removeAll": "Disconnect completely"
+  },
+  "help": {
+    "open": "Help",
+    "title": "Using Cloudflare with Ploydok",
+    "intro": "The instance shares an OAuth app. Each workspace chooses its own account and permissions.",
+    "setup": {
+      "title": "Connect a workspace",
+      "body": "An administrator sets up OAuth for the instance first. The workspace owner then chooses permissions and confirms the account in Cloudflare. You can also use an API token to connect without OAuth."
+    },
+    "repair": {
+      "title": "Restore the connection",
+      "body": "If Cloudflare rejects the OAuth app, the administrator should check the client ID, secret and Client Secret Basic authentication method in Cloudflare. If only the workspace authorization expired, choose Reconnect Cloudflare."
+    },
+    "domains": {
+      "title": "Manage domains and cache",
+      "body": "In Applications, open an application by name to configure domains and CDN. Use its row menu to purge the cache. In DNS, choose a zone and review changes before publishing."
+    },
+    "tunnels": {
+      "title": "Publish through a tunnel",
+      "body": "Choose the account, create a tunnel and install a connector. Expand the tunnel to add a route to an application. For an existing tunnel, you only need its token to install the connector."
+    },
+    "tokens": {
+      "title": "Which token do I need?",
+      "body": "An API token connects a workspace or renews wildcard certificates. Grant Zone Read and DNS Edit for certificates. A tunnel token only installs a connector for an existing tunnel."
+    }
   }
 }

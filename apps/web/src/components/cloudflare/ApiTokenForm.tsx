@@ -29,6 +29,7 @@ export function ApiTokenForm({
     api_token: token,
     account_id: account.trim() || undefined,
   })
+  const issues = credentials.error?.issues
   const checked = check.data?.zones
   const working = save.isPending || check.isPending
   const edit = (set: (value: string) => void) => (value: string) => {
@@ -45,7 +46,7 @@ export function ApiTokenForm({
       return
     }
     save.mutate(
-      { ...request, method: "PUT", success: "connected" },
+      { ...request, method: "PUT", success: "token.stored" },
       {
         onSuccess: () => {
           edit(setToken)("")
@@ -63,8 +64,13 @@ export function ApiTokenForm({
         value={token}
         required
         disabled={working}
-        minLength={20}
-        maxLength={512}
+        name="api_token"
+        className="max-sm:h-11"
+        error={
+          token && issues?.some((issue) => issue.path[0] === "api_token")
+            ? t("onboarding.invalidToken")
+            : undefined
+        }
         hint={t("tokenHint")}
         onChange={(event) => edit(setToken)(event.target.value)}
       />
@@ -72,15 +78,18 @@ export function ApiTokenForm({
         label={t("accountId")}
         autoComplete="off"
         disabled={working}
+        name="account_id"
+        className="max-sm:h-11"
+        spellCheck={false}
+        error={
+          issues?.some((issue) => issue.path[0] === "account_id")
+            ? t("onboarding.invalidAccount")
+            : undefined
+        }
         value={account}
         hint={t("accountHint")}
         onChange={(event) => edit(setAccount)(event.target.value)}
       />
-      {token && !credentials.success && (
-        <p role="alert" className="text-sm text-destructive">
-          {t("invalidCredentials")}
-        </p>
-      )}
       {checked && (
         <div
           className="space-y-2 rounded-lg bg-panel-inset p-3 text-sm"
@@ -96,7 +105,7 @@ export function ApiTokenForm({
         </div>
       )}
       <Problem error={check.error ?? save.error} />
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 [&>*]:h-auto [&>*]:min-h-8 [&>*]:max-w-full [&>*]:whitespace-normal max-sm:[&>*]:min-h-11">
         <Button type="submit" disabled={!credentials.success} loading={working}>
           {t(checked ? (replace ? "replace" : "saveToken") : "testConnection")}
         </Button>

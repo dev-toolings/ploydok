@@ -9,6 +9,7 @@ import { Label } from "@workspace/ui/components/label"
 import { requestCloudflareAccess } from "../../lib/cloudflare"
 import { usePendingAction } from "../../lib/hooks/use-pending-action"
 import { Problem } from "./Controls"
+import type { CloudflareTab } from "../../lib/cloudflare"
 import type { CloudflareFeature } from "@ploydok/shared"
 
 const features = CloudflareFeatureSchema.options
@@ -19,16 +20,27 @@ export function AccessForm({
   initial,
   submit,
   requireChange = false,
+  requested,
+  returnTo,
 }: {
   org: string
   initial: Array<CloudflareFeature>
   submit: string
+  requested?: CloudflareFeature
+  returnTo?: CloudflareTab
   /** An active grant has nothing to renew until the choice differs. */
   requireChange?: boolean
 }) {
   const { t } = useTranslation("cloudflare")
   const id = React.useId()
-  const [chosen, setChosen] = React.useState(initial)
+  const [chosen, setChosen] = React.useState(() =>
+    requested && !initial.includes(requested)
+      ? [...initial, requested]
+      : initial
+  )
+  const ordered = requested
+    ? [requested, ...features.filter((feature) => feature !== requested)]
+    : features
   const [error, setError] = React.useState<unknown>(null)
   const changed = features.some(
     (feature) => chosen.includes(feature) !== initial.includes(feature)
@@ -36,7 +48,9 @@ export function AccessForm({
   // Stays pending until the browser leaves for Cloudflare.
   const { pending, run } = usePendingAction(
     async () => {
-      window.location.assign(await requestCloudflareAccess(org, chosen))
+      window.location.assign(
+        await requestCloudflareAccess(org, chosen, returnTo)
+      )
     },
     { keepPendingOnSuccess: true, onError: setError }
   )
@@ -51,15 +65,16 @@ export function AccessForm({
     >
       <fieldset disabled={pending}>
         <legend className="sr-only">{t("oauth.legend")}</legend>
-        <ul className="space-y-4">
-          {features.map((feature) => {
+        <ul className="divide-y divide-border rounded-xl bg-panel-inset px-3">
+          {ordered.map((feature) => {
             const required = feature === "dns"
             const field = id + feature
             return (
-              <li key={feature} className="flex items-start gap-3">
+              <li key={feature} className="flex items-start gap-3 py-3">
                 <Checkbox
                   id={field}
                   className="mt-0.5"
+                  aria-labelledby={field + "-label"}
                   aria-describedby={field + "-hint"}
                   checked={required || chosen.includes(feature)}
                   disabled={required || pending}
@@ -71,22 +86,28 @@ export function AccessForm({
                     )
                   }
                 />
-                <div className="min-w-0 space-y-1">
-                  <Label htmlFor={field} className="leading-5">
+                <Label
+                  htmlFor={field}
+                  className="block min-w-0 flex-1 cursor-pointer space-y-0.5 peer-disabled:opacity-100"
+                >
+                  <span
+                    id={field + "-label"}
+                    className="flex flex-wrap items-center gap-x-1.5 leading-5"
+                  >
                     {t(`feature.${feature}.title`)}
                     {required && (
                       <span className="font-normal text-muted-foreground">
                         {t("oauth.always")}
                       </span>
                     )}
-                  </Label>
-                  <p
+                  </span>
+                  <span
                     id={field + "-hint"}
-                    className="text-[13px] leading-5 text-muted-foreground"
+                    className="block text-[13px] leading-5 font-normal text-muted-foreground"
                   >
                     {t(`feature.${feature}.hint`)}
-                  </p>
-                </div>
+                  </span>
+                </Label>
               </li>
             )
           })}
@@ -95,6 +116,7 @@ export function AccessForm({
       <Problem error={error} />
       <Button
         type="submit"
+        className="h-auto min-h-8 max-w-full py-1.5 whitespace-normal max-sm:min-h-11"
         loading={pending}
         disabled={requireChange && !changed}
       >
