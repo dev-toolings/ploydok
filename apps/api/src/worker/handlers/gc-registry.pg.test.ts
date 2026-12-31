@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { afterAll, beforeAll, describe, expect, it } from "bun:test"
-import { eq } from "drizzle-orm"
+import { eq, inArray } from "drizzle-orm"
 import { nanoid } from "nanoid"
 import { apps, builds, projects, users } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
@@ -12,7 +12,8 @@ describe.skipIf(!TEST_PG_URL)("registry cleanup during a rollback (Postgres)", (
   let db: Db
   let cleanup: () => Promise<void>
   const id = `gc-${nanoid(8)}`
-  const tags = ["old", "mid", "new"]
+  // "prev" ran before "new": it is what a rollback puts back online.
+  const tags = ["old", "mid", "prev", "new"]
 
   beforeAll(async () => {
     ;({ db, cleanup } = await makeTestDb())
@@ -42,11 +43,11 @@ describe.skipIf(!TEST_PG_URL)("registry cleanup during a rollback (Postgres)", (
   const collect = (hooks: {
     onManifest?: () => Promise<void>
     onDelete?: (digest: string) => Promise<void>
-  }) =>
+  }, keepPerRepo = 0) =>
     runRegistryGc({
       db,
       appFilter: id,
-      keepPerRepo: 0,
+      keepPerRepo,
       skipBlobReclaim: true,
       agent: { listContainers: async () => ({ containers: [] }) },
       registryClient: {
@@ -97,5 +98,24 @@ describe.skipIf(!TEST_PG_URL)("registry cleanup during a rollback (Postgres)", (
     })
     await rollback
     expect(events).toEqual(["mid", "old", "rollback"])
+  })
+
+  it("keeps the version a rollback needs when failed deployments are newer", async () => {
+    const failed = ["bad-1", "bad-2", "bad-3"]
+    for (const [index, tag] of failed.entries()) {
+      await db.insert(builds).values({
+        id: `${id}-${tag}`, app_id: id, status: "failed",
+        image_tag: `registry:5000/app:${tag}`, created_at: new Date((index + 10) * 1000),
+      })
+    }
+    tags.push(...failed)
+    const deleted: string[] = []
+    try {
+      await collect({ onDelete: async (digest) => { deleted.push(digest) } }, 3)
+    } finally {
+      tags.splice(-failed.length)
+      await db.delete(builds).where(inArray(builds.id, failed.map((tag) => `${id}-${tag}`)))
+    }
+    expect(deleted).toEqual(["mid", "old"])
   })
 })
