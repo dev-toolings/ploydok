@@ -578,6 +578,24 @@ message HostStatsRequest {
 message ContainerMemory {
   uint64 platform_bytes = 1;
   uint64 apps_bytes = 2;
+  // Every container, then every service of the host when the agent sees them.
+  // Absent from older agents.
+  repeated MemoryItem items = 3;
+}
+
+message MemoryItem {
+  // "apps" | "platform" | "system"
+  string owner = 1;
+  // "app" | "database" | "service" | "preview" ... from the container label,
+  // "platform", "host" for a systemd unit, or "reserve" for what Linux keeps.
+  string kind = 2;
+  // Application, database or service id. Empty for the platform and the host.
+  string resource_id = 3;
+  // Swarm service, container or systemd unit name.
+  string name = 4;
+  uint64 bytes = 5;
+  // Containers merged in this item: the replicas of one service.
+  uint32 count = 6;
 }
 
 message HostStatsResponse {
@@ -661,7 +679,7 @@ message StorageItem {
   // "data" | "app_volumes" | "volume" | "images" | "containers" | "registry"
   // | "build_cache" | "buildkit" | "layers"
   string kind = 2;
-  // Folder or volume name. Empty for a total.
+  // Folder, volume or image repository name. Empty for a total.
   string name = 3;
   int64 bytes = 4;
 }

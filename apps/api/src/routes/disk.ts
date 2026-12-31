@@ -2,7 +2,7 @@
 import { Hono } from "hono"
 import { nanoid } from "nanoid"
 import { and, desc, eq, inArray, ne, or } from "drizzle-orm"
-import { databases, system_jobs } from "@ploydok/db"
+import { system_jobs } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import {
   DiskJobStatusSchema,
@@ -13,13 +13,13 @@ import {
 import type { AuthUser } from "../auth/middleware"
 import type { DiskUsageResponse } from "@ploydok/shared"
 import { requireInstanceAdmin } from "../auth/instance-admin"
-import { volumeName } from "../databases/spawner"
 import { getSharedAgent } from "../debug/singletons"
 import { env } from "../env"
 import { childLogger } from "../logger"
 import { listHostDiskSamples } from "@ploydok/db/queries"
-import { directoryBytes } from "../disk/directory-size"
+import { directorySizes } from "../disk/directory-size"
 import { diskHostKey } from "../disk/host-key"
+import { resourceNames } from "../disk/resource-names"
 import { diskGrowth } from "../disk/history"
 import { enqueueWithDbRow } from "../worker/queue-enqueue"
 import {
@@ -111,21 +111,17 @@ export function readContainerSizes() {
   return { sizes: fresh ? containerSizes : undefined, pending: !!inflight }
 }
 
-/** The page names a managed database as its owner does, not by its folder. */
-async function withDatabaseNames(
+async function withNames(
   db: Db,
   storage: DiskUsageResponse["storage"] | undefined
 ): Promise<DiskUsageResponse["storage"]> {
-  if (!storage?.items.some((item) => item.kind === "data")) return storage ?? null
-  const rows = await db
-    .select({ id: databases.id, name: databases.name })
-    .from(databases)
-  const names = new Map(rows.map((row) => [volumeName(row.id), row.name]))
+  if (!storage) return null
+  const nameOf = await resourceNames(db)
   return {
     ...storage,
     items: storage.items.map((item) => ({
       ...item,
-      name: names.get(item.name) ?? item.name,
+      name: nameOf(item.name) ?? item.name,
     })),
   }
 }
@@ -152,8 +148,8 @@ async function collectDiskUsage() {
   const agent = getSharedAgent()
   const [df, buildFiles, staticSites] = await Promise.all([
     agent.imageDf({}),
-    directoryBytes(env.PLOYDOK_BUILD_DIR),
-    directoryBytes(env.PLOYDOK_STATIC_ROOT),
+    directorySizes(env.PLOYDOK_BUILD_DIR),
+    directorySizes(env.PLOYDOK_STATIC_ROOT),
   ])
   const usedBytes = (await readHostUsage())?.usedBytes ?? null
   const registryReclaimable = df.registry?.reclaimableBytes ?? null
@@ -181,8 +177,16 @@ async function collectDiskUsage() {
             usedBytes,
             items: [
               ...df.storage.items,
-              { owner: "build_cache", kind: "build_files", name: "", bytes: buildFiles },
-              { owner: "apps", kind: "static", name: "", bytes: staticSites },
+              ...buildFiles.map((folder) => ({
+                owner: "build_cache",
+                kind: "build_files",
+                ...folder,
+              })),
+              ...staticSites.map((folder) => ({
+                owner: "apps",
+                kind: "static",
+                ...folder,
+              })),
             ],
           }
         : null,
@@ -333,7 +337,7 @@ export function createDiskRouter(
         }
       )
     }
-    const storage = await withDatabaseNames(db, cached?.payload.storage)
+    const storage = await withNames(db, cached?.payload.storage)
     return c.json(
       DiskUsageResponseSchema.parse({
         ...(cached?.payload ?? {

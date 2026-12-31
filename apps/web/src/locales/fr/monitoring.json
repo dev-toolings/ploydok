@@ -115,8 +115,7 @@
     "loadAvg": "Charge moy.",
     "gpu": "GPU",
     "partial": "partiel : {{error}}",
-    "memorySplit": "Ploydok {{platform}} · Applications {{apps}} · Système et Docker {{system}}",
-    "diskDetails": "Détail du disque"
+    "memorySplit": "Ploydok {{platform}} · Applications {{apps}} · Système et Docker {{system}}"
   },
   "system": {
     "title": "État du système",
@@ -328,5 +327,37 @@
         "crates": "Rust (crates.io)"
       }
     }
+  },
+  "usageDetails": {
+    "trigger": "Détail",
+    "memoryTrigger": "Détail de la mémoire",
+    "diskTrigger": "Détail du disque",
+    "memoryTitle": "Mémoire utilisée",
+    "diskTitle": "Disque utilisé",
+    "memoryHint": "Mémoire que Linux ne peut pas récupérer, sans le cache de fichiers. Relevée toutes les 10 secondes.",
+    "diskHint": "Tout l'espace utilisé du serveur, compté une seule fois.",
+    "unavailable": "Le détail n'a pas pu être mesuré. Réessayez dans une minute.",
+    "openDisk": "Ouvrir la page Disque",
+    "owners": {
+      "apps": "Applications et bases",
+      "platform": "Ploydok",
+      "system": "Système et Docker"
+    },
+    "kinds": {
+      "app": "Application",
+      "database": "Base de données",
+      "service": "Service",
+      "preview": "Preview"
+    },
+    "units": {
+      "docker": "Moteur Docker",
+      "containerd": "Moteur Docker (containerd)",
+      "sessions": "Sessions utilisateur",
+      "systemd": "systemd",
+      "kernel": "Noyau Linux et pilotes",
+      "reserve": "Réserve gardée libre par Linux"
+    },
+    "replicas_one": "{{count}} instance",
+    "replicas_other": "{{count}} instances"
   }
 }

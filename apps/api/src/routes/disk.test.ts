@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, it, expect, beforeEach, mock } from "bun:test"
+import { getTableName } from "drizzle-orm"
 import { Hono } from "hono"
 import type { AuthUser } from "../auth/middleware"
 import type { Db } from "@ploydok/db"
@@ -13,12 +14,13 @@ import type { DiskUsageResponse } from "@ploydok/shared"
 let fakeInstanceAdmin = true
 let fakeJob: Record<string, unknown> | null = null
 let fakeJobs: Record<string, unknown>[] = []
-let fakeDatabases: { id: string; name: string }[] = []
+let fakeNames: Record<string, { id: string; name: string }[]> = {}
 
 const fakeDb = {
   select: mock((selection?: Record<string, unknown>) => ({
-    from: () => ({
-      then: (resolve: (rows: unknown) => void) => resolve(fakeDatabases),
+    from: (table: Parameters<typeof getTableName>[0]) => ({
+      then: (resolve: (rows: unknown) => void) =>
+        resolve(fakeNames[getTableName(table)] ?? []),
       where: () => ({
         limit: async () =>
           selection?.is_instance_admin
@@ -83,7 +85,7 @@ const mockEnqueue = mock(() =>
 // files that transitively import it (e.g. via worker/index.ts →
 // jobs/caddy-reconcile.ts) don't crash with a missing-export SyntaxError.
 mock.module("../disk/directory-size", () => ({
-  directoryBytes: async () => 30,
+  directorySizes: async (root: string) => root.endsWith("builds") ? [{ name: "App_1", bytes: 30 }] : [],
 }))
 mock.module("../debug/singletons", () => ({
   getSharedAgent: () => ({
@@ -348,11 +350,12 @@ describe("GET /disk/usage", () => {
           items: [
             { owner: "apps", kind: "data", name: "ploydok-db-abc", bytes: 70 },
             { owner: "apps", kind: "data", name: "ploydok-db-gone", bytes: 5 },
+            { owner: "apps", kind: "images", name: "app-app-1", bytes: 4 },
           ],
         },
       } as never)
     )
-    fakeDatabases = [{ id: "ABC", name: "shop" }]
+    fakeNames = { databases: [{ id: "ABC", name: "shop" }], apps: [{ id: "App_1", name: "website" }] }
     const app = buildTestApp(fakeUser())
     await warmUsage(app)
     const body = (await (await app.request("/disk/usage")).json()) as DiskUsageResponse
@@ -364,8 +367,8 @@ describe("GET /disk/usage", () => {
       ["data", "shop"],
       // Its database row is gone: the folder name still identifies it.
       ["data", "ploydok-db-gone"],
-      ["build_files", ""],
-      ["static", ""],
+      ["images", "website"],
+      ["build_files", "website"],
     ])
   })
 

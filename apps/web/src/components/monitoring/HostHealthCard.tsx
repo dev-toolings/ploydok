@@ -6,11 +6,14 @@ import {
   RiServerLine,
 } from "@remixicon/react"
 import { Badge } from "@workspace/ui/components/badge"
+import { Button } from "@workspace/ui/components/button"
 import { cn } from "@workspace/ui/lib/utils"
 import { Link, useParams } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 import { useHostStats } from "../../lib/host-stats"
-import { CARD, TILE } from "./surface"
+import { useSessionMe } from "../../lib/auth"
+import { CARD, TILE, hostUsage } from "./surface"
+import { DiskDetailsDialog, MemoryDetailsDialog } from "./UsageDetailsDialog"
 import { useHostReadings } from "./useHostReadings"
 import type * as React from "react"
 import type { HostStats } from "../../lib/host-stats"
@@ -30,12 +33,6 @@ function formatUptime(secs: number): string {
   if (d > 0) return `${d}d ${h}h`
   if (h > 0) return `${h}h ${m}m`
   return `${m}m`
-}
-
-function gpuFillClass(pct: number): string {
-  if (pct >= 90) return "bg-neg-600"
-  if (pct >= 70) return "bg-warn-600"
-  return "bg-viz-400"
 }
 
 export function HostHealthCard(): React.JSX.Element {
@@ -80,7 +77,13 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
     data.inodes_total > 0 ? (data.inodes_used / data.inodes_total) * 100 : 0
 
   const { orgSlug } = useParams({ strict: false })
-  const thresholds = data.thresholds
+  // The details name the applications of every workspace.
+  const admin = useSessionMe()?.is_instance_admin === true
+  // Every bar shares the same scale: orange from 75%, red from 90%. A full
+  // load bar is the load per CPU at which the server raises an alert.
+  const loadLimit = data.thresholds.load_warn_per_cpu
+  const load = hostUsage(loadLimit > 0 ? (loadPerCpu / loadLimit) * 100 : 0)
+  const gpu = hostUsage(data.gpu_utilization_pct)
   const hasAlerts = data.alerts.length > 0
 
   return (
@@ -97,22 +100,11 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
             </span>
           </p>
         </div>
-        <div className="flex shrink-0 flex-col-reverse items-end gap-1 sm:flex-row sm:items-center sm:gap-3">
-          {orgSlug ? (
-            <Link
-              to="/orgs/$orgSlug/disk"
-              params={{ orgSlug }}
-              className="rounded text-[13px] font-medium text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {t("host.diskDetails")}
-            </Link>
-          ) : null}
-          <Badge variant={hasAlerts ? "destructive" : "success"}>
-            {hasAlerts
-              ? t("host.alerts", { count: data.alerts.length })
-              : t("healthy")}
-          </Badge>
-        </div>
+        <Badge variant={hasAlerts ? "destructive" : "success"}>
+          {hasAlerts
+            ? t("host.alerts", { count: data.alerts.length })
+            : t("healthy")}
+        </Badge>
       </header>
 
       <dl className="grid grid-cols-2 gap-2 lg:grid-cols-4">
@@ -132,6 +124,7 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
           sub={memory.hint}
           note={[memory.available, memory.configured].filter(Boolean).join(" · ")}
           detail={memory.split}
+          action={admin ? <MemoryDetailsDialog /> : undefined}
           accent={memory.usage?.text}
           fill={memory.usage?.percent}
           fillClassName={memory.usage?.bar}
@@ -142,6 +135,21 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
           value={disk.usage?.label ?? t("common:unavailable")}
           sub={`${disk.hint} · ${t("host.inodes", { pct: inodesPct.toFixed(0) })}`}
           note={[disk.available, disk.configured].filter(Boolean).join(" · ")}
+          action={
+            admin ? (
+              <DiskDetailsDialog
+                footer={
+                  orgSlug ? (
+                    <Button asChild variant="outline">
+                      <Link to="/orgs/$orgSlug/disk" params={{ orgSlug }}>
+                        {t("usageDetails.openDisk")}
+                      </Link>
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ) : undefined
+          }
           accent={disk.usage?.text}
           fill={disk.usage?.percent}
           fillClassName={disk.usage?.bar}
@@ -151,25 +159,9 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
           label={t("host.loadAvg")}
           value={data.load_1.toFixed(2)}
           sub={`5m ${data.load_5.toFixed(2)} · 15m ${data.load_15.toFixed(2)} · ${loadPerCpu.toFixed(2)}/cpu`}
-          accent={
-            loadPerCpu > thresholds.load_warn_per_cpu
-              ? "text-destructive"
-              : loadPerCpu > thresholds.load_warn_per_cpu * 0.66
-                ? "text-amber-600 dark:text-amber-400"
-                : undefined
-          }
-          fill={
-            thresholds.load_warn_per_cpu > 0
-              ? (loadPerCpu / thresholds.load_warn_per_cpu) * 100
-              : 0
-          }
-          fillClassName={
-            loadPerCpu > thresholds.load_warn_per_cpu
-              ? "bg-neg-600"
-              : loadPerCpu > thresholds.load_warn_per_cpu * 0.66
-                ? "bg-warn-600"
-                : "bg-viz-400"
-          }
+          accent={load.text}
+          fill={load.percent}
+          fillClassName={load.bar}
         />
         {data.gpu_count > 0 ? (
           <Cell
@@ -177,8 +169,9 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
             label={t("host.gpu")}
             value={`${data.gpu_utilization_pct.toFixed(0)}%`}
             sub={`${formatBytes(data.gpu_mem_used_bytes)} / ${formatBytes(data.gpu_mem_total_bytes)}${data.gpu_name ? ` · ${data.gpu_name}` : ""}${data.gpu_count > 1 ? ` · ${data.gpu_count} GPUs` : ""}`}
-            fill={data.gpu_utilization_pct}
-            fillClassName={gpuFillClass(data.gpu_utilization_pct)}
+            accent={gpu.text}
+            fill={gpu.percent}
+            fillClassName={gpu.bar}
           />
         ) : null}
       </dl>
@@ -208,6 +201,7 @@ function Cell({
   sub,
   note,
   detail,
+  action,
   accent,
   fill,
   fillClassName,
@@ -218,6 +212,7 @@ function Cell({
   sub?: string
   note?: string
   detail?: string
+  action?: React.ReactNode
   accent?: string
   fill?: number
   fillClassName?: string
@@ -226,9 +221,10 @@ function Cell({
     fill === undefined ? undefined : Math.min(100, Math.max(0, fill))
   return (
     <div className={cn(TILE, "gap-0.5")}>
-      <dt className="flex items-center gap-1.5 text-[13px] leading-[18px] font-medium text-muted-foreground">
+      <dt className="flex min-h-7 items-center gap-1.5 text-[13px] leading-[18px] font-medium text-muted-foreground">
         <Icon className="size-4 shrink-0" />
-        {label}
+        <span className="min-w-0 truncate">{label}</span>
+        {action}
       </dt>
       <dd
         className={cn(
@@ -252,14 +248,18 @@ function Cell({
         <p className="text-[11px] leading-4 text-muted-foreground">{detail}</p>
       ) : null}
       {clamped !== undefined ? (
-        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#ebebeb] dark:bg-neutral-800">
-          <div
-            className={cn(
-              "h-full rounded-full transition-[width] duration-500 ease-out motion-reduce:transition-none",
-              fillClassName
-            )}
-            style={{ width: `${clamped}%` }}
-          />
+        // At the bottom of the tile, so that the bars of a row line up
+        // whatever the number of text lines above them.
+        <div className="mt-auto pt-2">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#ebebeb] dark:bg-neutral-800">
+            <div
+              className={cn(
+                "h-full rounded-full transition-[width] duration-500 ease-out motion-reduce:transition-none",
+                fillClassName
+              )}
+              style={{ width: `${clamped}%` }}
+            />
+          </div>
         </div>
       ) : null}
     </div>

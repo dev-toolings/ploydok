@@ -15,6 +15,9 @@
 # Caddy also publishes public port 443 over UDP for HTTP/3. This is skipped when
 # another program owns UDP 443, because Caddy could not start without the port.
 #
+# The agent reads the memory of the Docker engine and of the other host services
+# from the cgroup tree, mounted read-only next to its host data.
+#
 # The rewrite is idempotent and prints `migrated` when it changed the file.
 set -Eeuo pipefail
 
@@ -43,7 +46,12 @@ if [[ -n "$http3" ]]; then
     http3=
   fi
 fi
-if [[ -z "$legacy_services$http3" ]] && ! grep -qE "$legacy_tmpfs|$legacy_restart|$legacy_probe" "$descriptor"; then exit 0; fi
+cgroup="$(awk '
+  /:\/var\/lib\/ploydok\/host-data:ro$/ { data = 1 }
+  /:\/var\/lib\/ploydok\/host-cgroup:ro$/ { mounted = 1 }
+  END { if (data && !mounted) print 1 }
+' "$descriptor")"
+if [[ -z "$legacy_services$http3$cgroup" ]] && ! grep -qE "$legacy_tmpfs|$legacy_restart|$legacy_probe" "$descriptor"; then exit 0; fi
 
 tmp="$(mktemp "$(dirname -- "$descriptor")/.migrate-stack.XXXXXX")"
 trap 'rm -f -- "$tmp" "$tmp.awk"' EXIT
@@ -53,7 +61,7 @@ sed -E \
   -e "s|$legacy_probe|127.0.0.1:3335/health'|" \
   "$descriptor" >"$tmp"
 
-awk -v http3="$http3" '
+awk -v http3="$http3" -v cgroup="$cgroup" '
   function bytes(value,    n, unit) {
     if (!match(value, /^[0-9]+[kKmMgG]?$/)) return ""
     n = value + 0
@@ -134,6 +142,9 @@ awk -v http3="$http3" '
       if ($0 == "        order: stop-first") $0 = "        order: start-first"
     }
     print
+    if (cgroup && inServices && svc == "agent" && $0 ~ /^      - .*:\/var\/lib\/ploydok\/host-data:ro$/) {
+      print "      - /sys/fs/cgroup:/var/lib/ploydok/host-cgroup:ro"
+    }
     if (inServices && $0 ~ /^    volumes:[[:space:]]*$/ && count[svc] > 0) printf "%s", mounts(svc)
   }
 ' "$tmp" "$tmp" >"$tmp.awk"

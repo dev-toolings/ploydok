@@ -127,9 +127,14 @@ function ShareDetails({ share }: { share: DiskShare }): React.JSX.Element {
   return (
     <ul className="space-y-0.5 text-xs text-muted-foreground">
       {share.items.slice(0, DETAIL_COUNT).map((item) => {
-        // Only data folders have a name the reader chose.
+        // Volume names are technical: their kind says more here.
         const label = t(`adminDisk.shares.kinds.${item.kind}`)
-        const name = item.kind === "data" ? item.name : label
+        const name =
+          item.kind === "volume" || !item.name
+            ? label
+            : item.kind === "data"
+              ? item.name
+              : `${item.name} · ${label}`
         return (
           <li
             key={`${item.kind}:${item.name}`}
