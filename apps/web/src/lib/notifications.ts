@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useReducer, useRef, useState } from "react"
-import { IN_APP_EVENT_TYPES } from "@ploydok/shared"
+import { IN_APP_EVENT_TYPES, isInboxEvent } from "@ploydok/shared"
 import { useRouteContext } from "@tanstack/react-router"
 import { apiBaseUrl } from "./api/base"
 import { apiFetch } from "./api"
@@ -43,11 +43,15 @@ export interface NotificationHistoryPage {
   nextBefore: string | null
 }
 
+/** The inbox keeps outcomes. The bell and the history keep every step. */
+export type NotificationScope = "all" | "inbox"
+
 export function fetchNotificationHistory(
   limit: number,
-  before?: string | null
+  before?: string | null,
+  scope: NotificationScope = "all"
 ): Promise<NotificationHistoryPage> {
-  const query = new URLSearchParams({ limit: String(limit) })
+  const query = new URLSearchParams({ limit: String(limit), scope })
   if (before) query.set("before", before)
   return apiFetch<NotificationHistoryPage>(`/events/history?${query}`)
 }
@@ -87,22 +91,6 @@ export function describeNotification(item: NotificationEvent): {
     }),
     ...(typeof detail === "string" ? { detail } : {}),
   }
-}
-
-// Steps of a work in progress: its outcome follows as an event of its own.
-const PROGRESS_TYPES = new Set<NotificationType>([
-  "build.started",
-  "deploy.status_change",
-  "provider.sync.started",
-  "app.delete.queued",
-  "app.stop.queued",
-])
-
-/** The inbox keeps outcomes. The bell and the history keep every step. */
-export function inboxMessages(
-  items: ReadonlyArray<NotificationEvent>
-): Array<NotificationEvent> {
-  return items.filter((item) => !PROGRESS_TYPES.has(item.type))
 }
 
 type Action =
@@ -192,7 +180,7 @@ export function notificationsReducer(
 // que le compteur ne se ré-incrémente pas après refresh.
 // ---------------------------------------------------------------------------
 
-export function useNotifications(): {
+export function useNotifications(scope: NotificationScope = "all"): {
   state: NotificationsState
   markAllRead: () => void
   markReadFailed: boolean
@@ -277,7 +265,7 @@ export function useNotifications(): {
   // than the API process stay visible. The live stream still works without it.
   useEffect(() => {
     let cancelled = false
-    fetchNotificationHistory(MAX_ITEMS)
+    fetchNotificationHistory(MAX_ITEMS, null, scope)
       .then((page) => {
         if (!cancelled) dispatch({ type: "seed", items: page.items })
       })
@@ -291,7 +279,7 @@ export function useNotifications(): {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [scope])
 
   // host.stats and provider.sync.progress share the stream but are telemetry:
   // they are not in IN_APP_EVENT_TYPES, and the reducer drops host.stats too.
@@ -300,14 +288,16 @@ export function useNotifications(): {
   useEffect(() => {
     if (!subscribe) return
     const unsubscribers = IN_APP_EVENT_TYPES.map((type) =>
-      subscribe(type, (data) =>
-        dispatch({ type: "push", payload: data as NotificationEvent })
-      )
+      subscribe(type, (data) => {
+        const event = data as NotificationEvent
+        if (scope === "all" || isInboxEvent(event))
+          dispatch({ type: "push", payload: event })
+      })
     )
     return () => {
       for (const unsubscribe of unsubscribers) unsubscribe()
     }
-  }, [subscribe])
+  }, [subscribe, scope])
 
   const markAllRead = () => {
     if (state.unreadCount === 0) return
