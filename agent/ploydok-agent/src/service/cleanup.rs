@@ -80,29 +80,71 @@ pub async fn unused_networks(docker: &bollard::Docker) -> Result<Vec<Network>, S
         .map_err(|e| bollard_err("list_networks", e))
 }
 
-/// Same scope as the full cleanup: containers that do not run, images no
-/// running container uses, unused networks and the build cache. No volumes.
+/// A database, service or application stopped from the dashboard starts again
+/// from this same container. Old Swarm tasks never do: Swarm creates new ones.
+fn starts_again(labels: Option<&HashMap<String, String>>) -> bool {
+    labels.is_some_and(|labels| {
+        matches!(
+            labels.get("ploydok.kind").map(String::as_str),
+            Some("app" | "database" | "service")
+        ) && !labels.contains_key("com.docker.swarm.task.id")
+    })
+}
+
+fn is_removable(container: &ContainerSummary) -> bool {
+    matches!(
+        container.state,
+        Some(
+            ContainerSummaryStateEnum::CREATED
+                | ContainerSummaryStateEnum::EXITED
+                | ContainerSummaryStateEnum::DEAD
+        )
+    ) && !starts_again(container.labels.as_ref())
+}
+
+pub(super) async fn remove_stopped_containers(docker: &bollard::Docker) -> Result<i32, Status> {
+    let containers = docker
+        .list_containers(Some(ListContainersOptions {
+            all: true,
+            ..Default::default()
+        }))
+        .await
+        .map_err(|e| bollard_err("list_containers", e))?;
+    let mut deleted = 0;
+    for id in containers
+        .into_iter()
+        .filter(is_removable)
+        .filter_map(|container| container.id)
+    {
+        // Never forced: Docker refuses a container started since the listing.
+        match docker
+            .remove_container(&id, None::<RemoveContainerOptions>)
+            .await
+        {
+            Ok(()) => deleted += 1,
+            Err(error) if already_gone(&error) => {}
+            Err(error) => tracing::warn!(%id, %error, "stopped container kept by the cleanup"),
+        }
+    }
+    Ok(deleted)
+}
+
+/// Same scope as the full cleanup: stopped containers that never start again,
+/// images no other container uses, unused networks and the build cache. No volumes.
 pub(super) fn candidates(df: &DiskUsage, networks: &[Network]) -> Vec<CleanupCandidate> {
     let mut found = Vec::new();
-    // Image id -> (containers using it, whether one of them is not stopped).
+    // Image id -> (containers using it, whether one of them stays).
     let mut image_users: HashMap<&str, (Vec<String>, bool)> = HashMap::new();
 
     for container in df.containers.iter().flatten() {
         let id = container.id.clone().unwrap_or_default();
-        let stopped = matches!(
-            container.state,
-            Some(
-                ContainerSummaryStateEnum::CREATED
-                    | ContainerSummaryStateEnum::EXITED
-                    | ContainerSummaryStateEnum::DEAD
-            )
-        );
+        let removable = is_removable(container);
         if let Some(image_id) = container.image_id.as_deref() {
             let users = image_users.entry(image_id).or_default();
             users.0.push(id.clone());
-            users.1 |= !stopped;
+            users.1 |= !removable;
         }
-        if stopped && !id.is_empty() {
+        if removable && !id.is_empty() {
             found.push(CleanupCandidate {
                 kind: "containers".to_string(),
                 name: container
@@ -385,12 +427,17 @@ mod tests {
                 image("sha256:live", &["live:1"], 900, 0),
                 image("sha256:held", &["held:1"], 500, 100),
                 image("sha256:free", &["<none>:<none>"], 300, 0),
+                image("sha256:db", &["postgres:16"], 800, 0),
             ],
             "Containers": [
                 { "Id": "run", "Names": ["/run"], "ImageID": "sha256:live", "State": "running" },
                 { "Id": "old", "Names": ["/old"], "ImageID": "sha256:live", "State": "exited" },
                 { "Id": "idle", "Names": ["/idle"], "ImageID": "sha256:held", "State": "created", "SizeRw": 7 },
                 { "Id": "wait", "Names": ["/wait"], "State": "paused" },
+                { "Id": "db", "Names": ["/db"], "ImageID": "sha256:db", "State": "exited",
+                  "Labels": { "ploydok.kind": "database" } },
+                { "Id": "task", "Names": ["/task"], "ImageID": "sha256:live", "State": "exited",
+                  "Labels": { "ploydok.kind": "app", "com.docker.swarm.task.id": "t1" } },
             ],
             "Volumes": [{
                 "Name": "data", "Driver": "local", "Mountpoint": "/x", "Labels": {},
@@ -422,6 +469,7 @@ mod tests {
                 ("containers", "idle", 7),
                 ("containers", "old", 0),
                 ("networks", "old_default", 0),
+                ("containers", "task", 0),
             ]
         );
         assert_eq!(found[0].blocked_by, ["idle"]);

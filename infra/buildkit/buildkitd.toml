@@ -12,18 +12,21 @@
   snapshotter = "overlayfs"
   gc = true
 
-  # Reclaim unused cache older than seven days above a small warm cache.
+  # Percentages of the disk, read when the daemon starts: 5% / 15% / 20% is
+  # 2 / 6 / 8 GB on a 40 GB disk and 5 / 15 / 20 GB on a 100 GB disk.
+  # Cache unused for seven days shrinks to a small warm cache.
   [[worker.oci.gcpolicy]]
     keepDuration = "168h"
-    maxUsedSpace = "512MB"
+    maxUsedSpace = "5%"
 
-  # Bound reclaimable cache on small VPS disks, including shared records.
+  # Recent cache keeps builds fast until it reaches its share, or until less
+  # than 20% of the disk is free (deployments stop at 80% used).
   # Active builds may temporarily exceed these GC targets.
   [[worker.oci.gcpolicy]]
     all = true
-    reservedSpace = "512MB"
-    maxUsedSpace = "3GB"
-    minFreeSpace = "2GB"
+    reservedSpace = "5%"
+    maxUsedSpace = "15%"
+    minFreeSpace = "20%"
 
 [registry."registry:5000"]
   http = true

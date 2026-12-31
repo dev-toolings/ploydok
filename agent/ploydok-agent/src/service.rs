@@ -37,19 +37,19 @@ use std::sync::Arc;
 use bollard::auth::DockerCredentials;
 use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecOptions, StartExecResults};
 use bollard::models::{
-    ContainerCreateBody, EndpointSettings, HealthConfig, HostConfig, Limit, Mount, MountTypeEnum,
-    NetworkAttachmentConfig, NetworkingConfig, PortBinding, PushImageInfo, RestartPolicy,
-    RestartPolicyNameEnum, ServiceSpec, ServiceSpecMode, ServiceSpecModeReplicated,
+    ContainerCreateBody, EndpointSettings, HealthConfig, HostConfig, HostConfigLogConfig, Limit,
+    Mount, MountTypeEnum, NetworkAttachmentConfig, NetworkingConfig, PortBinding, PushImageInfo,
+    RestartPolicy, RestartPolicyNameEnum, ServiceSpec, ServiceSpecMode, ServiceSpecModeReplicated,
     ServiceSpecRollbackConfig, ServiceSpecRollbackConfigFailureActionEnum,
     ServiceSpecRollbackConfigOrderEnum, ServiceSpecUpdateConfig,
     ServiceSpecUpdateConfigFailureActionEnum, ServiceSpecUpdateConfigOrderEnum, TaskSpec,
-    TaskSpecContainerSpec, TaskSpecResources,
+    TaskSpecContainerSpec, TaskSpecLogDriver, TaskSpecResources,
 };
 use bollard::query_parameters::{
     BuildImageOptions, CreateContainerOptions, CreateImageOptions, InspectServiceOptions,
-    ListContainersOptions, ListImagesOptions, LogsOptions, PruneContainersOptions,
-    PruneImagesOptions, PruneNetworksOptions, PushImageOptions, RemoveContainerOptions,
-    RemoveImageOptions, StatsOptions, StopContainerOptions, UpdateServiceOptions,
+    ListContainersOptions, ListImagesOptions, LogsOptions, PruneImagesOptions,
+    PruneNetworksOptions, PushImageOptions, RemoveContainerOptions, RemoveImageOptions,
+    StatsOptions, StopContainerOptions, UpdateServiceOptions,
 };
 use futures::StreamExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -266,6 +266,24 @@ fn swarm_healthcheck(
     })
 }
 
+// Docker keeps every log line of a container until it is removed. Name the
+// driver too: these options are refused by some of the others.
+const LOG_DRIVER: &str = "json-file";
+
+fn log_rotation() -> HashMap<String, String> {
+    HashMap::from([
+        ("max-size".to_string(), "10m".to_string()),
+        ("max-file".to_string(), "3".to_string()),
+    ])
+}
+
+fn container_log_config() -> HostConfigLogConfig {
+    HostConfigLogConfig {
+        typ: Some(LOG_DRIVER.to_string()),
+        config: Some(log_rotation()),
+    }
+}
+
 // A runtime at PID 1 can ignore Docker's normal stop signal. Leave Compose
 // workloads and infrastructure containers in control of their own init.
 fn app_init(labels: &HashMap<String, String>) -> Option<bool> {
@@ -403,6 +421,10 @@ fn swarm_service_spec(req: &SwarmServiceSpec) -> ServiceSpec {
                 ..Default::default()
             }),
             resources: limits,
+            log_driver: Some(TaskSpecLogDriver {
+                name: Some(LOG_DRIVER.to_string()),
+                options: Some(log_rotation()),
+            }),
             restart_policy: Some(bollard::models::TaskSpecRestartPolicy {
                 condition: Some(match req.restart_condition.as_str() {
                     "none" => bollard::models::TaskSpecRestartPolicyConditionEnum::NONE,
@@ -1010,6 +1032,7 @@ impl Agent for AgentService {
         // Resource limits
         let host_config = HostConfig {
             init: app_init(&req.labels),
+            log_config: Some(container_log_config()),
             mounts: probe_volume
                 .as_deref()
                 .map(|volume| vec![http_probe::mount(volume, true)]),
@@ -1874,17 +1897,13 @@ impl Agent for AgentService {
     // ── DockerCleanup ───────────────────────────────────────────────────────
     //
     // Fixed policy, deliberately not a generic Docker command endpoint. Docker
-    // itself protects every running container and every image it references;
-    // volumes are never passed to any prune operation.
+    // itself protects every image a container references, running or kept
+    // stopped; volumes are never passed to any prune operation.
     async fn docker_cleanup(
         &self,
         _request: Request<DockerCleanupRequest>,
     ) -> Result<Response<DockerCleanupResponse>, Status> {
-        let containers = self
-            .docker
-            .prune_containers(Some(PruneContainersOptions::default()))
-            .await
-            .map_err(|e| bollard_err("prune_containers", e))?;
+        let stopped_containers_deleted = cleanup::remove_stopped_containers(&self.docker).await?;
 
         let mut image_filters = HashMap::new();
         // `dangling=false` is Docker's equivalent of `image prune --all`: it
@@ -1912,8 +1931,7 @@ impl Agent for AgentService {
             Ok(()),
         );
         Ok(Response::new(DockerCleanupResponse {
-            stopped_containers_deleted: containers.containers_deleted.unwrap_or_default().len()
-                as i32,
+            stopped_containers_deleted,
             unused_images_deleted: images.images_deleted.map(|v| v.len() as i32).unwrap_or(0),
             images_space_reclaimed_bytes: images.space_reclaimed.unwrap_or(0),
             builder_cache_space_reclaimed_bytes: builder_reclaimed,
@@ -3600,6 +3618,16 @@ mod swarm_restart_policy_tests {
             None
         );
         assert_eq!(init(Default::default()), None);
+    }
+
+    #[test]
+    fn service_logs_are_rotated() {
+        let driver = build_swarm_service_spec(&SwarmServiceSpec::default())
+            .task_template
+            .and_then(|task| task.log_driver)
+            .expect("log driver");
+        assert_eq!(driver.name.as_deref(), Some("json-file"));
+        assert_eq!(driver.options.unwrap()["max-size"], "10m");
     }
 
     fn restart_condition(value: &str) -> TaskSpecRestartPolicyConditionEnum {

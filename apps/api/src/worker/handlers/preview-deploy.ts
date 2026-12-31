@@ -831,7 +831,6 @@ export async function handlePreviewDeploy(
         contextDir,
         dockerfile: path.join(contextDir, dockerfileRel),
         imageRef: pushRef,
-        cacheDir: path.join(env.PLOYDOK_BUILD_DIR, app.id, ".buildkit-cache"),
         buildSecrets: buildEnv,
         onLog,
       })
@@ -863,7 +862,6 @@ export async function handlePreviewDeploy(
           contextDir: generated.contextDir,
           dockerfile: generated.dockerfile,
           imageRef: pushRef,
-          cacheDir: nixpacksCache,
           onLog,
         })
       } finally {

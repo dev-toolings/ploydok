@@ -250,47 +250,23 @@ export async function tagManifest(
 // ---------------------------------------------------------------------------
 
 /**
- * Returns the disk usage percentage of the registry storage volume.
+ * Size and use of the host disk, which holds the registry, the images, the
+ * build cache and the volumes.
  *
- * Implementation: reads filesystem stats via `df -P` on the registry volume
- * path `PLOYDOK_REGISTRY_VOLUME` (defaults to `/var/lib/registry` for prod,
- * `~/.ploydok-dev/registry` for dev).
- *
- * Falls back to 0 if the path is not accessible (e.g. remote registry).
+ * The agent measures it: the API container does not mount the registry volume.
+ * Throws when there is no measurement. An unknown disk is not an empty one.
  */
-export async function diskUsagePct(): Promise<number> {
-  const home = process.env.HOME ?? "/tmp";
-  const registryVolume =
-    process.env.PLOYDOK_REGISTRY_VOLUME ??
-    (env.NODE_ENV === "prod"
-      ? "/var/lib/registry"
-      : `${home}/.ploydok-dev/registry`);
-
-  try {
-    const proc = Bun.spawn(["df", "-P", registryVolume], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const code = await proc.exited;
-    if (code !== 0) return 0;
-
-    const text = await new Response(proc.stdout).text();
-    // df -P output: header line + one data line.
-    // Columns: Filesystem 1024-blocks Used Available Capacity Mounted
-    const lines = text.trim().split("\n");
-    const dataLine = lines[1];
-    if (!dataLine) return 0;
-
-    // The "Capacity" column (index 4) looks like "42%".
-    const parts = dataLine.split(/\s+/);
-    const pctStr = parts[4];
-    if (!pctStr) return 0;
-
-    const pct = parseInt(pctStr.replace("%", ""), 10);
-    return Number.isNaN(pct) ? 0 : pct;
-  } catch {
-    return 0;
+export async function hostDisk(): Promise<{ usedBytes: number; totalBytes: number }> {
+  const stats = await getSharedAgent().hostStats({}, 5_000);
+  if (stats.diskTotalBytes <= 0 || stats.error.includes("disk:")) {
+    throw new Error(`host disk usage unavailable: ${stats.error || "no disk size"}`);
   }
+  return { usedBytes: stats.diskUsedBytes, totalBytes: stats.diskTotalBytes };
+}
+
+export async function diskUsagePct(): Promise<number> {
+  const { usedBytes, totalBytes } = await hostDisk();
+  return Math.round((usedBytes / totalBytes) * 100);
 }
 
 /**
@@ -320,13 +296,13 @@ export async function diskGuard(
     const after = await diskUsagePct();
     if (after < thresholdPct) return;
     throw new Error(
-      `Registry disk usage is at ${after}% (was ${pct}%) — above threshold (${thresholdPct}%). ` +
+      `Host disk usage is at ${after}% (was ${pct}%), above threshold (${thresholdPct}%). ` +
         `Aggressive GC ran but didn't reclaim enough space. Free disk before retrying.`,
     );
   }
 
   throw new Error(
-    `Registry disk usage is at ${pct}% — above threshold (${thresholdPct}%). ` +
+    `Host disk usage is at ${pct}%, above threshold (${thresholdPct}%). ` +
       `Run GC or free disk space before starting a new build.`,
   );
 }

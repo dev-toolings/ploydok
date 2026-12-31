@@ -176,54 +176,32 @@ describe("deleteDigest", () => {
 // ---------------------------------------------------------------------------
 
 describe("diskGuard", () => {
-  let spawnSpy: ReturnType<typeof spyOn>;
+  afterEach(() => mock.restore());
 
-  afterEach(() => {
-    spawnSpy?.mockRestore?.();
-    mock.restore();
+  const GB = 1e9;
+  async function guard(stats: { used: number; total: number; error?: string }) {
+    const singletons = await import("../debug/singletons");
+    spyOn(singletons, "getSharedAgent").mockReturnValue({
+      hostStats: async () => ({
+        diskUsedBytes: stats.used,
+        diskTotalBytes: stats.total,
+        error: stats.error ?? "",
+      }),
+    } as unknown as ReturnType<typeof singletons.getSharedAgent>);
+    const { diskGuard } = await import("./registry");
+    return diskGuard(80);
+  }
+
+  it("follows the host disk, whatever its size", async () => {
+    await expect(guard({ used: 30 * GB, total: 40 * GB })).resolves.toBeUndefined();
+    await expect(guard({ used: 34 * GB, total: 40 * GB })).rejects.toThrow(/85%.*above threshold/);
+    await expect(guard({ used: 34 * GB, total: 100 * GB })).resolves.toBeUndefined();
   });
 
-  it("does not throw when disk usage is below threshold", async () => {
-    const enc = new TextEncoder();
-    const dfOutput = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100000 30000 70000 30% /\n";
-
-    spawnSpy = spyOn(Bun, "spawn").mockReturnValue({
-      stdout: new ReadableStream({ start(c) { c.enqueue(enc.encode(dfOutput)); c.close(); } }),
-      stderr: new ReadableStream({ start(c) { c.close(); } }),
-      exited: Promise.resolve(0),
-    } as unknown as ReturnType<typeof Bun.spawn>);
-
-    const { diskGuard } = await import("./registry");
-
-    await expect(diskGuard(80)).resolves.toBeUndefined();
-  });
-
-  it("throws when disk usage meets or exceeds threshold", async () => {
-    const enc = new TextEncoder();
-    const dfOutput = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100000 85000 15000 85% /\n";
-
-    spawnSpy = spyOn(Bun, "spawn").mockReturnValue({
-      stdout: new ReadableStream({ start(c) { c.enqueue(enc.encode(dfOutput)); c.close(); } }),
-      stderr: new ReadableStream({ start(c) { c.close(); } }),
-      exited: Promise.resolve(0),
-    } as unknown as ReturnType<typeof Bun.spawn>);
-
-    const { diskGuard } = await import("./registry");
-
-    await expect(diskGuard(80)).rejects.toThrow(/85%.*above threshold/);
-  });
-
-  it("does not throw when df fails (graceful degradation)", async () => {
-    spawnSpy = spyOn(Bun, "spawn").mockReturnValue({
-      stdout: new ReadableStream({ start(c) { c.close(); } }),
-      stderr: new ReadableStream({ start(c) { c.close(); } }),
-      exited: Promise.resolve(1), // df failure
-    } as unknown as ReturnType<typeof Bun.spawn>);
-
-    const { diskGuard } = await import("./registry");
-
-    // diskUsagePct returns 0 on df failure → no throw
-    await expect(diskGuard(80)).resolves.toBeUndefined();
+  it("refuses to treat an unknown disk as an empty one", async () => {
+    await expect(guard({ used: 0, total: 0, error: "disk:ENOENT" })).rejects.toThrow(
+      /disk usage unavailable: disk:ENOENT/,
+    );
   });
 });
 

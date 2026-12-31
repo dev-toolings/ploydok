@@ -461,16 +461,30 @@ the agent container overlay.
 2. Pause new deployments at the application layer.
 3. Use the product's scoped registry/build-cache cleanup operations; verify the
    reference set before pruning.
-4. Never run an unscoped `docker system prune` on a production host.
+4. Never run an unscoped `docker system prune` on a production host: it also
+   deletes the containers of databases and services stopped from the dashboard.
+
+Ploydok frees disk space on its own. Every limit follows the size of the disk:
+
+| What | Limit |
+| --- | --- |
+| Build cache (BuildKit) | 15% of the disk, less when under 20% is free. 5% when unused for seven days |
+| Application images (registry) | 3 per application, or its own setting. 1 when a build starts above 80% |
+| Platform images (registry) | The running version and the one it replaced |
+| Unused images, containers and networks | Removed every night at 23:50 UTC, and within minutes above 75% |
+| Container logs | 3 files of 10 MB per container created by the agent |
+| New builds | Refused above 80% when the cleanup did not free enough |
+
+Volumes and backups are never removed. `PLOYDOK_DOCKER_CLEANUP_ENABLED=off`
+stops the nightly and the 75% cleanup. They run by default on a server only.
 
 The installer and `ploydok-cli upgrade` set Swarm task history to two tasks per
 slot (the current task and one previous task), preserving recent diagnostics
 while reducing old containers that pin images. Swarm retains more when a
 service's restart policy sets `max_attempts`; the API and web currently set
-five, requiring six retained tasks. BuildKit uses a 3 GB GC target, a 512 MB
-cache reserve and a 2 GB free space target. Unused unshared cache older than
-seven days is reclaimed above 512 MB.
-These are periodic GC targets, not a hard quota for active builds. The keys
+five, requiring six retained tasks. The BuildKit limits are periodic GC
+targets, not a hard quota for active builds. BuildKit computes the percentages
+when it starts: restart `ploydok_buildkitd` after a disk resize. The keys
 follow the [BuildKit v0.35 configuration](https://github.com/moby/buildkit/blob/v0.35.2/docs/buildkitd.toml.md).
 
 The CLI upgrader updates images but does not re-render `buildkitd.toml`.
