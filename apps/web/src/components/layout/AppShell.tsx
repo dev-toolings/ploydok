@@ -116,7 +116,8 @@ interface AppShellProps {
 }
 
 interface ShellPageProps {
-  title: string
+  title: React.ReactNode
+  compactHeader?: boolean
   description?: React.ReactNode
   eyebrow?: string
   actions?: React.ReactNode
@@ -615,6 +616,20 @@ export function AppShell({
     React.useState(false)
   const [createWorkspaceOpen, setCreateWorkspaceOpen] = React.useState(false)
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false)
+  const activeNavLink = React.useRef<HTMLAnchorElement>(null)
+
+  // Only the navigation list scrolls. The workspace switcher stays reachable.
+  React.useEffect(() => {
+    const reveal = () => {
+      activeNavLink.current?.scrollIntoView({
+        block: "nearest",
+        inline: "nearest",
+      })
+    }
+    reveal()
+    window.addEventListener("resize", reveal)
+    return () => window.removeEventListener("resize", reveal)
+  }, [pathname, mobileNavOpen, sidebarOpen])
 
   React.useEffect(() => {
     setProfileOpen(false)
@@ -811,7 +826,7 @@ export function AppShell({
               "md:transition-[width]",
               mobileNavOpen
                 ? "translate-x-0"
-                : "-translate-x-full md:translate-x-0",
+                : "-translate-x-full max-md:invisible md:translate-x-0",
               "group-data-[sidebar-state=collapsed]/shell:md:w-[calc(var(--sidebar-width-icon)+1rem)]"
             )}
           >
@@ -821,7 +836,7 @@ export function AppShell({
                 expanded ? "p-3" : "px-[11px] py-3"
               )}
             >
-              <div className="-m-2 flex min-h-0 w-[calc(100%+16px)] [scrollbar-width:none] flex-col gap-3 overflow-y-auto p-2">
+              <div className="mb-3 flex shrink-0 flex-col gap-3">
                 {/* Header: workspace menu + collapse */}
                 <div
                   className={cx(
@@ -947,7 +962,9 @@ export function AppShell({
                 </div>
 
                 <SidebarQuickSearch expanded={expanded} />
+              </div>
 
+              <div className="-m-2 flex min-h-0 flex-1 scroll-py-2 flex-col gap-3 overflow-y-auto p-2 [scrollbar-width:none]">
                 {navGroups.map((group) => {
                   const groupOpen =
                     !expanded || !collapsedNavGroups.has(group.id)
@@ -1019,6 +1036,7 @@ export function AppShell({
                           return (
                             <li key={item.id}>
                               <Link
+                                ref={active ? activeNavLink : undefined}
                                 to={item.to}
                                 preload="intent"
                                 title={item.label}
@@ -1346,6 +1364,7 @@ export function AppShell({
 
 export function ShellPage({
   title,
+  compactHeader,
   description,
   eyebrow,
   actions,
@@ -1353,7 +1372,13 @@ export function ShellPage({
 }: ShellPageProps): React.JSX.Element {
   return (
     <div className="flex w-full min-w-0 flex-1 flex-col gap-4 p-4 lg:gap-6 lg:p-6">
-      <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+      <div
+        className={
+          compactHeader
+            ? "flex items-center justify-between gap-2 [&>div:first-child]:min-w-0 [&>div:last-child]:shrink-0"
+            : "flex flex-col gap-4 md:flex-row md:items-end md:justify-between"
+        }
+      >
         <div className="space-y-1">
           {eyebrow ? (
             <p className="text-xs font-medium text-neutral-500">{eyebrow}</p>

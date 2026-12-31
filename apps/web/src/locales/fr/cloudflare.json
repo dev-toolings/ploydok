@@ -54,7 +54,6 @@
   "tokenHint": "Ploydok le chiffre et ne le réaffiche jamais.",
   "accountId": "Identifiant du compte (facultatif pour les jetons utilisateur)",
   "accountHint": "Saisissez 32 caractères hexadécimaux pour limiter cette connexion à un compte.",
-  "invalidCredentials": "Vérifiez le format du jeton et l’identifiant du compte.",
   "testConnection": "Tester la connexion",
   "createToken": "Créer un jeton chez Cloudflare",
   "checked_one": "{{count}} zone accessible",
@@ -62,17 +61,14 @@
   "replace": "Remplacer le jeton",
   "connected": "Cloudflare est connecté.",
   "disconnect": "Déconnecter",
-  "disconnectHint": "Ploydok révoque son accès et oublie les identifiants de cet espace. Les enregistrements DNS restent chez Cloudflare. Désactivez d’abord les CDN liés et retirez les tunnels gérés.",
+  "disconnectHint": "Ploydok oubliera tous les accès Cloudflare de cet espace. Les enregistrements DNS resteront chez Cloudflare. Désactivez d’abord les CDN liés et retirez les tunnels gérés.",
   "disconnected": "Cloudflare est déconnecté.",
   "zone": "Zone DNS",
   "active": "Active",
   "notActive": "Non active",
-  "reloadZones": "Actualiser les zones",
   "noZones": "Aucune zone disponible. Vérifiez le droit de lecture des zones ou actualisez la connexion.",
-  "dnsTitle": "Enregistrements de {{zone}}",
-  "dnsHint": "Vérifiez chaque modification avant publication. Les autres types sont en lecture seule.",
   "search": "Rechercher un enregistrement",
-  "searchHint": "Nom, type ou valeur",
+  "searchHint": "Rechercher par nom, type ou valeur",
   "noSearch": "Aucun enregistrement ne correspond à la recherche.",
   "noRecords": "Aucun enregistrement DNS dans cette zone.",
   "readOnly": "Lecture seule",
@@ -84,7 +80,6 @@
   "dnsScope": "Les modifications concernent {{zone}}.",
   "recordSaved": "Enregistrement DNS enregistré.",
   "recordRemoved": "Enregistrement DNS supprimé.",
-  "previous": "Valeur précédente : {{value}}",
   "reviewDns": "Vérifier la modification DNS",
   "publishDns": "Publier la modification DNS",
   "dnsOnly": "DNS uniquement",
@@ -110,9 +105,7 @@
   "hostNetwork": "Ce modèle demande le réseau de l’hôte, interdit dans Ploydok.",
   "dockerSocket": "Ce modèle exige un accès direct au socket Docker. Utilisez une intégration gérée.",
   "openIntegration": "Ouvrir Cloudflare",
-  "tunnelsIntro": "Cloudflare indique l’état du connecteur. Ploydok et Caddy renseignent l’origine. Actualisation toutes les 30 secondes.",
   "manual": "Utiliser un jeton de tunnel",
-  "connectForTunnels": "Sans cet accès, vous pouvez quand même installer le connecteur d’un tunnel existant avec son jeton.",
   "health": {
     "healthy": "Sain",
     "inactive": "Inactif",
@@ -169,6 +162,8 @@
     "new": "Cloudflare créera un tunnel sans route publique. Vous choisissez où exécuter le connecteur.",
     "manual": "Installez cloudflared {{version}} comme service local géré. Utilisez le jeton d’un tunnel géré à distance. Aucun jeton API n’est requis.",
     "route": "Dirigez un nom d’hôte public vers une application en marche. Réutiliser le même nom modifie sa route.",
+    "edit": "Modifiez l’application ou les règles d’accès de cette route du tunnel {{name}}. Le nom d’hôte reste identique.",
+    "public": "Sans restriction d’accès, cette URL est publique.",
     "remove": "L’enregistrement DNS de {{host}} reste en place, sauf si vous demandez sa suppression ci-dessous.",
     "install": "Démarrer cloudflared {{version}} sur le réseau Docker privé de cet espace ? Cela ajoute un connecteur sur cet hôte.",
     "start": "Redémarrer le connecteur local de {{name}} ?",
@@ -213,11 +208,11 @@
     "always": "toujours inclus",
     "continue": "Continuer vers Cloudflare",
     "reconnect": "Reconnecter Cloudflare",
-    "expired": "L’autorisation donnée à cet espace n’est plus valable. Reconnectez-le pour gérer à nouveau le DNS, le cache et les tunnels. Ce qui est déjà publié reste en ligne.",
+    "expired": "L’autorisation de cet espace a expiré. Les sites publiés restent en ligne.",
     "missing": "Cette connexion n’inclut pas l’accès « {{feature}} ».",
     "update": "Mettre à jour chez Cloudflare",
     "add": "Ajouter l’accès",
-    "unavailable": "Les zones s’afficheront après la reconnexion."
+    "unavailable": "Les enregistrements s’afficheront quand Ploydok pourra lire vos zones."
   },
   "feature": {
     "dns": {
@@ -242,17 +237,14 @@
     }
   },
   "client": {
-    "title": "Préparer la connexion Cloudflare",
-    "hint": "À faire une fois. Les espaces se connecteront ensuite en quelques clics.",
-    "stepCreate": "Créez un client OAuth chez Cloudflare avec ces réglages :",
-    "open": "Ouvrir les clients OAuth",
+    "title": "Configurer OAuth pour l’instance",
+    "hint": "Cette application est partagée. Chaque espace autorise ensuite ses propres accès.",
+    "open": "Ouvrir Cloudflare",
     "response": "Type de réponse",
-    "grants": "Type de subvention",
-    "auth": "Méthode d’authentification par jeton",
-    "stepCopy": "Copiez l’URL et cochez ces portées dans le formulaire de Cloudflare :",
+    "grants": "Types d’autorisation (Grant Types)",
+    "auth": "Authentification du client",
     "redirect": "URL de redirection (callback)",
     "httpsOnly": "Cloudflare n’accepte que des URL en https, sauf sur la machine locale. Configurez un domaine en https pour cette instance.",
-    "stepPaste": "Collez les identifiants affichés après la création :",
     "id": "Identifiant client",
     "secret": "Secret client",
     "visibility": "Un client privé ne peut être autorisé que par les membres du compte Cloudflare qui l’a créé. Rendez-le public chez Cloudflare si d’autres comptes doivent s’y connecter.",
@@ -260,13 +252,12 @@
     "saved": "Application OAuth vérifiée et enregistrée.",
     "instanceTitle": "Application OAuth de l’instance",
     "instanceHint": "Partagée par tous les espaces. Visible des administrateurs de l’instance.",
-    "replace": "Remplacer",
-    "replaceHint": "Avec un autre identifiant client, tous les espaces connectés devront se reconnecter. Un nouveau secret pour le même identifiant ne change rien pour eux.",
+    "replace": "Modifier les identifiants",
+    "replaceHint": "Ces identifiants sont partagés par tous les espaces de l’instance.",
     "remove": "Retirer",
     "removeTitle": "Retirer l’application OAuth ?",
     "removeHint": "Tous les espaces connectés avec OAuth perdront l’accès à Cloudflare jusqu’à la prochaine connexion. Ce qui est déjà publié reste en ligne.",
     "removed": "Application OAuth retirée.",
-    "progress": "Étapes de la préparation",
     "step": {
       "configure": "Configurer le client",
       "scopes": "Cocher les droits",
@@ -274,20 +265,18 @@
     },
     "stepHint": {
       "configure": "Remplissez le premier écran de Cloudflare avec ces valeurs. Ne touchez pas aux options avancées.",
-      "scopes": "Sur l’écran suivant de Cloudflare, cherchez ces {{total}} noms et cochez la case indiquée à droite. Ils suivent l’ordre de la page, sauf les facultatifs, placés à la fin. Prenez le nom exact, plusieurs se ressemblent. Sur le dernier écran, désactivez « Required » pour les facultatifs seulement, puis créez le client.",
+      "scopes": "Dans Cloudflare, recherchez ces {{total}} noms exacts et cochez la case indiquée pour chacun.",
       "check": "Collez les identifiants que Cloudflare affiche à la fin. Le secret n’est montré qu’une fois."
     },
     "manage": "Ouvrir les réglages",
     "shared": "Partagée par tous les espaces.",
-    "refusedTitle": "Application OAuth refusée",
-    "refused": "Cloudflare n’accepte plus l’identifiant ou le secret de l’application OAuth. Saisissez ceux en vigueur pour retrouver le DNS, le cache et les tunnels. Ce qui est déjà publié reste en ligne.",
-    "refusedWait": "Cloudflare n’accepte plus l’application OAuth de cette instance. Un administrateur de l’instance doit mettre à jour ses identifiants. Ce qui est déjà publié reste en ligne.",
-    "repair": "Mettre à jour les identifiants",
-    "zonesUnavailable": "Les zones s’afficheront dès que l’application OAuth sera de nouveau acceptée.",
+    "refusedTitle": "Connexion à rétablir",
+    "refused": "Cloudflare refuse les identifiants OAuth de l’instance. Les sites publiés restent en ligne.",
+    "refusedWait": "Un administrateur de l’instance doit corriger les identifiants OAuth. Les sites publiés restent en ligne.",
+    "repair": "Corriger les identifiants",
     "name": "Nom du client",
     "clientUrl": "URL du client",
-    "leaveEmpty": "Laisser vide",
-    "optional": "R2, facultatif"
+    "leaveEmpty": "Laisser vide"
   },
   "details": {
     "method": "Méthode",
@@ -305,37 +294,33 @@
   "token": {
     "title": "Utiliser un jeton API",
     "hint": "Sans OAuth : créez un jeton chez Cloudflare et collez-le ici.",
-    "dnsTitle": "Certificats génériques (*.exemple.com)",
-    "dnsHint": "Ils exigent un jeton API : le serveur web le garde des mois, alors qu’un accès OAuth expire en quelques heures. Droits suffisants : lecture des zones et modification du DNS.",
+    "dnsTitle": "Certificats génériques",
+    "dnsHint": "Le renouvellement des certificats génériques exige un jeton API avec les droits Zone Read et DNS Edit.",
     "stored": "Jeton API enregistré",
     "notStored": "Aucun jeton API",
     "add": "Ajouter un jeton",
     "remove": "Retirer le jeton",
     "removeHint": "Ploydok oubliera ce jeton. Supprimez-le aussi chez Cloudflare s’il ne sert plus.",
     "removed": "Jeton API retiré.",
-    "keep": "Garder le jeton API et continuer sans OAuth",
     "replaceHint": "Ploydok vérifie que le nouveau jeton atteint toutes les zones déjà utilisées."
   },
   "apps": {
-    "empty": "Aucune application dans cet espace. Déployez-en une pour la relier à Cloudflare.",
+    "empty": "Déployez une application pour retrouver ici ses domaines, son accès et son cache.",
     "noHost": "Aucun domaine",
-    "outside": "Hors Cloudflare",
+    "outside": "Hors des zones accessibles",
     "tunnel": "Tunnel {{name}}",
     "purge": "Vider le cache",
     "configure": "Domaines et CDN",
-    "domain": "Domaine",
-    "access": "Accès",
     "cache": "Cache",
     "actions": "Actions",
     "actionsNamed": "Actions pour {{name}}",
     "fix": "Corriger",
     "fixNamed": "Corriger le cache de {{name}}",
     "unknown": "Non détecté",
-    "open": "Voir les applications"
-  },
-  "retrying": {
-    "title": "Vérification de la connexion…",
-    "hint": "Ploydok interroge de nouveau Cloudflare. Cela prend quelques secondes."
+    "open": "Voir les applications",
+    "emptyTitle": "Aucune application dans cet espace",
+    "domainsAccess": "Domaines et accès",
+    "unverified": "Accès non vérifié"
   },
   "callback": {
     "title": "Connexion à Cloudflare",
@@ -346,40 +331,31 @@
   "account": "Compte Cloudflare",
   "connect": "Connecter Cloudflare",
   "saveToken": "Enregistrer le jeton",
-  "manageTitle": "Gérer la connexion",
-  "manageHint": "Compte, accès et jeton API de cet espace.",
+  "manageTitle": "Connexion de l’espace",
+  "manageHint": "Compte et autorisations utilisés par cet espace.",
   "summary_one": "{{account}}, {{count}} zone",
   "summary_other": "{{account}}, {{count}} zones",
   "pending": {
     "title": "Terminez la connexion Cloudflare",
-    "hint": "Il reste une étape : autoriser cet espace chez Cloudflare.",
-    "step": "Étape",
-    "status": "État",
-    "action": "Action",
-    "client": {
-      "title": "Application OAuth",
-      "hint": "Partagée par tous les espaces.",
-      "status": "Enregistrée"
-    },
+    "hint": "L’application OAuth de l’instance est prête.",
     "workspace": {
       "title": "Autorisation de l’espace",
-      "hint": "Choisissez les accès, puis le compte chez Cloudflare.",
-      "status": "À faire"
+      "hint": "Choisissez les accès de cet espace, puis confirmez le compte chez Cloudflare."
     }
   },
   "welcome": {
     "title": "Reliez vos applications à Cloudflare",
     "hint": "Une seule autorisation pour tout l’espace.",
-    "prepare": "Préparer la connexion",
+    "prepare": "Configurer OAuth",
     "next": {
-      "prepare": "Cette instance n’a pas encore son application OAuth. Sa création se fait une seule fois, en trois étapes.",
+      "prepare": "Créez une application OAuth pour l’instance en trois étapes. Chaque espace choisira ensuite ses accès.",
       "wait": "Pour se connecter avec OAuth, un administrateur de l’instance doit d’abord préparer la connexion. Le jeton API fonctionne dès maintenant."
     },
     "tunnel": "Vous avez déjà un tunnel ?",
     "connector": "Installer le connecteur",
     "tunnelHint": "Son jeton suffit, sans autre connexion."
   },
-  "disconnectShort": "Ce qui est déjà publié chez Cloudflare reste en place.",
+  "disconnectShort": "Supprime tous les accès Cloudflare enregistrés pour cet espace.",
   "errors": {
     "CF_TUNNEL_TOKEN": "Saisissez un jeton de tunnel. Les clés API Cloudflare ne sont pas acceptées.",
     "CF_TUNNEL": "Cloudflare n’a pas pu fournir le connecteur. Vérifiez les droits sur les tunnels.",
@@ -425,5 +401,77 @@
     "CF_OAUTH_NO_REFRESH": "L’application OAuth ne permet pas le renouvellement. Ajoutez le type d’autorisation « Refresh Token » chez Cloudflare, puis recommencez.",
     "CF_OAUTH_STATE": "Cette demande de connexion a expiré ou vient d’une autre session. Recommencez depuis la page Cloudflare de votre espace.",
     "CF_OAUTH_DENIED": "Autorisation annulée chez Cloudflare. Rien n’a changé."
+  },
+  "dnsPanel": {
+    "title": "Enregistrements DNS",
+    "before": "Avant",
+    "after": "Après",
+    "proxy": "Proxy",
+    "refresh": "Actualiser les zones et les enregistrements DNS",
+    "refreshed": "Zones et enregistrements DNS actualisés.",
+    "failed": "Certaines données DNS n’ont pas pu être actualisées. Réessayez.",
+    "clear": "Effacer la recherche",
+    "empty": "Ajoutez le premier enregistrement de cette zone.",
+    "seconds": "{{ttl}} s"
+  },
+  "tunnelPanel": {
+    "actions": "Actions pour {{name}}",
+    "follow": "Suivre l’installation du connecteur"
+  },
+  "onboarding": {
+    "alternatives": "Autres options",
+    "required": "Droits obligatoires",
+    "optional": "Droits facultatifs pour R2",
+    "requiredHint": "Sur le dernier écran, décochez « Required » uniquement pour ces droits R2, puis créez le client.",
+    "guide": "Guide de création du client OAuth",
+    "method": "Dans Cloudflare, vérifiez que la méthode Client Secret Basic est sélectionnée.",
+    "sameId": "Si vous renouvelez uniquement le secret, les espaces restent connectés.",
+    "changedId": "Avec ce nouvel identifiant, tous les espaces connectés par OAuth devront se reconnecter.",
+    "invalidId": "Saisissez 8 à 256 caractères (lettres latines sans accent, chiffres ou . _ ~ -).",
+    "invalidSecret": "Collez le secret complet (8 à 512 caractères ASCII imprimables, sans espace).",
+    "invalidToken": "Saisissez 20 à 512 caractères (lettres latines sans accent, chiffres ou . _ -).",
+    "invalidAccount": "Utilisez les 32 caractères de l’identifiant du compte (0 à 9 et a à f).",
+    "progress": "Étape {{step}} sur {{total}}"
+  },
+  "workspace": {
+    "connected": "Connecté",
+    "settings": "Réglages",
+    "connection": "Connexion de l’espace",
+    "certificates": "Certificats",
+    "addTunnels": "Activer les tunnels",
+    "dnsUnavailable": "Enregistrements DNS indisponibles",
+    "checkAgain": "Vérifier à nouveau",
+    "useToken": "Passer au jeton API",
+    "useTokenHint": "Conservez l’accès de cet espace avec le jeton enregistré.",
+    "keepHint": "Ploydok retire l’autorisation OAuth. Cet espace reste connecté avec son jeton API et les droits associés.",
+    "removeOAuth": "Retirer OAuth",
+    "oauthRemoved": "OAuth retiré. Cet espace reste connecté avec son jeton API.",
+    "disconnect": "Déconnecter cet espace",
+    "removeAll": "Déconnecter entièrement"
+  },
+  "help": {
+    "open": "Aide",
+    "title": "Utiliser Cloudflare avec Ploydok",
+    "intro": "L’instance partage une application OAuth. Chaque espace choisit son compte et ses accès.",
+    "setup": {
+      "title": "Connecter un espace",
+      "body": "L’administrateur configure d’abord OAuth pour l’instance. Le propriétaire de l’espace choisit ensuite les accès et confirme le compte chez Cloudflare. Un jeton API permet aussi de se connecter sans OAuth."
+    },
+    "repair": {
+      "title": "Rétablir la connexion",
+      "body": "Si Cloudflare refuse l’application OAuth, l’administrateur doit vérifier l’identifiant, le secret et la méthode Client Secret Basic dans Cloudflare. Si seule l’autorisation de cet espace a expiré, utilisez « Reconnecter Cloudflare »."
+    },
+    "domains": {
+      "title": "Gérer les domaines et le cache",
+      "body": "Dans Applications, ouvrez le nom de l’application pour régler ses domaines et son CDN. Le menu de la ligne permet de vider le cache. Dans DNS, choisissez une zone et vérifiez les changements avant leur publication."
+    },
+    "tunnels": {
+      "title": "Publier avec un tunnel",
+      "body": "Choisissez le compte, créez un tunnel et installez un connecteur. Dépliez le tunnel pour ajouter une route vers une application. Si le tunnel existe déjà, son jeton suffit pour installer le connecteur."
+    },
+    "tokens": {
+      "title": "Quel jeton utiliser ?",
+      "body": "Le jeton API sert à la connexion ou aux certificats génériques. Pour ces certificats, accordez Zone Read et DNS Edit. Le jeton de tunnel sert uniquement à installer le connecteur d’un tunnel existant."
+    }
   }
 }

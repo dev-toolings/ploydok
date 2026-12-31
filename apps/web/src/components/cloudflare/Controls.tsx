@@ -24,10 +24,12 @@ import {
 export function TextField({
   label,
   hint,
+  error,
   ...props
 }: React.ComponentProps<typeof Input> & {
   label: string
   hint?: string
+  error?: string
 }) {
   const id = React.useId()
   return (
@@ -36,15 +38,32 @@ export function TextField({
       <Input
         {...props}
         id={id}
-        aria-describedby={hint ? id + "-hint" : undefined}
+        aria-invalid={error ? true : props["aria-invalid"]}
+        aria-describedby={
+          error
+            ? id + "-error"
+            : hint
+              ? id + "-hint"
+              : props["aria-describedby"]
+        }
       />
-      {hint && (
+      {error ? (
         <p
-          id={id + "-hint"}
-          className="text-xs leading-5 text-muted-foreground"
+          id={id + "-error"}
+          role="alert"
+          className="text-xs leading-5 text-destructive"
         >
-          {hint}
+          {error}
         </p>
+      ) : (
+        hint && (
+          <p
+            id={id + "-hint"}
+            className="text-xs leading-5 text-muted-foreground"
+          >
+            {hint}
+          </p>
+        )
       )}
     </div>
   )
@@ -103,7 +122,7 @@ export function Problem({
   return (
     <div
       role="alert"
-      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 p-3 text-sm text-destructive"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-destructive/10 p-3 text-sm text-destructive"
     >
       {cloudflareMessage(error)}
       {retry && (
@@ -131,6 +150,7 @@ export function Confirmation({
   children,
   confirm,
   destructive,
+  returnFocus,
 }: {
   title: string
   description: string
@@ -141,6 +161,7 @@ export function Confirmation({
   children?: React.ReactNode
   confirm?: string
   destructive?: boolean
+  returnFocus?: React.RefObject<HTMLElement | null>
 }) {
   const { t } = useTranslation("common")
   return (
@@ -150,9 +171,18 @@ export function Confirmation({
         if (!v && !pending) onClose()
       }}
     >
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
+      <DialogContent
+        className="max-h-[90dvh] grid-cols-1 overflow-y-auto overscroll-contain sm:max-w-md max-sm:[&_button]:min-h-11"
+        onCloseAutoFocus={(event) => {
+          if (!returnFocus?.current?.isConnected) return
+          event.preventDefault()
+          returnFocus.current.focus()
+        }}
+      >
         <DialogHeader>
-          <DialogTitle className="break-words">{title}</DialogTitle>
+          <DialogTitle className="pr-9 leading-6 [overflow-wrap:anywhere]">
+            {title}
+          </DialogTitle>
           <DialogDescription className="break-words">
             {description}
           </DialogDescription>
@@ -171,6 +201,7 @@ export function Confirmation({
           <Button
             type="button"
             variant={destructive ? "destructive" : "default"}
+            className="h-auto min-h-8 whitespace-normal"
             loading={pending}
             onClick={onConfirm}
           >

@@ -2,8 +2,12 @@
 import * as React from "react"
 import { createFileRoute } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
-import { RiLoader4Line, RiRefreshLine } from "@remixicon/react"
-import { toast } from "sonner"
+import {
+  RiApps2Line,
+  RiErrorWarningLine,
+  RiGlobalLine,
+  RiRouteLine,
+} from "@remixicon/react"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import { Skeleton } from "@workspace/ui/components/skeleton"
@@ -18,33 +22,29 @@ import { ApplicationsPanel } from "../../../../components/cloudflare/Application
 import { Choice, Problem } from "../../../../components/cloudflare/Controls"
 import { ConnectWelcome } from "../../../../components/cloudflare/ConnectWelcome"
 import { ConnectionSheet } from "../../../../components/cloudflare/ConnectionSheet"
+import {
+  CloudflareHelp,
+  ConnectionMenu,
+} from "../../../../components/cloudflare/ConnectionMenu"
 import { OAuthClientDialog } from "../../../../components/cloudflare/OAuthClientDialog"
 import { DnsPanel } from "../../../../components/cloudflare/DnsPanel"
 import { TunnelPanel } from "../../../../components/cloudflare/TunnelPanel"
 import { createPageHead } from "../../../../lib/page-metadata"
 import { ApiError } from "../../../../lib/api"
 import {
-  cloudflareMessage,
+  cloudflareTabs,
   useCloudflareConnection,
   useZones,
 } from "../../../../lib/cloudflare"
-import { runPendingAction } from "../../../../lib/hooks/use-pending-action"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "../../../../components/i18n/dialog"
 import { useMembers } from "../../../../lib/memberships"
-import type {
-  CloudflareConnection,
-  CloudflareFeature,
-  CloudflareZone,
-} from "@ploydok/shared"
+import type { CloudflareTab } from "../../../../lib/cloudflare"
+import type { CloudflareConnection, CloudflareFeature } from "@ploydok/shared"
 
-const sections = ["applications", "dns", "tunnels"] as const
-type Section = (typeof sections)[number]
+const icons = {
+  applications: RiApps2Line,
+  dns: RiGlobalLine,
+  tunnels: RiRouteLine,
+}
 
 export const Route = createFileRoute("/_authed/orgs/$orgSlug/cloudflare")({
   head: createPageHead("cloudflare"),
@@ -52,11 +52,11 @@ export const Route = createFileRoute("/_authed/orgs/$orgSlug/cloudflare")({
     search: Record<string, unknown>
   ): {
     /** `connection` opens the connection panel over the applications. */
-    tab?: Section | "connection"
+    tab?: CloudflareTab | "connection"
     manage?: true
     error?: string
   } => {
-    const tab = [...sections, "connection" as const].find(
+    const tab = [...cloudflareTabs, "connection" as const].find(
       (s) => s === search.tab
     )
     // Set by the OAuth return page. Only our own codes are displayed.
@@ -70,111 +70,50 @@ export const Route = createFileRoute("/_authed/orgs/$orgSlug/cloudflare")({
   component: CloudflarePage,
 })
 
-function ZoneSelector({
-  zones,
-  zone,
-  setZone,
-  refresh,
-}: {
-  zones: Array<CloudflareZone>
-  zone: CloudflareZone
-  setZone: (id: string) => void
-  refresh: () => Promise<unknown>
-}) {
-  const { t } = useTranslation(["cloudflare", "common"])
-  const [busy, setBusy] = React.useState(false)
-  const reload = async () => {
-    setBusy(true)
-    try {
-      await refresh()
-    } finally {
-      setBusy(false)
-    }
-  }
+function ProviderTitle({ connected }: { connected?: boolean }) {
+  const { t } = useTranslation("cloudflare")
   return (
-    <div className="flex flex-wrap items-end gap-3">
-      <div className="min-w-0 flex-1 sm:max-w-sm">
-        <Choice
-          label={t("zone")}
-          value={zone.id}
-          onChange={setZone}
-          options={zones.map((z) => ({ value: z.id, label: z.name }))}
-        />
-      </div>
-      <div className="flex min-h-9 flex-wrap items-center gap-2">
-        {zone.plan && <Badge variant="outline">{zone.plan}</Badge>}
-        <Badge variant="secondary">
-          {zone.status === "active" ? t("active") : t("notActive")}
-        </Badge>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => void reload()}
-          loading={busy}
-          aria-label={t("reloadZones")}
-        >
-          <RiRefreshLine aria-hidden="true" />
-          {t("common:refresh")}
-        </Button>
-      </div>
-    </div>
+    <span className="flex flex-wrap items-center gap-2.5">
+      <img
+        src="/icons/storage/cloudflare-r2.svg"
+        alt=""
+        width={36}
+        height={16}
+      />
+      {t("title")}
+      {connected && <Badge variant="success">{t("workspace.connected")}</Badge>}
+    </span>
   )
 }
 
-/** Says what is missing and opens the panel that fixes it. */
 function AccessNotice({
+  title,
   message,
   children,
 }: {
+  title: string
   message: string
   children: React.ReactNode
 }) {
   return (
     <div
       role="alert"
-      className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-panel p-4"
+      className="flex flex-wrap items-center gap-4 rounded-2xl bg-warn-100/20 p-4 text-sm dark:bg-warn-600/15"
     >
-      <p className="max-w-2xl min-w-0 flex-1 basis-72 text-sm leading-6">
-        {message}
-      </p>
-      <div className="flex flex-wrap items-center gap-2">{children}</div>
+      <div className="flex min-w-0 flex-1 basis-96 items-start gap-3">
+        <RiErrorWarningLine
+          className="size-5 shrink-0 text-warn-700 dark:text-warn-100"
+          aria-hidden="true"
+        />
+        <div className="max-w-2xl space-y-1">
+          <h2 className="font-medium">{title}</h2>
+          <p className="leading-5 text-pretty text-foreground/80">{message}</p>
+        </div>
+      </div>
+      <div className="flex max-w-full flex-wrap gap-2 max-sm:pl-8 [&>button]:h-auto [&>button]:min-h-8 [&>button]:py-1.5 [&>button]:whitespace-normal pointer-coarse:[&>button]:min-h-11">
+        {children}
+      </div>
     </div>
-  )
-}
-
-/** Covers the page while Cloudflare answers. Closing it only hides it. */
-function RetryDialog({
-  open,
-  onClose,
-  opener,
-}: {
-  open: boolean
-  onClose: () => void
-  /** Gets the focus back. */
-  opener: React.RefObject<HTMLElement | null>
-}) {
-  const { t } = useTranslation("cloudflare")
-  return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent
-        aria-busy="true"
-        className="sm:max-w-sm"
-        onInteractOutside={(event) => event.preventDefault()}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault()
-          opener.current?.focus()
-        }}
-      >
-        <DialogHeader className="items-center py-4 text-center">
-          <RiLoader4Line
-            aria-hidden="true"
-            className="mb-2 size-6 animate-spin text-muted-foreground"
-          />
-          <DialogTitle>{t("retrying.title")}</DialogTitle>
-          <DialogDescription>{t("retrying.hint")}</DialogDescription>
-        </DialogHeader>
-      </DialogContent>
-    </Dialog>
   )
 }
 
@@ -186,41 +125,49 @@ function CloudflarePage() {
   const owner =
     members.data?.members.some((m) => m.is_me && m.role === "owner") ?? false
   const connection = useCloudflareConnection(orgSlug, owner)
-  if (connection.data?.connected)
+  if (owner && connection.data?.connected)
     return (
-      <ConnectedPage
-        key={orgSlug}
-        orgSlug={orgSlug}
-        connection={connection.data}
-      />
+      <div className="mx-auto flex w-full max-w-6xl min-w-0 flex-col">
+        <ConnectedPage
+          key={orgSlug}
+          orgSlug={orgSlug}
+          connection={connection.data}
+        />
+      </div>
     )
   return (
-    <ShellPage title={t("title")}>
-      {members.isLoading || connection.isLoading ? (
-        <Skeleton className="h-72" aria-busy="true" />
-      ) : members.error || connection.error ? (
-        <Problem
-          error={members.error ?? connection.error}
-          busy={members.isFetching || connection.isFetching}
-          retry={() =>
-            void (members.error ? members.refetch() : connection.refetch())
-          }
-        />
-      ) : !owner || !connection.data ? (
-        <p role="alert" className="text-sm text-muted-foreground">
-          {t("ownerOnly")}
-        </p>
-      ) : (
-        <>
-          <Problem error={returned} />
-          <ConnectWelcome
-            key={orgSlug}
-            org={orgSlug}
-            client={connection.data.client}
+    <div className="mx-auto flex w-full max-w-[748px] min-w-0 flex-col">
+      <ShellPage
+        compactHeader
+        title={<ProviderTitle />}
+        actions={<CloudflareHelp />}
+      >
+        {members.isLoading || connection.isLoading ? (
+          <Skeleton className="h-72" aria-busy="true" />
+        ) : members.error || connection.error ? (
+          <Problem
+            error={members.error ?? connection.error}
+            busy={members.isFetching || connection.isFetching}
+            retry={() =>
+              void (members.error ? members.refetch() : connection.refetch())
+            }
           />
-        </>
-      )}
-    </ShellPage>
+        ) : !owner || !connection.data ? (
+          <p role="alert" className="text-sm text-muted-foreground">
+            {t("ownerOnly")}
+          </p>
+        ) : (
+          <>
+            <Problem error={returned} />
+            <ConnectWelcome
+              key={orgSlug}
+              org={orgSlug}
+              client={connection.data.client}
+            />
+          </>
+        )}
+      </ShellPage>
+    </div>
   )
 }
 
@@ -236,21 +183,17 @@ function ConnectedPage({
   const navigate = Route.useNavigate()
   const { oauth } = connection
   const zones = useZones(orgSlug, oauth?.status !== "expired")
-  // A new request clears the query error. Keeping it until the answer leaves
-  // the notice in place behind the dialog.
+  // React Query clears the initial error during a retry. Keep the action
+  // mounted until the check finishes so it retains focus and shows progress.
   const [retried, setRetried] = React.useState<unknown>(null)
-  const [retrying, setRetrying] = React.useState(false)
-  const retryButton = React.useRef<HTMLElement>(null)
   const zonesError = zones.error ?? retried
   const retry = async () => {
-    retryButton.current = document.activeElement as HTMLElement | null
     setRetried(zones.error)
-    setRetrying(true)
-    const { error } = await runPendingAction(() => zones.refetch())
-    setRetried(null)
-    setRetrying(false)
-    if (error) toast.error(cloudflareMessage(error))
-    else toast.success(t("connected"))
+    try {
+      await zones.refetch()
+    } finally {
+      setRetried(null)
+    }
   }
   // Cloudflare can end the grant between two reads of the connection.
   const expired =
@@ -261,16 +204,27 @@ function ConnectedPage({
     !expired &&
     zonesError instanceof ApiError &&
     zonesError.code === "CF_OAUTH_CLIENT"
-  const available = expired ? [] : (zones.data ?? [])
+  const unavailable = expired || !!zonesError
+  const available = unavailable ? [] : (zones.data ?? [])
   const tab =
     search.tab && search.tab !== "connection" ? search.tab : "applications"
   const managing = search.manage === true || search.tab === "connection"
+  const menuButton = React.useRef<HTMLButtonElement>(null)
+  const opener = React.useRef<HTMLButtonElement>(null)
+  const [requested, setRequested] = React.useState<"tunnels">()
   const manage = (open: boolean) =>
     void navigate({
       search: { tab, ...(open ? { manage: true } : {}) },
-      replace: !open,
+      replace: true,
     })
-  const manageButton = React.useRef<HTMLButtonElement>(null)
+  const openConnection = (
+    button: HTMLButtonElement | null,
+    feature?: "tunnels"
+  ) => {
+    opener.current = button
+    setRequested(feature)
+    manage(true)
+  }
   const [selected, setSelected] = React.useState("")
   const zone = available.find((z) => z.id === selected) ?? available.at(0)
   const accounts = [
@@ -288,67 +242,89 @@ function ConnectedPage({
   // An API token does not tell its permissions: Cloudflare answers for it.
   const allowed = (feature: CloudflareFeature) =>
     !oauth || oauth.features.includes(feature)
-  const summary = expired ? (
-    t("details.expired")
-  ) : refused ? (
-    t("client.refusedTitle")
-  ) : available.length ? (
-    t("summary", {
-      count: available.length,
-      account: accounts.map((a) => a.label).join(", "),
-    })
-  ) : zones.isLoading ? (
-    <span
-      aria-busy="true"
-      className="inline-block h-4 w-56 max-w-full skeleton-surface rounded-md align-middle"
-    />
-  ) : undefined
+  const verified = !!zones.data && !unavailable
+  const summary =
+    verified && available.length ? (
+      <span className="block [overflow-wrap:anywhere]">
+        {t("summary", {
+          count: available.length,
+          account: accounts.map((a) => a.label).join(", ") || t("account"),
+        })}
+      </span>
+    ) : zones.isLoading && !zonesError ? (
+      <span
+        aria-busy="true"
+        className="inline-block h-4 w-44 max-w-full skeleton-surface rounded-md align-middle"
+      />
+    ) : undefined
   return (
     <ShellPage
-      title={t("title")}
-      {...(summary ? { description: summary } : {})}
+      compactHeader
+      title={<ProviderTitle connected={verified} />}
+      description={summary}
       actions={
-        <Button
-          ref={manageButton}
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={() => manage(true)}
-        >
-          {t("manageTitle")}
-        </Button>
+        <div className="flex flex-wrap items-center gap-1">
+          <CloudflareHelp />
+          <ConnectionMenu
+            canManage={connection.client.canManage}
+            trigger={menuButton}
+            connect={() => openConnection(menuButton.current)}
+          />
+        </div>
       }
     >
-      <Problem error={search.error} />
-      {expired ? (
-        <AccessNotice message={t("oauth.expired")}>
-          <Button type="button" size="sm" onClick={() => manage(true)}>
-            {t("oauth.reconnect")}
-          </Button>
-        </AccessNotice>
-      ) : refused ? (
+      {search.error &&
+        !(
+          zonesError instanceof ApiError && zonesError.code === search.error
+        ) && <Problem error={search.error} />}
+      {refused ? (
         <AccessNotice
+          title={t("client.refusedTitle")}
           message={t(
             connection.client.canManage
               ? "client.refused"
               : "client.refusedWait"
           )}
         >
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            loading={zones.isFetching}
-            onClick={() => void retry()}
-          >
-            {t("common:retry")}
-          </Button>
-          {connection.client.canManage && (
+          {connection.client.canManage ? (
             <OAuthClientDialog repair>
-              <Button type="button" size="sm">
-                {t("client.repair")}
-              </Button>
+              <Button type="button">{t("client.repair")}</Button>
             </OAuthClientDialog>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              loading={zones.isFetching}
+              onClick={() => void retry()}
+            >
+              {t("workspace.checkAgain")}
+            </Button>
+          )}
+        </AccessNotice>
+      ) : expired ? (
+        <AccessNotice
+          title={t("details.expired")}
+          message={t(
+            connection.client.configured
+              ? "oauth.expired"
+              : connection.client.canManage
+                ? "welcome.next.prepare"
+                : "welcome.next.wait"
+          )}
+        >
+          {connection.client.configured ? (
+            <Button
+              type="button"
+              onClick={(event) => openConnection(event.currentTarget)}
+            >
+              {t("oauth.reconnect")}
+            </Button>
+          ) : (
+            connection.client.canManage && (
+              <OAuthClientDialog>
+                <Button type="button">{t("welcome.prepare")}</Button>
+              </OAuthClientDialog>
+            )
           )}
         </AccessNotice>
       ) : (
@@ -361,55 +337,80 @@ function ConnectedPage({
       <Tabs
         value={tab}
         onValueChange={(value) =>
-          void navigate({ search: { tab: value as Section } })
+          void navigate({ search: { tab: value as CloudflareTab } })
         }
-        className="flex min-w-0 flex-col gap-4"
+        className="min-w-0 gap-5"
       >
-        <TabsList aria-label={t("title")}>
-          {sections.map((s) => (
-            <TabsTrigger key={s} value={s}>
-              {t("tabs." + s)}
-            </TabsTrigger>
-          ))}
+        <TabsList aria-label={t("title")} className="flex-nowrap max-sm:w-full">
+          {cloudflareTabs.map((section) => {
+            const Icon = icons[section]
+            return (
+              <TabsTrigger
+                key={section}
+                value={section}
+                className="min-h-8 px-3 text-[13px] max-sm:min-h-10 max-sm:px-1.5"
+              >
+                <Icon aria-hidden="true" className="max-sm:hidden" />
+                {t("tabs." + section)}
+              </TabsTrigger>
+            )
+          })}
         </TabsList>
         <TabsContent value="applications">
-          <ApplicationsPanel org={orgSlug} zones={available} />
+          <ApplicationsPanel
+            org={orgSlug}
+            zones={verified ? available : undefined}
+            canPurge={verified && allowed("cdn")}
+          />
         </TabsContent>
-        <TabsContent value="dns" className="space-y-4">
-          {zones.isLoading ? (
+        <TabsContent value="dns">
+          {unavailable ? (
+            <div className="flex flex-col items-center gap-2 rounded-2xl border border-panel-border bg-panel-inset px-5 py-10 text-center">
+              <RiGlobalLine
+                aria-hidden="true"
+                className="mb-1 size-6 text-muted-foreground"
+              />
+              <h2 className="font-medium">{t("workspace.dnsUnavailable")}</h2>
+              <p className="text-muted-foreground">{t("oauth.unavailable")}</p>
+            </div>
+          ) : zones.isLoading ? (
             <Skeleton aria-busy="true" className="h-40" />
           ) : zone ? (
-            <>
-              <ZoneSelector
-                zone={zone}
-                zones={available}
-                setZone={setSelected}
-                refresh={zones.refetch}
-              />
-              <DnsPanel key={zone.id} org={orgSlug} zone={zone} />
-            </>
-          ) : expired || refused ? (
-            <p className="text-sm text-muted-foreground">
-              {t(expired ? "oauth.unavailable" : "client.zonesUnavailable")}
-            </p>
+            <DnsPanel
+              key={zone.id}
+              org={orgSlug}
+              zone={zone}
+              zones={available}
+              onZoneChange={setSelected}
+              refreshZones={zones.refetch}
+            />
           ) : (
-            !zonesError && (
-              <AccessNotice message={t("noZones")}>
-                <Button type="button" size="sm" onClick={() => manage(true)}>
-                  {t("manageTitle")}
-                </Button>
-              </AccessNotice>
-            )
+            <AccessNotice title={t("zone")} message={t("noZones")}>
+              <Button
+                type="button"
+                variant="outline"
+                loading={zones.isFetching}
+                onClick={() => void retry()}
+              >
+                {t("common:refresh")}
+              </Button>
+            </AccessNotice>
           )}
         </TabsContent>
         <TabsContent value="tunnels" className="space-y-4">
-          {!expired && !allowed("tunnels") && (
+          {!unavailable && !allowed("tunnels") && (
             <AccessNotice
+              title={t("workspace.addTunnels")}
               message={t("oauth.missing", {
                 feature: t("feature.tunnels.title"),
               })}
             >
-              <Button type="button" size="sm" onClick={() => manage(true)}>
+              <Button
+                type="button"
+                onClick={(event) =>
+                  openConnection(event.currentTarget, "tunnels")
+                }
+              >
                 {t("oauth.add")}
               </Button>
             </AccessNotice>
@@ -424,19 +425,17 @@ function ConnectedPage({
               />
             </div>
           )}
-          <TunnelPanel
-            key={account}
-            org={orgSlug}
-            accountId={allowed("tunnels") ? account : ""}
-            zones={available.filter((z) => z.accountId === account)}
-          />
+          {zones.isLoading && !unavailable ? (
+            <Skeleton aria-busy="true" className="h-40" />
+          ) : (
+            <TunnelPanel
+              org={orgSlug}
+              accountId={allowed("tunnels") ? account : ""}
+              zones={available.filter((z) => z.accountId === account)}
+            />
+          )}
         </TabsContent>
       </Tabs>
-      <RetryDialog
-        open={retrying}
-        onClose={() => setRetrying(false)}
-        opener={retryButton}
-      />
       <ConnectionSheet
         org={orgSlug}
         connection={
@@ -448,7 +447,14 @@ function ConnectedPage({
         zones={available}
         open={managing}
         onOpenChange={manage}
-        opener={manageButton}
+        onReturnFocus={() => {
+          const button = opener.current?.isConnected
+            ? opener.current
+            : menuButton.current
+          button?.focus()
+        }}
+        requested={requested}
+        returnTo={tab}
       />
     </ShellPage>
   )

@@ -1,10 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
 import { Link } from "@tanstack/react-router"
-import { RiAddLine, RiCloudLine, RiRefreshLine } from "@remixicon/react"
+import {
+  RiAddLine,
+  RiArrowDownSLine,
+  RiMoreLine,
+  RiRefreshLine,
+} from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@workspace/ui/components/dropdown-menu"
 import { Label } from "@workspace/ui/components/label"
 import { Switch } from "@workspace/ui/components/switch"
 import { Skeleton } from "@workspace/ui/components/skeleton"
@@ -30,6 +42,7 @@ import {
 import { DeleteDialog } from "../i18n/delete-dialog"
 import { CdnRemovalAlert } from "../domains/CdnRemovalAlert"
 import { Choice, Confirmation, Problem, TextField } from "./Controls"
+import { Row } from "./Section"
 import type {
   CloudflareTunnel,
   CloudflareTunnelList,
@@ -56,13 +69,17 @@ export function TunnelDialog({
   apps,
   action,
   close,
+  returnFocus,
+  onInstalled,
 }: TunnelProps & {
   apps: CloudflareTunnelList["applications"]
   action: TunnelAction
   close: () => void
+  returnFocus?: React.RefObject<HTMLElement | null>
+  onInstalled?: (serviceId: string) => void
 }) {
   const { t } = useTranslation(["cloudflare", "common"])
-  const mutate = useCloudflareAction(org)
+  const mutate = useCloudflareAction<{ serviceId?: string | null }>(org)
   const [name, setName] = React.useState("")
   const [token, setToken] = React.useState("")
   const editing = action.kind === "route" ? action.route : undefined
@@ -84,6 +101,7 @@ export function TunnelDialog({
     const route = action.route
     return (
       <DeleteDialog
+        returnFocus={returnFocus}
         kind="route"
         name={route.hostname}
         description={t("tunnelHint.remove", { host: route.hostname })}
@@ -127,6 +145,7 @@ export function TunnelDialog({
   if (action.kind === "delete") {
     return (
       <DeleteDialog
+        returnFocus={returnFocus}
         kind="tunnel"
         name={action.tunnel.name}
         open
@@ -146,12 +165,18 @@ export function TunnelDialog({
     )
   }
 
-  const title = t("tunnelAction." + kind, { name: tunnel?.name })
-  const description = t("tunnelHint." + kind, { name: tunnel?.name, version })
+  const title = t(editing ? "editRoute" : "tunnelAction." + kind, {
+    name: tunnel?.name,
+  })
+  const description = t(editing ? "tunnelHint.edit" : "tunnelHint." + kind, {
+    name: tunnel?.name,
+    version,
+  })
 
   if (kind === "install" || kind === "start" || kind === "stop") {
     return (
       <Confirmation
+        returnFocus={returnFocus}
         title={title}
         description={description}
         pending={active}
@@ -174,9 +199,7 @@ export function TunnelDialog({
 
   const valid =
     kind === "route"
-      ? !!zone &&
-        !!target &&
-        CloudflareHostnameSchema.safeParse(domain).success
+      ? !!zone && !!target && CloudflareHostnameSchema.safeParse(domain).success
       : /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(name) &&
         (kind === "new" || token.trim().length >= 20)
   const submit = (event: React.FormEvent) => {
@@ -206,7 +229,12 @@ export function TunnelDialog({
           body: { name, token: token.trim() },
           success: "connectorQueued",
         },
-        config
+        {
+          onSuccess: ({ serviceId }) => {
+            if (serviceId) onInstalled?.(serviceId)
+            close()
+          },
+        }
       )
     } else if (kind === "new") {
       mutate.mutate(
@@ -228,15 +256,24 @@ export function TunnelDialog({
         if (!v && !active) close()
       }}
     >
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+      <DialogContent
+        className="max-h-[90dvh] grid-cols-1 overflow-y-auto overscroll-contain sm:max-w-lg max-sm:[&_button:not([role=switch])]:min-h-11 max-sm:[&_input]:h-11 max-sm:[&>[data-slot=dialog-close]]:size-11"
+        onCloseAutoFocus={(event) => {
+          if (!returnFocus?.current) return
+          event.preventDefault()
+          returnFocus.current.focus()
+        }}
+      >
         <DialogHeader>
-          <DialogTitle className="break-all">{title}</DialogTitle>
+          <DialogTitle className="pr-9 leading-6 [overflow-wrap:anywhere]">
+            {title}
+          </DialogTitle>
           <DialogDescription className="break-words">
             {description}
           </DialogDescription>
         </DialogHeader>
         <form
-          className="space-y-4"
+          className="min-w-0 space-y-4"
           onSubmit={submit}
           onChange={() => {
             if (mutate.isError) mutate.reset()
@@ -281,10 +318,18 @@ export function TunnelDialog({
                   checked={access}
                   onCheckedChange={setAccess}
                 />
-                <Label htmlFor="cf-access">{t("requireAccess")}</Label>
+                <Label htmlFor="cf-access" className="max-sm:min-h-11">
+                  {t("requireAccess")}
+                </Label>
               </div>
               <p className="text-xs leading-5 text-muted-foreground">
-                {t(access ? "accessHint" : "publicHint")}{" "}
+                {t(
+                  access
+                    ? "accessHint"
+                    : editing
+                      ? "tunnelHint.public"
+                      : "publicHint"
+                )}{" "}
                 <a
                   className="underline"
                   target="_blank"
@@ -326,7 +371,9 @@ export function TunnelDialog({
                       checked={install}
                       onCheckedChange={setInstall}
                     />
-                    <Label htmlFor="cf-install">{t("localConnector")}</Label>
+                    <Label htmlFor="cf-install" className="max-sm:min-h-11">
+                      {t("localConnector")}
+                    </Label>
                   </div>
                   <p className="text-xs leading-5 text-muted-foreground">
                     {t(install ? "installHint" : "externalHint", { version })}
@@ -345,12 +392,8 @@ export function TunnelDialog({
             >
               {t("common:cancel")}
             </Button>
-            <Button
-              type="submit"
-              disabled={!valid}
-              loading={active}
-            >
-              {t("tunnelSubmit." + kind)}
+            <Button type="submit" disabled={!valid} loading={active}>
+              {t(editing ? "editRoute" : "tunnelSubmit." + kind)}
             </Button>
           </DialogFooter>
         </form>
@@ -359,12 +402,259 @@ export function TunnelDialog({
   )
 }
 
-export function TunnelPanel({ org, accountId, zones }: TunnelProps) {
+export function InstallationLink({
+  org,
+  serviceId,
+}: {
+  org: string
+  serviceId: string
+}) {
+  const { t } = useTranslation("cloudflare")
+  return (
+    <p role="status" className="text-sm">
+      <Link
+        to="/orgs/$orgSlug/services/$id"
+        params={{ orgSlug: org, id: serviceId }}
+        className="font-medium underline underline-offset-2"
+      >
+        {t("tunnelPanel.follow")}
+      </Link>
+    </p>
+  )
+}
+
+type OpenAction = (action: TunnelAction, opener: HTMLElement) => void
+
+function TunnelMenu({
+  tunnel,
+  route,
+  open,
+}: {
+  tunnel: CloudflareTunnel
+  route?: CloudflareTunnelRoute
+  open: OpenAction
+}) {
+  const { t } = useTranslation(["cloudflare", "common"])
+  const trigger = React.useRef<HTMLButtonElement>(null)
+  const selected = React.useRef<TunnelAction | null>(null)
+  const connector = !tunnel.serviceId
+    ? "install"
+    : tunnel.serviceStatus === "running"
+      ? "stop"
+      : "start"
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          ref={trigger}
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-11 sm:size-8"
+          aria-label={t("tunnelPanel.actions", {
+            name: route?.hostname ?? tunnel.name,
+          })}
+        >
+          <RiMoreLine aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        className="w-56 max-w-[calc(100vw-2rem)]"
+        onCloseAutoFocus={(event) => {
+          // Wait for the menu to release focus before opening the dialog.
+          if (!selected.current || !trigger.current) return
+          event.preventDefault()
+          open(selected.current, trigger.current)
+          selected.current = null
+        }}
+      >
+        {route ? (
+          <DropdownMenuItem
+            disabled={tunnel.remoteRouteCount === null}
+            onSelect={() => {
+              selected.current = { kind: "route", tunnel, route }
+            }}
+          >
+            {t("editRoute")}
+          </DropdownMenuItem>
+        ) : (
+          <DropdownMenuItem
+            disabled={
+              !!tunnel.serviceId &&
+              !["running", "stopped", "failed"].includes(
+                tunnel.serviceStatus ?? ""
+              )
+            }
+            onSelect={() => {
+              selected.current = { kind: connector, tunnel }
+            }}
+          >
+            {t(connector)}
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          variant="destructive"
+          disabled={
+            !route &&
+            (!!tunnel.routes.length ||
+              !!tunnel.remoteRouteCount ||
+              tunnel.connections > 0 ||
+              !["down", "inactive", "unknown"].includes(tunnel.status) ||
+              tunnel.serviceStatus === "pending")
+          }
+          onSelect={() => {
+            selected.current = route
+              ? { kind: "remove", tunnel, route }
+              : { kind: "delete", tunnel }
+          }}
+        >
+          {route ? t("removeRoute") : t("common:delete")}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+function TunnelRow({
+  org,
+  tunnel,
+  open,
+}: {
+  org: string
+  tunnel: CloudflareTunnel
+  open: OpenAction
+}) {
+  const { t } = useTranslation("cloudflare")
+  const [expanded, setExpanded] = React.useState(false)
+  const details = React.useId()
+  return (
+    <article className="rounded-xl bg-panel-inset p-2 sm:px-3">
+      <h3>
+        <Button
+          type="button"
+          variant="ghost"
+          className="h-auto min-h-11 w-full justify-start gap-2 px-1 py-2 text-left whitespace-normal text-foreground sm:px-2"
+          aria-controls={details}
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <RiArrowDownSLine
+            aria-hidden="true"
+            className={expanded ? "" : "-rotate-90"}
+          />
+          <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4 gap-y-1">
+            <span className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="text-sm [overflow-wrap:anywhere]">
+                {tunnel.name}
+              </span>
+              <Badge
+                variant={
+                  tunnel.status === "healthy"
+                    ? "success"
+                    : tunnel.status === "down"
+                      ? "destructive"
+                      : tunnel.status === "degraded"
+                        ? "warning"
+                        : "outline"
+                }
+              >
+                {t("health." + tunnel.status)}
+              </Badge>
+            </span>
+            <span className="text-xs leading-5 font-normal text-muted-foreground tabular-nums">
+              {t("connections", { count: tunnel.connections })}
+              {tunnel.remoteRouteCount !== null &&
+                " · " + t("routeCount", { count: tunnel.remoteRouteCount })}
+              {!tunnel.managed && " · " + t("unmanaged")}
+            </span>
+          </span>
+        </Button>
+      </h3>
+      <div
+        id={details}
+        hidden={!expanded}
+        className="divide-y divide-border px-1 text-[13px] sm:px-2"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border py-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="text-muted-foreground">
+              {t("replicas", { count: tunnel.replicas })}
+            </span>
+            {tunnel.serviceId && (
+              <Link
+                to="/orgs/$orgSlug/services/$id"
+                params={{ orgSlug: org, id: tunnel.serviceId }}
+                className="font-medium underline underline-offset-2"
+              >
+                {t("viewService")} ·{" "}
+                {t("service." + (tunnel.serviceStatus ?? "unknown"))}
+              </Link>
+            )}
+          </div>
+          {tunnel.managed && (
+            <div className="flex max-w-full items-center gap-1">
+              <Button
+                variant="outline"
+                className="h-auto min-h-11 shrink py-1 whitespace-normal sm:min-h-8"
+                onClick={(event) =>
+                  open({ kind: "route", tunnel }, event.currentTarget)
+                }
+              >
+                {t("addRoute")}
+              </Button>
+              <TunnelMenu tunnel={tunnel} open={open} />
+            </div>
+          )}
+        </div>
+        {tunnel.managed && tunnel.remoteRouteCount === null && (
+          <p className="py-2 text-destructive">{t("cannotReadRoutes")}</p>
+        )}
+        {tunnel.routes.map((route) => (
+          <div
+            key={route.hostname}
+            className="flex items-center justify-between gap-2 py-2"
+          >
+            <div className="min-w-0 space-y-1">
+              <p className="font-medium [overflow-wrap:anywhere]">
+                {route.hostname} → {route.origin}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {t("routeStatus." + route.status)} ·{" "}
+                {t("originStatus." + route.originStatus)}
+                {route.requireAccess && " · " + t("tabs.access")}
+              </p>
+            </div>
+            <TunnelMenu tunnel={tunnel} route={route} open={open} />
+          </div>
+        ))}
+      </div>
+    </article>
+  )
+}
+
+export function TunnelPanel(props: TunnelProps) {
+  return (
+    <AccountTunnels
+      key={JSON.stringify([props.org, props.accountId])}
+      {...props}
+    />
+  )
+}
+
+function AccountTunnels({ org, accountId, zones }: TunnelProps) {
   const { t } = useTranslation(["cloudflare", "common"])
   const data = useTunnels(org, accountId)
   const [action, setAction] = React.useState<TunnelAction | null>(null)
+  const [serviceId, setServiceId] = React.useState<string>()
   const [refreshing, setRefreshing] = React.useState(false)
-  const manual = React.useRef<HTMLButtonElement>(null)
+  const opener = React.useRef<HTMLElement | null>(null)
+  const create = React.useRef<HTMLButtonElement>(null)
+  const open: OpenAction = (next, trigger) => {
+    opener.current = trigger
+    setAction(next)
+  }
   const refresh = async () => {
     setRefreshing(true)
     try {
@@ -373,215 +663,78 @@ export function TunnelPanel({ org, accountId, zones }: TunnelProps) {
       setRefreshing(false)
     }
   }
-  return (
-    <ShellPanel
-      title={t("tabs.tunnels")}
-      description={t("tunnelsIntro")}
-      action={
-        <div className="flex flex-wrap gap-2">
-          {accountId && (
-            <Button
-              size="sm"
-              type="button"
-              variant="outline"
-              loading={refreshing}
-              onClick={() => void refresh()}
-            >
-              <RiRefreshLine aria-hidden="true" />
-              {t("common:refresh")}
-            </Button>
-          )}
-          <Button
-            ref={manual}
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => setAction({ kind: "manual" })}
-          >
-            {t("manual")}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            disabled={!accountId}
-            onClick={() => setAction({ kind: "new" })}
-          >
-            <RiAddLine aria-hidden="true" />
-            {t("tunnelAction.new")}
-          </Button>
-        </div>
-      }
+  const manual = (
+    <Button
+      type="button"
+      variant={accountId ? "ghost" : "outline"}
+      className="h-auto min-h-11 max-w-full py-1 whitespace-normal sm:min-h-8"
+      onClick={(event) => open({ kind: "manual" }, event.currentTarget)}
     >
-      {!accountId ? (
-        <p className="text-sm text-muted-foreground">
-          {t("connectForTunnels")}
-        </p>
-      ) : data.isLoading ? (
-        <Skeleton aria-busy="true" className="h-32" />
-      ) : data.error ? (
-        <Problem
-          error={data.error}
-          retry={() => void refresh()}
-          busy={refreshing}
-        />
-      ) : !data.data?.tunnels.length ? (
-        <p className="rounded-lg bg-panel-inset p-6 text-center text-sm text-muted-foreground">
-          {t("noTunnels")}
-        </p>
-      ) : (
-        <div className="space-y-3">
-          {data.data.tunnels.map((tunnel) => (
-            <article
-              key={tunnel.id}
-              className="space-y-3 rounded-xl border border-border p-4"
+      {t("manual")}
+    </Button>
+  )
+  return (
+    <ShellPanel className="space-y-3">
+      {accountId ? (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-medium">{t("tabs.tunnels")}</h2>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-11 sm:size-8"
+                title={t("common:refresh")}
+                aria-label={t("common:refresh")}
+                loading={refreshing}
+                onClick={() => void refresh()}
+              >
+                <RiRefreshLine aria-hidden="true" />
+              </Button>
+            </div>
+            <Button
+              ref={create}
+              type="button"
+              className="h-auto min-h-11 max-w-full py-1 whitespace-normal sm:min-h-8"
+              onClick={(event) => open({ kind: "new" }, event.currentTarget)}
             >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0 space-y-2">
-                  <h3 className="flex flex-wrap items-center gap-2 font-medium">
-                    <RiCloudLine className="size-4" aria-hidden="true" />
-                    <span className="break-all">{tunnel.name}</span>
-                    <Badge
-                      variant={
-                        tunnel.status === "healthy"
-                          ? "default"
-                          : tunnel.status === "down"
-                            ? "destructive"
-                            : "outline"
-                      }
-                    >
-                      {t("health." + tunnel.status)}
-                    </Badge>
-                  </h3>
-                  <p className="text-xs leading-5 text-muted-foreground">
-                    {t("replicas", { count: tunnel.replicas })} ·{" "}
-                    {t("connections", { count: tunnel.connections })}
-                    {tunnel.remoteRouteCount !== null &&
-                      " · " +
-                        t("routeCount", { count: tunnel.remoteRouteCount })}
-                  </p>
-                  {tunnel.serviceId && (
-                    <Link
-                      to="/orgs/$orgSlug/services/$id"
-                      params={{ orgSlug: org, id: tunnel.serviceId }}
-                      className="text-xs font-medium underline underline-offset-2"
-                    >
-                      {t("viewService")} ·{" "}
-                      {t("service." + (tunnel.serviceStatus ?? "unknown"))}
-                    </Link>
-                  )}
-                </div>
-                {tunnel.managed ? (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setAction({ kind: "route", tunnel })}
-                    >
-                      {t("addRoute")}
-                    </Button>
-                    {!tunnel.serviceId ? (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setAction({ kind: "install", tunnel })}
-                      >
-                        {t("install")}
-                      </Button>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={
-                          !["running", "stopped", "failed"].includes(
-                            tunnel.serviceStatus ?? ""
-                          )
-                        }
-                        onClick={() =>
-                          setAction({
-                            kind:
-                              tunnel.serviceStatus === "running"
-                                ? "stop"
-                                : "start",
-                            tunnel,
-                          })
-                        }
-                      >
-                        {t(
-                          tunnel.serviceStatus === "running" ? "stop" : "start"
-                        )}
-                      </Button>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="text-destructive"
-                      disabled={
-                        !!tunnel.routes.length ||
-                        !!tunnel.remoteRouteCount ||
-                        tunnel.connections > 0 ||
-                        !["down", "inactive", "unknown"].includes(
-                          tunnel.status
-                        ) ||
-                        tunnel.serviceStatus === "pending"
-                      }
-                      onClick={() => setAction({ kind: "delete", tunnel })}
-                    >
-                      {t("common:delete")}
-                    </Button>
-                  </div>
-                ) : (
-                  <Badge variant="outline">{t("unmanaged")}</Badge>
-                )}
-              </div>
-              {tunnel.managed && tunnel.remoteRouteCount === null && (
-                <p className="text-xs text-destructive">
-                  {t("cannotReadRoutes")}
-                </p>
-              )}
-              {tunnel.routes.map((route) => (
-                <div
-                  key={route.hostname}
-                  className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <p className="text-sm font-medium break-all">
-                      {route.hostname} → {route.origin}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      {t("routeStatus." + route.status)} ·{" "}
-                      {t("originStatus." + route.originStatus)}
-                      {route.requireAccess && " · " + t("tabs.access")}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={tunnel.remoteRouteCount === null}
-                      onClick={() =>
-                        setAction({ kind: "route", tunnel, route })
-                      }
-                    >
-                      {t("editRoute")}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() =>
-                        setAction({ kind: "remove", tunnel, route })
-                      }
-                    >
-                      {t("removeRoute")}
-                    </Button>
-                  </div>
-                </div>
+              <RiAddLine aria-hidden="true" />
+              {t("tunnelAction.new")}
+            </Button>
+          </div>
+          {data.isLoading ? (
+            <Skeleton aria-busy="true" className="h-32" />
+          ) : data.error ? (
+            <Problem
+              error={data.error}
+              retry={() => void refresh()}
+              busy={refreshing}
+            />
+          ) : !data.data?.tunnels.length ? (
+            <p className="rounded-xl bg-panel-inset p-6 text-center text-sm text-muted-foreground">
+              {t("noTunnels")}
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {data.data.tunnels.map((tunnel) => (
+                <TunnelRow
+                  key={tunnel.id}
+                  org={org}
+                  tunnel={tunnel}
+                  open={open}
+                />
               ))}
-            </article>
-          ))}
-        </div>
+            </div>
+          )}
+          {manual}
+        </>
+      ) : (
+        <Row label={t("welcome.tunnel")} hint={t("welcome.tunnelHint")}>
+          {manual}
+        </Row>
       )}
+      {serviceId && <InstallationLink org={org} serviceId={serviceId} />}
       {action && (
         <TunnelDialog
           action={action}
@@ -589,8 +742,10 @@ export function TunnelPanel({ org, accountId, zones }: TunnelProps) {
           accountId={accountId}
           zones={zones}
           apps={data.data?.applications ?? []}
+          onInstalled={setServiceId}
+          returnFocus={opener}
           close={() => {
-            if (action.kind === "delete") manual.current?.focus()
+            if (!opener.current?.isConnected) opener.current = create.current
             setAction(null)
           }}
         />

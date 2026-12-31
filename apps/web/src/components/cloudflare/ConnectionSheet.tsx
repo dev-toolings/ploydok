@@ -2,8 +2,12 @@
 import * as React from "react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@workspace/ui/components/button"
-import { Label } from "@workspace/ui/components/label"
-import { Switch } from "@workspace/ui/components/switch"
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@workspace/ui/components/tabs"
 import { useCloudflareAction } from "../../lib/cloudflare"
 import { useDateFormat } from "../../lib/time-zone"
 import {
@@ -18,6 +22,7 @@ import { ApiTokenForm } from "./ApiTokenForm"
 import { Confirmation } from "./Controls"
 import { OAuthClientDialog } from "./OAuthClientDialog"
 import { Row, Section } from "./Section"
+import type { CloudflareTab } from "../../lib/cloudflare"
 import type { CloudflareConnection, CloudflareZone } from "@ploydok/shared"
 
 function Summary({
@@ -55,11 +60,14 @@ function Summary({
       {rows
         .filter(([, value]) => value)
         .map(([name, value]) => (
-          <div key={name} className="flex justify-between gap-6">
+          <div
+            key={name}
+            className="flex flex-wrap justify-between gap-x-4 gap-y-1"
+          >
             <dt className="shrink-0 text-muted-foreground">
               {t("details." + name)}
             </dt>
-            <dd className="min-w-0 text-right font-medium break-words">
+            <dd className="min-w-0 text-right font-medium [overflow-wrap:anywhere]">
               {value}
             </dd>
           </div>
@@ -79,6 +87,12 @@ function TokenSection({
   const { t } = useTranslation("cloudflare")
   const [editing, setEditing] = React.useState(false)
   const [confirm, setConfirm] = React.useState(false)
+  const removeTrigger = React.useRef<HTMLButtonElement>(null)
+  const editTrigger = React.useRef<HTMLButtonElement>(null)
+  const finishEdit = () => {
+    setEditing(false)
+    requestAnimationFrame(() => editTrigger.current?.focus())
+  }
   const remove = useCloudflareAction(org)
   const stored = connection.hasApiToken
   const certificates = !!connection.oauth
@@ -91,13 +105,14 @@ function TokenSection({
         <ApiTokenForm
           org={org}
           replace={stored}
-          onSaved={() => setEditing(false)}
-          onCancel={() => setEditing(false)}
+          onSaved={finishEdit}
+          onCancel={finishEdit}
         />
       ) : (
         <Row label={t(stored ? "token.stored" : "token.notStored")}>
           {certificates && stored && (
             <Button
+              ref={removeTrigger}
               type="button"
               size="sm"
               variant="outline"
@@ -110,17 +125,19 @@ function TokenSection({
             </Button>
           )}
           <Button
+            ref={editTrigger}
             type="button"
             size="sm"
             variant="outline"
             onClick={() => setEditing(true)}
           >
-            {t(stored ? "client.replace" : "token.add")}
+            {t(stored ? "replace" : "token.add")}
           </Button>
         </Row>
       )}
       {confirm && (
         <Confirmation
+          returnFocus={removeTrigger}
           title={t("token.remove")}
           description={t("token.removeHint")}
           confirm={t("token.remove")}
@@ -154,58 +171,61 @@ function DisconnectSection({
   onDone: () => void
 }) {
   const { t } = useTranslation("cloudflare")
-  const optional = !!connection.oauth && connection.hasApiToken
-  const [confirm, setConfirm] = React.useState(false)
-  const [keepToken, setKeepToken] = React.useState(true)
+  const [target, setTarget] = React.useState<"oauth" | "all" | null>(null)
+  const trigger = React.useRef<HTMLButtonElement>(null)
   const remove = useCloudflareAction(org)
+  const keepToken = target === "oauth"
+  const ask = (button: HTMLButtonElement, next: "oauth" | "all") => {
+    trigger.current = button
+    remove.reset()
+    setTarget(next)
+  }
   return (
-    <div className="rounded-2xl bg-panel p-4">
-      <Row label={t("disconnect")} hint={t("disconnectShort")}>
+    <div className="space-y-4 rounded-2xl bg-panel p-4">
+      {connection.oauth && connection.hasApiToken && (
+        <Row label={t("workspace.useToken")} hint={t("workspace.useTokenHint")}>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={(event) => ask(event.currentTarget, "oauth")}
+          >
+            {t("workspace.removeOAuth")}
+          </Button>
+        </Row>
+      )}
+      <Row label={t("workspace.disconnect")} hint={t("disconnectShort")}>
         <Button
           type="button"
           size="sm"
           variant="destructive"
-          onClick={() => {
-            remove.reset()
-            setConfirm(true)
-          }}
+          onClick={(event) => ask(event.currentTarget, "all")}
         >
           {t("disconnect")}
         </Button>
       </Row>
-      {confirm && (
+      {target && (
         <Confirmation
-          title={t("disconnect")}
-          description={t("disconnectHint")}
-          confirm={t("disconnect")}
+          returnFocus={trigger}
+          title={t(keepToken ? "workspace.useToken" : "workspace.disconnect")}
+          description={t(keepToken ? "workspace.keepHint" : "disconnectHint")}
+          confirm={t(
+            keepToken ? "workspace.removeOAuth" : "workspace.removeAll"
+          )}
           destructive
           pending={remove.isPending}
           error={remove.error}
-          onClose={() => setConfirm(false)}
+          onClose={() => setTarget(null)}
           onConfirm={() =>
             remove.mutate(
               {
                 method: "DELETE",
-                path:
-                  optional && keepToken ? "/connection/oauth" : "/connection",
-                success: "disconnected",
+                path: keepToken ? "/connection/oauth" : "/connection",
+                success: keepToken ? "workspace.oauthRemoved" : "disconnected",
               },
               { onSuccess: onDone }
             )
           }
-        >
-          {optional && (
-            <div className="flex items-center gap-3">
-              <Switch
-                id="cf-keep-token"
-                checked={keepToken}
-                onCheckedChange={setKeepToken}
-                disabled={remove.isPending}
-              />
-              <Label htmlFor="cf-keep-token">{t("token.keep")}</Label>
-            </div>
-          )}
-        </Confirmation>
+        />
       )}
     </div>
   )
@@ -218,7 +238,9 @@ export function ConnectionSheet({
   zones,
   open,
   onOpenChange,
-  opener,
+  onReturnFocus,
+  requested,
+  returnTo,
 }: {
   org: string
   connection: CloudflareConnection
@@ -228,105 +250,132 @@ export function ConnectionSheet({
   open: boolean
   onOpenChange: (open: boolean) => void
   /** Gets the focus back: the panel can also open from a link. */
-  opener: React.RefObject<HTMLButtonElement | null>
+  onReturnFocus: () => void
+  requested?: "tunnels"
+  returnTo: CloudflareTab
 }) {
   const { t } = useTranslation("cloudflare")
   const { client, oauth } = connection
   const active = oauth?.status === "active"
+  const canAuthorize = !refused && client.configured
+  const showAccess = canAuthorize && (requested || oauth?.status === "expired")
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         onCloseAutoFocus={(event) => {
           event.preventDefault()
-          opener.current?.focus()
+          onReturnFocus()
         }}
-        className="gap-6 overflow-y-auto overscroll-contain rounded-3xl border border-border p-4 data-[side=right]:inset-y-3 data-[side=right]:right-3 data-[side=right]:h-auto data-[side=right]:w-[calc(100%-1.5rem)] data-[side=right]:sm:max-w-md"
+        className="gap-4 rounded-3xl border border-border p-4 data-[side=right]:inset-y-3 data-[side=right]:right-3 data-[side=right]:h-auto data-[side=right]:w-[calc(100%-1.5rem)] data-[side=right]:sm:max-w-md max-sm:[&>[data-slot=sheet-close]]:size-11"
       >
         <SheetHeader className="p-1 pr-12">
           <SheetTitle>{t("manageTitle")}</SheetTitle>
           <SheetDescription>{t("manageHint")}</SheetDescription>
         </SheetHeader>
-        <Summary connection={connection} zones={zones} />
-        {refused ? (
-          <div className="rounded-2xl bg-panel p-4">
-            <Row
-              label={t("client.refusedTitle")}
-              hint={t(
-                client.canManage ? "client.refused" : "client.refusedWait"
-              )}
-            />
-          </div>
-        ) : client.configured ? (
-          <Section
-            title={t(
-              active
-                ? "details.access"
-                : oauth
-                  ? "oauth.reconnect"
-                  : "oauth.switchTitle"
-            )}
-            hint={t(
-              active
-                ? "oauth.editHint"
-                : oauth
-                  ? "oauth.expired"
-                  : "oauth.switchHint"
-            )}
+        <Tabs
+          key={String(canAuthorize)}
+          defaultValue={showAccess ? "access" : "account"}
+          className="min-h-0 gap-4"
+        >
+          <TabsList
+            aria-label={t("manageTitle")}
+            className="w-full flex-nowrap"
           >
-            <AccessForm
-              org={org}
-              initial={oauth?.features ?? ["dns", "cdn", "tunnels"]}
-              requireChange={active}
-              submit={t(
-                active
-                  ? "oauth.update"
-                  : oauth
-                    ? "oauth.reconnect"
-                    : "oauth.continue"
-              )}
-            />
-          </Section>
-        ) : (
-          oauth && (
-            <div className="rounded-2xl bg-panel p-4">
-              <Row
-                label={t("oauth.reconnect")}
-                hint={t(
-                  client.canManage
-                    ? "welcome.next.prepare"
-                    : "welcome.next.wait"
+            <TabsTrigger value="account" className="min-h-9 px-1 text-[13px]">
+              {t("details.account")}
+            </TabsTrigger>
+            {canAuthorize && (
+              <TabsTrigger value="access" className="min-h-9 px-1 text-[13px]">
+                {t("details.access")}
+              </TabsTrigger>
+            )}
+            <TabsTrigger value="token" className="min-h-9 px-1 text-[13px]">
+              {t(oauth ? "workspace.certificates" : "details.token")}
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent
+            value="account"
+            className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-1"
+          >
+            {(refused || (!client.configured && oauth)) && (
+              <div className="space-y-3 rounded-2xl bg-panel p-4">
+                <p className="font-medium">{t("client.instanceTitle")}</p>
+                <p className="text-muted-foreground">
+                  {refused
+                    ? t(
+                        client.canManage
+                          ? "client.refused"
+                          : "client.refusedWait"
+                      )
+                    : t(
+                        client.canManage
+                          ? "welcome.next.prepare"
+                          : "welcome.next.wait"
+                      )}
+                </p>
+                {client.canManage && (
+                  <OAuthClientDialog repair={refused}>
+                    <Button type="button" className="max-sm:min-h-11">
+                      {t(refused ? "client.repair" : "welcome.prepare")}
+                    </Button>
+                  </OAuthClientDialog>
                 )}
-              />
-            </div>
-          )
-        )}
-        <TokenSection org={org} connection={connection} />
-        {client.canManage && (
-          <div className="rounded-2xl bg-panel p-4">
-            <Row label={t("client.instanceTitle")} hint={t("client.shared")}>
-              <OAuthClientDialog repair={refused}>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={refused ? "default" : "outline"}
-                >
-                  {t(
-                    refused
-                      ? "client.repair"
-                      : client.configured
-                        ? "client.manage"
-                        : "welcome.prepare"
+              </div>
+            )}
+            <Summary connection={connection} zones={zones} />
+            <DisconnectSection
+              org={org}
+              connection={connection}
+              onDone={() => onOpenChange(false)}
+            />
+          </TabsContent>
+          {canAuthorize && (
+            <TabsContent
+              value="access"
+              className="min-h-0 overflow-y-auto overscroll-contain p-1"
+            >
+              <Section
+                title={t(
+                  requested
+                    ? "workspace.addTunnels"
+                    : active
+                      ? "details.access"
+                      : oauth
+                        ? "oauth.reconnect"
+                        : "oauth.switchTitle"
+                )}
+                hint={t(
+                  active
+                    ? "oauth.editHint"
+                    : oauth
+                      ? "oauth.expired"
+                      : "oauth.switchHint"
+                )}
+              >
+                <AccessForm
+                  org={org}
+                  initial={oauth?.features ?? ["dns", "cdn", "tunnels"]}
+                  requireChange={active}
+                  requested={requested}
+                  returnTo={returnTo}
+                  submit={t(
+                    active
+                      ? "oauth.update"
+                      : oauth
+                        ? "oauth.reconnect"
+                        : "oauth.continue"
                   )}
-                </Button>
-              </OAuthClientDialog>
-            </Row>
-          </div>
-        )}
-        <DisconnectSection
-          org={org}
-          connection={connection}
-          onDone={() => onOpenChange(false)}
-        />
+                />
+              </Section>
+            </TabsContent>
+          )}
+          <TabsContent
+            value="token"
+            className="min-h-0 overflow-y-auto overscroll-contain p-1"
+          >
+            <TokenSection org={org} connection={connection} />
+          </TabsContent>
+        </Tabs>
       </SheetContent>
     </Sheet>
   )

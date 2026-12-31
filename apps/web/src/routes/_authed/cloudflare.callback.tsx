@@ -46,8 +46,8 @@ function CloudflareCallbackPage() {
     sent.current = true
     mutateAsync({ state, ...(code ? { code } : {}) })
       .then((result) => {
-        const toStorage = takeCloudflareReturn() === "storage"
-        if (toStorage && !result.error)
+        const origin = takeCloudflareReturn()
+        if (origin === "storage" && !result.error)
           return navigate({
             to: "/orgs/$orgSlug/storage",
             params: { orgSlug: result.orgSlug },
@@ -57,9 +57,10 @@ function CloudflareCallbackPage() {
         return navigate({
           to: "/orgs/$orgSlug/cloudflare",
           params: { orgSlug: result.orgSlug },
-          search: result.error
-            ? { error: result.error }
-            : {},
+          search: {
+            ...(origin && origin !== "storage" ? { tab: origin } : {}),
+            ...(result.error ? { error: result.error } : {}),
+          },
           replace: true,
         })
       })

@@ -64,15 +64,17 @@ export function useCloudflareApplications(org: string) {
 }
 
 const RETURN_KEY = "ploydok-cloudflare-return"
+export const cloudflareTabs = ["applications", "dns", "tunnels"] as const
+export type CloudflareTab = (typeof cloudflareTabs)[number]
 
 /**
  * Returns the Cloudflare page where the owner grants the chosen access.
- * `returnTo` is the page to show afterwards, instead of the Cloudflare one.
+ * Remember the tab or storage form that requested access for this round trip.
  */
 export async function requestCloudflareAccess(
   org: string,
   features: Array<CloudflareFeature>,
-  returnTo?: "storage"
+  returnTo?: CloudflareTab | "storage"
 ): Promise<string> {
   const { url } = await apiFetch<{ url: string }>(
     base(org) + "/connection/oauth",
@@ -84,10 +86,12 @@ export async function requestCloudflareAccess(
 }
 
 /** Works once, so that a later connection does not land there too. */
-export function takeCloudflareReturn(): string | null {
+export function takeCloudflareReturn(): CloudflareTab | "storage" | undefined {
   const value = sessionStorage.getItem(RETURN_KEY)
   sessionStorage.removeItem(RETURN_KEY)
-  return value
+  return value === "storage"
+    ? value
+    : cloudflareTabs.find((tab) => tab === value)
 }
 
 /** Ends the round trip. `error` is set when Cloudflare or we refused it. */

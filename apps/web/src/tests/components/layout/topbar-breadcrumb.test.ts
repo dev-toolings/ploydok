@@ -66,6 +66,12 @@ describe("extractAppName", () => {
 })
 
 describe("resolveTopbarBreadcrumb", () => {
+  it("keeps the integration group without duplicating the Cloudflare title", () => {
+    expect(resolveTopbarBreadcrumb("/orgs/dev/cloudflare", null)).toEqual([
+      { label: "Integrations" },
+    ])
+  })
+
   it("prefixes the dashboard with the Workspace group", () => {
     expect(resolveTopbarBreadcrumb("/dashboard", null)).toEqual([
       { label: "Workspace" },

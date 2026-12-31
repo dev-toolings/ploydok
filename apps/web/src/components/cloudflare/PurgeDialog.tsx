@@ -32,11 +32,13 @@ export function PurgeDialog({
   host,
   onClose,
   onPurged,
+  returnFocus,
 }: {
   appId: string
   host: string
   onClose: () => void
   onPurged?: () => void
+  returnFocus?: React.RefObject<HTMLElement | null>
 }): React.JSX.Element {
   const { t } = useTranslation("cloudflare")
   const id = React.useId()
@@ -61,6 +63,7 @@ export function PurgeDialog({
 
   return (
     <Confirmation
+      returnFocus={returnFocus}
       title={t("apps.purge")}
       description={t("purge.hint", { host })}
       confirm={t("apps.purge")}
