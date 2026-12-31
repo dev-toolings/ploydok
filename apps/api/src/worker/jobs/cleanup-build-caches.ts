@@ -5,6 +5,7 @@ import path from "node:path"
 import { env } from "../../env"
 import { childLogger } from "../../logger"
 import { buildxBuilderName } from "../buildkit"
+import { hostDisk } from "../registry"
 
 const log = childLogger("cleanup-build-caches")
 
@@ -17,7 +18,8 @@ const ONE_DAY_MS = 24 * 60 * 60 * 1000
 const DEFAULT_MAX_AGE_MS = 14 * ONE_DAY_MS
 const DEFAULT_HOUR_UTC = 2
 const DEFAULT_DOCKER_CACHE_KEEP_DURATION = "168h"
-const DEFAULT_DOCKER_CACHE_KEEP_STORAGE = "10g"
+/** Warm cache kept by a prune, as in the first GC policy of buildkitd.toml. */
+const WARM_CACHE_DISK_SHARE = 0.05
 
 let _timer: ReturnType<typeof setTimeout> | null = null
 let _interval: ReturnType<typeof setInterval> | null = null
@@ -144,9 +146,11 @@ export async function pruneBuildKitCache(opts?: {
   ) => BuildctlProcess
 }): Promise<BuildKitCachePruneResult> {
   const keepDuration = opts?.keepDuration ?? DEFAULT_DOCKER_CACHE_KEEP_DURATION
-  const keepStorage = opts?.keepStorage ?? DEFAULT_DOCKER_CACHE_KEEP_STORAGE
 
   try {
+    const keepStorage =
+      opts?.keepStorage ??
+      `${Math.round(((await hostDisk()).totalBytes * WARM_CACHE_DISK_SHARE) / 1e6)}m`
     const durationMatch = /^(\d+)h$/.exec(keepDuration)
     const storageMatch = /^(\d+)([gmk])$/i.exec(keepStorage)
     if (!durationMatch || !storageMatch) {

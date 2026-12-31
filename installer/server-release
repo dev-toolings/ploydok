@@ -5,7 +5,7 @@ set -Eeuo pipefail
 umask 077
 
 components=(api web agent adminer caddy)
-declare -A configs=() server_images=()
+declare -A configs=() server_images=() previous_images=()
 loaded=() local_tags=() seed='' volume_created=0
 registry=127.0.0.1:5000
 volume=ploydok_registry-data
@@ -171,6 +171,38 @@ wait_build_worker() {
   echo 'Ploydok release: the build worker is not ready yet. Check it with: ploydok doctor' >&2
 }
 
+# Installed hosts keep their rendered files, so new cache limits need this step.
+refresh_build_cache_limits() {
+  local config="$data_root/config/buildkitd.toml"
+  if cmp -s <(render_template buildkitd.toml) "$config"; then return 0; fi
+  render_template buildkitd.toml | write_file "$config" 0644 ploydok:ploydok
+  # BuildKit reads its limits at startup only. Wait for the new task: the
+  # rollout refuses to start without a responsive worker.
+  docker service update --force ploydok_buildkitd >/dev/null
+  wait_build_worker
+}
+
+# Every upgrade pushes a full image set. Keep the running one and the one it
+# replaced. The nightly registry cleanup then frees the layers.
+prune_server_images() {
+  local component repo base tags tag digest keep
+  local accept='Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
+  for component in "${components[@]}"; do
+    repo="ploydok-$component" base="http://$registry/v2/ploydok-$component"
+    keep=" ${server_images[$component]#*@} ${previous_images[$component]#*@} "
+    [[ "$keep" =~ ^\ sha256:[0-9a-f]{64}\ sha256:[0-9a-f]{64}\ $ ]] || return 1
+    tags="$(curl -q --noproxy '*' -fsS "$base/tags/list" | jq -r '.tags[]?')" || return 1
+    while read -r tag; do
+      [[ "$tag" =~ ^[0-9a-f]{40}-(amd64|arm64)$ ]] || continue
+      digest="$(curl -q --noproxy '*' -fsSI -H "$accept" "$base/manifests/$tag" |
+        tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" {print $2}')" || continue
+      [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ && "$keep" != *" $digest "* ]] || continue
+      curl -q --noproxy '*' -fsS -o /dev/null -X DELETE "$base/manifests/$digest" || return 1
+      echo "Removed old $repo $digest"
+    done <<<"$tags"
+  done
+}
+
 server_release() {
   [[ "$EUID" == 0 ]] || fail 'run the verified installer as root'
   [[ ( "${1:-}" == install || "${1:-}" == upgrade ) && "${2:-}" == --version=* ]] ||
@@ -234,8 +266,12 @@ server_release() {
     bash installer/verify-release-images "$manifest"
     wait_build_worker
   else
+    for component in "${components[@]}"; do
+      previous_images[$component]="$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "ploydok_$component")"
+    done
     stage_server_images
     install_cli
+    refresh_build_cache_limits
     # Hosts left behind by an older helper would fail the handoff preflight.
     # shellcheck source=installer/ingress-handoff
     (source installer/ingress-handoff; handoff_recover)
@@ -247,6 +283,10 @@ server_release() {
   # Only stable versions can use the signed update channel.
   bash installer/server-updates record "$version" "$commit" "$previous"
   rm -f -- "$unfinished"
+  if [[ "$action" == upgrade ]]; then
+    prune_server_images ||
+      echo 'Ploydok release: old platform images were not all removed. The next upgrade tries again' >&2
+  fi
   if [[ "$version" != *-* ]]; then
     systemctl daemon-reload
     systemctl enable --now ploydok-updates.socket ploydok-refresh.timer

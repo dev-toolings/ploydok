@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { afterEach, describe, expect, it, mock } from "bun:test"
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test"
 import { mkdtemp, mkdir, rm, stat, utimes, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -8,6 +8,7 @@ import {
   pruneBuildKitCache,
   stopCleanupBuildCachesCron,
 } from "./cleanup-build-caches"
+import * as singletons from "../../debug/singletons"
 
 const roots: string[] = []
 
@@ -88,11 +89,15 @@ describe("cleanupBuildCaches", () => {
   })
 
   it.each([
-    ["default", "10000"],
+    // 5% of the 40 GB disk below.
+    ["default", "2000"],
     ["5g", "5000"],
     ["64M", "64"],
     ["512k", "0.512"],
   ] as const)("passes %s to buildctl as decimal MB", async (keepStorage, mb) => {
+    const agent = spyOn(singletons, "getSharedAgent").mockReturnValue({
+      hostStats: async () => ({ diskUsedBytes: 1e9, diskTotalBytes: 40e9, error: "" }),
+    } as unknown as ReturnType<typeof singletons.getSharedAgent>)
     const spawn = mock(() => ({
       stdout: new Response("ID RECLAIMABLE SIZE\ncache-1 true 42B\n").body!,
       stderr: new Response("").body!,
@@ -120,6 +125,7 @@ describe("cleanupBuildCaches", () => {
       ],
       { stdout: "pipe", stderr: "pipe" }
     )
+    agent.mockRestore()
   })
 
   it("prunes a Docker buildx builder when the address names one", async () => {
@@ -162,6 +168,7 @@ describe("cleanupBuildCaches", () => {
     }))
 
     const result = await pruneBuildKitCache({
+      keepStorage: "2g",
       address: "tcp://buildkitd:1234",
       spawn,
     })

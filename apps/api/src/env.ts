@@ -76,7 +76,12 @@ const schema = z.object({
   PLOYDOK_DOCKER_CLEANUP_ENABLED: z
     .string()
     .optional()
-    .transform((value) => /^(1|true|yes|on)$/i.test(value ?? "")),
+    // On by default on a server only: a workstation holds other projects.
+    .transform((value) =>
+      value
+        ? /^(1|true|yes|on)$/i.test(value)
+        : Bun.env["NODE_ENV"] === "prod"
+    ),
   PLOYDOK_BUILD_LOG_RETENTION_DAYS: z.coerce
     .number()
     .int()

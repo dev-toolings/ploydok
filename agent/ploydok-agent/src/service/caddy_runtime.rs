@@ -124,6 +124,10 @@ pub fn runtime_config(spec: &ServiceSpec) -> Result<ContainerCreateBody, Status>
     };
     let stable = serde_json::to_value(&config).map_err(|e| Status::internal(e.to_string()))?;
     let revision = hex::encode(Sha256::digest(stable.to_string()));
+    // Outside the revision: log rotation alone never replaces a live ingress.
+    if let Some(host) = config.host_config.as_mut() {
+        host.log_config = Some(super::container_log_config());
+    }
     let labels = config.labels.get_or_insert_with(HashMap::new);
     labels.remove("com.docker.stack.namespace");
     labels.insert("ploydok.kind".into(), "infra".into());
