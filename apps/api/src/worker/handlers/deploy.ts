@@ -1597,12 +1597,6 @@ export async function handleDeploy(
       const contextDir = path.join(workspacePath, app.root_dir ?? ".")
       const dockerfileRel = detected.dockerfilePath ?? "Dockerfile"
       const dockerfileAbs = path.join(contextDir, dockerfileRel)
-      const cacheDir = path.join(
-        env.PLOYDOK_BUILD_DIR,
-        app.id,
-        ".buildkit-cache"
-      )
-
       log.info({ buildId, imageRef, pushRef }, "starting BuildKit build")
       let imageDigest: string, durationMs: number
       try {
@@ -1611,7 +1605,6 @@ export async function handleDeploy(
           contextDir,
           dockerfile: dockerfileAbs,
           imageRef: pushRef,
-          cacheDir,
           // Secrets from the secrets table are always sensitive material — pass
           // them ONLY as --secret mounts. Passing them as --build-arg bakes
           // the plaintext into the image history, visible via `docker history`.
@@ -1763,7 +1756,6 @@ export async function handleDeploy(
             contextDir: generated.contextDir,
             dockerfile: generated.dockerfile,
             imageRef: pushRef,
-            cacheDir: nixpacksCache,
             onLog,
             ...(currentDeployAbortSignal()
               ? { signal: currentDeployAbortSignal()! }

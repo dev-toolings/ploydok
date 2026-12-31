@@ -8,7 +8,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 
@@ -69,7 +69,6 @@ describe("buildImage", () => {
         contextDir: tmpDir,
         dockerfile: path.join(tmpDir, "Dockerfile"),
         imageRef: "127.0.0.1:5000/app-boot:sha",
-        cacheDir: path.join(tmpDir, "cache"),
         ...(onLog ? { onLog } : {}),
         ...(signal ? { signal } : {}),
       });
@@ -147,7 +146,6 @@ describe("buildImage", () => {
       contextDir: tmpDir,
       dockerfile: path.join(tmpDir, "Dockerfile"),
       imageRef: "127.0.0.1:5000/app-abc:sha",
-      cacheDir: path.join(tmpDir, "cache"),
       signal: controller.signal,
     });
 
@@ -197,7 +195,6 @@ describe("buildImage", () => {
         contextDir: tmpDir,
         dockerfile: path.join(tmpDir, "Dockerfile"),
         imageRef: "127.0.0.1:5000/app-abc:sha",
-        cacheDir: path.join(tmpDir, "cache"),
         buildArgs: { NODE_ENV: "production" },
       });
 
@@ -239,7 +236,6 @@ describe("buildImage", () => {
       contextDir: tmpDir,
       dockerfile: path.join(tmpDir, "Dockerfile"),
       imageRef: "127.0.0.1:5000/app-test:latest",
-      cacheDir: path.join(tmpDir, "cache"),
       onLog: (line) => captured.push(line),
     });
 
@@ -263,7 +259,6 @@ describe("buildImage", () => {
         contextDir: tmpDir,
         dockerfile: path.join(tmpDir, "Dockerfile"),
         imageRef: "127.0.0.1:5000/app-fail:sha",
-        cacheDir: path.join(tmpDir, "cache"),
       }),
     ).rejects.toThrow(/buildctl failed \(exit 1\)/);
   });
@@ -281,72 +276,33 @@ describe("buildImage", () => {
       contextDir: tmpDir,
       dockerfile: path.join(tmpDir, "Dockerfile"),
       imageRef: "127.0.0.1:5000/app-nodigest:sha",
-      cacheDir: path.join(tmpDir, "cache"),
     });
 
     expect(result.imageDigest).toBe("sha256:unknown");
   });
 
-  it("creates cacheDir if it does not exist", async () => {
-    const cacheDir = path.join(tmpDir, "nested", "cache");
-    spawnSpy = spyOn(Bun, "spawn").mockReturnValue(
-      fakeBunProcess({}) as ReturnType<typeof Bun.spawn>,
-    );
+  for (const addr of ["docker-container://ploydok-buildkitd", "buildx://ploydok-dev"]) {
+    it(`${addr} reuses the daemon cache without exporting a second copy`, async () => {
+      spawnSpy = spyOn(Bun, "spawn").mockReturnValue(
+        fakeBunProcess({}) as ReturnType<typeof Bun.spawn>,
+      );
+      const { buildImage } = await import("./buildkit");
+      const env = (await import("../env")).env as { PLOYDOK_BUILDKIT_ADDR: string };
+      const previous = env.PLOYDOK_BUILDKIT_ADDR;
+      env.PLOYDOK_BUILDKIT_ADDR = addr;
+      try {
+        await buildImage({
+          contextDir: tmpDir,
+          dockerfile: path.join(tmpDir, "Dockerfile"),
+          imageRef: "127.0.0.1:5000/app-cache:sha",
+        });
+      } finally {
+        env.PLOYDOK_BUILDKIT_ADDR = previous;
+      }
 
-    const { buildImage } = await import("./buildkit");
-
-    // Should not throw even though nested/cache doesn't exist yet.
-    await buildImage({
-      contextDir: tmpDir,
-      dockerfile: path.join(tmpDir, "Dockerfile"),
-      imageRef: "127.0.0.1:5000/app-cache:sha",
-      cacheDir,
+      const cmd = spawnSpy.mock.calls[0]![0] as string[];
+      expect(cmd.filter((arg) => /cache/.test(arg) && !arg.includes("app-cache"))).toEqual([]);
     });
-
-    const { stat } = await import("node:fs/promises");
-    const s = await stat(cacheDir);
-    expect(s.isDirectory()).toBe(true);
-  });
-
-  for (const [addr, exportFlag, importFlag] of [
-    ["docker-container://ploydok-buildkitd", "--export-cache", "--import-cache"],
-    ["buildx://ploydok-dev", "--cache-to", "--cache-from"],
-  ] as const) {
-    for (const warm of [false, true]) {
-      it(`${addr} exports and ${warm ? "imports an indexed cache" : "skips an empty cache"}`, async () => {
-        const cacheDir = path.join(tmpDir, "cache");
-        await mkdir(cacheDir);
-        if (warm) writeFileSync(path.join(cacheDir, "index.json"), "{}");
-
-        spawnSpy = spyOn(Bun, "spawn").mockReturnValue(
-          fakeBunProcess({}) as ReturnType<typeof Bun.spawn>,
-        );
-        const { buildImage } = await import("./buildkit");
-        const env = (await import("../env")).env as { PLOYDOK_BUILDKIT_ADDR: string };
-        const previous = env.PLOYDOK_BUILDKIT_ADDR;
-        env.PLOYDOK_BUILDKIT_ADDR = addr;
-        try {
-          await buildImage({
-            contextDir: tmpDir,
-            dockerfile: path.join(tmpDir, "Dockerfile"),
-            imageRef: "127.0.0.1:5000/app-cache:sha",
-            cacheDir,
-          });
-        } finally {
-          env.PLOYDOK_BUILDKIT_ADDR = previous;
-        }
-
-        const cmd = spawnSpy.mock.calls[0]![0] as string[];
-        expect(cmd).toContain(exportFlag);
-        expect(cmd[cmd.indexOf(exportFlag) + 1]).toBe(`type=local,dest=${cacheDir},mode=max`);
-        expect(cmd.includes(importFlag)).toBe(warm);
-        if (warm) {
-          expect(cmd[cmd.indexOf(importFlag) + 1]).toBe(`type=local,src=${cacheDir}`);
-        } else {
-          expect(cmd).not.toContain(`type=local,src=${cacheDir}`);
-        }
-      });
-    }
   }
 
   it("forwards build args and BuildKit secrets", async () => {
@@ -360,7 +316,6 @@ describe("buildImage", () => {
       contextDir: tmpDir,
       dockerfile: path.join(tmpDir, "Dockerfile"),
       imageRef: "127.0.0.1:5000/app-build-env:sha",
-      cacheDir: path.join(tmpDir, "cache"),
       buildArgs: { NEXT_PUBLIC_API_URL: "https://api.example.com" },
       buildSecrets: { INTERNAL_TOKEN: "super-secret" },
     });
@@ -407,7 +362,6 @@ describe("buildImage", () => {
         contextDir: tmpDir,
         dockerfile: path.join(tmpDir, "Dockerfile"),
         imageRef: "127.0.0.1:5000/app-args:sha",
-        cacheDir: path.join(tmpDir, "cache"),
         buildSecrets: { API_ORIGIN: "https://api.example.com", OTHER: "x" },
         runtimeOnlyEnvKeys: ["PUBLIC_KEY"],
         onLog: (line) => logs.push(line),
@@ -439,7 +393,6 @@ describe("buildImage", () => {
         contextDir: tmpDir,
         dockerfile: path.join(tmpDir, "Dockerfile"),
         imageRef: "127.0.0.1:5000/app-docker-config:sha",
-        cacheDir: path.join(tmpDir, "cache"),
       });
     } finally {
       if (previous !== undefined) process.env["DOCKER_CONFIG"] = previous;

@@ -12,7 +12,7 @@
  */
 import path from "node:path";
 import os from "node:os";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseDockerfileArgs, requiredDockerfileArgs } from "@ploydok/shared";
 import type { DockerfileArg } from "@ploydok/shared";
@@ -29,11 +29,6 @@ export interface BuildImageOptions {
   dockerfile: string;
   /** Full image reference including tag, e.g. `127.0.0.1:5000/app-abc123:sha`. */
   imageRef: string;
-  /**
-   * Directory used for BuildKit layer cache (--import-cache / --export-cache).
-   * Created automatically if missing.
-   */
-  cacheDir: string;
   /** Build args forwarded to the Dockerfile frontend. */
   buildArgs?: Record<string, string>;
   /**
@@ -143,12 +138,14 @@ async function waitForBuildKitWorker(addr: string, opts: BuildImageOptions) {
  *
  * BuildKit socket: `PLOYDOK_BUILDKIT_ADDR` env var (default:
  * `docker-container://ploydok-buildkitd`).
+ *
+ * Layers are reused from the daemon's persistent cache, bounded by the GC
+ * policy in buildkitd.toml. Exporting a second copy per app doubled the disk
+ * usage and could take as long as the build itself.
  */
 export async function buildImage(
   opts: BuildImageOptions
 ): Promise<BuildImageResult> {
-  await mkdir(opts.cacheDir, { recursive: true });
-
   const addr = env.PLOYDOK_BUILDKIT_ADDR;
 
   // Resolve the Dockerfile directory (passed as --local dockerfile=<dir>).
@@ -157,16 +154,6 @@ export async function buildImage(
 
   const builder = buildxBuilderName(addr);
   if (addr.startsWith("tcp://")) await waitForBuildKitWorker(addr, opts);
-  const cacheImport: string[] = [];
-  try {
-    await access(path.join(opts.cacheDir, "index.json"));
-    cacheImport.push(
-      builder ? "--cache-from" : "--import-cache",
-      `type=local,src=${opts.cacheDir}`
-    );
-  } catch (err) {
-    if (!(err instanceof Error && "code" in err && err.code === "ENOENT")) throw err;
-  }
 
   const declaredArgs = await readDockerfileArgs(opts.dockerfile);
   const buildArgs: Record<string, string> = {};
@@ -219,9 +206,6 @@ export async function buildImage(
         "--push",
         // Keep a single-platform manifest, like the buildctl path.
         "--provenance=false",
-        "--cache-to",
-        `type=local,dest=${opts.cacheDir},mode=max`,
-        ...cacheImport,
         "--progress",
         "plain",
       ]
@@ -239,9 +223,6 @@ export async function buildImage(
         `dockerfile=${dockerfileDir}`,
         "--output",
         `type=image,name=${opts.imageRef},push=true`,
-        "--export-cache",
-        `type=local,dest=${opts.cacheDir},mode=max`,
-        ...cacheImport,
         "--progress",
         "plain",
       ];
