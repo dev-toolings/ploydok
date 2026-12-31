@@ -173,12 +173,20 @@ wait_build_worker() {
 
 # Installed hosts keep their rendered files, so new cache limits need this step.
 refresh_build_cache_limits() {
-  local config="$data_root/config/buildkitd.toml"
-  if cmp -s <(render_template buildkitd.toml) "$config"; then return 0; fi
-  render_template buildkitd.toml | write_file "$config" 0644 ploydok:ploydok
+  local config="$data_root/config/buildkitd.toml" template=installer/templates/buildkitd.toml previous
+  # Copied as is: render_template needs the settings of a new installation,
+  # which an upgrade does not load. A failed render would empty the file.
+  [[ -s "$template" ]] || fail 'missing build cache limits'
+  if cmp -s "$template" "$(real_path "$config")"; then return 0; fi
+  previous="$(<"$(real_path "$config")")"
+  write_file "$config" 0644 ploydok:ploydok <"$template"
   # BuildKit reads its limits at startup only. Wait for the new task: the
   # rollout refuses to start without a responsive worker.
-  docker service update --force ploydok_buildkitd >/dev/null
+  if ! docker service update --force ploydok_buildkitd >/dev/null; then
+    # The next attempt compares the files: put back the limits in use.
+    write_file "$config" 0644 ploydok:ploydok <<<"$previous"
+    fail 'the build worker did not restart with its new limits'
+  fi
   wait_build_worker
 }
 
