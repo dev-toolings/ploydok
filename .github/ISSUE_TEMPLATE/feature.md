@@ -18,7 +18,6 @@ labels: enhancement
 
 ## Scope
 
-- [ ] Fits the current production plan (see `PRD-PLAN.md`)
 - [ ] Would require a new sprint / ADR
 
 ## Additional context

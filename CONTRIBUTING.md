@@ -67,7 +67,7 @@ The `scripts/check-spdx.ts` linter enforces this in CI. Run it locally with `bun
   `bun run check:spdx` all pass
 - Update docs when behavior changes
 - Add or update tests for any code change
-- Reference the relevant `PRD-PLAN.md` item or issue in the PR description
+- Reference the relevant issue in the PR description
 
 ## Security
 
