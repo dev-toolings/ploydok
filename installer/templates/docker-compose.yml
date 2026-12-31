@@ -36,7 +36,6 @@ services:
       - "127.0.0.1:3335:3335"
     networks:
       - ploydok
-      - ploydok-monitoring
 
   web:
     image: ${PLOYDOK_WEB_IMAGE}
@@ -116,16 +115,6 @@ services:
       - ploydok
       - ploydok-public
 
-  adminer:
-    image: ${PLOYDOK_ADMINER_IMAGE}
-    restart: unless-stopped
-    labels:
-      ploydok.kind: infra
-      ploydok.component: adminer
-      com.centurylinklabs.watchtower.enable: "true"
-    networks:
-      - ploydok
-
   postgres:
     image: postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
     restart: unless-stopped
@@ -189,69 +178,12 @@ services:
     networks:
       - ploydok
 
-  prometheus:
-    image: prom/prometheus:v3.13.1@sha256:3c42b892cf723fa54d2f262c37a0e1f80aa8c8ddb1da7b9b0df9455a35a7f893
-    user: "65534:65534"
-    read_only: true
-    cap_drop: ["ALL"]
-    security_opt:
-      - no-new-privileges:true
-    restart: unless-stopped
-    command:
-      - --config.file=/etc/prometheus/prometheus.yml
-      - --storage.tsdb.path=/prometheus
-      - --storage.tsdb.retention.time=30d
-    volumes:
-      - ${PLOYDOK_DATA_DIR}/config/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ${PLOYDOK_DATA_DIR}/config/ploydok-alerts.yml:/etc/prometheus/rules/ploydok-alerts.yml:ro
-      - ${PLOYDOK_DATA_DIR}/secrets/metrics-token:/run/ploydok-secrets/metrics-token:ro
-      - prometheus-data:/prometheus
-    networks:
-      - ploydok-monitoring
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
-      interval: 10s
-      timeout: 3s
-      retries: 6
-      start_period: 20s
-
-  alertmanager:
-    image: prom/alertmanager:v0.33.1@sha256:9e082985f56f4c8c9f724e18f2288c6708f472e56a5286b8863d080434ea065d
-    user: "65534:65534"
-    read_only: true
-    cap_drop: ["ALL"]
-    security_opt:
-      - no-new-privileges:true
-    restart: unless-stopped
-    command:
-      - --config.file=/etc/alertmanager/alertmanager.yml
-      - --storage.path=/alertmanager
-    volumes:
-      - ${PLOYDOK_DATA_DIR}/config/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
-      - ${PLOYDOK_DATA_DIR}/secrets/alert-webhook-url:/run/ploydok-secrets/alert-webhook-url:ro
-      - alertmanager-data:/alertmanager
-    networks:
-      - ploydok-monitoring
-      - ploydok-alerting
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9093/-/ready"]
-      interval: 10s
-      timeout: 3s
-      retries: 6
-      start_period: 20s
-
 networks:
   ploydok:
     driver: bridge
   ploydok-public:
     name: ploydok-public
     driver: bridge
-  ploydok-monitoring:
-    driver: bridge
-    internal: true
-  ploydok-alerting:
-    driver: bridge
-
 volumes:
   caddy-data:
   caddy-config:
@@ -259,5 +191,3 @@ volumes:
   redis-data:
   registry-data:
   buildkit-cache:
-  prometheus-data:
-  alertmanager-data:

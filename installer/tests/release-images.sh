@@ -14,7 +14,6 @@ cat >"$manifest" <<EOF
 PLOYDOK_API_IMAGE=ghcr.io/dev-toolings/ploydok-api@$digest
 PLOYDOK_WEB_IMAGE=ghcr.io/dev-toolings/ploydok-web@$digest
 PLOYDOK_AGENT_IMAGE=ghcr.io/dev-toolings/ploydok-agent@$digest
-PLOYDOK_ADMINER_IMAGE=ghcr.io/dev-toolings/ploydok-adminer@$digest
 PLOYDOK_CADDY_IMAGE=ghcr.io/dev-toolings/ploydok-caddy@$digest
 EOF
 
@@ -163,7 +162,7 @@ for identity in '' '^https://github\.com/example/fork/\.github/workflows/release
   : >"$FAKE_COSIGN_LOG"
   PATH="$TMP/bin:$PATH" verify_or_pull_images
   expected_identity="${identity:-^https://github\.com/dev-toolings/ploydok/\.github/workflows/release-images\.yml@.*$}"
-  [[ "$(grep -Fc -- "--certificate-identity-regexp $expected_identity" "$FAKE_COSIGN_LOG")" -eq 5 ]]
+  [[ "$(grep -Fc -- "--certificate-identity-regexp $expected_identity" "$FAKE_COSIGN_LOG")" -eq 4 ]]
   [[ "$PLOYDOK_API_IMAGE" == "ghcr.io/dev-toolings/ploydok-api@$digest" ]]
 done
 

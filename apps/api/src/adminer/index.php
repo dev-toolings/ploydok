@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 namespace PloydokAdminer {
+	const TARGET_COOKIE = "ploydok_adminer_target";
+	const TOKEN_CONTEXT = "ploydok-adminer:v1";
 	const DRIVER_KEYS = [
 		"server",
 		"pgsql",
@@ -16,38 +18,94 @@ namespace PloydokAdminer {
 		"firebird",
 	];
 
-	function header_value(string $name): string {
-		$key = "HTTP_X_PLOYDOK_ADMINER_" . strtoupper(str_replace("-", "_", $name));
-		return trim((string) ($_SERVER[$key] ?? ""));
+	function refuse(string $message): never {
+		http_response_code(403);
+		header("Content-Type: text/plain; charset=utf-8");
+		header("Cache-Control: no-store");
+		echo $message;
+		exit;
+	}
+
+	/**
+	 * Opens a token sealed by Ploydok (apps/api/src/adminer/index.ts):
+	 * base64url(nonce[12] . tag[16] . ciphertext), AES-256-GCM.
+	 */
+	function open_token(mixed $token): ?array {
+		$secret = (string) getenv("PLOYDOK_ADMINER_SECRET");
+		if (!is_string($token) || strlen($token) > 4096 || strlen($secret) < 32) {
+			return null;
+		}
+		$sealed = base64_decode(strtr($token, "-_", "+/"), true);
+		if ($sealed === false || strlen($sealed) <= 28) {
+			return null;
+		}
+		$json = openssl_decrypt(
+			substr($sealed, 28),
+			"aes-256-gcm",
+			hash("sha256", $secret, true),
+			OPENSSL_RAW_DATA,
+			substr($sealed, 0, 12),
+			substr($sealed, 12, 16),
+			TOKEN_CONTEXT
+		);
+		$target = $json === false ? null : json_decode($json, true);
+		if (!is_array($target) || !is_int($target["exp"] ?? null) || $target["exp"] <= time()) {
+			return null;
+		}
+		foreach (["driver", "server", "database", "username"] as $key) {
+			if (!is_string($target[$key] ?? null) || $target[$key] === "") {
+				return null;
+			}
+		}
+		return in_array($target["driver"], ["pgsql", "server"], true) ? $target : null;
 	}
 
 	function target(): ?array {
-		$driver = header_value("driver");
-		$server = header_value("server");
-		$database = header_value("database");
-		$username = header_value("username");
-
-		if (!in_array($driver, ["pgsql", "server"], true) || $server === "" || $database === "" || $username === "") {
-			return null;
+		static $target = false;
+		if ($target === false) {
+			$target = open_token($_COOKIE[TARGET_COOKIE] ?? null);
 		}
+		return $target;
+	}
 
-		return [
-			"driver" => $driver,
-			"server" => $server,
-			"database" => $database,
-			"username" => $username,
-		];
+	/** The token arrives in a POST body: it never enters a URL or an access log. */
+	function start_session(): never {
+		$target = open_token($_POST["ploydok_token"]);
+		if ($target === null) {
+			refuse("This Adminer link is invalid or has expired. Open the database from Ploydok again.");
+		}
+		setcookie(TARGET_COOKIE, $_POST["ploydok_token"], [
+			"expires" => $target["exp"],
+			"path" => "/",
+			"secure" => ($_SERVER["HTTP_X_FORWARDED_PROTO"] ?? "") === "https",
+			"httponly" => true,
+			"samesite" => "Lax",
+		]);
+		header("Cache-Control: no-store");
+		header("Location: /?" . http_build_query([$target["driver"] => $target["server"]]), true, 303);
+		exit;
 	}
 
 	function bootstrap_request(): void {
-		$target = target();
-		if ($target === null) {
-			http_response_code(403);
-			echo "Missing Ploydok Adminer session headers.";
-			exit;
+		if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["ploydok_token"])) {
+			start_session();
 		}
 
-		ini_set("session.name", "ploydok_adminer");
+		$target = target();
+		if ($target === null) {
+			refuse("Open a database from Ploydok to use Adminer.");
+		}
+
+		// One browser holds one target. A tab left open on another database must
+		// not send its queries to this one.
+		foreach (DRIVER_KEYS as $driverKey) {
+			if (
+				isset($_GET[$driverKey]) &&
+				($driverKey !== $target["driver"] || $_GET[$driverKey] !== $target["server"])
+			) {
+				refuse("This tab belongs to another database. Open it from Ploydok again.");
+			}
+		}
 
 		if (isset($_POST["auth"]) && is_array($_POST["auth"])) {
 			$_POST["auth"]["driver"] = $target["driver"];
@@ -55,12 +113,6 @@ namespace PloydokAdminer {
 			$_POST["auth"]["db"] = $target["database"];
 			$_POST["auth"]["username"] = $target["username"];
 			unset($_POST["auth"]["permanent"]);
-		}
-
-		foreach (DRIVER_KEYS as $driverKey) {
-			if ($driverKey !== $target["driver"]) {
-				unset($_GET[$driverKey]);
-			}
 		}
 
 		$_GET[$target["driver"]] = $target["server"];

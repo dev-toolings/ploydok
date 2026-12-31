@@ -12,10 +12,10 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 mkdir -p "$out"
 bundle="$out/ploydok-server-$version-linux-$arch.tar.gz"
 [[ ! -e "$bundle" && ! -L "$bundle" ]] || die 'package already exists'
-components=(api web agent adminer caddy)
+components=(api web agent caddy)
 declare -A refs
 while IFS='=' read -r key ref || [[ -n "$key" ]]; do
-  [[ "$key" =~ ^PLOYDOK_(API|WEB|AGENT|ADMINER|CADDY)_IMAGE$ ]] || die 'unexpected image key'
+  [[ "$key" =~ ^PLOYDOK_(API|WEB|AGENT|CADDY)_IMAGE$ ]] || die 'unexpected image key'
   component="${BASH_REMATCH[1],,}"
   [[ -z "${refs[$component]:-}" ]] || die "duplicate $component"
   repo="ghcr.io/dev-toolings/ploydok-$component"
@@ -25,7 +25,7 @@ while IFS='=' read -r key ref || [[ -n "$key" ]]; do
   fi
   refs[$component]="$ref"
 done <"$manifest"
-[[ "${#refs[@]}" == 5 ]] || die 'expected five images'
+[[ "${#refs[@]}" == 4 ]] || die 'expected four images'
 
 stage="$(mktemp -d "$out/.package.XXXXXXXX")"
 tags=()
@@ -53,7 +53,7 @@ docker image save --platform "linux/$arch" "${tags[@]}" >"$stage/images.tar"
 tar -xOf "$stage/images.tar" manifest.json >"$stage/manifest.json"
 for i in "${!tags[@]}"; do
   config="$(jq -er --arg tag "${tags[$i]}" '
-    select(length == 5) | .[] | select(.RepoTags == [$tag]) | .Config
+    select(length == 4) | .[] | select(.RepoTags == [$tag]) | .Config
   ' "$stage/manifest.json")" || die "missing saved tag ${tags[$i]}"
   [[ "$config" =~ ^blobs/sha256/([a-f0-9]{64})$ || "$config" =~ ^([a-f0-9]{64})\.json$ ]] ||
     die "invalid saved config for ${tags[$i]}"

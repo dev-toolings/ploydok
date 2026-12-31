@@ -111,7 +111,6 @@ describe("domain availability", () => {
         "control.example.com",
         "api.control.example.com",
         "registry.control.example.com",
-        "adminer.control.example.com",
         "console.example.com",
         "registry.example.com",
         "registry-api.example.com",

@@ -50,7 +50,7 @@ export function reservedPublicHostnames(): ReservedHostnames {
   if (publicHost) {
     addExact(publicHost)
     wildcardBases.add(publicHost)
-    for (const label of ["api", "registry", "adminer"]) {
+    for (const label of ["api", "registry"]) {
       addExact(`${label}.${publicHost}`)
     }
   }

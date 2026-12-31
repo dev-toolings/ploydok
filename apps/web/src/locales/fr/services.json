@@ -46,7 +46,7 @@
     "empty": "Aucun modèle trouvé",
     "description": "Déployez n'importe quel service Docker (bases, outils, apps open-source) à partir du catalogue communautaire.",
     "catalogHint": "Catalogue Dokploy: services prêts à l'emploi avec docker-compose et variables prégénérées.",
-    "unreachable": "Le registre de modèles est injoignable. Affichage de la dernière version en cache.",
+    "unreachable": "Le registre de modèles est injoignable. Seuls les modèles encore disponibles sont affichés.",
     "loadFailed": "Impossible de charger le catalogue ({{message}}).",
     "noMatch": "Rien ne correspond à « {{query}} ».",
     "copy": "Copier",

@@ -267,7 +267,7 @@ doctor() {
   [[ ( "$version" =~ $stable || "$version" =~ $prerelease ) &&
      "$commit" =~ ^[0-9a-f]{40}$ ]] || fail 'invalid receipt'
   echo "Ploydok v$version ($commit)"
-  for component in api web agent caddy adminer; do
+  for component in api web agent caddy; do
     matches_release "$component" "$commit" || fail "unexpected $component image"
     echo "$component OK"
   done

@@ -137,29 +137,11 @@ compose_healthcheck() {
   [[ "$DRY_RUN" == "1" ]] && return 0
   for _ in $(seq 1 60); do
     if curl -fsS "$HEALTH_URL" >/dev/null 2>&1; then
-      if compose_monitoring_healthcheck; then return 0; fi
+      return 0
     fi
     sleep 1
   done
   return 1
-}
-
-compose_monitoring_healthcheck() {
-  local descriptor env_file compose service port
-  descriptor="$(compose_file_path)"
-  env_file="$(real_path "$DATA_DIR/.env")"
-  compose=(docker compose --env-file "$env_file" -f "$descriptor")
-  for service in prometheus alertmanager; do
-    port=9090
-    [[ "$service" == "alertmanager" ]] && port=9093
-    "${compose[@]}" exec -T "$service" wget -qO- "http://127.0.0.1:${port}/-/ready" >/dev/null 2>&1 || return 1
-  done
-  "${compose[@]}" exec -T prometheus wget -qO- \
-    'http://127.0.0.1:9090/api/v1/query?query=up%7Bjob%3D%22ploydok-api%22%7D%20%3D%3D%201' |
-    grep -Fq '"result":[{' || return 1
-  "${compose[@]}" exec -T prometheus wget -qO- \
-    'http://127.0.0.1:9090/api/v1/alertmanagers' |
-    grep -Fq '"activeAlertmanagers":[{' || return 1
 }
 
 swarm_healthcheck() {
@@ -179,59 +161,13 @@ swarm_healthcheck() {
     if [[ "$desired" -gt 0 && "$running" -ge "$desired" && "$healthy" -ge "$desired" ]]; then
       # Readiness includes the agent-owned standalone ingress revision and its
       # real overlay allocation. API liveness alone cannot gate this upgrade.
-      if swarm_monitoring_healthcheck && docker exec "$api_id" bun -e \
+      if docker exec "$api_id" bun -e \
         "const r=await fetch('http://127.0.0.1:3335/health/ready');process.exit(r.ok?0:1)"; then return 0; fi
     fi
     sleep 1
   done
   docker service ps --no-trunc ploydok_api >&2 || true
   return 1
-}
-
-swarm_monitoring_healthcheck() {
-  local service id status prometheus_id
-  for service in prometheus alertmanager; do
-    id="$(docker ps -q --filter "label=com.docker.swarm.service.name=ploydok_${service}" | head -n1)"
-    [[ -n "$id" ]] || return 1
-    status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id" 2>/dev/null || true)"
-    [[ "$status" == "healthy" ]] || return 1
-  done
-  prometheus_id="$(docker ps -q --filter "label=com.docker.swarm.service.name=ploydok_prometheus" | head -n1)"
-  docker exec "$prometheus_id" wget -qO- \
-    'http://127.0.0.1:9090/api/v1/query?query=up%7Bjob%3D%22ploydok-api%22%7D%20%3D%3D%201' |
-    grep -Fq '"result":[{' || return 1
-  docker exec "$prometheus_id" wget -qO- \
-    'http://127.0.0.1:9090/api/v1/alertmanagers' |
-    grep -Fq '"activeAlertmanagers":[{' || return 1
-}
-
-require_monitoring_assets() {
-  local descriptor="$1" asset
-  for asset in \
-    "$DATA_DIR/config/prometheus.yml" \
-    "$DATA_DIR/config/ploydok-alerts.yml" \
-    "$DATA_DIR/config/alertmanager.yml" \
-    "$DATA_DIR/secrets/metrics-token" \
-    "$DATA_DIR/secrets/alert-webhook-url"; do
-    [[ -f "$(real_path "$asset")" ]] || {
-      echo "monitoring runtime migration required: missing $asset; rerun the signed installer for this release before upgrade" >&2
-      exit 2
-    }
-  done
-  for asset in \
-    "$DATA_DIR/config/prometheus.yml" \
-    "$DATA_DIR/config/ploydok-alerts.yml" \
-    "$DATA_DIR/config/alertmanager.yml"; do
-    grep -Fq '# ploydok-monitoring-schema: 1' "$(real_path "$asset")" || {
-      echo "monitoring assets require schema migration; rerun the signed installer for this release before upgrade" >&2
-      exit 2
-    }
-  done
-  grep -Eq '^[[:space:]]+prometheus:$' "$descriptor" &&
-    grep -Eq '^[[:space:]]+alertmanager:$' "$descriptor" || {
-      echo "monitoring descriptor migration required; rerun the signed installer for this release before upgrade" >&2
-      exit 2
-    }
 }
 
 require_rootless_buildkit() {
@@ -248,42 +184,6 @@ require_local_backup_mount() {
       echo "local storage migration required; rerun the signed installer for this release before upgrade" >&2
       exit 2
     }
-}
-
-test_alert_receiver() {
-  local receiver_file payload api_payload runtime descriptor env_file compose alertmanager_id prometheus_id
-  receiver_file="$(real_path "$DATA_DIR/secrets/alert-webhook-url")"
-  if [[ ! -f "$receiver_file" ]] || ! grep -q '[^[:space:]]' "$receiver_file"; then
-    echo "[ploydok-cli] WARN: alerting disabled; rerun the installer with --alert-webhook-url or PLOYDOK_ALERT_WEBHOOK_URL to enable alerts" >&2
-    return 0
-  fi
-  if [[ "$DRY_RUN" == "1" ]]; then
-    echo "[ploydok-cli] dry-run: send explicit test notification to the configured alert receiver"
-    return 0
-  fi
-  payload='{"version":"4","groupKey":"ploydok-upgrade-test","status":"firing","receiver":"operator-webhook","groupLabels":{"alertname":"PloydokUpgradeTest"},"commonLabels":{"alertname":"PloydokUpgradeTest","severity":"info"},"commonAnnotations":{"summary":"Ploydok alert receiver upgrade test"},"externalURL":"","alerts":[{"status":"firing","labels":{"alertname":"PloydokUpgradeTest","severity":"info"},"annotations":{"summary":"Ploydok alert receiver upgrade test"},"startsAt":"2026-01-01T00:00:00Z","endsAt":"0001-01-01T00:00:00Z","generatorURL":""}]}'
-  api_payload='[{"labels":{"alertname":"PloydokUpgradePipelineTest","severity":"info"},"annotations":{"summary":"Ploydok Alertmanager upgrade pipeline test"},"startsAt":"2026-01-01T00:00:00Z"}]'
-  runtime="$(runtime_kind)"
-  if [[ "$runtime" == "swarm" ]]; then
-    alertmanager_id="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_alertmanager | head -n1)"
-    prometheus_id="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_prometheus | head -n1)"
-    [[ -n "$alertmanager_id" ]] || return 1
-    [[ -n "$prometheus_id" ]] || return 1
-    docker exec "$prometheus_id" wget -qO- --header="Content-Type: application/json" \
-      --post-data="$api_payload" http://alertmanager:9093/api/v2/alerts >/dev/null || return 1
-    docker exec "$alertmanager_id" sh -ec \
-      'receiver="$(cat /run/ploydok-secrets/alert-webhook-url)"; wget -qO- --header="Content-Type: application/json" --post-data="$1" "$receiver"' \
-      sh "$payload" >/dev/null
-  else
-    descriptor="$(compose_file_path)"
-    env_file="$(real_path "$DATA_DIR/.env")"
-    compose=(docker compose --env-file "$env_file" -f "$descriptor")
-    "${compose[@]}" exec -T prometheus wget -qO- --header="Content-Type: application/json" \
-      --post-data="$api_payload" http://alertmanager:9093/api/v2/alerts >/dev/null || return 1
-    "${compose[@]}" exec -T alertmanager sh -ec \
-      'receiver="$(cat /run/ploydok-secrets/alert-webhook-url)"; wget -qO- --header="Content-Type: application/json" --post-data="$1" "$receiver"' \
-      sh "$payload" >/dev/null
-  fi
 }
 
 usage() {
@@ -337,6 +237,7 @@ migrate_stack_descriptor() {
   svc == "caddy:" && /^      replicas: [1-9][0-9]*$/ { print }
   svc == "buildkitd:" && /^      replicas: 1$/ { print }
   (svc == "agent:" || svc == "caddy-admin:") && /^        order: stop-first$/ { print }
+  /^  (prometheus|alertmanager|adminer):$/ { print }
   svc == "caddy:" && /^        published: 443$/ { https = 1 }
   svc == "caddy:" && /^        protocol: udp$/ { http3 = 1 }
   /:\/var\/lib\/ploydok\/host-data:ro$/ { data = 1 }
@@ -519,6 +420,40 @@ snapshot_database() {
   # Automatic updates would otherwise accumulate dumps. Keep the newest five.
   find "$dir" -maxdepth 1 -type f -name 'pre-upgrade-*.sql' -printf '%T@ %p\n' |
     sort -rn | tail -n +6 | cut -d' ' -f2- | while IFS= read -r snapshot; do rm -f -- "$snapshot"; done
+}
+
+# Older releases also ran Prometheus, Alertmanager and a permanent Adminer. A
+# staged rollout never prunes, and no stack deploy removes volumes. This runs
+# after every check, because a failed upgrade still needs them to restore the
+# previous stack. A leftover never fails the upgrade: the next one tries again.
+remove_retired_components() {
+  local name path left=0
+  for name in prometheus alertmanager adminer; do
+    [[ -n "$(docker service ls -q --filter "name=ploydok_$name")" ]] || continue
+    docker service rm "ploydok_$name" >/dev/null || left=1
+  done
+  for name in ploydok_ploydok-monitoring ploydok_ploydok-alerting; do
+    remove_when_unused network "$name" || left=1
+  done
+  for name in ploydok_prometheus-data ploydok_alertmanager-data; do
+    remove_when_unused volume "$name" || left=1
+  done
+  for path in config/{prometheus,ploydok-alerts,alertmanager}.yml secrets/{metrics-token,alert-webhook-url}; do
+    rm -f -- "$(real_path "$DATA_DIR/$path")" || left=1
+  done
+  [[ "$left" == 0 ]] ||
+    echo "[ploydok-cli] WARN: some monitoring leftovers remain; the next upgrade removes them" >&2
+}
+
+# The containers of a removed service take a few seconds to disappear.
+remove_when_unused() {
+  local kind="$1" name="$2"
+  for _ in $(seq 1 30); do
+    docker "$kind" inspect "$name" >/dev/null 2>&1 || return 0
+    if docker "$kind" rm "$name" >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  return 1
 }
 
 finish_rollout_upgrade() {
@@ -761,7 +696,7 @@ EOF
       # the rollout lock. An environment variable cannot supply a Bash map.
       [[ ${#BASH_SOURCE[@]} -ge 2 && "${BASH_SOURCE[1]##*/}" == server-release &&
          "$(declare -p server_images 2>/dev/null)" == 'declare -A server_images='* &&
-         ${#server_images[@]} == 5 && $# == 3 &&
+         ${#server_images[@]} == 4 && $# == 3 &&
          "$runtime" == swarm && "$DRY_RUN" == 0 && "$IMAGE_MANIFEST" == /* &&
          "$INCLUDE_DATA_PLANE" == 1 && "${PLOYDOK_RELEASE_GATE:-0}" == 0 &&
          "${PLOYDOK_INSTALL_SKIP_COSIGN:-0}" == 0 &&
@@ -835,14 +770,13 @@ EOF
       : "${PLOYDOK_RUNTIME_UID:?missing runtime UID}" "${PLOYDOK_RUNTIME_GID:?missing runtime GID}"
       : "${PLOYDOK_PG_PASSWORD:?missing PostgreSQL password}" "${PLOYDOK_REDIS_PASSWORD:?missing Redis password}"
     fi
-    require_monitoring_assets "$descriptor"
     require_local_backup_mount "$descriptor"
     if [[ "$runtime" == "swarm" ]]; then require_rootless_buildkit "$descriptor"; fi
     if [[ -z "$REGISTRY" && -z "$IMAGE_MANIFEST" ]]; then
       REGISTRY="$(grep -E 'image: .*/ploydok-api(:|@)' "$descriptor" | head -n1 | sed -E 's#^.*image: (.*)/ploydok-api(:|@).*$#\1#')"
     fi
 
-    services=(api web agent adminer)
+    services=(api web agent)
     if [[ "$INCLUDE_DATA_PLANE" == "1" ]]; then services+=(caddy); fi
     declare -A resolved_images
     if [[ -n "$IMAGE_MANIFEST" ]]; then
@@ -858,7 +792,6 @@ EOF
           PLOYDOK_API_IMAGE) service=api ;;
           PLOYDOK_WEB_IMAGE) service=web ;;
           PLOYDOK_AGENT_IMAGE) service=agent ;;
-          PLOYDOK_ADMINER_IMAGE) service=adminer ;;
           PLOYDOK_CADDY_IMAGE) service=caddy ;;
           *) echo "unexpected image manifest key: $key" >&2; exit 1 ;;
         esac
@@ -884,7 +817,7 @@ EOF
         fi
         manifest_images[$service]="$value"
       done <"$manifest_path"
-      for service in api web agent adminer caddy; do
+      for service in api web agent caddy; do
         [[ -n "${manifest_images[$service]:-}" ]] || {
           echo "image manifest is missing ploydok-$service" >&2
           exit 1
@@ -903,12 +836,6 @@ EOF
     if [[ "$SERVER_UPGRADE" == 1 ]]; then
       prepare_rollout_ingress "${resolved_images[caddy]}" preflight
     fi
-    run chmod 0400 \
-      "$(real_path "$DATA_DIR/secrets/metrics-token")" \
-      "$(real_path "$DATA_DIR/secrets/alert-webhook-url")"
-    run chown 65534:65534 \
-      "$(real_path "$DATA_DIR/secrets/metrics-token")" \
-      "$(real_path "$DATA_DIR/secrets/alert-webhook-url")"
 
     install -d -m 0750 "$(real_path "$DATA_DIR/backups")"
     if [[ "$STAGED_UPGRADE" == 0 ]]; then
@@ -919,9 +846,9 @@ EOF
 
     if [[ "$DRY_RUN" == "1" ]]; then
       if [[ "$INCLUDE_DATA_PLANE" == "1" ]]; then
-        echo "[ploydok-cli] dry-run: update $descriptor api/web/agent/adminer/caddy images to $VERSION"
+        echo "[ploydok-cli] dry-run: update $descriptor api/web/agent/caddy images to $VERSION"
       else
-        echo "[ploydok-cli] dry-run: update $descriptor api/web/agent/adminer images to $VERSION"
+        echo "[ploydok-cli] dry-run: update $descriptor api/web/agent images to $VERSION"
       fi
     else
       patches=()
@@ -998,8 +925,6 @@ EOF
       if [[ -n "${handoff_dir:-}" ]]; then
         handoff_wait handoff_rollout_ready "${resolved_images[caddy]}" >/dev/null
       fi
-      run docker service update --force ploydok_prometheus
-      run docker service update --force ploydok_alertmanager
       if ! swarm_healthcheck; then
         [[ "$STAGED_UPGRADE" == 0 ]] || exit 1
         restore_active_stack "post-upgrade healthcheck failed"
@@ -1014,8 +939,6 @@ EOF
         run docker compose --env-file "$env_file" -f "$descriptor" up -d --no-deps "${services[@]}"
         exit 1
       fi
-      run docker compose --env-file "$env_file" -f "$descriptor" \
-        up -d --no-deps --force-recreate prometheus alertmanager
       if ! compose_healthcheck; then
         echo "post-upgrade healthcheck failed; restoring previous compose file" >&2
         run cp "$backup_descriptor" "$descriptor"
@@ -1023,11 +946,10 @@ EOF
         exit 1
       fi
     fi
-    test_alert_receiver || { echo "alert receiver test notification failed" >&2; exit 1; }
     if [[ "$STAGED_UPGRADE" == 1 && "$DRY_RUN" != 1 ]]; then
       check_rollout_buildkit "$descriptor"
       if [[ -n "$handoff_dir" ]]; then
-        # The last stream may have ended while monitoring was updated.
+        # The last stream may have ended during the rollout.
         handoff_release_id="$(handoff_wait handoff_rollout_ready "${resolved_images[caddy]}")"
       fi
       verifier="$(real_path /usr/local/lib/ploydok/verify-release-images)"
@@ -1049,6 +971,7 @@ EOF
       mv -f -- "$descriptor" "$active_descriptor"
       trap - EXIT
     fi
+    if [[ "$runtime" == swarm && "$DRY_RUN" != 1 ]]; then remove_retired_components; fi
     ;;
   *)
     usage >&2

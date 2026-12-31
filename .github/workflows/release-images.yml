@@ -239,9 +239,6 @@ jobs:
           - image: ploydok-caddy
             dockerfile: infra/caddy/Dockerfile
             context: infra/caddy
-          - image: ploydok-adminer
-            dockerfile: infra/adminer/Dockerfile
-            context: infra/adminer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -323,7 +320,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           : >release-images.env
-          for image in ploydok-api ploydok-web ploydok-agent ploydok-adminer ploydok-caddy; do
+          for image in ploydok-api ploydok-web ploydok-agent ploydok-caddy; do
             fragment="/tmp/release-digests/${image}.env"
             [[ -f "$fragment" ]] || { echo "missing digest for $image" >&2; exit 2; }
             [[ "$(wc -l <"$fragment")" -eq 1 ]]
@@ -485,7 +482,6 @@ jobs:
           - ploydok-web
           - ploydok-agent
           - ploydok-caddy
-          - ploydok-adminer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -562,7 +558,7 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" >/tmp/ploydok-bootstrap/COMMIT
           tar -C /tmp/ploydok-bootstrap -czf "$assets/ploydok-bootstrap-$VERSION.tar.gz" bootstrap.sh COMMIT
           while IFS='=' read -r key ref; do
-            [[ "$ref" =~ ^ghcr\.io/dev-toolings/ploydok-(api|web|agent|caddy|adminer)@sha256:[a-f0-9]{64}$ ]]
+            [[ "$ref" =~ ^ghcr\.io/dev-toolings/ploydok-(api|web|agent|caddy)@sha256:[a-f0-9]{64}$ ]]
             cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
               --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-images.yml@$GITHUB_REF" \
               "$ref" >/dev/null

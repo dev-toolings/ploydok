@@ -46,7 +46,7 @@
     "empty": "No template found",
     "description": "Deploy any Docker service (databases, tools, open-source apps) from the community catalog.",
     "catalogHint": "Dokploy catalog: ready-to-use services with docker-compose and pre-generated variables.",
-    "unreachable": "The template registry is unreachable. Showing the last cached catalog.",
+    "unreachable": "The template registry is unreachable. Only the templates still available are shown.",
     "loadFailed": "Could not load the catalog ({{message}}).",
     "noMatch": "Nothing matches “{{query}}”.",
     "copy": "Copy",

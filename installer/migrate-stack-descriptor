@@ -18,6 +18,10 @@
 # The agent reads the memory of the Docker engine and of the other host services
 # from the cgroup tree, mounted read-only next to its host data.
 #
+# Prometheus, Alertmanager and the permanent Adminer are no longer part of the
+# platform. A descriptor that still declares one of them also had two web tasks
+# by default: it moves to one. A count set later by an operator is kept.
+#
 # The rewrite is idempotent and prints `migrated` when it changed the file.
 set -Eeuo pipefail
 
@@ -51,7 +55,8 @@ cgroup="$(awk '
   /:\/var\/lib\/ploydok\/host-cgroup:ro$/ { mounted = 1 }
   END { if (data && !mounted) print 1 }
 ' "$descriptor")"
-if [[ -z "$legacy_services$http3$cgroup" ]] && ! grep -qE "$legacy_tmpfs|$legacy_restart|$legacy_probe" "$descriptor"; then exit 0; fi
+retired="$(grep -E '^  (prometheus|alertmanager|adminer):$' "$descriptor" || true)"
+if [[ -z "$legacy_services$http3$cgroup$retired" ]] && ! grep -qE "$legacy_tmpfs|$legacy_restart|$legacy_probe" "$descriptor"; then exit 0; fi
 
 tmp="$(mktemp "$(dirname -- "$descriptor")/.migrate-stack.XXXXXX")"
 trap 'rm -f -- "$tmp" "$tmp.awk"' EXIT
@@ -60,6 +65,20 @@ sed -E \
   -e "s/$legacy_restart/        condition: any/" \
   -e "s|$legacy_probe|127.0.0.1:3335/health'|" \
   "$descriptor" >"$tmp"
+
+if [[ -n "$retired" ]]; then
+  awk '
+    /^[^[:space:]#]/ { top = $1; svc = "" }
+    /^  [A-Za-z0-9_.-]+:$/ { svc = $1 }
+    top == "services:" && svc ~ /^(prometheus|alertmanager|adminer):$/ { next }
+    top == "networks:" && svc ~ /^ploydok-(monitoring|alerting):$/ { next }
+    top == "volumes:" && svc ~ /^(prometheus|alertmanager)-data:$/ { next }
+    top == "services:" && $0 == "      - ploydok-monitoring" { next }
+    top == "services:" && svc == "web:" && $0 == "      replicas: 2" { $0 = "      replicas: 1" }
+    { print }
+  ' "$tmp" >"$tmp.awk"
+  mv -f -- "$tmp.awk" "$tmp"
+fi
 
 awk -v http3="$http3" -v cgroup="$cgroup" '
   function bytes(value,    n, unit) {

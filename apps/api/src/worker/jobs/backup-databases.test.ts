@@ -2,8 +2,6 @@
 import { describe, expect, test, mock } from "bun:test"
 import type { Db } from "@ploydok/db"
 import { eq, sql } from "drizzle-orm"
-import { readFileSync } from "node:fs"
-import { parse } from "yaml"
 
 const staleRedisKeys = new Set<string>()
 const staleDispatch = mock(async (..._args: unknown[]) => undefined)
@@ -197,36 +195,6 @@ describe("scheduled backups", () => {
     const run = mock(async () => result)
     expect(await busy.run(run)).toBeNull()
     expect(run).not.toHaveBeenCalled()
-  })
-
-  test("freshness paging is enabled independently of backup job failures", () => {
-    const rules = parse(
-      readFileSync(
-        new URL(
-          "../../../../../installer/templates/ploydok-alerts.yml",
-          import.meta.url
-        ),
-        "utf8"
-      )
-    )
-    const alert = rules.groups
-      .flatMap(
-        (g: { rules: Array<{ alert: string; expr: string; for?: string }> }) =>
-          g.rules
-      )
-      .find((r: { alert: string }) => r.alert === "BackupFailureOrStale") as {
-      alert: string
-      expr: string
-      for?: string
-    }
-    expect(alert.expr).toContain("ploydok_backup_failures_24h > 0")
-    expect(alert.expr).toContain(
-      "ploydok_backup_deadline_timestamp_seconds > 0"
-    )
-    expect(alert.expr).toContain(
-      "time() > ploydok_backup_deadline_timestamp_seconds"
-    )
-    expect(alert.for).toBe("10m")
   })
 })
 
