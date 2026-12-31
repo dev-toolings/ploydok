@@ -7,6 +7,7 @@ import {
 } from "@remixicon/react"
 import { Badge } from "@workspace/ui/components/badge"
 import { cn } from "@workspace/ui/lib/utils"
+import { Link, useParams } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 import { useHostStats } from "../../lib/host-stats"
 import { CARD, TILE } from "./surface"
@@ -78,6 +79,7 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
   const inodesPct =
     data.inodes_total > 0 ? (data.inodes_used / data.inodes_total) * 100 : 0
 
+  const { orgSlug } = useParams({ strict: false })
   const thresholds = data.thresholds
   const hasAlerts = data.alerts.length > 0
 
@@ -95,11 +97,22 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
             </span>
           </p>
         </div>
-        <Badge variant={hasAlerts ? "destructive" : "success"}>
-          {hasAlerts
-            ? t("host.alerts", { count: data.alerts.length })
-            : t("healthy")}
-        </Badge>
+        <div className="flex shrink-0 flex-col-reverse items-end gap-1 sm:flex-row sm:items-center sm:gap-3">
+          {orgSlug ? (
+            <Link
+              to="/orgs/$orgSlug/disk"
+              params={{ orgSlug }}
+              className="rounded text-[13px] font-medium text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t("host.diskDetails")}
+            </Link>
+          ) : null}
+          <Badge variant={hasAlerts ? "destructive" : "success"}>
+            {hasAlerts
+              ? t("host.alerts", { count: data.alerts.length })
+              : t("healthy")}
+          </Badge>
+        </div>
       </header>
 
       <dl className="grid grid-cols-2 gap-2 lg:grid-cols-4">
@@ -118,6 +131,7 @@ function HostHealthBody({ data }: { data: HostStats }): React.JSX.Element {
           value={memory.usage?.label ?? t("common:unavailable")}
           sub={memory.hint}
           note={[memory.available, memory.configured].filter(Boolean).join(" · ")}
+          detail={memory.split}
           accent={memory.usage?.text}
           fill={memory.usage?.percent}
           fillClassName={memory.usage?.bar}
@@ -193,6 +207,7 @@ function Cell({
   value,
   sub,
   note,
+  detail,
   accent,
   fill,
   fillClassName,
@@ -202,6 +217,7 @@ function Cell({
   value: string
   sub?: string
   note?: string
+  detail?: string
   accent?: string
   fill?: number
   fillClassName?: string
@@ -231,6 +247,9 @@ function Cell({
         <p className="text-[11px] leading-4 text-muted-foreground">
           {note}
         </p>
+      ) : null}
+      {detail ? (
+        <p className="text-[11px] leading-4 text-muted-foreground">{detail}</p>
       ) : null}
       {clamped !== undefined ? (
         <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#ebebeb] dark:bg-neutral-800">

@@ -47,9 +47,8 @@ use bollard::models::{
 };
 use bollard::query_parameters::{
     BuildImageOptions, CreateContainerOptions, CreateImageOptions, InspectServiceOptions,
-    ListContainersOptions, ListImagesOptions, LogsOptions, PruneImagesOptions, PushImageOptions,
-    RemoveContainerOptions, RemoveImageOptions, StatsOptions, StopContainerOptions,
-    UpdateServiceOptions,
+    ListImagesOptions, LogsOptions, PruneImagesOptions, PushImageOptions, RemoveContainerOptions,
+    RemoveImageOptions, StatsOptions, StopContainerOptions, UpdateServiceOptions,
 };
 use futures::StreamExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -81,7 +80,7 @@ use ploydok_proto::agent::{
     ServicePurgeResponse, ServiceRemoveRequest, ServiceRemoveResponse, ServiceRollbackRequest,
     ServiceRollbackResponse, ServiceScaleRequest, ServiceScaleResponse, ServiceUpdateImageRequest,
     ServiceUpdateImageResponse, SignAuditEntryRequest, SignAuditEntryResponse, StatsFrame,
-    SwarmEnsureSingleNodeRequest, SwarmEnsureSingleNodeResponse, SwarmInfoRequest,
+    StorageUsage, SwarmEnsureSingleNodeRequest, SwarmEnsureSingleNodeResponse, SwarmInfoRequest,
     SwarmInfoResponse, SwarmServiceSpec, SwarmTaskSnapshot,
 };
 
@@ -107,7 +106,9 @@ mod hook_entrypoint;
 pub mod http_probe;
 pub mod ingress_network;
 mod purge;
+mod registry;
 mod stack_network;
+mod storage;
 
 async fn resolve_and_validate_workload_network(
     docker: &bollard::Docker,
@@ -851,6 +852,7 @@ pub struct AgentService {
     /// Monitoring — background cache of container snapshots + ad-hoc ping.
     monitor: Arc<Monitor>,
     host_sampler: Arc<crate::host_stats::HostSampler>,
+    memory_split: Arc<storage::MemorySplit>,
     /// Audit log signer (Ed25519, persistent key).
     audit_signer: Arc<AuditSigner>,
 }
@@ -873,6 +875,7 @@ impl AgentService {
             monitor,
             audit_signer,
             host_sampler,
+            memory_split: Arc::default(),
         }
     }
 
@@ -1581,7 +1584,15 @@ impl Agent for AgentService {
         &self,
         _request: Request<ImageDfRequest>,
     ) -> Result<Response<ImageDfResponse>, Status> {
-        let df = cleanup::disk_usage(&self.docker).await?;
+        let (df, folders, registry) = tokio::join!(
+            cleanup::disk_usage(&self.docker),
+            storage::folders(),
+            registry::usage(&self.docker),
+        );
+        let df = df?;
+        let registry = registry
+            .inspect_err(|error| tracing::warn!(%error, "registry size unavailable"))
+            .ok();
         // The disk measurements stay available when networks cannot be listed.
         let networks = cleanup::unused_networks(&self.docker)
             .await
@@ -1724,6 +1735,10 @@ impl Agent for AgentService {
             cleanup_reclaimable_bytes: Some(cleanup_reclaimable_bytes),
             cleanup_inventory: Some(cleanup_inventory),
             container_sizes: cleanup::container_sizes(&df),
+            storage: folders.map(|folders| StorageUsage {
+                items: storage::items(&df, &folders, registry.as_ref()),
+            }),
+            registry,
         }))
     }
 
@@ -1953,7 +1968,7 @@ impl Agent for AgentService {
             .validate_registry_garbage_collect(&req)
             .map_err(|e| *e)?;
         let config_path = if req.config_path.is_empty() {
-            "/etc/docker/registry/config.yml"
+            registry::DEFAULT_CONFIG
         } else {
             req.config_path.as_str()
         };
@@ -1962,34 +1977,10 @@ impl Agent for AgentService {
                 "registry config_path is outside the allowed directory",
             ));
         }
-        let containers = self
-            .docker
-            .list_containers(Some(ListContainersOptions {
-                all: false,
-                ..Default::default()
-            }))
-            .await
-            .map_err(|e| bollard_err("list registry containers", e))?;
-        let container_id = containers
-            .into_iter()
-            .find(is_ploydok_registry_container)
-            .and_then(|container| container.id)
-            .ok_or_else(|| Status::not_found("running registry:2 container not found"))?;
-        let (output, exit_code) = exec_capture(
-            &self.docker,
-            &container_id,
-            vec!["registry", "garbage-collect", "-m", config_path],
-            Some(300),
-        )
-        .await?;
-        let output = String::from_utf8_lossy(&output).to_string();
-        if exit_code != 0 {
-            return Err(Status::internal(format!(
-                "registry garbage-collect exited {exit_code}: {output}"
-            )));
-        }
+        let (container_id, collected) =
+            registry::garbage_collect(&self.docker, config_path).await?;
         audit("registry_garbage_collect", &container_id, Ok(()));
-        Ok(Response::new(RegistryGarbageCollectResponse { output }))
+        Ok(Response::new(collected))
     }
 
     // ── RegistryImageDigest ──────────────────────────────────────────────────
@@ -2693,9 +2684,12 @@ impl Agent for AgentService {
 
     async fn host_stats(
         &self,
-        _request: Request<HostStatsRequest>,
+        request: Request<HostStatsRequest>,
     ) -> Result<Response<HostStatsResponse>, Status> {
-        let resp = self.host_sampler.snapshot().await;
+        let mut resp = self.host_sampler.snapshot().await;
+        if request.into_inner().memory_breakdown {
+            resp.container_memory = self.memory_split.read(&self.docker);
+        }
         Ok(Response::new(resp))
     }
 
@@ -3715,6 +3709,7 @@ mod cold_image_tests {
             validator: Arc::new(PermissiveValidator),
             audit_signer: AuditSigner::bootstrap(dir.path()).expect("signer"),
             host_sampler: crate::host_stats::HostSampler::new(),
+            memory_split: Arc::default(),
         };
         (service, server, dir)
     }

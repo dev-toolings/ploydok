@@ -177,7 +177,7 @@ describe.skipIf(skip)("fetchRunningAppsForCaddy (Postgres)", () => {
             deleted.push(digest)
           },
           diskUsagePct: async () => 0,
-          garbageCollect: async () => ({ ok: true, output: "" }),
+          garbageCollect: async () => ({ status: "succeeded" as const, freedBytes: 0, output: "" }),
         },
       }
       await runRegistryGc({ ...options, agent: agent(task("a")) })

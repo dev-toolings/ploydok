@@ -16,7 +16,8 @@ import { claimQueuedRow } from "../queue-claim"
 import { auditClaimed, auditUnauthorized } from "../queue-audit"
 import { cleanupBuildCaches, pruneBuildKitCache } from "../jobs/cleanup-build-caches"
 import { env } from "../../env"
-import { acquireGate } from "../build-cleanup-gate"
+import { StillRunningError, acquireGate } from "../build-cleanup-gate"
+import { COLLECTION_MAX_MS, runtimeGarbageCollect } from "../registry"
 import { notifyPlatform } from "../../notify/platform"
 
 /** What a finished cleanup removed, or null when there was nothing to remove. */
@@ -31,7 +32,8 @@ export function cleanupSummary(
     freedBytes:
       count("docker", "imagesSpaceReclaimedBytes") +
       count("docker", "builderCacheSpaceReclaimedBytes") +
-      count("localCaches", "removedBytes"),
+      count("localCaches", "removedBytes") +
+      count("registry", "freedBytes"),
   }
   return Object.values(summary).some((value) => value > 0) ? summary : null
 }
@@ -141,11 +143,12 @@ export async function handleDockerCleanupJob(
   }
 
   let leaseLost = false
+  let stillRunning = false
   const heartbeat = setInterval(() => {
     void lock.renew().then((owned) => { if (!owned) leaseLost = true })
   }, DOCKER_CLEANUP_GATE_HEARTBEAT_MS)
-  const fence = async () => {
-    if (leaseLost || !(await lock.renew())) {
+  const fence = async (forMs?: number) => {
+    if (leaseLost || !(await lock.renew(forMs))) {
       leaseLost = true
       throw new Error("Docker cleanup lease lost")
     }
@@ -153,7 +156,7 @@ export async function handleDockerCleanupJob(
 
   try {
     const { selection } = DockerCleanupBodySchema.parse(claimed.options)
-    const cleansCache = (cache: "local" | "buildkit") =>
+    const cleansCache = (cache: "local" | "buildkit" | "registry") =>
       !selection || selection.caches.includes(cache)
     const activeBuildRows = await db
       .select({ app_id: builds.app_id })
@@ -165,6 +168,7 @@ export async function handleDockerCleanupJob(
       docker: { status: activeAppIds.size ? "skipped_active_builds" : "pending" },
       localCaches: { status: activeAppIds.size ? "skipped_active_builds" : "pending" },
       dedicatedBuildKit: { status: activeAppIds.size ? "skipped_active_builds" : "pending" },
+      registry: { status: activeAppIds.size ? "skipped_active_builds" : "pending" },
     }
     const persist = async () => {
       await persistDockerCleanupProgress(db, jobId, result)
@@ -196,6 +200,13 @@ export async function handleDockerCleanupJob(
       result.localCaches = NOT_SELECTED
     }
     await persist()
+    await fence(COLLECTION_MAX_MS)
+    // Layers no image refers to any more. Which images are kept is not decided
+    // here. This job already holds the gate that excludes publications.
+    result.registry = cleansCache("registry")
+      ? await runtimeGarbageCollect()
+      : NOT_SELECTED
+    await persist()
     await fence()
     if (cleansCache("buildkit")) {
       const dedicated = await pruneBuildKitCache()
@@ -225,6 +236,7 @@ export async function handleDockerCleanupJob(
         summary
       )
   } catch (err) {
+    stillRunning = err instanceof StillRunningError
     await db
       .update(system_jobs)
       .set({
@@ -245,7 +257,8 @@ export async function handleDockerCleanupJob(
   } finally {
     clearInterval(heartbeat)
     // Compare-and-delete prevents an expired lock holder from deleting a
-    // newer owner's lock. Do not hide release failures.
-    await lock.release()
+    // newer owner's lock. Do not hide release failures. A collection that
+    // outlived its call keeps the lock until it expires.
+    if (!stillRunning) await lock.release()
   }
 }

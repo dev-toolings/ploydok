@@ -93,7 +93,7 @@
     "disk": "Disk",
     "unavailable": "Agent unreachable: host monitoring requires the Rust agent to be running.",
     "section": "Host server health",
-    "vps": "Host VPS",
+    "vps": "Whole server",
     "serverHealth": "Server health",
     "uptime": "uptime {{value}}",
     "alerts_one": "{{count}} alert",
@@ -114,7 +114,9 @@
     "inodes": "inodes {{pct}}%",
     "loadAvg": "Load avg",
     "gpu": "GPU",
-    "partial": "partial: {{error}}"
+    "partial": "partial: {{error}}",
+    "memorySplit": "Ploydok {{platform}} · Applications {{apps}} · System {{system}}",
+    "diskDetails": "Disk details"
   },
   "system": {
     "title": "System status",
@@ -167,7 +169,8 @@
       "caches": {
         "docker": "Docker build cache",
         "local": "Ploydok local build caches",
-        "buildkit": "Dedicated BuildKit cache"
+        "buildkit": "Dedicated BuildKit cache",
+        "registry": "Old images in the local registry"
       },
       "untagged": "Untagged image",
       "blocked": "Used by {{names}}: select the container too.",
@@ -201,7 +204,7 @@
       "title": "Disk indicators",
       "used": "Used space",
       "reclaimable": "Recoverable space (estimate)",
-      "reclaimableHint": "Unused exclusive image layers and non-shared build cache. Volumes are excluded.",
+      "reclaimableHint": "Unused exclusive image layers, non-shared build cache and old images in the local registry. Volumes are excluded.",
       "growth": "Growth over 7 days",
       "growthHint": "Compared with the measurement about 7 days ago.",
       "needsWeek": "Available after 7 days of measurements on the same disk capacity.",
@@ -245,7 +248,39 @@
       "succeeded": "Succeeded",
       "failed": "Failed",
       "cancelled": "Cancelled"
-    }
+    },
+    "registrySkipped": "Old registry images were kept: an image is being published. Try again in a few minutes.",
+    "shares": {
+      "title": "What uses the disk",
+      "hint": "All the used space of the server, counted once. The system share is what remains.",
+      "unavailable": "The split could not be measured. Refresh the page in a minute.",
+      "owners": {
+        "apps": "Applications and databases",
+        "platform": "Ploydok",
+        "build_cache": "Build cache",
+        "shared": "Shared layers",
+        "system": "System and other"
+      },
+      "kinds": {
+        "data": "Data",
+        "app_volumes": "Application volumes",
+        "volume": "Volumes",
+        "images": "Images",
+        "containers": "Containers",
+        "registry": "Local image registry",
+        "build_cache": "Docker build cache",
+        "buildkit": "BuildKit cache",
+        "build_files": "Build files",
+        "layers": "Layers",
+        "static": "Static sites"
+      },
+      "sharedHint": "Layers used by several Docker images.",
+      "systemHint": "Linux, logs, local backups and everything else.",
+      "oldImages": "Including {{bytes}} of old images, removed every night.",
+      "others_one": "{{count}} other",
+      "others_other": "{{count}} others"
+    },
+    "registryLabel": "Registry cleanup"
   },
   "advisories": {
     "title": "Security advisories",

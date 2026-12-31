@@ -31,6 +31,7 @@ import {
   reclaimedBytes,
   useDiskInsights,
 } from "../../../../components/monitoring/DiskInsightsPanel"
+import { DiskSharesCard } from "../../../../components/monitoring/DiskSharesCard"
 import { DockerCleanupDialog } from "../../../../components/monitoring/DockerCleanupDialog"
 import { ALERT, CARD, TILE } from "../../../../components/monitoring/surface"
 import { ShellPage } from "../../../../components/layout/AppShell"
@@ -66,6 +67,7 @@ const JOB_LABEL_KEYS = {
   "gc.images": "adminDisk.reclaimLabel",
   "gc.buildcache": "adminDisk.pruneLabel",
   "gc.docker": "adminDisk.cleanupLabel",
+  "gc.registry": "adminDisk.registryLabel",
 } as const
 
 const JOB_STATUS = {
@@ -89,13 +91,15 @@ function diskBarTone(pct: number): string {
 function cleanupShortfall(job: DiskJobStatus): {
   buildsActive: boolean
   skipped: number
+  registrySkipped: boolean
 } {
   const result = job.result
   if (!result || !("docker" in result))
-    return { buildsActive: false, skipped: 0 }
+    return { buildsActive: false, skipped: 0, registrySkipped: false }
   return {
     buildsActive: result.activeBuildAppsSkipped > 0,
     skipped: Number(result.docker["skippedCount"] ?? 0),
+    registrySkipped: result.registry?.["status"] === "skipped",
   }
 }
 
@@ -174,15 +178,12 @@ function AdminDiskPage(): React.JSX.Element {
     }
     if (!job) return
     if (job.status === "succeeded") {
+      const gain = reclaimedBytes(job)
       const reclaimed =
-        job.kind === "gc.images" &&
-        job.result &&
-        "spaceReclaimedBytes" in job.result
-          ? t("adminDisk.reclaimed", {
-              bytes: formatBytes(job.result.spaceReclaimedBytes),
-            })
+        gain !== null
+          ? t("adminDisk.reclaimed", { bytes: formatBytes(gain) })
           : ""
-      const { buildsActive, skipped } = cleanupShortfall(job)
+      const { buildsActive, skipped, registrySkipped } = cleanupShortfall(job)
       if (buildsActive) {
         toast.warning(t("adminDisk.cleanupBuildsActive"))
       } else {
@@ -191,6 +192,7 @@ function AdminDiskPage(): React.JSX.Element {
         )
         if (skipped > 0)
           toast.warning(t("adminDisk.cleanupSkipped", { count: skipped }))
+        if (registrySkipped) toast.warning(t("adminDisk.registrySkipped"))
       }
       refreshMutation.mutate()
       setActiveJob(null)
@@ -307,6 +309,8 @@ function AdminDiskPage(): React.JSX.Element {
       ) : data?.host ? (
         <HostUsageCard host={data.host} />
       ) : null}
+
+      <DiskSharesCard usage={data} loading={isLoading} />
 
       <section aria-labelledby="disk-docker-heading" className="space-y-4">
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">

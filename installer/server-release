@@ -48,6 +48,17 @@ check_contents() {
   done
 }
 
+# Keeps the agent from collecting registry blobs while images are published. Its
+# collection ends within 290 seconds. Before a first install nothing collects.
+lock_registry() {
+  local dir="$data_root/agent"
+  [[ -d "$dir" ]] || return 0
+  exec 7>"$dir/registry.lock"
+  flock -w 320 7 || fail 'the registry cleanup is still running. Run the same command again'
+}
+
+unlock_registry() { exec 7>&-; }
+
 stop_seed() {
   if [[ -n "$seed" ]]; then
     docker stop "$seed" >/dev/null
@@ -107,6 +118,7 @@ stage_server_images() {
   done
   docker image load --input images.tar
   if [[ "$action" == install ]]; then start_seed; fi
+  lock_registry
   for component in "${components[@]}"; do
     tag="ploydok-bundle/ploydok-$component:$commit-$arch"
     repo="ploydok-$component"
@@ -133,6 +145,7 @@ stage_server_images() {
     printf 'PLOYDOK_%s_IMAGE=%s\n' "${component^^}" "$ref" >>"$manifest"
     echo "Verified $component $digest"
   done
+  unlock_registry
   stop_seed
   volume_created=0
 }

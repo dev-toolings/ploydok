@@ -49,7 +49,7 @@ export const DockerCleanupSelectionSchema = z
     containers: CleanupIdsSchema,
     images: CleanupIdsSchema,
     networks: CleanupIdsSchema,
-    caches: z.array(z.enum(["docker", "local", "buildkit"])).max(3),
+    caches: z.array(z.enum(["docker", "local", "buildkit", "registry"])).max(4),
   })
   .refine((selection) => Object.values(selection).some((ids) => ids.length > 0))
 export type DockerCleanupSelection = z.infer<
@@ -61,6 +61,27 @@ export const DockerCleanupBodySchema = z.strictObject({
   selection: DockerCleanupSelectionSchema.optional(),
 })
 export type DockerCleanupBody = z.infer<typeof DockerCleanupBodySchema>
+
+export const StorageItemSchema = z.object({
+  owner: z.enum(["apps", "platform", "build_cache", "shared"]),
+  kind: z.enum([
+    "data",
+    "app_volumes",
+    "static",
+    "volume",
+    "images",
+    "containers",
+    "registry",
+    "build_cache",
+    "build_files",
+    "buildkit",
+    "layers",
+  ]),
+  // Database, folder or volume name. Empty for a total.
+  name: z.string(),
+  bytes: z.number().nonnegative(),
+})
+export type StorageItem = z.infer<typeof StorageItemSchema>
 
 export const DiskUsageResponseSchema = z.object({
   categories: z.array(DiskUsageCategorySchema),
@@ -75,6 +96,19 @@ export const DiskUsageResponseSchema = z.object({
   cleanupReclaimableBytes: z.number().nonnegative().nullable().default(null),
   // Null when the agent is too old to report what a cleanup would remove.
   cleanupCandidates: z.array(CleanupCandidateSchema).nullable().default(null),
+  // Who uses the disk, each byte in one item. Null from an older agent.
+  // `usedBytes` is the disk in use when the items were measured: the live
+  // figure in `host` moves on, and the shares would no longer add up to it.
+  storage: z
+    .object({
+      usedBytes: z.number().nonnegative(),
+      items: z.array(StorageItemSchema),
+    })
+    .nullable()
+    .default(null),
+  // Layers of removed images, still in the local registry. Part of `storage`
+  // and of `cleanupReclaimableBytes`. Null when it could not be measured.
+  registryReclaimableBytes: z.number().nonnegative().nullable().default(null),
   topConsumers: z
     .array(
       z.object({
@@ -109,6 +143,13 @@ export type DiskPruneResult = z.infer<typeof DiskPruneResultSchema>
 
 export const DiskJobResultSchema = z.union([
   z.object({ skipped: z.string() }),
+  // gc.registry
+  z.object({
+    tagsDeleted: z.number().int().nonnegative(),
+    // Null when it ran and could not be measured.
+    bytesFreed: z.number().nonnegative().nullable(),
+    blobReclaim: z.object({ status: z.string() }).passthrough().optional(),
+  }),
   z.object({
     imagesDeleted: z.number().int().nonnegative(),
     spaceReclaimedBytes: z.number().nonnegative(),
@@ -129,13 +170,15 @@ export const DiskJobResultSchema = z.union([
     docker: z.record(z.string(), z.unknown()),
     localCaches: z.record(z.string(), z.unknown()),
     dedicatedBuildKit: z.record(z.string(), z.unknown()),
+    // Absent from the jobs of older versions.
+    registry: z.record(z.string(), z.unknown()).optional(),
   }),
 ])
 export type DiskJobResult = z.infer<typeof DiskJobResultSchema>
 
 export const DiskJobStatusSchema = z.object({
   jobId: z.string(),
-  kind: z.enum(["gc.images", "gc.buildcache", "gc.docker"]),
+  kind: z.enum(["gc.images", "gc.buildcache", "gc.docker", "gc.registry"]),
   status: z.enum(["pending", "running", "succeeded", "failed", "cancelled"]),
   result: DiskJobResultSchema.nullable(),
   errorMessage: z.string().nullable(),
@@ -144,3 +187,40 @@ export const DiskJobStatusSchema = z.object({
   finishedAt: z.string().nullable(),
 })
 export type DiskJobStatus = z.infer<typeof DiskJobStatusSchema>
+
+export interface DiskShare {
+  owner: StorageItem["owner"] | "system"
+  bytes: number
+  items: StorageItem[]
+}
+
+/**
+ * Split the used disk so that the shares add up to it. The system share is what
+ * remains: Linux, logs and what Ploydok does not manage. Null rather than a
+ * wrong split when a part is not measured, or when the parts exceed the total.
+ */
+export function diskShares(
+  storage: DiskUsageResponse["storage"]
+): DiskShare[] | null {
+  if (!storage) return null
+  const shares: DiskShare[] = StorageItemSchema.shape.owner.options.map(
+    (owner) => {
+      const items = storage.items
+        .filter((item) => item.owner === owner)
+        .sort((a, b) => b.bytes - a.bytes)
+      return {
+        owner,
+        bytes: items.reduce((total, item) => total + item.bytes, 0),
+        items,
+      }
+    }
+  )
+  const known = shares.reduce((total, share) => total + share.bytes, 0)
+  if (known > storage.usedBytes) return null
+  shares.push({
+    owner: "system",
+    bytes: storage.usedBytes - known,
+    items: [],
+  })
+  return shares.filter((share) => share.bytes > 0)
+}

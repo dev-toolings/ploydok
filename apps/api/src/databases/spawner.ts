@@ -91,7 +91,7 @@ function containerName(dbId: string): string {
   return `ploydok-db-${normalizeDatabaseRuntimeToken(dbId, 60)}`
 }
 
-function volumeName(dbId: string): string {
+export function volumeName(dbId: string): string {
   return `ploydok-db-${normalizeDatabaseRuntimeToken(dbId, 120)}`
 }
 

@@ -96,7 +96,8 @@ function callUnary<Req, Res>(
   ) => void,
   req: Req,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
-  options?: { waitForReady: true }
+  options?: { waitForReady: true },
+  retries: number = MAX_RETRIES
 ): Promise<Res> {
   return new Promise<Res>((resolve, reject) => {
     // Both readiness reads can outlive the retiring agent's channel. Allow
@@ -125,7 +126,7 @@ function callUnary<Req, Res>(
         }
       })
     }
-    attempt(MAX_RETRIES)
+    attempt(retries)
   })
 }
 
@@ -349,13 +350,13 @@ export class Agent {
   }
 
   hostStats(
-    req: HostStatsRequest = {},
+    req: Partial<HostStatsRequest> = {},
     timeoutMs?: number
   ): Promise<HostStatsResponse> {
     log.debug({}, "hostStats")
     return callUnary(
       (r, m, opts, cb) => this.client.hostStats(r, m, opts, cb),
-      req,
+      { memoryBreakdown: false, ...req },
       timeoutMs,
       { waitForReady: true }
     )
@@ -486,7 +487,8 @@ export class Agent {
   }
 
   registryGarbageCollect(req: RegistryGarbageCollectRequest, timeoutMs?: number): Promise<RegistryGarbageCollectResponse> {
-    return callUnary((r, m, opts, cb) => this.client.registryGarbageCollect(r, m, opts, cb), req, timeoutMs)
+    // Never retried: the first collection can still be running.
+    return callUnary((r, m, opts, cb) => this.client.registryGarbageCollect(r, m, opts, cb), req, timeoutMs, undefined, 0)
   }
 
   registryImageDigest(

@@ -47,6 +47,7 @@ const hostStats: HostStatsResponse = {
   gpuMemUsedBytes: 0,
   gpuMemTotalBytes: 0,
   gpuName: "",
+  containerMemory: undefined,
 }
 
 async function createBackupShadowTables(

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Hono } from "hono"
 import { nanoid } from "nanoid"
-import { and, desc, eq, inArray } from "drizzle-orm"
-import { system_jobs } from "@ploydok/db"
+import { and, desc, eq, inArray, ne, or } from "drizzle-orm"
+import { databases, system_jobs } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import {
   DiskJobStatusSchema,
@@ -13,9 +13,12 @@ import {
 import type { AuthUser } from "../auth/middleware"
 import type { DiskUsageResponse } from "@ploydok/shared"
 import { requireInstanceAdmin } from "../auth/instance-admin"
+import { volumeName } from "../databases/spawner"
 import { getSharedAgent } from "../debug/singletons"
+import { env } from "../env"
 import { childLogger } from "../logger"
 import { listHostDiskSamples } from "@ploydok/db/queries"
+import { directoryBytes } from "../disk/directory-size"
 import { diskHostKey } from "../disk/host-key"
 import { diskGrowth } from "../disk/history"
 import { enqueueWithDbRow } from "../worker/queue-enqueue"
@@ -33,6 +36,7 @@ function getUser(c: { get: (key: string) => unknown }): AuthUser {
   return c.get("user") as AuthUser
 }
 
+const DISK_JOB_KINDS = DiskJobStatusSchema.shape.kind.options
 const FRESH_MS = 60_000
 const CACHE_IO_TIMEOUT_MS = 250
 const HOST_FRESH_MS = 5_000
@@ -107,9 +111,52 @@ export function readContainerSizes() {
   return { sizes: fresh ? containerSizes : undefined, pending: !!inflight }
 }
 
+/** The page names a managed database as its owner does, not by its folder. */
+async function withDatabaseNames(
+  db: Db,
+  storage: DiskUsageResponse["storage"] | undefined
+): Promise<DiskUsageResponse["storage"]> {
+  if (!storage?.items.some((item) => item.kind === "data")) return storage ?? null
+  const rows = await db
+    .select({ id: databases.id, name: databases.name })
+    .from(databases)
+  const names = new Map(rows.map((row) => [volumeName(row.id), row.name]))
+  return {
+    ...storage,
+    items: storage.items.map((item) => ({
+      ...item,
+      name: names.get(item.name) ?? item.name,
+    })),
+  }
+}
+
+/**
+ * Docker does not see the folders of the managed databases, which are often the
+ * largest data on the host. They are ranked with the volumes.
+ */
+function withDataFolders(
+  consumers: DiskUsageResponse["topConsumers"] = [],
+  storage: DiskUsageResponse["storage"]
+): DiskUsageResponse["topConsumers"] {
+  const folders = (storage?.items ?? [])
+    .filter((item) => item.kind === "data")
+    .map(({ name, bytes }) => ({
+      kind: "volumes" as const,
+      name,
+      sizeBytes: bytes,
+    }))
+  return [...consumers, ...folders].sort((a, b) => b.sizeBytes - a.sizeBytes)
+}
+
 async function collectDiskUsage() {
   const agent = getSharedAgent()
-  const df = await agent.imageDf({})
+  const [df, buildFiles, staticSites] = await Promise.all([
+    agent.imageDf({}),
+    directoryBytes(env.PLOYDOK_BUILD_DIR),
+    directoryBytes(env.PLOYDOK_STATIC_ROOT),
+  ])
+  const usedBytes = (await readHostUsage())?.usedBytes ?? null
+  const registryReclaimable = df.registry?.reclaimableBytes ?? null
 
   const payload = DiskUsageResponseSchema.parse({
     categories: df.categories.map((cat) => ({
@@ -119,7 +166,26 @@ async function collectDiskUsage() {
       count: cat.count,
     })),
     layersSizeBytes: df.layersSizeBytes,
-    cleanupReclaimableBytes: df.cleanupReclaimableBytes ?? null,
+    cleanupReclaimableBytes:
+      df.cleanupReclaimableBytes == null
+        ? null
+        : df.cleanupReclaimableBytes + (registryReclaimable ?? 0),
+    registryReclaimableBytes: registryReclaimable,
+    // A remainder that hides an unmeasured folder would mislead.
+    storage:
+      df.storage &&
+      buildFiles !== null &&
+      staticSites !== null &&
+      usedBytes !== null
+        ? {
+            usedBytes,
+            items: [
+              ...df.storage.items,
+              { owner: "build_cache", kind: "build_files", name: "", bytes: buildFiles },
+              { owner: "apps", kind: "static", name: "", bytes: staticSites },
+            ],
+          }
+        : null,
     topConsumers: df.topConsumers ?? [],
     cleanupCandidates: df.cleanupInventory?.candidates ?? null,
     host: null,
@@ -267,6 +333,7 @@ export function createDiskRouter(
         }
       )
     }
+    const storage = await withDatabaseNames(db, cached?.payload.storage)
     return c.json(
       DiskUsageResponseSchema.parse({
         ...(cached?.payload ?? {
@@ -274,6 +341,8 @@ export function createDiskRouter(
           layersSizeBytes: 0,
           refreshedAt: null,
         }),
+        storage,
+        topConsumers: withDataFolders(cached?.payload.topConsumers, storage),
         host,
         stale: inflight !== null,
         refreshFailed: refreshFailedAt !== null,
@@ -288,7 +357,7 @@ export function createDiskRouter(
       .where(
         and(
           eq(system_jobs.id, c.req.param("jobId")!),
-          inArray(system_jobs.kind, ["gc.images", "gc.buildcache", "gc.docker"])
+          inArray(system_jobs.kind, DISK_JOB_KINDS)
         )
       )
       .limit(1)
@@ -319,7 +388,14 @@ export function createDiskRouter(
       .select()
       .from(system_jobs)
       .where(
-        inArray(system_jobs.kind, ["gc.images", "gc.buildcache", "gc.docker"])
+        and(
+          inArray(system_jobs.kind, DISK_JOB_KINDS),
+          // Every deployment queues one for its app: only failures matter.
+          or(
+            ne(system_jobs.source, "auto:deploy"),
+            eq(system_jobs.status, "failed")
+          )
+        )
       )
       .orderBy(desc(system_jobs.queued_at))
       .limit(20)

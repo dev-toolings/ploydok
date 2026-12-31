@@ -14,6 +14,9 @@ export interface HostStats {
   // Older APIs omit these. Missing means unknown: readers treat it as 0.
   mem_configured_bytes?: number
   mem_reclaimed_bytes?: number
+  // Null until the agent has measured the containers.
+  mem_platform_bytes?: number | null
+  mem_apps_bytes?: number | null
   swap_total_bytes: number
   swap_used_bytes: number
   load_1: number

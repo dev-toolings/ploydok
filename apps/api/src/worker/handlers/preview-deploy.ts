@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { Fence } from "../build-cleanup-gate"
 import path from "node:path"
 import { rm } from "node:fs/promises"
 import { and, eq, notInArray } from "drizzle-orm"
@@ -512,9 +513,19 @@ async function runLoggedCommand(
  * hooks, scheduled jobs, backups and CDN side-effects because there is no
  * preview-safe contract for them yet.
  */
+/**
+ * Keeps registry cleanups away during a build, even if Redis goes away. The
+ * build is stopped before the lease can end.
+ */
+const PUBLICATION_LEASE_MS = 60 * 60_000
+const publicationSignal = () =>
+  AbortSignal.timeout(PUBLICATION_LEASE_MS - 60_000)
+
+/** `fence` throws once a registry cleanup may have started. */
 export async function handlePreviewDeploy(
   db: Db,
-  payload: unknown
+  payload: unknown,
+  fence: Fence = async () => {}
 ): Promise<void> {
   const parsed = PreviewDeployPayloadSchema.safeParse(payload)
   if (!parsed.success) {
@@ -827,11 +838,13 @@ export async function handlePreviewDeploy(
     if (detected.method === "docker") {
       const contextDir = path.join(workspacePath, app.root_dir ?? ".")
       const dockerfileRel = detected.dockerfilePath ?? "Dockerfile"
+      await fence(PUBLICATION_LEASE_MS)
       await buildImage({
         contextDir,
         dockerfile: path.join(contextDir, dockerfileRel),
         imageRef: pushRef,
         buildSecrets: buildEnv,
+        signal: publicationSignal(),
         onLog,
       })
     } else {
@@ -858,10 +871,12 @@ export async function handlePreviewDeploy(
         onLog,
       })
       try {
+        await fence(PUBLICATION_LEASE_MS)
         await buildImage({
           contextDir: generated.contextDir,
           dockerfile: generated.dockerfile,
           imageRef: pushRef,
+          signal: publicationSignal(),
           onLog,
         })
       } finally {
@@ -869,6 +884,9 @@ export async function handlePreviewDeploy(
       }
     }
 
+    // The build publishes the image. Losing the gate meanwhile can have cost it
+    // some layers: fail here, and let the retry publish them again.
+    await fence()
     const resolvedRuntimePort = runtimePort ?? 3000
     const projectNetwork = await ensureProjectNetwork(
       db,

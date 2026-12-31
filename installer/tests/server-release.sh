@@ -373,7 +373,13 @@ echo 'Resumed Caddy configuration OK'
       *) return 2 ;;
     esac
   }
+  data_root="$tmp/registry-lock"
+  mkdir -p "$data_root/agent"
+  flock() { echo "$*" >"$tmp/registry-flock"; [[ -z "${collecting:-}" ]]; }
+  if (collecting=1 stage_server_images) >/dev/null 2>&1; then exit 1; fi
+  [[ ! -e tag-present ]]
   stage_server_images
+  [[ "$(<"$tmp/registry-flock")" == '-w 320 7' ]]
   (cleanup_release)
   [[ -f digest-present && ! -e bundle-present && ! -e tag-present ]]
 )

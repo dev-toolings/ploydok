@@ -567,7 +567,18 @@ message RestoreResult {
 // Host stats (Sprint 6.6: VPS health monitoring)
 // ─────────────────────────────────────────────────────────────────────────────
 
-message HostStatsRequest {}
+message HostStatsRequest {
+  // Also split the used memory between Ploydok and the applications. Reads
+  // every running container, so only a page that shows the split asks for it.
+  bool memory_breakdown = 1;
+}
+
+// Memory that Linux cannot reclaim: the page cache is left out, as it is from
+// mem_used_bytes. The rest of the used memory belongs to the system.
+message ContainerMemory {
+  uint64 platform_bytes = 1;
+  uint64 apps_bytes = 2;
+}
 
 message HostStatsResponse {
   // CPU usage averaged on a short window (0.0 → 100.0).
@@ -601,6 +612,8 @@ message HostStatsResponse {
   string gpu_name = 22;              // first GPU's product name, empty if none
   uint64 mem_configured_bytes = 23;  // online sysfs memory blocks, 0 if unknown
   uint64 disk_device_bytes = 24;     // backing block device, 0 if unknown
+  // Absent unless requested, or when a container could not be measured.
+  ContainerMemory container_memory = 25;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -632,6 +645,31 @@ message ImageDfResponse {
   CleanupInventory cleanup_inventory = 5;
   // Absent if the agent or engine does not report individual containers.
   ContainerSizes container_sizes = 6;
+  // Who uses the disk. Absent from older agents.
+  StorageUsage storage = 7;
+  // Absent when the registry is not running or could not be measured.
+  RegistryUsage registry = 8;
+}
+
+message StorageUsage { repeated StorageItem items = 1; }
+
+// Allocated bytes, each counted in exactly one item. What no item covers
+// belongs to the system or to something Ploydok does not manage.
+message StorageItem {
+  // "apps" | "platform" | "build_cache" | "shared"
+  string owner = 1;
+  // "data" | "app_volumes" | "volume" | "images" | "containers" | "registry"
+  // | "build_cache" | "buildkit" | "layers"
+  string kind = 2;
+  // Folder or volume name. Empty for a total.
+  string name = 3;
+  int64 bytes = 4;
+}
+
+message RegistryUsage {
+  int64 total_bytes = 1;
+  // What a garbage collection would free now.
+  int64 reclaimable_bytes = 2;
 }
 
 message ContainerSizes {
@@ -737,7 +775,11 @@ message RegistryGarbageCollectRequest {
   // normalized absolute paths below /etc/docker/registry with no dot segments.
   string config_path = 1;
 }
-message RegistryGarbageCollectResponse { string output = 1; }
+message RegistryGarbageCollectResponse {
+  string output = 1;
+  // Measured on the blob storage before and after. Absent from older agents.
+  optional int64 freed_bytes = 2;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Registry image digest (image auto-update watch)

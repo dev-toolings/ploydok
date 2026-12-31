@@ -47,7 +47,7 @@ export function createHostStatsRouter(
     try {
       const cached = live.freshSnapshot()
       if (cached) return c.json(cached)
-      const r = await getSharedAgent().hostStats({}, 5000)
+      const r = await getSharedAgent().hostStats({ memoryBreakdown: true }, 5000)
       const body = buildHostStatsBody(r, Date.now())
       return c.json(body)
     } catch (err) {

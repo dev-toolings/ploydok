@@ -57,7 +57,7 @@ describe.skipIf(!TEST_PG_URL)("registry cleanup during a rollback (Postgres)", (
         },
         deleteDigest: async (_repo, digest) => hooks.onDelete?.(digest),
         diskUsagePct: async () => 0,
-        garbageCollect: async () => ({ ok: true, output: "" }),
+        garbageCollect: async () => ({ status: "succeeded" as const, freedBytes: 0, output: "" }),
       },
     })
 
