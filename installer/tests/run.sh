@@ -44,6 +44,7 @@ bash "$ROOT/installer/install.sh" \
 
 assert_file "$TMP/root/opt/ploydok/docker-compose.yml"
 assert_file "$TMP/root/opt/ploydok/Caddyfile"
+assert_file "$TMP/root/opt/ploydok/CaddyAdminProxyfile"
 assert_file "$TMP/root/var/lib/ploydok/.env"
 assert_file "$TMP/root/var/lib/ploydok/config/buildkitd.toml"
 assert_file "$TMP/root/etc/nginx/snippets/ploydok.conf"
@@ -95,6 +96,17 @@ assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "ploydok.component: c
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "caddy-data:/data"
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "caddy-config:/config"
 assert_contains "$TMP/root/opt/ploydok/Caddyfile" "https://ploydok.test"
+assert_contains "$TMP/root/opt/ploydok/Caddyfile" "admin unix//run/caddy-admin/admin.sock|0660"
+assert_text_not_contains "$(cat "$TMP/root/opt/ploydok/Caddyfile")" "admin 0.0.0.0:2019"
+assert_contains "$TMP/root/opt/ploydok/CaddyAdminProxyfile" "reverse_proxy unix//run/caddy-admin/admin.sock"
+assert_contains "$TMP/root/var/lib/ploydok/.env" "CADDY_ADMIN_URL=http://caddy-admin:2019"
+assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "caddy-admin-socket:/run/caddy-admin"
+assert_text_contains "$compose_api_block" "- ploydok-management"
+assert_text_not_contains "$(cat "$TMP/root/opt/ploydok/docker-compose.yml")" "2019:2019"
+compose_caddy_admin_block="$(sed -n '/^  caddy-admin:/,/^  postgres:/p' "$TMP/root/opt/ploydok/docker-compose.yml")"
+assert_text_contains "$compose_caddy_admin_block" "- ploydok-management"
+! grep -Fxq -- "      - ploydok" <<<"$compose_caddy_admin_block" || { echo "caddy-admin must not join the general ploydok network" >&2; exit 1; }
+! grep -Fxq -- "      - ploydok-public" <<<"$compose_caddy_admin_block" || { echo "caddy-admin must not join ploydok-public" >&2; exit 1; }
 assert_text_not_contains "$(cat "$TMP/root/opt/ploydok/Caddyfile")" "default_sni"
 assert_contains "$TMP/root/opt/ploydok/Caddyfile" "host localhost ploydok.local ploydok.test"
 assert_contains "$TMP/root/opt/ploydok/Caddyfile" "route @control_plane"
@@ -232,7 +244,7 @@ upgrade_data_plane_output="$(
 assert_text_contains "$upgrade_data_plane_output" "ploydok-caddy:test3"
 assert_text_contains "$upgrade_data_plane_output" "update $TMP/root/opt/ploydok/docker-compose.yml api/web/agent/caddy images to test3"
 assert_text_contains "$upgrade_data_plane_output" "docker pull ghcr.io/dev-toolings/ploydok-caddy:test3"
-assert_text_contains "$upgrade_data_plane_output" "up -d --no-deps api web agent caddy"
+assert_text_contains "$upgrade_data_plane_output" "up -d --no-deps api web agent caddy caddy-admin"
 
 backup_output="$(
   PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_DR_HELPER="$ROOT/installer/ploydok-dr" \
@@ -338,6 +350,8 @@ for runtime in swarm compose; do
   )"
   assert_text_contains "$ip_config" "https://192.0.2.34"
   assert_text_contains "$ip_config" "default_sni 192.0.2.34"
+  assert_text_contains "$ip_config" "admin unix//run/caddy-admin/admin.sock|0660"
+  assert_text_not_contains "$ip_config" "admin 0.0.0.0:2019"
 done
 assert_contains "$TMP/bootstrap-root/var/lib/ploydok/.env" "WEB_ORIGIN=http://212.47.249.36:18080"
 assert_contains "$TMP/bootstrap-root/var/lib/ploydok/.env" "PLOYDOK_PUBLIC_SCHEME=http"
@@ -615,6 +629,16 @@ assert_contains "$TMP/server-root/var/lib/ploydok/.env" PLOYDOK_SETUP_TOKEN_REQU
 assert_contains "$TMP/server.log" "https://dashboard.test/setup"
 assert_contains "$TMP/server-root/opt/ploydok/Caddyfile" "auto_https disable_redirects"
 assert_text_not_contains "$(cat "$TMP/takeover-root/opt/ploydok/Caddyfile")" "auto_https"
+# Generated Caddyfiles never publish the admin API on TCP, Swarm or Compose.
+for caddyfile in \
+  "$TMP/root/opt/ploydok/Caddyfile" \
+  "$TMP/takeover-root/opt/ploydok/Caddyfile" \
+  "$TMP/bootstrap-root/opt/ploydok/Caddyfile" \
+  "$TMP/swarm-root/opt/ploydok/Caddyfile" \
+  "$TMP/server-root/opt/ploydok/Caddyfile"; do
+  assert_contains "$caddyfile" "admin unix//run/caddy-admin/admin.sock|0660"
+  assert_text_not_contains "$(cat "$caddyfile")" "admin 0.0.0.0:2019"
+done
 if grep -Fq -f "$setup_code" "$TMP/server.log" || grep -qE 'systemctl (stop|disable) nginx|docker pull|/setup\?' "$TMP/server.log"; then
   echo 'packaged install exposed a code, stopped a proxy or bypassed local images' >&2
   exit 1
