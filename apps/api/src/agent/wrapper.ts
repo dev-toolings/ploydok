@@ -53,6 +53,8 @@ import type {
   ImagePushRequest,
   ImagePushResponse,
   ImageRemoveRequest,
+  AppPurgeRequest,
+  AppPurgeResponse,
   ServicePurgeRequest,
   ServicePurgeResponse,
   ImageRemoveResponse,
@@ -449,6 +451,10 @@ export class Agent {
 
   imagePush(req: ImagePushRequest, timeoutMs?: number): Promise<ImagePushResponse> {
     return callUnary((r, m, opts, cb) => this.client.imagePush(r, m, opts, cb), req, timeoutMs)
+  }
+
+  appPurge(req: AppPurgeRequest, timeoutMs = 330_000): Promise<AppPurgeResponse> {
+    return callUnary((r, m, opts, cb) => this.client.appPurge(r, m, opts, cb), req, timeoutMs)
   }
 
   servicePurge(req: ServicePurgeRequest, timeoutMs = 330_000): Promise<ServicePurgeResponse> {

@@ -238,6 +238,16 @@
   body {
     @apply bg-background font-sans text-foreground antialiased;
   }
+  :where(
+    [data-slot="dialog-content"],
+    [data-slot="alert-dialog-content"],
+    [role="dialog"][aria-modal="true"]
+  ) {
+    &,
+    & * {
+      @apply scrollbar-thin;
+    }
+  }
   /* iOS zooms the page when a focused field is under 16px. Important, so a
      dense field's size override cannot bring the zoom back on a phone. */
   @media (max-width: 767px) {

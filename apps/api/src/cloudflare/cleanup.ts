@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import {
   app_cloudflare_cdn,
   apps,
@@ -68,10 +68,17 @@ export async function removeAppFromCloudflare(
     await attempt(route.hostname, async () => {
       const client = await connect()
       const remote = new TunnelClient(client, tunnel.account_id)
-      await removeTunnelRoute(client, remote, route, !!route.dns_record_id)
-      await db
-        .delete(cloudflare_tunnel_routes)
-        .where(eq(cloudflare_tunnel_routes.hostname, route.hostname))
+      await db.transaction(async (tx) => {
+        // Cloudflare replaces the whole tunnel configuration: two apps deleted
+        // at once would each put the route of the other one back.
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${"cloudflare-tunnel-config:" + route.tunnel_id}, 0))`
+        )
+        await removeTunnelRoute(client, remote, route, !!route.dns_record_id)
+        await tx
+          .delete(cloudflare_tunnel_routes)
+          .where(eq(cloudflare_tunnel_routes.hostname, route.hostname))
+      })
     })
   if (site)
     await attempt(site.hostname, async () => {

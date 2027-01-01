@@ -120,7 +120,7 @@
     "open": "Ouvrir le build en cours"
   },
   "appActivity": {
-    "deleting": "Suppression en file…",
+    "deleting": "Suppression en cours…",
     "stopping": "Arrêt en cours…",
     "many": "{{count}} opérations en cours"
   },

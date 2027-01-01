@@ -14,15 +14,13 @@ import {
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
 import { Skeleton } from "@workspace/ui/components/skeleton"
-import {
-  cloudflareMessage,
-  useCloudflareApplications,
-} from "../../lib/cloudflare"
+import { cloudflareMessage } from "../../lib/cloudflare"
 import { useDomainAccess } from "../../lib/domains"
 import { useDateFormat } from "../../lib/time-zone"
 import { AccessBadge } from "../domains/DomainCard"
 import { Problem } from "./Controls"
 import { PurgeDialog } from "./PurgeDialog"
+import type { useCloudflareApplications } from "../../lib/cloudflare"
 import type { CloudflareApplication, CloudflareZone } from "@ploydok/shared"
 
 const CDN_BADGE = {
@@ -43,7 +41,7 @@ function DomainsCell({
   zones,
 }: {
   app: CloudflareApplication
-  zones: Array<CloudflareZone> | undefined
+  zones: Array<CloudflareZone>
 }) {
   const { t } = useTranslation("cloudflare")
   // Live DNS, asked per application: a slow answer never holds the table.
@@ -75,7 +73,7 @@ function DomainsCell({
             ) : (
               <span className="text-xs text-muted-foreground">
                 {t(
-                  !zones || access.error
+                  access.error
                     ? "apps.unverified"
                     : cloudflareZoneForHostname(zones, hostname)
                       ? "apps.unknown"
@@ -213,15 +211,16 @@ function RowActions({
 export function ApplicationsPanel({
   org,
   zones,
+  applications,
   canPurge,
 }: {
   org: string
-  zones: Array<CloudflareZone> | undefined
+  zones: Array<CloudflareZone>
+  applications: ReturnType<typeof useCloudflareApplications>
   canPurge: boolean
 }) {
   const { t } = useTranslation("cloudflare")
-  const { data, error, isLoading, isFetching, refetch } =
-    useCloudflareApplications(org)
+  const { data, error, isLoading, isFetching, refetch } = applications
   if (isLoading) return <Skeleton aria-busy="true" className="h-56" />
   if (error)
     return (

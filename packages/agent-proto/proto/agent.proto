@@ -944,6 +944,19 @@ message ServicePurgeResponse {
   repeated string removed_images = 1;
 }
 
+// Erases the volumes a deleted app leaves on the host, or one of its volumes.
+// Refused while a running container mounts them. Repeating it is safe.
+message AppPurgeRequest {
+  string app_id = 1;
+  // Only this volume. Empty: every volume of the app.
+  string volume_id = 2;
+  // Name of the directory that holds the volumes of its Compose file. The agent
+  // knows the volume roots of its host, and checks that the name is this app's.
+  string compose_directory = 3;
+}
+
+message AppPurgeResponse {}
+
 message SwarmTaskSnapshot {
   string id = 1;
   string service_name = 2;
@@ -1094,6 +1107,7 @@ service Agent {
   rpc ServiceRollback        (ServiceRollbackRequest)        returns (ServiceRollbackResponse);
   rpc ServiceRemove          (ServiceRemoveRequest)          returns (ServiceRemoveResponse);
   rpc ServicePurge           (ServicePurgeRequest)           returns (ServicePurgeResponse);
+  rpc AppPurge               (AppPurgeRequest)               returns (AppPurgeResponse);
   rpc ListServiceTasks       (ListServiceTasksRequest)       returns (ListServiceTasksResponse);
 
   // Audit log signing

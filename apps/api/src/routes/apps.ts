@@ -907,6 +907,7 @@ type AppPartialRow = {
   track_latest: boolean
   last_image_digest: string | null
   pending_image_digest: string | null
+  deletion_queued: boolean
   created_at: Date | null
   updated_at: Date | null
 }
@@ -919,6 +920,7 @@ function serializeAppPartial(row: AppPartialRow) {
     name: row.name,
     slug: row.slug,
     status: row.status,
+    deletionQueued: row.deletion_queued,
     gitProvider: row.git_provider,
     repoFullName: row.repo_full_name,
     imageRef: row.image_ref,

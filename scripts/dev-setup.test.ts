@@ -89,35 +89,37 @@ test("only install starts servers after the setup checks", () => {
   expect(install.match(/ up -d$/gm)).toHaveLength(1)
 })
 
-test("a recycled Compose network replaces only the stale builder and keeps its cache", () => {
+test("a builder that runs outside Compose is replaced once", () => {
   const { cwd, run, make } = fixture("Linux")
   writeFileSync(
     join(cwd, "docker"),
     `#!/bin/sh
 echo "$*" >> calls
 case "$*" in
-  "network inspect "*) echo current ;;
-  "inspect --type container "*) cat attached ;;
-  "buildx inspect ploydok-dev") echo 'network="ploydok_ploydok"' ;;
+  "buildx inspect ploydok-dev") cat builder ;;
   "buildx inspect --bootstrap "*) test ! -f fail-bootstrap ;;
 esac
 `,
     { mode: 0o700 }
   )
   const calls = join(cwd, "calls")
-  writeFileSync(join(cwd, "attached"), "previous")
+  const builder = join(cwd, "builder")
+  writeFileSync(builder, "Driver: docker-container")
   run("infra-up")
-  expect(readFileSync(calls, "utf8")).toContain(
-    "buildx rm --keep-state ploydok-dev"
-  )
-  expect(readFileSync(calls, "utf8")).toContain(
-    "buildx create --name ploydok-dev"
+  expect(readFileSync(calls, "utf8")).toMatch(
+    /buildx rm ploydok-dev\nbuildx create --name ploydok-dev --driver remote docker-container:\/\/ploydok-buildkitd\n/
   )
 
   writeFileSync(calls, "")
-  writeFileSync(join(cwd, "attached"), "current")
+  writeFileSync(builder, "Endpoint: docker-container://ploydok-buildkitd")
   run("infra-up")
-  expect(readFileSync(calls, "utf8")).not.toContain("buildx rm")
+  expect(readFileSync(calls, "utf8")).not.toMatch(/buildx (rm|create)/)
+
+  // Stopping Compose stops BuildKit: no separate builder to stop or pin.
+  writeFileSync(calls, "")
+  run("infra-stop")
+  expect(readFileSync(calls, "utf8")).not.toContain("buildx")
+
   writeFileSync(join(cwd, "fail-bootstrap"), "")
   expect(make("infra-up").exitCode).not.toBe(0)
 })

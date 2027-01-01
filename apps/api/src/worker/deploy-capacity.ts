@@ -89,6 +89,18 @@ export function recommendDeployCapacity(
   return { recommended, host }
 }
 
+const MAX_DELETIONS = 8
+
+/** Apps deleted at once. A deletion mostly waits for containers to stop, so a
+ * free CPU carries two of them. A busy or unmeasured host gets one. */
+export function recommendDeleteConcurrency(
+  host: ReturnType<typeof recommendDeployCapacity>["host"]
+): number {
+  if (!host || host.availableMiB < DEPLOY_CAPACITY.freeMiB) return 1
+  const freeCpus = host.cpus - Math.ceil(host.load)
+  return Math.max(1, Math.min(MAX_DELETIONS, freeCpus * 2))
+}
+
 /** One controller per API process. Redis enforces one limit across replicas. */
 export class DeployCapacity {
   private pending = Promise.resolve()
@@ -173,13 +185,18 @@ export class DeployCapacity {
     return result
   }
 
-  start(worker: Pick<Worker, "run">) {
+  start(
+    worker: Pick<Worker, "run">,
+    deleteWorker?: Pick<Worker, "concurrency">
+  ) {
     let stopped = false
     let started = false
     let timer: ReturnType<typeof setTimeout>
     const tick = async () => {
       try {
-        await this.sync()
+        const { host } = await this.sync()
+        if (deleteWorker)
+          deleteWorker.concurrency = recommendDeleteConcurrency(host)
         // Never start claiming a backlog before Redis has the server limit.
         if (!stopped && !started) {
           started = true

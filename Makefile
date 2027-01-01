@@ -11,8 +11,8 @@ endif
 
 # Docker buildx builder used for local image builds (see infra-up).
 BUILDX_BUILDER := ploydok-dev
-# Compose network (project `ploydok`, network key `ploydok`) the builder joins.
-BUILDX_NETWORK := ploydok_ploydok
+# Compose service `buildkitd`, reached through the Docker socket.
+BUILDX_ENDPOINT := docker-container://ploydok-buildkitd
 
 ifneq (,$(findstring xterm,$(TERM))$(MAKE_TERMOUT))
 C_SECTION := \033[1;33m
@@ -93,13 +93,13 @@ _dev-start:
 	@printf '$(C_OK)[dev]$(C_RESET) http://localhost:5173 + http://localhost:3335 (Ctrl-C to stop)\n'
 	bunx turbo dev
 
-stop: infra-stop ## Arrete l'infra locale, le builder et les workloads Swarm
+stop: infra-stop ## Arrete l'infra locale et les workloads Swarm
 
 dev-agent: ## Lance l'agent Rust en mode natif pour le debug
 	@printf '$(C_TARGET)[dev-agent]$(C_RESET) Starting ploydok-agent in native mode (insecure, /tmp/ploydok/agent.sock)...\n'
 	@printf '$(C_WARN)[dev-agent]$(C_RESET) Stop the compose agent service first: $(COMPOSE) stop agent\n'
 	mkdir -p /tmp/ploydok
-	cd agent && PLOYDOK_AGENT_INSECURE=1 PLOYDOK_AGENT_SOCKET=/tmp/ploydok/agent.sock PLOYDOK_VALIDATOR_CONFIG=$(CURDIR)/agent/config/dev-validator.toml cargo run --release -p ploydok-agent
+	cd agent && PLOYDOK_INSTALL_MODE=development PLOYDOK_AGENT_INSECURE=1 PLOYDOK_AGENT_SOCKET=/tmp/ploydok/agent.sock PLOYDOK_VALIDATOR_CONFIG=$(CURDIR)/agent/config/dev-validator.toml cargo run --release -p ploydok-agent
 
 agent-restart: ## Redemarre le container ploydok-agent
 	$(COMPOSE) restart agent
@@ -229,27 +229,19 @@ infra-up: secrets-init ## Demarre les services infra du projet
 	$(COMPOSE) up -d
 	@# Builds go through the Docker engine's buildx, like Dokploy and Coolify:
 	@# no host buildctl, no rootless daemon blocked by AppArmor userns rules.
-	@# The builder joins the compose network so the push URL registry:5000 resolves.
-	@# Compose can recreate a network under the same name after infra-down.
-	@# The stopped builder still references the deleted network by ID.
+	@# BuildKit itself is the Compose service `buildkitd`: buildx only keeps its
+	@# address. An older builder of that name ran outside Compose: replace it.
 	@set -e; \
-	network_id=$$(docker network inspect --format '{{.Id}}' $(BUILDX_NETWORK)); \
-	attached_id=$$(docker inspect --type container --format '{{with index .NetworkSettings.Networks "$(BUILDX_NETWORK)"}}{{.NetworkID}}{{end}}' buildx_buildkit_$(BUILDX_BUILDER)0 2>/dev/null || true); \
-	if [ "$$attached_id" = "$$network_id" ] && docker buildx inspect $(BUILDX_BUILDER) 2>/dev/null | grep -q 'network="$(BUILDX_NETWORK)"'; then \
-	  docker buildx inspect --bootstrap $(BUILDX_BUILDER) >/dev/null; \
-	  printf '$(C_OK)[infra-up]$(C_RESET) buildx builder $(BUILDX_BUILDER) already on $(BUILDX_NETWORK)\n'; \
+	if docker buildx inspect $(BUILDX_BUILDER) 2>/dev/null | grep -q '$(BUILDX_ENDPOINT)'; then \
+	  printf '$(C_OK)[infra-up]$(C_RESET) buildx builder $(BUILDX_BUILDER) already on $(BUILDX_ENDPOINT)\n'; \
 	else \
 	  if docker buildx inspect $(BUILDX_BUILDER) >/dev/null 2>&1; then \
-	    printf '$(C_WARN)[infra-up]$(C_RESET) buildx builder $(BUILDX_BUILDER) uses another network, recreating\n'; \
-	    docker buildx rm --keep-state $(BUILDX_BUILDER) >/dev/null; \
+	    printf '$(C_WARN)[infra-up]$(C_RESET) buildx builder $(BUILDX_BUILDER) runs outside Compose, replacing\n'; \
+	    docker buildx rm $(BUILDX_BUILDER) >/dev/null; \
 	  fi; \
-	  docker buildx create --name $(BUILDX_BUILDER) --driver docker-container \
-	    --driver-opt network=$(BUILDX_NETWORK) --buildkitd-config infra/buildkit/buildkitd.toml \
-	    --bootstrap >/dev/null; \
-	fi
-	@# buildx create hardcodes unless-stopped. Pin restart=no so a dockerd
-	@# restart does not resurrect the builder while the stack is down.
-	@sh scripts/dev-workloads.sh buildx-pin
+	  docker buildx create --name $(BUILDX_BUILDER) --driver remote $(BUILDX_ENDPOINT) >/dev/null; \
+	fi; \
+	docker buildx inspect --bootstrap $(BUILDX_BUILDER) >/dev/null
 	@printf '$(C_OK)[infra-up]$(C_RESET) Caddy admin   : http://127.0.0.1:2020/config/\n'
 	@printf '$(C_OK)[infra-up]$(C_RESET) Registry v2   : http://127.0.0.1:5000/v2/\n'
 	@printf '$(C_OK)[infra-up]$(C_RESET) BuildKit      : buildx://$(BUILDX_BUILDER)\n'
@@ -258,17 +250,13 @@ infra-up: secrets-init ## Demarre les services infra du projet
 
 infra-down: ## Arrete et supprime les containers et reseaux du projet
 	@sh scripts/dev-workloads.sh quiesce
-	@sh scripts/dev-workloads.sh buildx-pin
-	-docker buildx stop $(BUILDX_BUILDER)
 	-$(COMPOSE) down --timeout 10
 	-docker network rm ploydok-public 2>/dev/null
 	-docker network rm ploydok-ingress 2>/dev/null
 
-infra-stop: ## Arrete l'infra, le builder buildx et les workloads Swarm locaux
+infra-stop: ## Arrete l'infra et les workloads Swarm locaux
 	@sh scripts/dev-workloads.sh quiesce
-	@sh scripts/dev-workloads.sh buildx-pin
 	$(COMPOSE) stop --timeout 15
-	-docker buildx stop $(BUILDX_BUILDER)
 
 infra-logs: ## Affiche les logs Caddy
 	$(COMPOSE) logs -f caddy

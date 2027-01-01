@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { beforeEach, describe, expect, it } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test"
 import { Hono } from "hono"
 import { nanoid } from "nanoid"
-import { eq } from "drizzle-orm"
-import { apps, memberships, passkeys, projects, users } from "@ploydok/db"
+import { eq, sql } from "drizzle-orm"
+import { app_deploy_leases, apps, builds, memberships, passkeys, projects, users } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
+import { listAppVolumes } from "@ploydok/db/queries"
 import { createAppsVolumesRouter } from "./apps-volumes"
 import { makeTestDb as makePgTestDb, TEST_PG_URL } from "../test/db-helpers"
 import type { AuthUser } from "../auth/middleware"
+import * as singletonsMod from "../debug/singletons"
 
 const skip = !TEST_PG_URL
 if (skip) {
@@ -123,8 +125,15 @@ describe.skipIf(skip)("apps volumes routes", () => {
   let userEmail: string
   let projectId: string
   let appId: string
+  const appPurge = mock(async (_req: unknown) => ({}))
+
+  afterEach(() => {
+    mock.restore()
+  })
 
   beforeEach(async () => {
+    appPurge.mockClear()
+    spyOn(singletonsMod, "getSharedAgent").mockReturnValue({ appPurge } as any)
     db = await makeTestDb()
     const user = await createTestUser(db)
     userId = user.id
@@ -190,6 +199,76 @@ describe.skipIf(skip)("apps volumes routes", () => {
     )
     expect(deleteRes.status).toBe(200)
     expect(await deleteRes.json()).toEqual({ ok: true })
+    // The API container does not mount the volumes: only the agent erases them.
+    expect(appPurge.mock.calls).toEqual([[{ appId, volumeId: created.volume.id, composeDirectory: "" }]])
+  })
+
+  it("keeps deployments out while a volume is erased, and waits for a running one", async () => {
+    const app = buildTestApp(db, fakeUser(userId, userEmail))
+    const createRes = await app.request(`/apps/${appId}/volumes`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "data", mountPath: "/data" }),
+    })
+    const { volume } = (await createRes.json()) as { volume: { id: string } }
+    const remove = () =>
+      app.request(`/apps/${appId}/volumes/${volume.id}`, { method: "DELETE" })
+
+    const buildId = nanoid()
+    await db.insert(builds).values({ id: buildId, app_id: appId, status: "running", created_at: new Date() })
+    await db.insert(app_deploy_leases).values({
+      app_id: appId, build_id: buildId, lease_token: nanoid(),
+      lease_until: new Date(Date.now() + 60_000), heartbeat_at: new Date(),
+    })
+    expect((await remove()).status).toBe(409)
+    expect(appPurge).not.toHaveBeenCalled()
+    await db.delete(app_deploy_leases).where(eq(app_deploy_leases.app_id, appId))
+
+    // A new deployment reads the app row first, then the volumes to mount.
+    let deployment: Promise<unknown> = Promise.resolve()
+    let entered = false
+    let enteredDuringPurge = true
+    let mounted: unknown[] = ["never read"]
+    appPurge.mockImplementationOnce(async () => {
+      deployment = db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT status FROM apps WHERE id = ${appId} FOR KEY SHARE`)
+        entered = true
+        mounted = await listAppVolumes(tx as unknown as Db, appId)
+      })
+      await Bun.sleep(300)
+      enteredDuringPurge = entered
+      return {}
+    })
+    expect((await remove()).status).toBe(200)
+    await deployment
+    expect(enteredDuringPurge).toBe(false)
+    // It finds no volume to mount: the row went in the same transaction.
+    expect(mounted).toEqual([])
+  })
+
+  it("keeps a volume listed until its files are erased", async () => {
+    const app = buildTestApp(db, fakeUser(userId, userEmail))
+    const createRes = await app.request(`/apps/${appId}/volumes`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "data", mountPath: "/data" }),
+    })
+    const { volume } = (await createRes.json()) as { volume: { id: string } }
+    const remove = () =>
+      app.request(`/apps/${appId}/volumes/${volume.id}`, { method: "DELETE" })
+    const listed = async () =>
+      ((await (await app.request(`/apps/${appId}/volumes`)).json()) as { volumes: unknown[] }).volumes
+
+    appPurge.mockRejectedValueOnce(new Error("agent unreachable"))
+    const refused = await remove()
+    expect(refused.status).toBe(502)
+    expect(await refused.json()).toEqual({
+      error: { code: "VOLUME_PURGE_FAILED", message: "agent unreachable" },
+    })
+    expect(await listed()).toHaveLength(1)
+
+    expect((await remove()).status).toBe(200)
+    expect(await listed()).toHaveLength(0)
   })
 
   it("rejects deletion when the app is still live", async () => {

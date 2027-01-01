@@ -975,6 +975,43 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
       { service: "http_status:404" },
     ])
   })
+  it("removes both tunnel routes when two apps are deleted at once", async () => {
+    await connect()
+    const now = new Date()
+    const other = appId + "-2"
+    await db.insert(apps).values({
+      id: other, project_id: org, name: other, slug: other, created_at: now, updated_at: now,
+    })
+    const id = (
+      await send("POST", base + "/tunnels", { name: "demo", accountId: cf.accountId })
+    ).data.id as string
+    for (const target of [appId, other]) {
+      routeHost = target + ".localhost"
+      await db
+        .update(apps)
+        .set({ status: "running", domain: routeHost })
+        .where(eq(apps.id, target))
+      const { status } = await send("PUT", base + "/tunnels/" + id + "/routes", {
+        zoneId: cf.zone.id,
+        hostname: target + ".example.test",
+        appId: target,
+        requireAccess: false,
+      })
+      expect(status).toBe(200)
+    }
+    expect(cf.configs.get(id)!.ingress).toHaveLength(3)
+
+    // Slow writes: both deletions would read the same configuration.
+    intercept = (path, method, forward) =>
+      method === "PUT" && path.endsWith("/configurations")
+        ? new Promise((resolve) => setTimeout(() => resolve(forward()), 200))
+        : null
+    expect(
+      await Promise.all([appId, other].map((app) => removeAppFromCloudflare(db, app, fetchFn)))
+    ).toEqual([[], []])
+    expect(cf.configs.get(id)!.ingress).toEqual([{ service: "http_status:404" }])
+  })
+
   it("publishes an app in one step and shares one tunnel", async () => {
     await connect()
     await db

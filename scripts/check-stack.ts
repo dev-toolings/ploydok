@@ -15,7 +15,14 @@ const REGISTRY_URL = "http://127.0.0.1:5000/v2/"
 const API_ORIGIN = "http://localhost:3335"
 const DEFAULT_WEB_ORIGIN = "http://localhost:5173"
 
-const REQUIRED_SERVICES = ["postgres", "redis", "caddy", "registry", "agent"]
+const REQUIRED_SERVICES = [
+  "postgres",
+  "redis",
+  "caddy",
+  "registry",
+  "buildkitd",
+  "agent",
+]
 
 const REQUIRED_ENV_KEYS = [
   "PLOYDOK_PG_PASSWORD",

@@ -7,9 +7,9 @@ import { Button } from "@workspace/ui/components/button"
 import { requestCloudflareAccess } from "../../lib/cloudflare"
 import { usePendingAction } from "../../lib/hooks/use-pending-action"
 import { Problem } from "../cloudflare/Controls"
+import { DialogFooter } from "../i18n/dialog"
 import type { CloudflareConnection } from "@ploydok/shared"
 
-/** Leads to the access that makes the keys below unnecessary. */
 export function R2AccessNotice({
   org,
   connection,
@@ -32,8 +32,8 @@ export function R2AccessNotice({
   )
   const canAsk = !!oauth && client.configured
   return (
-    <div className="space-y-3 rounded-lg bg-panel p-4">
-      <div className="space-y-1">
+    <div className="space-y-4">
+      <div className="space-y-1.5">
         <p className="text-sm font-medium text-foreground">
           {t("r2Connected.noticeTitle")}
         </p>
@@ -42,11 +42,31 @@ export function R2AccessNotice({
         </p>
       </div>
       <Problem error={error} />
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      {canAsk && error != null ? (
+        <p className="text-xs text-pretty text-muted-foreground">
+          {t("r2Connected.grantHint")}
+        </p>
+      ) : null}
+      <DialogFooter>
+        <Button
+          asChild
+          variant={canAsk ? "outline" : "default"}
+          className="max-sm:min-h-11"
+        >
+          <Link
+            to="/orgs/$orgSlug/cloudflare"
+            params={{ orgSlug: org }}
+            search={connection.connected ? { manage: true } : {}}
+          >
+            {t(
+              canAsk ? "r2Connected.missingAction" : "r2Connected.connectAction"
+            )}
+          </Link>
+        </Button>
         {canAsk ? (
           <Button
             type="button"
-            size="sm"
+            className="max-sm:min-h-11"
             loading={pending}
             onClick={() => {
               setError(null)
@@ -57,20 +77,7 @@ export function R2AccessNotice({
             <RiArrowRightUpLine aria-hidden="true" />
           </Button>
         ) : null}
-        <Link
-          to="/orgs/$orgSlug/cloudflare"
-          params={{ orgSlug: org }}
-          search={connection.connected ? { manage: true } : {}}
-          className="text-sm font-medium text-primary hover:underline"
-        >
-          {t(canAsk ? "r2Connected.missingAction" : "r2Connected.connectAction")}
-        </Link>
-      </div>
-      {canAsk ? (
-        <p className="text-xs text-pretty text-muted-foreground">
-          {t("r2Connected.grantHint")}
-        </p>
-      ) : null}
+      </DialogFooter>
     </div>
   )
 }

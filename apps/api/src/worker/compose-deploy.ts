@@ -31,6 +31,7 @@ import {
   runOwnedDeployReconciliation,
 } from "./app-deploy-lock.js"
 import {
+  composeAppKindToken,
   DEFAULT_DEPENDENCY_WAIT_TIMEOUT_MS,
   grpcUnary,
   planComposeSwarmDeploy,
@@ -411,8 +412,7 @@ export async function applyComposeRelease(opts: {
   }
   Object.assign(env, await buildEnvForDeploy(db, appId, "prod", "runtime"))
 
-  // Swarm names and volume paths derive from this token: never change it.
-  const kindToken = `${app.slug}-${app.id}`.replace(/[^a-z0-9-]+/gi, "-")
+  const kindToken = composeAppKindToken(app)
   // An overlay network needs an active Swarm.
   await fenceDeploySideEffect()
   const swarmClient = createAgentClient()

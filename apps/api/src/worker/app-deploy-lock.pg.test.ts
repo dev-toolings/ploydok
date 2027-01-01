@@ -17,6 +17,7 @@ import {
   withAppDeployLease,
   withRoutingDeployLease,
 } from "./app-deploy-lock"
+import { stoppedUnlessDeleting } from "./runner"
 
 const skip = !TEST_PG_URL
 if (skip)
@@ -263,6 +264,19 @@ describe.skipIf(skip)("durable deploy leases (Postgres)", () => {
       await restart
       await db.update(apps).set({ status: "created" }).where(eq(apps.id, appId))
       await db.delete(builds).where(eq(builds.id, liveId))
+    }
+  })
+
+  it("keeps an app in deletion while its workloads stop", async () => {
+    try {
+      for (const [before, after] of [["deleting", "deleting"], ["running", "stopped"]] as const) {
+        await db.update(apps).set({ status: before }).where(eq(apps.id, appId))
+        await db.update(apps).set({ status: stoppedUnlessDeleting }).where(eq(apps.id, appId))
+        const [app] = await db.select({ status: apps.status }).from(apps).where(eq(apps.id, appId))
+        expect(app?.status).toBe(after)
+      }
+    } finally {
+      await db.update(apps).set({ status: "created" }).where(eq(apps.id, appId))
     }
   })
 

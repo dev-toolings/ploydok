@@ -1462,6 +1462,34 @@ describe.skipIf(skip)("GET /apps", () => {
     expect(names).toEqual(["App Alpha", "App Beta"])
   })
 
+  it("tells an app waiting for its deletion from the one being deleted", async () => {
+    const deletion = {
+      waiting: ["pending"],
+      active: ["running"],
+      retried: ["failed", "pending"],
+      asked_twice: ["running", "pending"],
+      kept: [],
+    } as const
+    for (const [name, jobs] of Object.entries(deletion)) {
+      const { id } = await createTestApp(db, { userId, projectId, name })
+      if (jobs.length === 0) continue
+      await db.update(apps).set({ status: "deleting" }).where(eq(apps.id, id))
+      await db
+        .insert(app_delete_jobs)
+        .values(jobs.map((status) => ({ id: nanoid(), app_id: id, status })))
+    }
+
+    const res = await buildTestApp(db, fakeUser(userId, `u@t.com`)).request("/apps")
+    const body = (await res.json()) as { apps: { name: string; deletionQueued: boolean }[] }
+    expect(Object.fromEntries(body.apps.map((a) => [a.name, a.deletionQueued]))).toEqual({
+      waiting: true,
+      active: false,
+      retried: true,
+      asked_twice: false,
+      kept: false,
+    })
+  })
+
   it("returns empty list when user has no apps", async () => {
     const honoApp = buildTestApp(db, fakeUser(userId, `u@t.com`))
     const res = await honoApp.request("/apps")

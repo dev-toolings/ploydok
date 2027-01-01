@@ -135,6 +135,11 @@ export function useApps(organizationId?: string) {
       return data.apps.map(normalizeAppListItem)
     },
     staleTime: 30_000,
+    // No event tells when the worker takes the next queued deletion.
+    refetchInterval: (query) =>
+      query.state.data?.some((app) => app.status === "deleting")
+        ? 2_000
+        : false,
     ...criticalQueryDefaults,
   })
 }

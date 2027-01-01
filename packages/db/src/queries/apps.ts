@@ -2,8 +2,9 @@
 //
 // App CRUD queries — thin wrappers over Drizzle to keep routes clean.
 //
-import { and, desc, eq, getTableColumns, isNotNull } from "drizzle-orm"
+import { and, desc, eq, getTableColumns, isNotNull, sql } from "drizzle-orm"
 import {
+  app_delete_jobs,
   apps,
   builds,
   projects,
@@ -123,6 +124,7 @@ export async function listAppsForUser(
     track_latest: boolean
     last_image_digest: string | null
     pending_image_digest: string | null
+    deletion_queued: boolean
     created_at: Date | null
     updated_at: Date | null
   }[]
@@ -152,6 +154,12 @@ export async function listAppsForUser(
       track_latest: apps.track_latest,
       last_image_digest: apps.last_image_digest,
       pending_image_digest: apps.pending_image_digest,
+      // The worker deletes one app at a time: true until it takes this one.
+      deletion_queued: sql<boolean>`${apps.status} = 'deleting' AND COALESCE((
+        SELECT bool_and(${app_delete_jobs.status} = 'pending') FROM ${app_delete_jobs}
+        WHERE ${app_delete_jobs.app_id} = ${apps.id}
+          AND ${app_delete_jobs.status} IN ('pending', 'running')
+      ), false)`,
       created_at: apps.created_at,
       updated_at: apps.updated_at,
     })

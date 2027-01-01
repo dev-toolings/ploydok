@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as React from "react"
-import { RiArrowLeftLine, RiExternalLinkLine } from "@remixicon/react"
+import {
+  RiArrowLeftLine,
+  RiExternalLinkLine,
+  RiFlashlightLine,
+  RiKey2Line,
+} from "@remixicon/react"
 import { flushSync } from "react-dom"
 import { useTranslation } from "react-i18next"
 import {
@@ -24,7 +29,12 @@ import {
 } from "@workspace/ui/components/select"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { Switch } from "@workspace/ui/components/switch"
-import { Tabs, TabsList, TabsTrigger } from "@workspace/ui/components/tabs"
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@workspace/ui/components/tabs"
 import { cn } from "@workspace/ui/lib/utils"
 import {
   Dialog,
@@ -34,6 +44,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../i18n/dialog"
+import { Problem } from "../cloudflare/Controls"
 import { ApiError } from "../../lib/api/errors"
 import { useCloudflareConnection } from "../../lib/cloudflare"
 import { ConnectedR2Form } from "./ConnectedR2Form"
@@ -184,9 +195,6 @@ export function DestinationFormDialog({
     initialState(null, null, "")
   )
   const [error, setError] = React.useState<FormError>(null)
-  const [r2Mode, setR2Mode] = React.useState<"connection" | "keys">(
-    "connection"
-  )
   const [accountEdited, setAccountEdited] = React.useState(false)
 
   React.useEffect(() => {
@@ -201,7 +209,6 @@ export function DestinationFormDialog({
       )
     )
     setError(null)
-    setR2Mode("connection")
     setAccountEdited(false)
   }, [destination, initialProvider, open, t])
 
@@ -216,13 +223,13 @@ export function DestinationFormDialog({
     (!cloudflare.oauth ||
       (cloudflare.oauth.status === "active" &&
         cloudflare.oauth.features.includes("r2")))
-  const connected = canIssueKey && r2Mode === "connection"
   // Known from the connection, until the owner types another one.
   const account =
     form.account || (accountEdited ? "" : (cloudflare?.accountId ?? ""))
 
   const choose = (id: StorageProviderId): void => {
     setProviderId(id)
+    setAccountEdited(false)
     setForm(
       initialState(
         STORAGE_PROVIDERS[id],
@@ -346,6 +353,21 @@ export function DestinationFormDialog({
         ? t("createTitleFor", { provider: t(`providers.${preset.id}.name`) })
         : t("createTitle")
 
+  const changeProvider = !destination ? (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      onClick={() => setProviderId(null)}
+      className={cn("ml-auto gap-1.5", newR2 && "max-sm:size-11")}
+    >
+      <RiArrowLeftLine aria-hidden="true" />
+      <span className={newR2 ? "max-sm:sr-only" : undefined}>
+        {t("changeProvider")}
+      </span>
+    </Button>
+  ) : null
+
   const providerHeader = preset ? (
     <div className="flex flex-wrap items-center gap-3 rounded-lg border border-panel-border/70 bg-panel-inset p-3">
       <ProviderMark provider={preset.id} />
@@ -353,7 +375,7 @@ export function DestinationFormDialog({
         <p className="text-sm font-medium text-foreground">
           {t(`providers.${preset.id}.name`)}
         </p>
-        {effectiveEndpoint && !connected ? (
+        {effectiveEndpoint ? (
           <p className="font-mono text-xs wrap-anywhere text-muted-foreground">
             {effectiveEndpoint}
           </p>
@@ -363,185 +385,207 @@ export function DestinationFormDialog({
           </p>
         ) : null}
       </div>
-      {!destination ? (
+      {changeProvider}
+    </div>
+  ) : null
+
+  const destinationForm = preset ? (
+    <form
+      onSubmit={(event) => void handleSubmit(event)}
+      className="min-w-0 space-y-5"
+      noValidate
+    >
+      {newR2 ? (
+        <div className="space-y-1 text-muted-foreground">
+          <p>{t("providers.cloudflare-r2.tagline")}</p>
+          {effectiveEndpoint && (
+            <p className="font-mono text-xs wrap-anywhere">
+              {effectiveEndpoint}
+            </p>
+          )}
+        </div>
+      ) : (
+        providerHeader
+      )}
+
+      <Field id="storage-destination-name" label={t("name")}>
+        <Input
+          id="storage-destination-name"
+          value={form.name}
+          onChange={(event) => update("name", event.target.value)}
+          required
+        />
+      </Field>
+
+      {preset.kind === "local" ? (
+        <>
+          {!destination ? (
+            <Field
+              id="storage-destination-folder"
+              label={t("localFolder")}
+              hint={t("localFolderHint")}
+              error={
+                error === "localFolder"
+                  ? t("localFolderInvalid")
+                  : error === "localFolderTaken"
+                    ? t("localFolderTaken")
+                    : null
+              }
+            >
+              <Input
+                id="storage-destination-folder"
+                value={form.localFolder}
+                onChange={(event) => update("localFolder", event.target.value)}
+                placeholder={t("localFolderPlaceholder")}
+                aria-invalid={
+                  error === "localFolder" || error === "localFolderTaken"
+                }
+                className="font-mono"
+              />
+            </Field>
+          ) : null}
+          <div className="space-y-2 rounded-lg border border-panel-border/70 bg-panel-inset p-3 text-sm text-muted-foreground">
+            {destination?.localPath || localRoot ? (
+              <p>
+                {t(destination ? "localPathLabel" : "localRootLabel")}{" "}
+                <code className="font-mono text-xs break-all text-foreground">
+                  {destination?.localPath ??
+                    `${localRoot}/${form.localFolder.trim() || t("localFolderAuto")}`}
+                </code>
+              </p>
+            ) : null}
+            <p>{t("localHint")}</p>
+          </div>
+        </>
+      ) : (
+        <RemoteFields
+          preset={preset}
+          form={{ ...form, account }}
+          accountLocked={!!cloudflare?.accountId && !accountEdited}
+          error={error}
+          editing={Boolean(destination)}
+          update={update}
+          applyConnectionString={applyConnectionString}
+        />
+      )}
+
+      <DialogFooter>
         <Button
           type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => setProviderId(null)}
-          className="ml-auto gap-1.5"
+          variant="outline"
+          onClick={() => onOpenChange(false)}
+          disabled={isPending}
         >
-          <RiArrowLeftLine aria-hidden="true" />
-          {t("changeProvider")}
+          {t("cancel")}
         </Button>
-      ) : null}
-    </div>
+        <Button type="submit" loading={isPending}>
+          {isPending
+            ? destination
+              ? t("saving")
+              : t("creating")
+            : destination
+              ? t("save")
+              : preset.kind === "local"
+                ? t("create")
+                : t("createAndTest")}
+        </Button>
+      </DialogFooter>
+    </form>
   ) : null
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[min(52rem,calc(100dvh-2rem))] grid-cols-1 overflow-y-auto sm:max-w-3xl">
-        <DialogHeader>
-          <DialogTitle className="pr-8 leading-snug text-balance">
-            {title}
-          </DialogTitle>
-          <DialogDescription>
-            {destination
-              ? t("editDescription")
-              : preset
-                ? connected
-                  ? t("r2Connected.tagline")
-                  : t(`providers.${preset.id}.tagline`)
-                : t("chooseProviderDescription")}
-          </DialogDescription>
-        </DialogHeader>
+      <DialogContent
+        className={cn(
+          "max-h-[calc(100dvh-1rem)] grid-cols-1 overflow-y-auto",
+          newR2 ? "sm:max-w-2xl" : "sm:max-w-3xl"
+        )}
+      >
+        {newR2 ? (
+          <DialogHeader>
+            <div className="flex items-center gap-2 pr-7">
+              <ProviderMark provider="cloudflare-r2" />
+              <DialogTitle className="min-w-0 leading-snug text-balance">
+                {title}
+              </DialogTitle>
+              {changeProvider}
+            </div>
+            <DialogDescription className="sr-only">
+              {t("r2Connected.mode")}
+            </DialogDescription>
+          </DialogHeader>
+        ) : (
+          <DialogHeader>
+            <DialogTitle className="pr-8 leading-snug text-balance">
+              {title}
+            </DialogTitle>
+            <DialogDescription>
+              {destination
+                ? t("editDescription")
+                : preset
+                  ? t(`providers.${preset.id}.tagline`)
+                  : t("chooseProviderDescription")}
+            </DialogDescription>
+          </DialogHeader>
+        )}
 
         {!preset ? (
           <ProviderPicker onChoose={choose} />
-        ) : newR2 && connection.isLoading ? (
-          <div
-            role="status"
-            aria-label={t("r2Connected.checking")}
-            className="space-y-5"
-          >
-            {providerHeader}
-            <Skeleton className="h-40 w-full" />
-          </div>
-        ) : connected ? (
-          <div className="min-w-0 space-y-5">
-            {providerHeader}
-            <R2ModeTabs value={r2Mode} onChange={setR2Mode} />
-            <ConnectedR2Form
-              org={org}
-              accountId={cloudflare.accountId}
-              onCreated={onCreated}
-              onCancel={() => onOpenChange(false)}
-            />
-          </div>
-        ) : (
-          <form
-            onSubmit={(event) => void handleSubmit(event)}
-            className="min-w-0 space-y-5"
-            noValidate
-          >
-            {providerHeader}
-            {canIssueKey ? (
-              <R2ModeTabs value={r2Mode} onChange={setR2Mode} />
-            ) : cloudflare ? (
-              <R2AccessNotice org={org} connection={cloudflare} />
-            ) : null}
-
-            <Field id="storage-destination-name" label={t("name")}>
-              <Input
-                id="storage-destination-name"
-                value={form.name}
-                onChange={(event) => update("name", event.target.value)}
-                required
-              />
-            </Field>
-
-            {preset.kind === "local" ? (
-              <>
-                {!destination ? (
-                  <Field
-                    id="storage-destination-folder"
-                    label={t("localFolder")}
-                    hint={t("localFolderHint")}
-                    error={
-                      error === "localFolder"
-                        ? t("localFolderInvalid")
-                        : error === "localFolderTaken"
-                          ? t("localFolderTaken")
-                          : null
-                    }
-                  >
-                    <Input
-                      id="storage-destination-folder"
-                      value={form.localFolder}
-                      onChange={(event) =>
-                        update("localFolder", event.target.value)
-                      }
-                      placeholder={t("localFolderPlaceholder")}
-                      aria-invalid={
-                        error === "localFolder" || error === "localFolderTaken"
-                      }
-                      className="font-mono"
-                    />
-                  </Field>
-                ) : null}
-                <div className="space-y-2 rounded-lg border border-panel-border/70 bg-panel-inset p-3 text-sm text-muted-foreground">
-                  {destination?.localPath || localRoot ? (
-                    <p>
-                      {t(destination ? "localPathLabel" : "localRootLabel")}{" "}
-                      <code className="font-mono text-xs break-all text-foreground">
-                        {destination?.localPath ??
-                          `${localRoot}/${form.localFolder.trim() || t("localFolderAuto")}`}
-                      </code>
-                    </p>
-                  ) : null}
-                  <p>{t("localHint")}</p>
-                </div>
-              </>
-            ) : (
-              <RemoteFields
-                preset={preset}
-                form={{ ...form, account }}
-                accountLocked={!!cloudflare?.accountId && !accountEdited}
-                error={error}
-                editing={Boolean(destination)}
-                update={update}
-                applyConnectionString={applyConnectionString}
-              />
-            )}
-
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => onOpenChange(false)}
-                disabled={isPending}
+        ) : newR2 ? (
+          <Tabs defaultValue="connection" className="min-w-0 gap-4">
+            <TabsList aria-label={t("r2Connected.mode")} className="w-full">
+              <TabsTrigger
+                value="connection"
+                className="min-h-9 max-sm:min-h-11"
               >
-                {t("cancel")}
-              </Button>
-              <Button type="submit" loading={isPending}>
-                {isPending
-                  ? destination
-                    ? t("saving")
-                    : t("creating")
-                  : destination
-                    ? t("save")
-                    : preset.kind === "local"
-                      ? t("create")
-                      : t("createAndTest")}
-              </Button>
-            </DialogFooter>
-          </form>
+                <RiFlashlightLine aria-hidden="true" />
+                {t("r2Connected.modeConnection")}
+              </TabsTrigger>
+              <TabsTrigger value="keys" className="min-h-9 max-sm:min-h-11">
+                <RiKey2Line aria-hidden="true" />
+                {t("r2Connected.modeKeys")}
+              </TabsTrigger>
+            </TabsList>
+            <TabsContent
+              value="connection"
+              forceMount
+              className="min-w-0 space-y-4 data-[state=inactive]:hidden"
+            >
+              {connection.isLoading ? (
+                <div role="status" aria-label={t("r2Connected.checking")}>
+                  <Skeleton className="h-32 w-full" />
+                </div>
+              ) : canIssueKey ? (
+                <>
+                  <p className="text-muted-foreground">
+                    {t("r2Connected.tagline")}
+                  </p>
+                  <ConnectedR2Form
+                    org={org}
+                    accountId={cloudflare.accountId}
+                    onCreated={onCreated}
+                    onCancel={() => onOpenChange(false)}
+                  />
+                </>
+              ) : cloudflare ? (
+                <R2AccessNotice org={org} connection={cloudflare} />
+              ) : (
+                <Problem
+                  error={connection.error}
+                  retry={() => void connection.refetch()}
+                  busy={connection.isFetching}
+                />
+              )}
+            </TabsContent>
+            <TabsContent value="keys" className="min-w-0">
+              {destinationForm}
+            </TabsContent>
+          </Tabs>
+        ) : (
+          destinationForm
         )}
       </DialogContent>
     </Dialog>
-  )
-}
-
-function R2ModeTabs({
-  value,
-  onChange,
-}: {
-  value: "connection" | "keys"
-  onChange: (value: "connection" | "keys") => void
-}): React.JSX.Element {
-  const { t } = useTranslation("storage")
-  return (
-    <Tabs
-      value={value}
-      onValueChange={(next) => onChange(next as "connection" | "keys")}
-    >
-      <TabsList aria-label={t("r2Connected.mode")}>
-        <TabsTrigger value="connection">
-          {t("r2Connected.modeConnection")}
-        </TabsTrigger>
-        <TabsTrigger value="keys">{t("r2Connected.modeKeys")}</TabsTrigger>
-      </TabsList>
-    </Tabs>
   )
 }
 

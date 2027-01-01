@@ -22,10 +22,15 @@
 # platform. A descriptor that still declares one of them also had two web tasks
 # by default: it moves to one. A count set later by an operator is kept.
 #
+# The agent reads the installation mode: on a shared server (coexist) its Docker
+# cleanup only removes what belongs to Ploydok. The caller passes the mode kept
+# on the host.
+#
 # The rewrite is idempotent and prints `migrated` when it changed the file.
 set -Eeuo pipefail
 
-descriptor="${1:?usage: migrate-stack-descriptor <docker-stack.yml>}"
+descriptor="${1:?usage: migrate-stack-descriptor <docker-stack.yml> [installation mode]}"
+mode="${2:-}"
 [[ -f "$descriptor" ]] || { echo "missing stack descriptor: $descriptor" >&2; exit 1; }
 legacy_tmpfs='^    tmpfs:[[:space:]]*$'
 legacy_restart='^        condition: on-failure[[:space:]]*$'
@@ -55,8 +60,9 @@ cgroup="$(awk '
   /:\/var\/lib\/ploydok\/host-cgroup:ro$/ { mounted = 1 }
   END { if (data && !mounted) print 1 }
 ' "$descriptor")"
+if grep -q '^      PLOYDOK_INSTALL_MODE:' "$descriptor"; then mode=; fi
 retired="$(grep -E '^  (prometheus|alertmanager|adminer):$' "$descriptor" || true)"
-if [[ -z "$legacy_services$http3$cgroup$retired" ]] && ! grep -qE "$legacy_tmpfs|$legacy_restart|$legacy_probe" "$descriptor"; then exit 0; fi
+if [[ -z "$legacy_services$http3$cgroup$retired$mode" ]] && ! grep -qE "$legacy_tmpfs|$legacy_restart|$legacy_probe" "$descriptor"; then exit 0; fi
 
 tmp="$(mktemp "$(dirname -- "$descriptor")/.migrate-stack.XXXXXX")"
 trap 'rm -f -- "$tmp" "$tmp.awk"' EXIT
@@ -80,7 +86,7 @@ if [[ -n "$retired" ]]; then
   mv -f -- "$tmp.awk" "$tmp"
 fi
 
-awk -v http3="$http3" -v cgroup="$cgroup" '
+awk -v http3="$http3" -v cgroup="$cgroup" -v mode="$mode" '
   function bytes(value,    n, unit) {
     if (!match(value, /^[0-9]+[kKmMgG]?$/)) return ""
     n = value + 0
@@ -161,6 +167,9 @@ awk -v http3="$http3" -v cgroup="$cgroup" '
       if ($0 == "        order: stop-first") $0 = "        order: start-first"
     }
     print
+    if (mode && inServices && svc == "agent" && $0 == "    environment:") {
+      print "      PLOYDOK_INSTALL_MODE: " mode
+    }
     if (cgroup && inServices && svc == "agent" && $0 ~ /^      - .*:\/var\/lib\/ploydok\/host-data:ro$/) {
       print "      - /sys/fs/cgroup:/var/lib/ploydok/host-cgroup:ro"
     }

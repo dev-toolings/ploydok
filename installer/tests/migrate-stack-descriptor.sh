@@ -151,6 +151,17 @@ awk '
 diff -B "$TMP/current.yml" "$TMP/monitoring.yml" || fail "retired services left something behind"
 [[ -z "$(bash "$MIGRATE" "$TMP/monitoring.yml")" ]] || fail "retired services migration must be idempotent"
 
+# A host installed before the agent knew its mode gets it once, in the agent
+# only. An unknown mode or one already present changes nothing.
+grep -v PLOYDOK_INSTALL_MODE "$TMP/current.yml" >"$TMP/mode.yml"
+cp "$TMP/mode.yml" "$TMP/before-mode.yml"
+[[ -z "$(bash "$MIGRATE" "$TMP/mode.yml" "")" ]] || fail "an unknown mode was written"
+[[ "$(bash "$MIGRATE" "$TMP/mode.yml" coexist)" == migrated ]] || fail "installation mode not added"
+[[ "$(diff "$TMP/before-mode.yml" "$TMP/mode.yml" | grep '^[<>]')" == '>       PLOYDOK_INSTALL_MODE: coexist' ]] ||
+  fail "unexpected change besides the installation mode"
+sed -n '/^  agent:$/,/^    volumes:$/p' "$TMP/mode.yml" | grep -q PLOYDOK_INSTALL_MODE || fail "the mode is not on the agent"
+[[ -z "$(bash "$MIGRATE" "$TMP/mode.yml" takeover)" ]] || fail "a known mode was replaced"
+
 # HTTP/3: only a public port 443 gains a UDP entry, once, and never when
 # another program already listens on it.
 mkdir "$TMP/bin"
@@ -178,9 +189,36 @@ echo "migrate-stack-descriptor tests OK"
   printf '  api:\n    tmpfs:\n' >"$work/stack.yml"
   echo 'exit 42' >"$work/helper"
   DRY_RUN=0 PLOYDOK_STACK_MIGRATOR="$work/helper"
+  real_path() { printf '%s%s\n' "$work" "$1"; }
   if migrate_stack_descriptor "$work/stack.yml" 2>/dev/null; then
     echo 'a failed descriptor migration was accepted' >&2
     exit 1
   fi
 )
 echo 'Failed descriptor migration is refused'
+
+# The upgrade reads the mode from the isolation script of the host.
+(
+  source_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  eval "$(sed -n '/^migrate_stack_descriptor() {/,/^}/p' "$source_dir/ploydok-cli")"
+  work="$(mktemp -d)"
+  trap 'rm -rf -- "$work"' EXIT
+  DRY_RUN=0 PLOYDOK_STACK_MIGRATOR="$source_dir/migrate-stack-descriptor"
+  real_path() { printf '%s%s\n' "$work" "$1"; }
+  isolation="$(real_path /usr/local/lib/ploydok/port-isolation.sh)"
+  mkdir -p "$(dirname "$isolation")"
+  for mode in coexist takeover bootstrap-http; do
+    grep -v PLOYDOK_INSTALL_MODE "$source_dir/templates/docker-stack.yml" >"$work/stack.yml"
+    PLOYDOK_MODE="$mode" envsubst '$PLOYDOK_MODE' <"$source_dir/templates/ploydok-port-isolation.sh" >"$isolation"
+    migrate_stack_descriptor "$work/stack.yml" >/dev/null
+    grep -qx "      PLOYDOK_INSTALL_MODE: $mode" "$work/stack.yml" || { echo "mode $mode lost by the upgrade" >&2; exit 1; }
+  done
+  # Without that script the host keeps its cleanup, and the operator is told.
+  rm "$isolation"
+  grep -v PLOYDOK_INSTALL_MODE "$source_dir/templates/docker-stack.yml" >"$work/stack.yml"
+  cp "$work/stack.yml" "$work/before.yml"
+  warning="$(migrate_stack_descriptor "$work/stack.yml" 2>&1)"
+  [[ "$warning" == *'unknown installation mode'* ]] && cmp -s "$work/before.yml" "$work/stack.yml" ||
+    { echo 'an unknown mode must warn and change nothing' >&2; exit 1; }
+)
+echo 'The upgrade keeps the installation mode'

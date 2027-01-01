@@ -1,18 +1,15 @@
 #!/bin/sh
 # Local dev must not outlive a stopped stack.
 #
-# Compose services use restart "no". `docker buildx create` hardcodes
-# unless-stopped, and a Swarm service with replicas=1 is recreated on
-# dockerd start even when Caddy and the API are down. `quiesce` records
+# Compose services use restart "no", but a Swarm service with replicas=1 is
+# recreated on dockerd start even when Caddy and the API are down. `quiesce` records
 # the desired replica count and scales those services to 0. `restore`
 # runs from `make dev`, before the API boots, so the boot reconciler
 # sees the app already live and does not start a second runtime.
-# `buildx-pin` keeps the development builder stopped after a reboot.
 
 set -eu
 
 snapshot="${HOME}/.ploydok-dev/swarm-scale.list"
-builder="${BUILDX_BUILDER:-ploydok-dev}"
 
 is_workload() {
   case "$1" in
@@ -26,10 +23,6 @@ is_replicas() {
     "" | 0 | *[!0-9]*) return 1 ;;
     *) return 0 ;;
   esac
-}
-
-pin_buildx() {
-  docker update --restart=no "buildx_buildkit_${builder}0" >/dev/null 2>&1 || true
 }
 
 quiesce() {
@@ -91,9 +84,8 @@ restore() {
 case "${1:-}" in
   quiesce) quiesce ;;
   restore) restore ;;
-  buildx-pin) pin_buildx ;;
   *)
-    echo "usage: dev-workloads.sh quiesce|restore|buildx-pin" >&2
+    echo "usage: dev-workloads.sh quiesce|restore" >&2
     exit 2
     ;;
 esac

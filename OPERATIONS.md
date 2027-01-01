@@ -454,6 +454,18 @@ database at once and for good. Its backup files stay. When the folder cannot be
 erased, the database stays listed and the deletion can be requested again.
 Folders left by databases deleted with an older version are not removed: compare
 `/var/lib/ploydok/volumes` with the listed databases before erasing one by hand.
+
+On a server shared with other projects (`--mode=coexist`, also the default of
+`--unattended`), the automatic and the manual cleanup only remove stopped
+containers that carry a Ploydok label or belong to the `ploydok` stack, and
+unused images of Ploydok: the applications in its local registry and the
+platform images. They keep public images, the networks and the build cache of
+the Docker engine, because nothing tells who uses them. The BuildKit cache and
+the local registry belong to Ploydok and keep the limits above. The agent reads
+the mode from `PLOYDOK_INSTALL_MODE` in `/opt/ploydok/docker-stack.yml`, which an
+upgrade adds when it is missing. Without it the cleanup covers the whole server,
+and both the upgrade and the agent log a warning.
+
 `PLOYDOK_DOCKER_CLEANUP_ENABLED=off` stops every automatic cleanup. They run by
 default on a server only.
 
@@ -583,7 +595,12 @@ restart or stop removes it when its name and app label match.
 
 Deleting an app first stops its workloads. When Docker does not confirm that
 they are gone, nothing is erased, the app returns to `failed` and the deletion
-can be requested again.
+can be requested again. The agent then erases the volumes of the app, those of
+its Compose file included, unless `dockerCleanup=false` left its workloads
+running. When it cannot, the app also stays in `failed` so that
+the deletion can be requested again. Several apps are deleted at once: two per free CPU, up
+to eight, measured every 15 seconds. A busy or unmeasured host deletes one at a
+time and the others wait.
 
 New custom primary hosts require matching DNS or the application's verified TXT
 ownership proof before route registration and certificate provisioning. A host

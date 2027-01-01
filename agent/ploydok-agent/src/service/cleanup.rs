@@ -17,9 +17,77 @@ use ploydok_proto::agent::{
 };
 use tonic::Status;
 
+use super::storage::{repository, PLATFORM_IMAGES, PROJECT};
 use super::{audit, bollard_err, prune_docker_build_cache};
+use crate::validator::MANAGED_IMAGE_REGISTRIES;
 
 const NOT_UNUSED: &str = "in use or already removed";
+const OFFICIAL_REGISTRY: &str = "ghcr.io/dev-toolings";
+
+/// What the cleanup may touch. Other projects run on a shared host: only what
+/// carries a mark of Ploydok is removed there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CleanupScope {
+    Host,
+    Ploydok,
+}
+
+impl CleanupScope {
+    pub(super) fn from_env() -> Self {
+        let mode = std::env::var("PLOYDOK_INSTALL_MODE").unwrap_or_default();
+        if mode.is_empty() {
+            tracing::warn!(
+                "PLOYDOK_INSTALL_MODE is not set: the Docker cleanup covers the whole host"
+            );
+        }
+        let scope = Self::from_mode(&mode);
+        tracing::info!(%mode, ?scope, "Docker cleanup scope");
+        scope
+    }
+
+    /// A descriptor older than this setting keeps the behaviour it had.
+    fn from_mode(mode: &str) -> Self {
+        match mode {
+            "" | "takeover" | "bootstrap-http" => Self::Host,
+            _ => Self::Ploydok,
+        }
+    }
+
+    fn includes_container(self, container: &ContainerSummary) -> bool {
+        self == Self::Host
+            || container.labels.as_ref().is_some_and(|labels| {
+                labels.keys().any(|key| key.starts_with("ploydok."))
+                    || labels
+                        .get("com.docker.stack.namespace")
+                        .is_some_and(|stack| stack == PROJECT)
+            })
+    }
+
+    /// Removing an image removes all its references, so one foreign reference
+    /// keeps it. An image without any reference has no known owner.
+    pub(super) fn includes_image(self, image: &ImageSummary) -> bool {
+        let references = image_references(image);
+        self == Self::Host
+            || (!references.is_empty() && references.iter().all(|found| is_ploydok_image(found)))
+    }
+
+    /// Networks and the build cache of the Docker engine name no owner.
+    pub(super) fn includes_unmarked(self) -> bool {
+        self == Self::Host
+    }
+}
+
+fn is_ploydok_image(reference: &str) -> bool {
+    let Some((registry, _)) = reference.rsplit_once('/') else {
+        return false;
+    };
+    let name = repository(reference);
+    // Releases before the Adminer service shipped their own Adminer image.
+    let platform = PLATFORM_IMAGES.contains(&name) || name == "ploydok-adminer";
+    let app = name.starts_with("app-") || name.starts_with("preview-app-");
+    (registry == OFFICIAL_REGISTRY && platform)
+        || (MANAGED_IMAGE_REGISTRIES.contains(&registry) && (platform || app))
+}
 
 // API 1.52 changed /system/df to summaries. Keep the item-level contract
 // used to decide which resources can be removed, including on older engines.
@@ -123,7 +191,13 @@ async fn images_in_use(docker: &bollard::Docker) -> Result<HashSet<String>, Stat
 /// Docker's `dangling` network filter only looks at running containers on this
 /// host. It also lists the Swarm routing mesh, the networks of services and
 /// those a stopped database needs to start again.
-pub async fn unused_networks(docker: &bollard::Docker) -> Result<Vec<Network>, Status> {
+pub async fn unused_networks(
+    docker: &bollard::Docker,
+    scope: CleanupScope,
+) -> Result<Vec<Network>, Status> {
+    if !scope.includes_unmarked() {
+        return Ok(Vec::new());
+    }
     let networks = docker
         .list_networks(Some(ListNetworksOptions {
             filters: Some(HashMap::from([(
@@ -191,9 +265,12 @@ fn removable_networks(
         .collect()
 }
 
-pub(super) async fn remove_unused_networks(docker: &bollard::Docker) -> Result<i32, Status> {
+pub(super) async fn remove_unused_networks(
+    docker: &bollard::Docker,
+    scope: CleanupScope,
+) -> Result<i32, Status> {
     let mut deleted = 0;
-    for id in unused_networks(docker)
+    for id in unused_networks(docker, scope)
         .await?
         .into_iter()
         .filter_map(|network| network.id)
@@ -219,7 +296,7 @@ fn starts_again(labels: Option<&HashMap<String, String>>) -> bool {
     })
 }
 
-fn is_removable(container: &ContainerSummary) -> bool {
+fn is_removable(container: &ContainerSummary, scope: CleanupScope) -> bool {
     matches!(
         container.state,
         Some(
@@ -228,9 +305,13 @@ fn is_removable(container: &ContainerSummary) -> bool {
                 | ContainerSummaryStateEnum::DEAD
         )
     ) && !starts_again(container.labels.as_ref())
+        && scope.includes_container(container)
 }
 
-pub(super) async fn remove_stopped_containers(docker: &bollard::Docker) -> Result<i32, Status> {
+pub(super) async fn remove_stopped_containers(
+    docker: &bollard::Docker,
+    scope: CleanupScope,
+) -> Result<i32, Status> {
     let containers = docker
         .list_containers(Some(ListContainersOptions {
             all: true,
@@ -241,7 +322,7 @@ pub(super) async fn remove_stopped_containers(docker: &bollard::Docker) -> Resul
     let mut deleted = 0;
     for id in containers
         .into_iter()
-        .filter(is_removable)
+        .filter(|container| is_removable(container, scope))
         .filter_map(|container| container.id)
     {
         // Never forced: Docker refuses a container started since the listing.
@@ -259,14 +340,19 @@ pub(super) async fn remove_stopped_containers(docker: &bollard::Docker) -> Resul
 
 /// Same scope as the full cleanup: stopped containers that never start again,
 /// images no other container or service uses, unused networks and the build cache. No volumes.
-pub(super) fn candidates(df: &DiskUsage, networks: &[Network]) -> Vec<CleanupCandidate> {
+/// The networks are already limited to the scope.
+pub(super) fn candidates(
+    df: &DiskUsage,
+    networks: &[Network],
+    scope: CleanupScope,
+) -> Vec<CleanupCandidate> {
     let mut found = Vec::new();
     // Image id -> (containers using it, whether one of them stays).
     let mut image_users: HashMap<&str, (Vec<String>, bool)> = HashMap::new();
 
     for container in df.containers.iter().flatten() {
         let id = container.id.clone().unwrap_or_default();
-        let removable = is_removable(container);
+        let removable = is_removable(container, scope);
         if let Some(image_id) = container.image_id.as_deref() {
             let users = image_users.entry(image_id).or_default();
             users.0.push(id.clone());
@@ -291,7 +377,7 @@ pub(super) fn candidates(df: &DiskUsage, networks: &[Network]) -> Vec<CleanupCan
 
     for image in df.images.iter().flatten() {
         let (blocked_by, in_use) = image_users.remove(image.id.as_str()).unwrap_or_default();
-        if in_use || df.service_images.contains(&image.id) {
+        if in_use || df.service_images.contains(&image.id) || !scope.includes_image(image) {
             continue;
         }
         found.push(CleanupCandidate {
@@ -326,7 +412,7 @@ pub(super) fn candidates(df: &DiskUsage, networks: &[Network]) -> Vec<CleanupCan
         .build_cache
         .iter()
         .flatten()
-        .filter(|cache| cache.in_use == Some(false))
+        .filter(|cache| scope.includes_unmarked() && cache.in_use == Some(false))
         .peekable();
     if unused_cache.peek().is_some() {
         found.push(CleanupCandidate {
@@ -403,12 +489,13 @@ async fn remove_images(
     docker: &bollard::Docker,
     df: &DiskUsage,
     ids: Vec<String>,
+    scope: CleanupScope,
 ) -> Result<RemovedImages, Status> {
     let mut removed = RemovedImages::default();
     if ids.is_empty() {
         return Ok(removed);
     }
-    let sizes: HashMap<String, i64> = candidates(df, &[])
+    let sizes: HashMap<String, i64> = candidates(df, &[], scope)
         .into_iter()
         .filter(|item| item.kind == "images")
         .map(|item| (item.id, item.size_bytes))
@@ -433,14 +520,17 @@ async fn remove_images(
 
 /// Docker's own prune also keeps a tag that a container names with the digest
 /// of another image, and ignores services. Returns the count and the bytes.
-pub(super) async fn remove_unused_images(docker: &bollard::Docker) -> Result<(i32, i64), Status> {
+pub(super) async fn remove_unused_images(
+    docker: &bollard::Docker,
+    scope: CleanupScope,
+) -> Result<(i32, i64), Status> {
     let df = disk_usage(docker).await?;
-    let ids = candidates(&df, &[])
+    let ids = candidates(&df, &[], scope)
         .into_iter()
         .filter(|item| item.kind == "images")
         .map(|item| item.id)
         .collect();
-    let removed = remove_images(docker, &df, ids).await?;
+    let removed = remove_images(docker, &df, ids, scope).await?;
     for (id, reason) in &removed.skipped {
         tracing::warn!(%id, %reason, "unused image kept by the cleanup");
     }
@@ -451,10 +541,11 @@ pub(super) async fn remove_unused_images(docker: &bollard::Docker) -> Result<(i3
 pub async fn clean_selected(
     docker: &bollard::Docker,
     request: DockerCleanupSelectedRequest,
+    scope: CleanupScope,
 ) -> Result<DockerCleanupSelectedResponse, Status> {
     let df = disk_usage(docker).await?;
-    let networks = unused_networks(docker).await?;
-    let allowed: HashMap<(String, String), i64> = candidates(&df, &networks)
+    let networks = unused_networks(docker, scope).await?;
+    let allowed: HashMap<(String, String), i64> = candidates(&df, &networks, scope)
         .into_iter()
         .map(|item| ((item.kind, item.id), item.size_bytes))
         .collect();
@@ -487,7 +578,7 @@ pub async fn clean_selected(
         }
     }
 
-    let images = remove_images(docker, &df, request.image_ids).await?;
+    let images = remove_images(docker, &df, request.image_ids, scope).await?;
     cleaned.unused_images_deleted = images.count;
     cleaned.images_space_reclaimed_bytes = images.bytes;
     for (id, reason) in images.skipped {
@@ -505,8 +596,10 @@ pub async fn clean_selected(
         }
     }
 
-    if request.build_cache {
-        match prune_docker_build_cache().await {
+    if request.build_cache && !scope.includes_unmarked() {
+        skip("build_cache", "docker".to_string(), NOT_UNUSED.to_string());
+    } else if request.build_cache {
+        match prune_docker_build_cache(scope).await {
             Ok(bytes) => cleaned.builder_cache_space_reclaimed_bytes = bytes,
             Err(status) => skip(
                 "build_cache",
@@ -663,7 +756,7 @@ mod tests {
             ..Default::default()
         }];
 
-        let found = candidates(&df, &networks);
+        let found = candidates(&df, &networks, CleanupScope::Host);
         let summary: Vec<(&str, &str, i64)> = found
             .iter()
             .map(|item| (item.kind.as_str(), item.name.as_str(), item.size_bytes))
@@ -682,6 +775,114 @@ mod tests {
         );
         assert_eq!(found[0].blocked_by, ["idle"]);
         assert!(found[1].blocked_by.is_empty());
+    }
+
+    #[test]
+    fn only_a_dedicated_server_gives_the_whole_host_to_the_cleanup() {
+        for (mode, scope) in [
+            ("takeover", CleanupScope::Host),
+            ("bootstrap-http", CleanupScope::Host),
+            ("", CleanupScope::Host),
+            ("coexist", CleanupScope::Ploydok),
+            ("development", CleanupScope::Ploydok),
+        ] {
+            assert_eq!(CleanupScope::from_mode(mode), scope, "{mode}");
+        }
+    }
+
+    #[test]
+    fn a_shared_host_only_offers_what_belongs_to_ploydok() {
+        let image = |id: &str, tags: &[&str], digests: &[&str]| {
+            json!({
+                "Id": id, "ParentId": "", "RepoTags": tags, "RepoDigests": digests,
+                "Created": 0, "Size": 10, "SharedSize": 0, "Labels": {}, "Containers": 0
+            })
+        };
+        let stopped = |id: &str, image: &str, labels: serde_json::Value| {
+            json!({ "Id": id, "Names": [format!("/{id}")], "ImageID": image,
+                    "State": "exited", "Labels": labels })
+        };
+        let mut df: DiskUsage = serde_json::from_value(json!({
+            "LayersSize": 0,
+            "Images": [
+                image("own-app", &["127.0.0.1:5000/app-abc:c1"], &[]),
+                image("own-preview", &["127.0.0.1:5000/preview-app-abc:c1"], &[]),
+                // Pulled by digest, or its tag moved to a newer image.
+                image("own-platform", &[], &["127.0.0.1:5000/ploydok-api@sha256:1"]),
+                image("own-official", &["ghcr.io/dev-toolings/ploydok-web:1"], &[]),
+                image("own-held-by-own", &["127.0.0.1:5000/app-held:c1"], &[]),
+                image("own-held-by-foreign", &["127.0.0.1:5000/app-used:c1"], &[]),
+                image("own-scaled", &["127.0.0.1:5000/app-scaled:c1"], &[]),
+                image("own-and-foreign-tag", &["127.0.0.1:5000/app-abc:c2", "shop:1"], &[]),
+                image("foreign-public", &["postgres:16"], &[]),
+                image("foreign-local", &["shop-api:latest"], &[]),
+                image("foreign-registry", &["127.0.0.1:5000/shop:1"], &[]),
+                image("foreign-name", &["docker.io/someone/app-abc:1"], &[]),
+                image("foreign-untagged", &["<none>:<none>"], &["<none>@<none>"]),
+            ],
+            "Containers": [
+                stopped("own-task", "own-held-by-own",
+                    json!({ "ploydok.kind": "app", "com.docker.swarm.task.id": "t1" })),
+                stopped("own-stack", "postgres", json!({ "com.docker.stack.namespace": "ploydok" })),
+                stopped("own-database", "postgres", json!({ "ploydok.kind": "database" })),
+                stopped("foreign", "own-held-by-foreign", json!({ "com.docker.compose.project": "shop" })),
+                stopped("foreign-stack", "shop", json!({ "com.docker.stack.namespace": "shop" })),
+                { "Id": "foreign-bare", "State": "created" },
+            ],
+            "BuildCache": [{ "ID": "a", "InUse": false, "Shared": false, "Size": 40 }],
+        }))
+        .unwrap();
+        df.service_images = HashSet::from(["own-scaled".to_string()]);
+        let offered = |scope| -> HashSet<String> {
+            candidates(&df, &[], scope)
+                .into_iter()
+                .map(|item| item.id)
+                .collect()
+        };
+        let ids =
+            |ids: &[&str]| -> HashSet<String> { ids.iter().map(|id| id.to_string()).collect() };
+
+        let own = ids(&[
+            "own-app",
+            "own-preview",
+            "own-platform",
+            "own-official",
+            "own-held-by-own",
+            "own-task",
+            "own-stack",
+        ]);
+        assert_eq!(offered(CleanupScope::Ploydok), own);
+
+        let foreign = ids(&[
+            "own-held-by-foreign",
+            "own-and-foreign-tag",
+            "foreign-public",
+            "foreign-local",
+            "foreign-registry",
+            "foreign-name",
+            "foreign-untagged",
+            "foreign",
+            "foreign-stack",
+            "foreign-bare",
+            "docker",
+        ]);
+        assert_eq!(offered(CleanupScope::Host), &own | &foreign);
+    }
+
+    /// The address answers nothing: any request to Docker would fail.
+    #[tokio::test]
+    async fn a_shared_host_keeps_its_networks_and_docker_build_cache() {
+        let docker = bollard::Docker::connect_with_http(
+            "http://127.0.0.1:1",
+            1,
+            bollard::API_DEFAULT_VERSION,
+        )
+        .unwrap();
+        let shared = CleanupScope::Ploydok;
+        assert!(unused_networks(&docker, shared).await.unwrap().is_empty());
+        assert_eq!(remove_unused_networks(&docker, shared).await.unwrap(), 0);
+        assert_eq!(prune_docker_build_cache(shared).await.unwrap(), 0);
+        assert!(unused_networks(&docker, CleanupScope::Host).await.is_err());
     }
 
     /// Needs Docker as a Swarm manager and `redis:7-alpine`. Creates and removes
@@ -748,12 +949,12 @@ mod tests {
         let ids = [&old, &new, &by_tag, &pinned, &unpinned].map(String::clone);
         let result = async {
             let df = disk_usage(&docker).await?;
-            let listed: HashSet<String> = candidates(&df, &[])
+            let listed: HashSet<String> = candidates(&df, &[], CleanupScope::Host)
                 .into_iter()
                 .map(|item| item.id)
                 .filter(|id| ids.contains(id))
                 .collect();
-            let removed = remove_images(&docker, &df, ids.to_vec()).await?;
+            let removed = remove_images(&docker, &df, ids.to_vec(), CleanupScope::Host).await?;
             Ok::<_, Status>((listed, removed))
         }
         .await;

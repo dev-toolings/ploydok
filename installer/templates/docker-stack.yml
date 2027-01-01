@@ -142,6 +142,7 @@ services:
       PLOYDOK_AGENT_PKI_DIR: /var/lib/ploydok/pki
       PLOYDOK_VALIDATOR_CONFIG: /etc/ploydok/validator.toml
       PLOYDOK_HOST_STATS_PATH: /var/lib/ploydok/host-data
+      PLOYDOK_INSTALL_MODE: ${PLOYDOK_MODE}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${PLOYDOK_DATA_DIR}/agent:/run/ploydok

@@ -135,6 +135,12 @@ export function pickComposeEntrypoint(
   return null
 }
 
+/** Swarm names and volume paths of a Compose app derive from this token, and the
+ * agent checks it before erasing them: never change it. */
+export function composeAppKindToken(app: { id: string; slug: string }): string {
+  return `${app.slug}-${app.id}`.replace(/[^a-z0-9-]+/gi, "-")
+}
+
 export function composeSwarmPrefix(kindToken: string): string {
   return `tmp-${kindToken}`
 }

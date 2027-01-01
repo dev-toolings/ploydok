@@ -51,7 +51,7 @@ import { classifyAppDomainWithInstanceBase } from "../domains/app-domain.js"
 import { PLANS } from "@ploydok/shared"
 import type { PlanName } from "@ploydok/shared"
 import { healthcheckTest } from "./healthcheck-shell.js"
-import { stopContainer } from "./runner.js"
+import { stopContainer, stoppedUnlessDeleting } from "./runner.js"
 import {
   currentDeployLease,
   currentDeployLeaseCondition,
@@ -1084,7 +1084,7 @@ export async function stopSwarmApp(appId: string, db: Db) {
       await db
         .update(apps)
         .set({
-          status: "stopped",
+          status: stoppedUnlessDeleting,
           swarm_service_name: null,
           swarm_service_names: null,
           container_id: null,

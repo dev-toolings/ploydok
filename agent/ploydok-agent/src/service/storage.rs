@@ -17,13 +17,13 @@ use tonic::Status;
 use super::bollard_err;
 use super::cleanup::DiskUsage;
 
-const PROJECT: &str = "ploydok";
+pub(super) const PROJECT: &str = "ploydok";
 /// Data of the managed databases and services, one folder each.
 const DATA_ROOT: &str = "/var/lib/ploydok/volumes";
 const APP_VOLUMES_ROOT: &str = "/var/lib/ploydok/app-volumes";
 /// The cgroup tree of the host, mounted read-only.
 const HOST_CGROUP: &str = "/var/lib/ploydok/host-cgroup";
-const PLATFORM_IMAGES: [&str; 4] = [
+pub(super) const PLATFORM_IMAGES: [&str; 4] = [
     "ploydok-api",
     "ploydok-web",
     "ploydok-agent",
@@ -60,7 +60,7 @@ fn container_owner(container: &ContainerSummary) -> Option<Owner> {
 }
 
 /// Repository name without registry, tag or digest.
-fn repository(reference: &str) -> &str {
+pub(super) fn repository(reference: &str) -> &str {
     let name = reference.rsplit('/').next().unwrap_or(reference);
     name.split(['@', ':']).next().unwrap_or(name)
 }

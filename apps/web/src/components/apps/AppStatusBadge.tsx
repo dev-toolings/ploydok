@@ -51,6 +51,11 @@ const STATUS_STYLE: Record<
   },
 }
 
+const DELETION_QUEUED_STYLE = {
+  className: "bg-warn-100 dark:bg-[#432004]/60 text-warn-700 dark:text-[#fdc700]",
+  pulse: false,
+}
+
 function statusLabel(status: AppStatus, t: TFunction<"apps">): string {
   const key = `status.${status}` as const
   return t(key)
@@ -81,6 +86,8 @@ interface AppStatusBadgeProps {
   health?: Health | null
   /** Health is still being fetched: hold its place next to a running app. */
   healthLoading?: boolean
+  /** The app waits for the worker to finish the deletions before it. */
+  deletionQueued?: boolean
   className?: string
 }
 
@@ -124,13 +131,20 @@ export function AppStatusBadge({
   status,
   health,
   healthLoading = false,
+  deletionQueued = false,
   className,
 }: AppStatusBadgeProps): React.JSX.Element {
   const { t } = useTranslation("apps")
-  const style = STATUS_STYLE[status] ?? STATUS_STYLE.pending
-  const label = statusLabel(status, t)
-  const healthStyle = health ? HEALTH_STYLE[health] : null
-  const healthLabel = health ? t(`status.${health}`) : null
+  const deleting = status === "deleting"
+  const queued = deleting && deletionQueued
+  const style = queued
+    ? DELETION_QUEUED_STYLE
+    : (STATUS_STYLE[status] ?? STATUS_STYLE.pending)
+  const label = queued ? t("status.deletionQueued") : statusLabel(status, t)
+  // Containers still answer while an app is deleted: that says nothing useful.
+  const shownHealth = deleting ? null : health
+  const healthStyle = shownHealth ? HEALTH_STYLE[shownHealth] : null
+  const healthLabel = shownHealth ? t(`status.${shownHealth}`) : null
 
   return (
     <span

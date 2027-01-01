@@ -1088,6 +1088,24 @@ export interface ServicePurgeResponse {
   removedImages: string[];
 }
 
+/**
+ * Erases the volumes a deleted app leaves on the host, or one of its volumes.
+ * Refused while a running container mounts them. Repeating it is safe.
+ */
+export interface AppPurgeRequest {
+  appId: string;
+  /** Only this volume. Empty: every volume of the app. */
+  volumeId: string;
+  /**
+   * Name of the directory that holds the volumes of its Compose file. The agent
+   * knows the volume roots of its host, and checks that the name is this app's.
+   */
+  composeDirectory: string;
+}
+
+export interface AppPurgeResponse {
+}
+
 export interface SwarmTaskSnapshot {
   id: string;
   serviceName: string;
@@ -13127,6 +13145,153 @@ export const ServicePurgeResponse: MessageFns<ServicePurgeResponse> = {
   },
 };
 
+function createBaseAppPurgeRequest(): AppPurgeRequest {
+  return { appId: "", volumeId: "", composeDirectory: "" };
+}
+
+export const AppPurgeRequest: MessageFns<AppPurgeRequest> = {
+  encode(message: AppPurgeRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.appId !== "") {
+      writer.uint32(10).string(message.appId);
+    }
+    if (message.volumeId !== "") {
+      writer.uint32(18).string(message.volumeId);
+    }
+    if (message.composeDirectory !== "") {
+      writer.uint32(26).string(message.composeDirectory);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): AppPurgeRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseAppPurgeRequest();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.appId = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.volumeId = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.composeDirectory = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): AppPurgeRequest {
+    return {
+      appId: isSet(object.appId)
+        ? globalThis.String(object.appId)
+        : isSet(object.app_id)
+        ? globalThis.String(object.app_id)
+        : "",
+      volumeId: isSet(object.volumeId)
+        ? globalThis.String(object.volumeId)
+        : isSet(object.volume_id)
+        ? globalThis.String(object.volume_id)
+        : "",
+      composeDirectory: isSet(object.composeDirectory)
+        ? globalThis.String(object.composeDirectory)
+        : isSet(object.compose_directory)
+        ? globalThis.String(object.compose_directory)
+        : "",
+    };
+  },
+
+  toJSON(message: AppPurgeRequest): unknown {
+    const obj: any = {};
+    if (message.appId !== "") {
+      obj.appId = message.appId;
+    }
+    if (message.volumeId !== "") {
+      obj.volumeId = message.volumeId;
+    }
+    if (message.composeDirectory !== "") {
+      obj.composeDirectory = message.composeDirectory;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<AppPurgeRequest>): AppPurgeRequest {
+    return AppPurgeRequest.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<AppPurgeRequest>): AppPurgeRequest {
+    const message = createBaseAppPurgeRequest();
+    message.appId = object.appId ?? "";
+    message.volumeId = object.volumeId ?? "";
+    message.composeDirectory = object.composeDirectory ?? "";
+    return message;
+  },
+};
+
+function createBaseAppPurgeResponse(): AppPurgeResponse {
+  return {};
+}
+
+export const AppPurgeResponse: MessageFns<AppPurgeResponse> = {
+  encode(_: AppPurgeResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): AppPurgeResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseAppPurgeResponse();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(_: any): AppPurgeResponse {
+    return {};
+  },
+
+  toJSON(_: AppPurgeResponse): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create(base?: DeepPartial<AppPurgeResponse>): AppPurgeResponse {
+    return AppPurgeResponse.fromPartial(base ?? {});
+  },
+  fromPartial(_: DeepPartial<AppPurgeResponse>): AppPurgeResponse {
+    const message = createBaseAppPurgeResponse();
+    return message;
+  },
+};
+
 function createBaseSwarmTaskSnapshot(): SwarmTaskSnapshot {
   return {
     id: "",
@@ -14718,6 +14883,15 @@ export const AgentService = {
       Buffer.from(ServicePurgeResponse.encode(value).finish()),
     responseDeserialize: (value: Buffer): ServicePurgeResponse => ServicePurgeResponse.decode(value),
   },
+  appPurge: {
+    path: "/ploydok.agent.v1.Agent/AppPurge" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: AppPurgeRequest): Buffer => Buffer.from(AppPurgeRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): AppPurgeRequest => AppPurgeRequest.decode(value),
+    responseSerialize: (value: AppPurgeResponse): Buffer => Buffer.from(AppPurgeResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): AppPurgeResponse => AppPurgeResponse.decode(value),
+  },
   listServiceTasks: {
     path: "/ploydok.agent.v1.Agent/ListServiceTasks" as const,
     requestStream: false as const,
@@ -14806,6 +14980,7 @@ export interface AgentServer extends UntypedServiceImplementation {
   serviceRollback: handleUnaryCall<ServiceRollbackRequest, ServiceRollbackResponse>;
   serviceRemove: handleUnaryCall<ServiceRemoveRequest, ServiceRemoveResponse>;
   servicePurge: handleUnaryCall<ServicePurgeRequest, ServicePurgeResponse>;
+  appPurge: handleUnaryCall<AppPurgeRequest, AppPurgeResponse>;
   listServiceTasks: handleUnaryCall<ListServiceTasksRequest, ListServiceTasksResponse>;
   /** Audit log signing */
   signAuditEntry: handleUnaryCall<SignAuditEntryRequest, SignAuditEntryResponse>;
@@ -15353,6 +15528,21 @@ export interface AgentClient extends Client {
     metadata: Metadata,
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: ServicePurgeResponse) => void,
+  ): ClientUnaryCall;
+  appPurge(
+    request: AppPurgeRequest,
+    callback: (error: ServiceError | null, response: AppPurgeResponse) => void,
+  ): ClientUnaryCall;
+  appPurge(
+    request: AppPurgeRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: AppPurgeResponse) => void,
+  ): ClientUnaryCall;
+  appPurge(
+    request: AppPurgeRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: AppPurgeResponse) => void,
   ): ClientUnaryCall;
   listServiceTasks(
     request: ListServiceTasksRequest,

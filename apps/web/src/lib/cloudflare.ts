@@ -50,7 +50,7 @@ export function useZones(org: string, enabled: boolean) {
   })
 }
 
-export function useCloudflareApplications(org: string) {
+export function useCloudflareApplications(org: string, enabled: boolean) {
   return useQuery({
     queryKey: [...key(org), "applications"],
     queryFn: async () =>
@@ -59,6 +59,7 @@ export function useCloudflareApplications(org: string) {
           base(org) + "/applications"
         )
       ).applications,
+    enabled,
     retry: false,
   })
 }

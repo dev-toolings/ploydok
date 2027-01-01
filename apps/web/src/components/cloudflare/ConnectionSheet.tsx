@@ -234,7 +234,6 @@ function DisconnectSection({
 export function ConnectionSheet({
   org,
   connection,
-  refused,
   zones,
   open,
   onOpenChange,
@@ -244,8 +243,6 @@ export function ConnectionSheet({
 }: {
   org: string
   connection: CloudflareConnection
-  /** Cloudflare refuses the OAuth application: no access can be requested. */
-  refused: boolean
   zones: Array<CloudflareZone>
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -257,7 +254,7 @@ export function ConnectionSheet({
   const { t } = useTranslation("cloudflare")
   const { client, oauth } = connection
   const active = oauth?.status === "active"
-  const canAuthorize = !refused && client.configured
+  const canAuthorize = client.configured
   const showAccess = canAuthorize && (requested || oauth?.status === "expired")
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -297,26 +294,20 @@ export function ConnectionSheet({
             value="account"
             className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-1"
           >
-            {(refused || (!client.configured && oauth)) && (
+            {!client.configured && oauth && (
               <div className="space-y-3 rounded-2xl bg-panel p-4">
                 <p className="font-medium">{t("client.instanceTitle")}</p>
                 <p className="text-muted-foreground">
-                  {refused
-                    ? t(
-                        client.canManage
-                          ? "client.refused"
-                          : "client.refusedWait"
-                      )
-                    : t(
-                        client.canManage
-                          ? "welcome.next.prepare"
-                          : "welcome.next.wait"
-                      )}
+                  {t(
+                    client.canManage
+                      ? "welcome.next.prepare"
+                      : "welcome.next.wait"
+                  )}
                 </p>
                 {client.canManage && (
-                  <OAuthClientDialog repair={refused}>
+                  <OAuthClientDialog>
                     <Button type="button" className="max-sm:min-h-11">
-                      {t(refused ? "client.repair" : "welcome.prepare")}
+                      {t("welcome.prepare")}
                     </Button>
                   </OAuthClientDialog>
                 )}

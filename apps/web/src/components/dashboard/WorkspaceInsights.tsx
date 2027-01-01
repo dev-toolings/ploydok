@@ -439,7 +439,10 @@ export function AppsShowcaseCard({
                       {app.branch ?? app.imageRef ?? "–"}
                     </span>
                   </span>
-                  <AppStatusBadge status={app.runtimeStatus} />
+                  <AppStatusBadge
+                    status={app.runtimeStatus}
+                    deletionQueued={app.deletionQueued}
+                  />
                 </span>
               </Link>
             </li>

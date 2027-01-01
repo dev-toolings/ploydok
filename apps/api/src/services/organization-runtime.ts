@@ -22,7 +22,7 @@ export async function removeOrganizationRuntime(
   userId: string
 ): Promise<() => Promise<void>> {
   const agent = getSharedAgent()
-  const purgeAppIds: string[] = []
+  const purgeApps: Array<{ id: string; slug: string }> = []
   const eraseServices: Array<() => Promise<void>> = []
   const eraseDatabases: Array<() => Promise<void>> = []
   const appIds = db
@@ -45,12 +45,16 @@ export async function removeOrganizationRuntime(
   for (const preview of previews) {
     await removePreviewRuntime(preview.appId, preview.pr, preview.container)
   }
-  for (const { id } of await appIds) {
-    const result = await removeAppRuntime(db, { appId: id }, true)
+  const projectApps = await db
+    .select({ id: apps.id, slug: apps.slug })
+    .from(apps)
+    .where(eq(apps.project_id, projectId))
+  for (const app of projectApps) {
+    const result = await removeAppRuntime(db, { appId: app.id }, true)
     const failed = failedDeleteSteps(result)
     if (failed.length)
       throw new Error(`Application cleanup incomplete: ${failed.join(", ")}`)
-    purgeAppIds.push(id)
+    purgeApps.push(app)
   }
   const serviceIds = await db
     .select({ id: services.id })
@@ -75,8 +79,9 @@ export async function removeOrganizationRuntime(
   return async () => {
     for (const erase of eraseServices) await erase()
     for (const erase of eraseDatabases) await erase()
-    for (const id of purgeAppIds) {
-      const failed = Object.entries(await purgeAppStorage(id))
+    // The rows are gone by now: the slug names the Compose volume directory.
+    for (const app of purgeApps) {
+      const failed = Object.entries(await purgeAppStorage(app))
         .filter(([, step]) => !step.ok)
         .map(([name]) => name)
       if (failed.length)

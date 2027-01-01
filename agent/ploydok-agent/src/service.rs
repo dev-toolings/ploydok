@@ -59,29 +59,30 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
 use ploydok_proto::agent::{
-    agent_server::Agent, exec_frame, restore_chunk, BuildCachePruneRequest,
-    BuildCachePruneResponse, BuildProgress, CleanupInventory, ContainerCreateRequest,
-    ContainerCreateResponse, ContainerLogsRequest, ContainerRemoveRequest, ContainerRemoveResponse,
-    ContainerStartRequest, ContainerStartResponse, ContainerStatsRequest, ContainerStopRequest,
-    ContainerStopResponse, DiskUsageCategory, DiskUsageConsumer, DockerCleanupRequest,
-    DockerCleanupResponse, DockerCleanupSelectedRequest, DockerCleanupSelectedResponse, DumpChunk,
-    DumpRequest, ExecFrame, GetAuditPubkeyRequest, GetAuditPubkeyResponse, HostStatsRequest,
-    HostStatsResponse, ImageBuildRequest, ImageDfRequest, ImageDfResponse, ImagePruneRequest,
-    ImagePruneResponse, ImagePullRequest, ImagePushRequest, ImagePushResponse, ImageRemoveRequest,
-    ImageRemoveResponse, InspectContainerHealthRequest, InspectContainerHealthResponse,
-    ListContainerFilesRequest, ListContainerFilesResponse, ListContainersRequest,
-    ListContainersResponse, ListServiceTasksRequest, ListServiceTasksResponse, LogLine,
-    NetworkConnectRequest, NetworkConnectResponse, NetworkCreateRequest, NetworkCreateResponse,
-    NetworkDisconnectRequest, NetworkDisconnectResponse, NetworkRemoveRequest,
-    NetworkRemoveResponse, PingContainerRequest, PingContainerResponse, PullProgress,
-    ReadContainerFileRequest, ReadContainerFileResponse, RegistryGarbageCollectRequest,
-    RegistryGarbageCollectResponse, RegistryImageDigestRequest, RegistryImageDigestResponse,
-    RestoreChunk, RestoreResult, ServiceCreateRequest, ServiceCreateResponse, ServicePurgeRequest,
-    ServicePurgeResponse, ServiceRemoveRequest, ServiceRemoveResponse, ServiceRollbackRequest,
-    ServiceRollbackResponse, ServiceScaleRequest, ServiceScaleResponse, ServiceUpdateImageRequest,
-    ServiceUpdateImageResponse, SignAuditEntryRequest, SignAuditEntryResponse, StatsFrame,
-    StorageUsage, SwarmEnsureSingleNodeRequest, SwarmEnsureSingleNodeResponse, SwarmInfoRequest,
-    SwarmInfoResponse, SwarmServiceSpec, SwarmTaskSnapshot,
+    agent_server::Agent, exec_frame, restore_chunk, AppPurgeRequest, AppPurgeResponse,
+    BuildCachePruneRequest, BuildCachePruneResponse, BuildProgress, CleanupInventory,
+    ContainerCreateRequest, ContainerCreateResponse, ContainerLogsRequest, ContainerRemoveRequest,
+    ContainerRemoveResponse, ContainerStartRequest, ContainerStartResponse, ContainerStatsRequest,
+    ContainerStopRequest, ContainerStopResponse, DiskUsageCategory, DiskUsageConsumer,
+    DockerCleanupRequest, DockerCleanupResponse, DockerCleanupSelectedRequest,
+    DockerCleanupSelectedResponse, DumpChunk, DumpRequest, ExecFrame, GetAuditPubkeyRequest,
+    GetAuditPubkeyResponse, HostStatsRequest, HostStatsResponse, ImageBuildRequest, ImageDfRequest,
+    ImageDfResponse, ImagePruneRequest, ImagePruneResponse, ImagePullRequest, ImagePushRequest,
+    ImagePushResponse, ImageRemoveRequest, ImageRemoveResponse, InspectContainerHealthRequest,
+    InspectContainerHealthResponse, ListContainerFilesRequest, ListContainerFilesResponse,
+    ListContainersRequest, ListContainersResponse, ListServiceTasksRequest,
+    ListServiceTasksResponse, LogLine, NetworkConnectRequest, NetworkConnectResponse,
+    NetworkCreateRequest, NetworkCreateResponse, NetworkDisconnectRequest,
+    NetworkDisconnectResponse, NetworkRemoveRequest, NetworkRemoveResponse, PingContainerRequest,
+    PingContainerResponse, PullProgress, ReadContainerFileRequest, ReadContainerFileResponse,
+    RegistryGarbageCollectRequest, RegistryGarbageCollectResponse, RegistryImageDigestRequest,
+    RegistryImageDigestResponse, RestoreChunk, RestoreResult, ServiceCreateRequest,
+    ServiceCreateResponse, ServicePurgeRequest, ServicePurgeResponse, ServiceRemoveRequest,
+    ServiceRemoveResponse, ServiceRollbackRequest, ServiceRollbackResponse, ServiceScaleRequest,
+    ServiceScaleResponse, ServiceUpdateImageRequest, ServiceUpdateImageResponse,
+    SignAuditEntryRequest, SignAuditEntryResponse, StatsFrame, StorageUsage, SwarmEnsureSingleNodeRequest,
+    SwarmEnsureSingleNodeResponse, SwarmInfoRequest, SwarmInfoResponse, SwarmServiceSpec,
+    SwarmTaskSnapshot,
 };
 
 use crate::audit::{audit, audit_with_client, client_identity_from_request};
@@ -99,6 +100,7 @@ use monitor::Monitor;
 
 pub mod caddy_runtime;
 mod cleanup;
+use cleanup::CleanupScope;
 mod compose_runtime;
 mod container_files;
 mod db_transfer;
@@ -797,8 +799,12 @@ mod rollout_spec_tests {
 
 /// Docker Engine's build prune API is used directly because bollard does not
 /// expose the full builder-prune option set. `all=1` is fixed here rather than
-/// supplied by callers; it never addresses volumes.
-async fn prune_docker_build_cache() -> Result<i64, Status> {
+/// supplied by callers; it never addresses volumes. This cache names no owner,
+/// so a shared host keeps it.
+async fn prune_docker_build_cache(scope: CleanupScope) -> Result<i64, Status> {
+    if !scope.includes_unmarked() {
+        return Ok(0);
+    }
     let output = docker_socket_post("/build/prune?all=1", "{}").await?;
     let response_body = output
         .split_once("\r\n\r\n")
@@ -853,6 +859,7 @@ pub struct AgentService {
     monitor: Arc<Monitor>,
     host_sampler: Arc<crate::host_stats::HostSampler>,
     memory_split: Arc<storage::MemorySplit>,
+    cleanup_scope: CleanupScope,
     /// Audit log signer (Ed25519, persistent key).
     audit_signer: Arc<AuditSigner>,
 }
@@ -876,6 +883,7 @@ impl AgentService {
             audit_signer,
             host_sampler,
             memory_split: Arc::default(),
+            cleanup_scope: CleanupScope::from_env(),
         }
     }
 
@@ -1594,14 +1602,14 @@ impl Agent for AgentService {
             .inspect_err(|error| tracing::warn!(%error, "registry size unavailable"))
             .ok();
         // The disk measurements stay available when networks cannot be listed.
-        let networks = cleanup::unused_networks(&self.docker)
+        let networks = cleanup::unused_networks(&self.docker, self.cleanup_scope)
             .await
             .unwrap_or_else(|error| {
                 tracing::warn!(%error, "unused networks unavailable");
                 Vec::new()
             });
         let cleanup_inventory = CleanupInventory {
-            candidates: cleanup::candidates(&df, &networks),
+            candidates: cleanup::candidates(&df, &networks, self.cleanup_scope),
         };
 
         let mut categories = Vec::new();
@@ -1615,7 +1623,7 @@ impl Agent for AgentService {
                 } else {
                     0
                 };
-                if image.containers == 0 {
+                if image.containers == 0 && self.cleanup_scope.includes_image(image) {
                     cleanup_reclaimable_bytes =
                         cleanup_reclaimable_bytes.saturating_add(exclusive_size);
                 }
@@ -1702,7 +1710,7 @@ impl Agent for AgentService {
                 .filter(|cache| cache.shared == Some(false))
             {
                 let size = cache.size.unwrap_or(0).max(0);
-                if cache.in_use == Some(false) {
+                if cache.in_use == Some(false) && self.cleanup_scope.includes_unmarked() {
                     cleanup_reclaimable_bytes = cleanup_reclaimable_bytes.saturating_add(size);
                 }
                 top_consumers.push(DiskUsageConsumer {
@@ -1754,6 +1762,10 @@ impl Agent for AgentService {
     ) -> Result<Response<ImagePruneResponse>, Status> {
         let req = request.into_inner();
         self.validator.validate_image_prune(&req).map_err(|e| *e)?;
+        // An untagged image names no owner. DockerCleanup removes Ploydok's own.
+        if !self.cleanup_scope.includes_unmarked() {
+            return Ok(Response::new(ImagePruneResponse::default()));
+        }
         let mut filters: HashMap<String, Vec<String>> = HashMap::new();
         filters.insert("dangling".to_string(), vec!["true".to_string()]);
         filters.insert("until".to_string(), vec![req.until_unix.to_string()]);
@@ -1886,6 +1898,9 @@ impl Agent for AgentService {
         self.validator
             .validate_build_cache_prune(&req)
             .map_err(|e| *e)?;
+        if !self.cleanup_scope.includes_unmarked() {
+            return Ok(Response::new(BuildCachePruneResponse::default()));
+        }
         let mut query = Vec::new();
         let filters = format!(r#"{{"until":["{}"]}}"#, req.until_unix);
         query.push(format!("filters={}", percent_encode_query(&filters)));
@@ -1913,19 +1928,22 @@ impl Agent for AgentService {
     //
     // Fixed policy, deliberately not a generic Docker command endpoint. Images
     // of a container, running or kept stopped, and of a Swarm service stay;
-    // volumes are never passed to any prune operation.
+    // volumes are never passed to any prune operation. On a shared host only what
+    // belongs to Ploydok is removed (see CleanupScope).
     async fn docker_cleanup(
         &self,
         _request: Request<DockerCleanupRequest>,
     ) -> Result<Response<DockerCleanupResponse>, Status> {
-        let stopped_containers_deleted = cleanup::remove_stopped_containers(&self.docker).await?;
+        let stopped_containers_deleted =
+            cleanup::remove_stopped_containers(&self.docker, self.cleanup_scope).await?;
 
         let (unused_images_deleted, images_space_reclaimed_bytes) =
-            cleanup::remove_unused_images(&self.docker).await?;
+            cleanup::remove_unused_images(&self.docker, self.cleanup_scope).await?;
 
-        let builder_reclaimed = prune_docker_build_cache().await?;
+        let builder_reclaimed = prune_docker_build_cache(self.cleanup_scope).await?;
 
-        let unused_networks_deleted = cleanup::remove_unused_networks(&self.docker).await?;
+        let unused_networks_deleted =
+            cleanup::remove_unused_networks(&self.docker, self.cleanup_scope).await?;
 
         audit(
             "docker_cleanup",
@@ -1945,7 +1963,7 @@ impl Agent for AgentService {
         &self,
         request: Request<DockerCleanupSelectedRequest>,
     ) -> Result<Response<DockerCleanupSelectedResponse>, Status> {
-        cleanup::clean_selected(&self.docker, request.into_inner())
+        cleanup::clean_selected(&self.docker, request.into_inner(), self.cleanup_scope)
             .await
             .map(Response::new)
     }
@@ -2991,6 +3009,22 @@ impl Agent for AgentService {
         }))
     }
 
+    async fn app_purge(
+        &self,
+        request: Request<AppPurgeRequest>,
+    ) -> Result<Response<AppPurgeResponse>, Status> {
+        let req = request.into_inner();
+        let targets = self.validator.resolve_app_purge(&req).map_err(|e| *e)?;
+        let result = purge::run_app(&self.docker, &targets).await;
+        audit(
+            "app_purge",
+            &req.app_id,
+            result.as_ref().map(|_| ()).map_err(|e| e.message()),
+        );
+        result?;
+        Ok(Response::new(AppPurgeResponse {}))
+    }
+
     async fn list_service_tasks(
         &self,
         request: Request<ListServiceTasksRequest>,
@@ -3705,8 +3739,26 @@ mod cold_image_tests {
             audit_signer: AuditSigner::bootstrap(dir.path()).expect("signer"),
             host_sampler: crate::host_stats::HostSampler::new(),
             memory_split: Arc::default(),
+            cleanup_scope: CleanupScope::Ploydok,
         };
         (service, server, dir)
+    }
+
+    /// The mock answers no request: a prune sent to Docker would fail.
+    #[tokio::test]
+    async fn a_shared_host_ignores_the_host_wide_prunes() {
+        let (service, server, _dir) = mock_docker(vec![]).await;
+        let images = service
+            .image_prune(Request::new(ImagePruneRequest::default()))
+            .await
+            .expect("image prune");
+        assert_eq!(images.into_inner().images_deleted, 0);
+        let cache = service
+            .build_cache_prune(Request::new(BuildCachePruneRequest::default()))
+            .await
+            .expect("build cache prune");
+        assert_eq!(cache.into_inner().space_reclaimed_bytes, 0);
+        server.await.expect("mock Docker");
     }
 
     #[tokio::test]

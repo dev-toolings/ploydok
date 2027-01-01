@@ -28,6 +28,8 @@ export interface AppListItem {
   name: string
   slug: string
   status: AppStatus
+  /** Deleting, but the worker has not reached this app yet. */
+  deletionQueued?: boolean
   branch?: string
   domain?: string
   publicUrl?: string

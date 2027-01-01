@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! What a deleted marketplace service or managed database leaves on the host.
+//! What a deleted app, marketplace service or managed database leaves on the host.
 
 use std::collections::{HashMap, HashSet};
 
@@ -17,6 +17,7 @@ use ploydok_proto::agent::ServicePurgeRequest;
 use tonic::Status;
 
 use super::bollard_err;
+use crate::validator::PurgeTarget;
 
 /// Id of the container this process runs in, if any. Docker mounts files such
 /// as `/etc/hostname` from a directory named after it.
@@ -29,12 +30,12 @@ fn own_container(mountinfo: &str) -> Option<&str> {
 
 /// Paths are those of the Docker host, which the agent may not see itself. Its
 /// own image is present and has `rm`, unlike the image of the service.
-async fn erase_directory(docker: &Docker, path: &str) -> Result<(), Status> {
+async fn erase_directory(docker: &Docker, root: &str, path: &str) -> Result<(), Status> {
     let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
     let Some(id) = own_container(&mountinfo) else {
         return match tokio::fs::remove_dir_all(path).await {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(Status::internal(format!("service data removal: {e}")))
+                Err(Status::internal(format!("data removal: {e}")))
             }
             _ => Ok(()),
         };
@@ -45,14 +46,23 @@ async fn erase_directory(docker: &Docker, path: &str) -> Result<(), Status> {
         .map_err(|e| bollard_err("inspect agent container", e))?
         .image
         .ok_or_else(|| Status::internal("agent image is unknown"))?;
-    erase_with(docker, &image, path).await
+    erase_with(docker, &image, root, path).await
 }
 
-async fn erase_with(docker: &Docker, image: &str, path: &str) -> Result<(), Status> {
-    let (parent, name) = path
-        .rsplit_once('/')
-        .filter(|(parent, name)| !parent.is_empty() && !matches!(*name, "" | "." | ".."))
-        .ok_or_else(|| Status::invalid_argument("invalid service directory"))?;
+/// The parent of a directory, for a purge that erases the whole directory.
+fn parent_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+/// `root` is mounted as it is: Docker would create it if it were missing.
+async fn erase_with(docker: &Docker, image: &str, root: &str, path: &str) -> Result<(), Status> {
+    let name = path
+        .strip_prefix(root)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .filter(|name| {
+            !root.is_empty() && name.split('/').all(|part| !matches!(part, "" | "." | ".."))
+        })
+        .ok_or_else(|| Status::invalid_argument("invalid directory"))?;
     let helper = docker
         .create_container(
             None,
@@ -71,7 +81,7 @@ async fn erase_with(docker: &Docker, image: &str, path: &str) -> Result<(), Stat
                     "service-purge".into(),
                 )])),
                 host_config: Some(HostConfig {
-                    binds: Some(vec![format!("{parent}:/purge")]),
+                    binds: Some(vec![format!("{root}:/purge")]),
                     network_mode: Some("none".into()),
                     ..Default::default()
                 }),
@@ -79,19 +89,19 @@ async fn erase_with(docker: &Docker, image: &str, path: &str) -> Result<(), Stat
             },
         )
         .await
-        .map_err(|e| bollard_err("service purge helper", e))?;
+        .map_err(|e| bollard_err("purge helper", e))?;
     let result = async {
         docker
             .start_container(&helper.id, None::<StartContainerOptions>)
             .await
-            .map_err(|e| bollard_err("service purge start", e))?;
+            .map_err(|e| bollard_err("purge start", e))?;
         // A non-zero exit code is an error of the stream.
         docker
             .wait_container(&helper.id, None::<WaitContainerOptions>)
             .next()
             .await
-            .ok_or_else(|| Status::internal("service data removal did not finish"))?
-            .map_err(|e| Status::internal(format!("service data removal failed: {e}")))?;
+            .ok_or_else(|| Status::internal("data removal did not finish"))?
+            .map_err(|e| Status::internal(format!("data removal failed: {e}")))?;
         Ok(())
     }
     .await;
@@ -106,7 +116,7 @@ async fn erase_with(docker: &Docker, image: &str, path: &str) -> Result<(), Stat
         )
         .await;
     if let Err(e) = removed {
-        tracing::warn!(error = %e, "service purge helper left behind");
+        tracing::warn!(error = %e, "purge helper left behind");
     }
     result
 }
@@ -191,7 +201,12 @@ async fn run_database(
     if let Some(reason) = database_in_use(&containers, request) {
         return Err(Status::failed_precondition(reason));
     }
-    erase_directory(docker, &request.volume_root).await?;
+    erase_directory(
+        docker,
+        parent_of(&request.volume_root),
+        &request.volume_root,
+    )
+    .await?;
     remove_unused_images(docker, &request.images).await
 }
 
@@ -217,8 +232,33 @@ pub(super) async fn run(
             "the service still has running containers",
         ));
     }
-    erase_directory(docker, &request.volume_root).await?;
+    let root = parent_of(&request.volume_root);
+    erase_directory(docker, root, &request.volume_root).await?;
     remove_unused_images(docker, &request.images).await
+}
+
+pub(super) async fn run_app(docker: &Docker, targets: &[PurgeTarget]) -> Result<(), Status> {
+    let sources: Vec<String> = docker
+        .list_containers(None::<ListContainersOptions>)
+        .await
+        .map_err(|e| bollard_err("list_containers", e))?
+        .into_iter()
+        .flat_map(|container| container.mounts.unwrap_or_default())
+        .filter_map(|mount| mount.source)
+        .collect();
+    let paths: Vec<String> = targets
+        .iter()
+        .map(|target| format!("{}/{}", target.root, target.name))
+        .collect();
+    if paths.iter().any(|path| is_mounted(&sources, path)) {
+        return Err(Status::failed_precondition(
+            "a running container still uses these volumes",
+        ));
+    }
+    for (target, path) in targets.iter().zip(&paths) {
+        erase_directory(docker, &target.root, path).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -233,6 +273,53 @@ mod tests {
         assert_eq!(own_container(&line), Some(id));
         assert_eq!(own_container("1 2 0:1 / / rw - ext4 /dev/sda1 rw"), None);
         assert_eq!(own_container("/containers/short"), None);
+    }
+
+    #[test]
+    fn a_mounted_volume_is_found_and_its_neighbours_are_not() {
+        let sources = ["/v/app/one".to_string(), "/v/app-2".to_string()];
+        assert!(is_mounted(&sources, "/v/app"));
+        assert!(is_mounted(&sources, "/v/app/one"));
+        assert!(!is_mounted(&sources, "/v/app/two"));
+        assert!(!is_mounted(&sources, "/v/ap"));
+    }
+
+    /// Needs Docker and `redis:7-alpine`.
+    #[tokio::test]
+    #[ignore]
+    async fn an_app_purge_waits_for_containers_and_spares_other_apps() {
+        let docker = Docker::connect_with_local_defaults().unwrap();
+        let root = format!("/tmp/ploydok-app-purge-{}", std::process::id());
+        for dir in ["app/one", "app/two", "app-2/one"] {
+            std::fs::create_dir_all(format!("{root}/{dir}")).unwrap();
+        }
+        let target = |name: &str| {
+            [PurgeTarget {
+                root: root.clone(),
+                name: name.into(),
+            }]
+        };
+        let exists = |name: &str| std::path::Path::new(&format!("{root}/{name}")).exists();
+        let started = Command::new("docker")
+            .args(["run", "-d", "--rm", "-v", &format!("{root}/app/two:/data")])
+            .args(["redis:7-alpine", "sleep", "60"])
+            .output()
+            .unwrap();
+        let container = String::from_utf8(started.stdout).unwrap();
+        let refused = run_app(&docker, &target("app")).await;
+        let untouched = exists("app/one") && exists("app/two");
+        let one = run_app(&docker, &target("app/one")).await;
+        let only_one = !exists("app/one") && exists("app/two");
+        Command::new("docker")
+            .args(["rm", "-f", container.trim()])
+            .output()
+            .unwrap();
+        let all = run_app(&docker, &target("app")).await;
+        let spared = !exists("app") && exists("app-2/one");
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(refused.unwrap_err().code(), tonic::Code::FailedPrecondition);
+        assert!(untouched && one.is_ok() && only_one);
+        assert!(all.is_ok() && spared);
     }
 
     #[test]
@@ -311,9 +398,9 @@ mod tests {
         let path = format!("{root}/gone");
         // The base of the published agent image.
         let image = "debian:bookworm-slim";
-        erase_with(&docker, image, &path).await.unwrap();
+        erase_with(&docker, image, &root, &path).await.unwrap();
         // Erasing twice is not an error: a deletion can be retried.
-        erase_with(&docker, image, &path).await.unwrap();
+        erase_with(&docker, image, &root, &path).await.unwrap();
         let left = shell("cd /s && find . -type f; ls -A /s; rm -rf /s/*");
         assert_eq!(left, "./kept/b\nkept\n");
         let _ = std::fs::remove_dir(&root);
