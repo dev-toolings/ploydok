@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { describe, it, expect, mock } from "bun:test"
+import { beforeEach, describe, it, expect, mock } from "bun:test"
 import { Hono } from "hono"
 import { AgentError, GrpcStatus } from "../agent/errors"
 import { PgDialect } from "drizzle-orm/pg-core"
@@ -53,11 +53,16 @@ const probe = mock(() => ({
   })(),
 }))
 
+const containerStop = mock(async (_req: unknown) => ({}))
+const containerRemove = mock(async (_req: unknown) => ({}))
+const servicePurge = mock(async (_req: unknown) => ({ removedImages: [] }))
+
 mock.module("../debug/singletons", () => ({
   getSharedAgent: () => ({
     containerExec: probe,
-    containerStop: mock(async () => ({})),
-    containerRemove: mock(async () => ({})),
+    containerStop,
+    containerRemove,
+    servicePurge,
     listContainers: async () => ({
       containers: [{ id: "ctr-db", name: "observed-postgres" }],
     }),
@@ -366,6 +371,8 @@ describe("DELETE /databases/:id", () => {
     name: "mydb",
     plan: "small",
     status: "running",
+    management_mode: "managed",
+    volume_name: "ploydok-db-custom",
     host: "ploydok-db-db-test-id",
     port: 5432,
     container_id: "container-123",
@@ -391,6 +398,93 @@ describe("DELETE /databases/:id", () => {
       req("DELETE", "/nonexistent", { confirm: "delete nonexistent" })
     )
     expect(res.status).toBe(404)
+  })
+
+  const grpcError = (code: number, details: string) =>
+    Object.assign(new Error(details), { code, details })
+  const remove = (db: Db) =>
+    wrapRouter(db).fetch(
+      req("DELETE", "/db-test-id", { confirm: "delete mydb" })
+    )
+  const errorCode = async (res: Response) =>
+    ((await res.json()) as { error: { code: string } }).error.code
+
+  beforeEach(() => {
+    for (const call of [containerStop, containerRemove, servicePurge])
+      call.mockClear()
+  })
+
+  it("erases the folder and the image of the database, then deletes the row", async () => {
+    const db = buildDb({ dbRow: mockDatabaseRow })
+    servicePurge.mockImplementationOnce(async () => {
+      expect(db.delete).not.toHaveBeenCalled()
+      return { removedImages: [] }
+    })
+    expect((await remove(db)).status).toBe(200)
+    expect(containerRemove).toHaveBeenCalledTimes(1)
+    expect(servicePurge.mock.calls).toEqual([
+      [
+        {
+          serviceId: "",
+          databaseId: "db-test-id",
+          volumeRoot: "/var/lib/ploydok/volumes/ploydok-db-custom",
+          images: ["postgres:16-alpine"],
+        },
+      ],
+    ])
+    expect(db.delete).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps the row when the purge fails, and finishes on a second request", async () => {
+    const db = buildDb({ dbRow: mockDatabaseRow })
+    servicePurge.mockRejectedValueOnce(grpcError(13, "disk error"))
+    const failed = await remove(db)
+    expect(failed.status).toBe(409)
+    expect(await errorCode(failed)).toBe("DATABASE_DELETE_FAILED")
+    expect(db.delete).not.toHaveBeenCalled()
+
+    const missing = grpcError(5, "No such container")
+    containerStop.mockRejectedValueOnce(missing)
+    containerRemove.mockRejectedValueOnce(missing)
+    expect((await remove(db)).status).toBe(200)
+    expect(servicePurge).toHaveBeenCalledTimes(2)
+    expect(db.delete).toHaveBeenCalledTimes(1)
+  })
+
+  it("erases nothing when the container cannot be removed", async () => {
+    const db = buildDb({ dbRow: mockDatabaseRow })
+    containerRemove.mockRejectedValueOnce(grpcError(14, "agent unreachable"))
+    expect((await remove(db)).status).toBe(409)
+    expect(servicePurge).not.toHaveBeenCalled()
+    expect(db.delete).not.toHaveBeenCalled()
+  })
+
+  it("deletes a database whose container is already stopped", async () => {
+    const db = buildDb({ dbRow: mockDatabaseRow })
+    containerStop.mockRejectedValueOnce(grpcError(13, "already stopped"))
+    expect((await remove(db)).status).toBe(200)
+    expect(servicePurge).toHaveBeenCalledTimes(1)
+  })
+
+  it("tells an outdated agent from another refusal", async () => {
+    const db = buildDb({ dbRow: mockDatabaseRow })
+    const refusal = (fields: string) =>
+      grpcError(7, `service_purge_scope {${fields}"volume_root":"/x"}`)
+    servicePurge.mockRejectedValueOnce(refusal('"service_id":"",'))
+    expect(await errorCode(await remove(db))).toBe("DATABASE_AGENT_TOO_OLD")
+    servicePurge.mockRejectedValueOnce(refusal('"database_id":"db-test-id",'))
+    expect(await errorCode(await remove(db))).toBe("DATABASE_DELETE_FAILED")
+    expect(db.delete).not.toHaveBeenCalled()
+  })
+
+  it("only deletes the row of an external database", async () => {
+    const db = buildDb({
+      dbRow: { ...mockDatabaseRow, management_mode: "external" },
+    })
+    expect((await remove(db)).status).toBe(200)
+    for (const call of [containerStop, containerRemove, servicePurge])
+      expect(call).not.toHaveBeenCalled()
+    expect(db.delete).toHaveBeenCalledTimes(1)
   })
 })
 

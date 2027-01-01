@@ -93,37 +93,16 @@ manifests use `<API origin>/github/app/callback` for the OAuth callback and
 (`apps/api/src/github/manifest.ts`; `apps/api/src/routes/github.ts`).
 Changing `Members: read` does not require changing either URL.
 
-## Monitoring architecture
+## Monitoring
 
-```text
-╔══════════════════ Control plane host ══════════════════╗
-║                                                       ║
-║  ┌───────────┐  HTTP/Bearer scrape   ┌─────────────┐  ║
-║  │ Prometheus│ ─────────────────────▶ │ API metrics │  ║
-║  └─────┬─────┘                        └──────┬──────┘  ║
-║        │ alert rules                        │ SQL+mTLS ║
-║        ▼                                    ▼         ║
-║  ┌────────────┐  configured webhook  ┌─────────────┐  ║
-║  │Alertmanager│ ────────────────────▶ │ Pager target│  ║
-║  └────────────┘                       └─────────────┘  ║
-╚═══════════════════════════════════════════════════════╝
-```
+Ploydok ships no metrics server and no alert router. The dashboard shows host
+memory and disk use, deployments, backups and logs, and in-app notifications
+report disk pressure, blocked builds and stale backups.
 
-Legend: Prometheus collects; Alertmanager routes; the API aggregates Postgres
-state and authenticated agent host statistics. Components: Prometheus,
-Alertmanager, Ploydok API, Postgres, Rust agent and the operator pager target.
-
-The installer must generate `PLOYDOK_METRICS_TOKEN` and configure the scrape
-without exposing the token or `/metrics` publicly. Installation supports
-an optional HTTPS alert receiver. Without one, installation and upgrades continue
-with a warning and Alertmanager uses a disabled receiver. Enable notifications
-by rerunning the installer with `--alert-webhook-url=<https-url>` or
-`PLOYDOK_ALERT_WEBHOOK_URL`; the URL is saved in
-`/var/lib/ploydok/secrets/alert-webhook-url`. The
-scrape uses authenticated HTTP only on the internal, non-attachable monitoring
-network. Only Alertmanager joins the separate egress-enabled alerting network.
-When a receiver is configured, each install and upgrade sends a labelled test
-notification and fails if the receiver does not accept it.
+The API still serves Prometheus metrics on `/metrics`, protected by the
+`PLOYDOK_METRICS_TOKEN` bearer token of `/var/lib/ploydok/.env`. Point your own
+Prometheus at it from a private network when you need history or paging. Never
+expose the token or `/metrics` publicly.
 
 ## Initial service objectives
 
@@ -139,7 +118,7 @@ maintenance window.
 | Queue latency           | 95% of builds claimed within 5 minutes                              | rolling 7 days                      |
 | Backup freshness        | every protected application resource meets its configured freshness age | continuous                       |
 
-Evaluate the objectives from Prometheus with these initial SLIs:
+Evaluate the objectives from your own Prometheus with these initial SLIs:
 
 ```promql
 avg_over_time(ploydok_component_ready[30d])
@@ -184,7 +163,7 @@ This installs a persistent systemd timer for one backup every day at 02:00 UTC
 with a randomized delay of up to 30 minutes. Run
 `systemctl start ploydok-backup.service` for an immediate backup. The service
 briefly quiesces mutation services, creates a custom-format
-Postgres dump, and captures Redis, registry, Caddy and monitoring volumes plus
+Postgres dump, and captures Redis, registry, Caddy volumes plus
 application volumes, keys, certificates and configuration. BuildKit cache,
 logs and prior backups are reconstructible or recursive and are excluded. The
 result is an age-encrypted archive, an external SHA-256 checksum and an internal
@@ -266,26 +245,16 @@ after the first. The deadline is the first occurrence plus a tolerance of
 `max(60 seconds, 0.5 * (second - first))`: the 60-second floor covers the
 30-second scheduler scan and its 30-second grace. Invalid legacy expressions
 use the reference plus 24 hours. The API exposes `backup_deadline_at` to the
-database list, and Prometheus exports
+database list, and `/metrics` exports
 `ploydok_backup_deadline_timestamp_seconds` for each config. The UI
 does not infer a fixed freshness window. The protection badge uses the newest
 enabled config and successful backups from that same config. A recent failed or
 running job does not reset the reference to the last successful backup. A
 config with no success becomes stale when its configured deadline has elapsed.
-The `BackupFailureOrStale` alert evaluates only positive deadline values and
-keeps the existing `ploydok_backup_failures_24h > 0` failure path. It retains
-its ten-minute hold. API channels that subscribe to `backup.stale` receive the
+API channels that subscribe to `backup.stale` receive the
 same condition through the resource's project owner, with a four-hour repeat
 window per stale episode. An episode changes when a new successful backup is
 recorded.
-
-The checked-in Prometheus deadline scenarios can be replayed from the test
-directory:
-
-```bash
-cd installer/tests
-promtool test rules backup-freshness.rules.test.yml
-```
 
 ### Storage destination API and migration compatibility
 
@@ -418,7 +387,10 @@ this four-second measurement. Task-owned fixtures were removed after the run;
 repeat runs must create or select an independently stored backup and record
 new timestamps, row counts, RPO and RTO rather than reuse these measurements.
 
-## Paging alerts and runbooks
+## Runbooks
+
+Each title names a condition an operator can observe or page on from an
+external Prometheus. Ploydok does not evaluate these triggers itself.
 
 All commands below are diagnostic unless a remediation step explicitly says
 otherwise. Never delete volumes, prune Docker or rotate secrets as an automatic
@@ -468,15 +440,22 @@ Ploydok frees disk space on its own. Every limit follows the size of the disk:
 
 | What | Limit |
 | --- | --- |
-| Build cache (BuildKit) | 15% of the disk, less when under 20% is free. 5% when unused for seven days |
-| Application images (registry) | 3 per application, or its own setting. 1 when a build starts above 80% |
+| Build cache (BuildKit) | 15% of the disk, less when under 20% is free. 5% when unused for seven days. Emptied by the nightly cleanup when no application is left |
+| Application images (registry) | 3 per application, or its own setting. 1 when a build starts above 80%. The version online and the one a rollback returns to always stay |
 | Platform images (registry) | The running version and the one it replaced |
-| Unused images, containers and networks | Removed every night at 23:50 UTC, and within minutes above 75% |
+| Layers of removed images (registry) | Freed every night at 23:50 and 04:00 UTC, above 75%, or from the Disk page. Never while an image is published |
+| Unused images, containers and networks | Removed about ten minutes after an update, after an application deletion, every night at 23:50 UTC, and within minutes above 75%. A pass that a build prevented is tried again every five minutes |
 | Container logs | 3 files of 10 MB per container created by the agent |
 | New builds | Refused above 80% when the cleanup did not free enough |
 
-Volumes and backups are never removed. `PLOYDOK_DOCKER_CLEANUP_ENABLED=off`
-stops the nightly and the 75% cleanup. They run by default on a server only.
+No cleanup ever removes volumes, data folders or backups. Deleting a managed
+database is different: once confirmed, it erases the data folder of that
+database at once and for good. Its backup files stay. When the folder cannot be
+erased, the database stays listed and the deletion can be requested again.
+Folders left by databases deleted with an older version are not removed: compare
+`/var/lib/ploydok/volumes` with the listed databases before erasing one by hand.
+`PLOYDOK_DOCKER_CLEANUP_ENABLED=off` stops every automatic cleanup. They run by
+default on a server only.
 
 The installer and `ploydok-cli upgrade` set Swarm task history to two tasks per
 slot (the current task and one previous task), preserving recent diagnostics
@@ -642,18 +621,6 @@ Compose preserves the entrypoint's declared check instead of injecting shell
 commands. A runtime without one is ready when running; configured checks must
 report healthy, including during a routing recheck.
 
-## Monitoring upgrades
-
-The signed installer is the migration mechanism for runtime descriptors,
-monitoring networks, rules and receiver configuration. Re-run the installer for
-the target release before `ploydok-cli upgrade`; existing secrets are reused
-when no new receiver URL is supplied. The CLI refuses a missing or legacy
-monitoring schema instead of silently deploying stale rules. Installer and CLI
-both recreate/force-update Prometheus and Alertmanager so replaced bind-mounted
-configs and corrected secret modes take effect. They then require the
-authenticated API scrape, active Alertmanager discovery, an alert accepted by
-Alertmanager and receiver reachability from its egress network.
-
 ## Stable release gate
 
 The release is Go only when all conditions below are true:
@@ -670,14 +637,14 @@ The release is Go only when all conditions below are true:
   release candidate artifacts.
 - GitHub and OCI critical journeys pass; GitLab is either equally proven or
   clearly excluded from the stable feature set.
-- Metrics and paging alerts are active during burn-in.
+- `/metrics` is collected by an external Prometheus during burn-in.
 - README, SECURITY and in-product feature labels match the actual release.
 
 Any failed condition is an automatic No-Go, not a documentation exception.
 
 ## Burn-in evidence
 
-Before stable promotion, keep the release candidate under these alerts for at
+Before stable promotion, watch the release candidate against these triggers for at
 least 72 hours. Attach alert history, deployment counts, backup results and one
 restore-drill record to the release evidence. Silence periods must name an
 incident or maintenance window and must not hide a failed production gate.

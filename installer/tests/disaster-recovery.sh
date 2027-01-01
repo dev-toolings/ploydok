@@ -35,9 +35,9 @@ if [[ "$1" == "volume" && "$2" == "inspect" ]]; then
   name="${@: -1}"
   printf '%s/%s\n' "$PLOYDOK_DR_FAKE_VOLUMES" "$name"
 elif [[ "$1" == "compose" && " $* " == *" ps --services "* ]]; then
-  printf '%s\n' api web agent caddy postgres redis registry prometheus alertmanager
+  printf '%s\n' api web agent caddy postgres redis registry
 elif [[ "$1" == "compose" && " $* " == *" ps -q "* ]]; then
-  printf 'fake-monitoring-container\n'
+  printf 'fake-container\n'
 elif [[ "$1" == "compose" && " $* " == *" pg_dump "* ]]; then
   printf 'fake-postgres-dump\n'
 elif [[ "$1" == "compose" && " $* " == *" psql "* && " $* " == *" SELECT "* ]]; then
@@ -70,7 +70,7 @@ tar -C "$TMP/empty" -cf "$TMP/payload/install-dir.tar" .
 for volume in app-volumes volumes; do
   tar -C "$TMP/empty" -cf "$TMP/payload/bind-volumes/$volume.tar" .
 done
-for volume in redis-data registry-data caddy-data caddy-config prometheus-data alertmanager-data; do
+for volume in redis-data registry-data caddy-data caddy-config; do
   tar -C "$TMP/empty" -cf "$TMP/payload/volumes/$volume.tar" .
 done
 cat >"$TMP/payload/manifest.env" <<'EOF'
@@ -169,16 +169,6 @@ mkdir -p "$TMP/root/var/lib/ploydok" "$TMP/root/opt/ploydok" "$TMP/off-host" "$T
 mkdir -p "$TMP/root/var/lib/ploydok"/{app-volumes,volumes,keys,pki,config,secrets,static,certs,caddy-ip-cert,backups}
 printf 'PLOYDOK_RUNTIME_UID=1000\nPLOYDOK_RUNTIME_GID=1000\nPLOYDOK_PG_PASSWORD=%064d\n' 0 >"$TMP/root/var/lib/ploydok/.env"
 printf 'master\n' >"$TMP/root/var/lib/ploydok/master.key"
-printf 'metrics-secret\n' >"$TMP/root/var/lib/ploydok/secrets/metrics-token"
-printf 'webhook-secret\n' >"$TMP/root/var/lib/ploydok/secrets/alert-webhook-url"
-chmod 0400 "$TMP/root/var/lib/ploydok/secrets/metrics-token" "$TMP/root/var/lib/ploydok/secrets/alert-webhook-url"
-if [[ "$(id -u)" -eq 0 ]]; then
-  chown 65534:65534 "$TMP/root/var/lib/ploydok/secrets/metrics-token" \
-    "$TMP/root/var/lib/ploydok/secrets/alert-webhook-url"
-else
-  sudo -n chown 65534:65534 "$TMP/root/var/lib/ploydok/secrets/metrics-token" \
-    "$TMP/root/var/lib/ploydok/secrets/alert-webhook-url"
-fi
 printf 'app-volume-sentinel\n' >"$TMP/root/var/lib/ploydok/app-volumes/state"
 printf 'managed-db-sentinel\n' >"$TMP/root/var/lib/ploydok/volumes/state"
 cat >"$TMP/root/opt/ploydok/docker-compose.yml" <<'EOF'
@@ -186,7 +176,7 @@ services:
   api:
     image: ghcr.io/dev-toolings/ploydok-api:test
 EOF
-for volume in redis-data registry-data caddy-data caddy-config prometheus-data alertmanager-data; do
+for volume in redis-data registry-data caddy-data caddy-config; do
   mkdir -p "$TMP/fake-volumes/ploydok_$volume"
   printf '%s\n' "$volume" >"$TMP/fake-volumes/ploydok_$volume/state"
 done
@@ -245,7 +235,7 @@ non_empty_restore_status=$?
 set -e
 [[ "$non_empty_restore_status" -ne 0 ]] || { echo "non-empty restore target was accepted" >&2; exit 1; }
 rm -f "$TMP/root/var/lib/ploydok/app-volumes/state" "$TMP/root/var/lib/ploydok/volumes/state"
-for volume in redis-data registry-data caddy-data caddy-config prometheus-data alertmanager-data; do
+for volume in redis-data registry-data caddy-data caddy-config; do
   printf 'blank-target\n' >"$TMP/fake-volumes/ploydok_$volume/state"
 done
 cat >"$TMP/verify-restored" <<'EOF'
@@ -270,10 +260,8 @@ chmod 0755 "$TMP/verify-restored"
 grep -Fq 'app-volume-sentinel' "$TMP/root/var/lib/ploydok/app-volumes/state"
 grep -Fq 'managed-db-sentinel' "$TMP/root/var/lib/ploydok/volumes/state"
 grep -Fq 'registry-data' "$TMP/fake-volumes/ploydok_registry-data/state"
-grep -Fq ' up -d --force-recreate api web agent caddy postgres redis registry prometheus alertmanager' \
+grep -Fq ' up -d --force-recreate api web agent caddy postgres redis registry' \
   "$TMP/docker.log"
-[[ "$(stat -c '%u:%g:%a' "$TMP/root/var/lib/ploydok/secrets/metrics-token")" == "65534:65534:400" ]]
-[[ "$(stat -c '%u:%g:%a' "$TMP/root/var/lib/ploydok/secrets/alert-webhook-url")" == "65534:65534:400" ]]
 
 cat >"$TMP/verify-fails" <<'EOF'
 #!/usr/bin/env bash
@@ -299,6 +287,6 @@ failed_restore_status=$?
 set -e
 [[ "$failed_restore_status" -ne 0 ]] || { echo "failed restore verifier was ignored" >&2; exit 1; }
 grep -F ' stop ' "$TMP/docker.log" | tail -n 1 | \
-  grep -Fq ' stop api web agent caddy adminer registry redis prometheus alertmanager'
+  grep -Fq ' stop api web agent caddy registry redis'
 
 echo "disaster recovery archive tests OK"

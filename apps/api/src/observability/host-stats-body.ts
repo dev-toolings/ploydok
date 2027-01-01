@@ -9,6 +9,9 @@ export interface HostStatsBody {
   mem_total_bytes: number
   mem_used_bytes: number
   mem_available_bytes: number
+  /** Null when the containers were not, or could not be, measured. */
+  mem_platform_bytes: number | null
+  mem_apps_bytes: number | null
   swap_total_bytes: number
   swap_used_bytes: number
   load_1: number
@@ -79,6 +82,8 @@ export function buildHostStatsBody(
     mem_total_bytes: Number(r.memTotalBytes),
     mem_used_bytes: Number(r.memTotalBytes) - Number(r.memAvailableBytes),
     mem_available_bytes: Number(r.memAvailableBytes),
+    mem_platform_bytes: r.containerMemory?.platformBytes ?? null,
+    mem_apps_bytes: r.containerMemory?.appsBytes ?? null,
     swap_total_bytes: Number(r.swapTotalBytes),
     swap_used_bytes: Number(r.swapUsedBytes),
     load_1: r.load1,

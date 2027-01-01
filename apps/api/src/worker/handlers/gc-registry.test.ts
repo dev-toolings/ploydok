@@ -16,12 +16,15 @@ import {
 } from "bun:test"
 import {
   getRegistryUsageForApp,
+  relieveDiskPressure,
+  runExclusiveRegistryGc,
   runRegistryGc,
   startRegistryGcCron,
   stopRegistryGcCron,
   GcRegistryOptionsSchema,
 } from "./gc-registry"
-import type { GcOptions, RegistryClient } from "./gc-registry"
+import type { Exclusive, GcOptions, RegistryClient } from "./gc-registry"
+import { GateLostError } from "../build-cleanup-gate"
 import * as queueAuditMod from "../queue-audit"
 import * as queueClaimMod from "../queue-claim"
 import * as registryMod from "./gc-registry"
@@ -39,10 +42,15 @@ function mockClient(overrides: Partial<RegistryClient> = {}): RegistryClient {
     getManifest: async () => null,
     deleteDigest: async () => undefined,
     diskUsagePct: async () => 0,
-    garbageCollect: async () => ({ ok: true, output: "" }),
+    garbageCollect: async () => ({ status: "succeeded" as const, freedBytes: 0, output: "" }),
     ...overrides,
   }
 }
+
+/** The build/cleanup gate, held by nobody else. */
+const unlocked: Exclusive = async (task) => ({
+  value: await task(async () => {}),
+})
 
 /** Minimal Drizzle-like mock that returns fixed rows. */
 function mockDb(opts: {
@@ -165,6 +173,7 @@ describe("gc.registry worker", () => {
     const runRegistrySpy = spyOn(registryMod, "runRegistryGc").mockResolvedValue({
       reposScanned: 1,
       tagsDeleted: 0,
+      deleteFailures: 0,
       bytesFreed: 0,
     })
 
@@ -180,7 +189,11 @@ describe("gc.registry worker", () => {
         keepPerRepo: 5,
       })
     )
-    expect(db.setSpy).toHaveBeenCalledWith({ status: "succeeded", finished_at: expect.any(Date) })
+    expect(db.setSpy).toHaveBeenCalledWith({
+      status: "succeeded",
+      finished_at: expect.any(Date),
+      result: { reposScanned: 1, tagsDeleted: 0, deleteFailures: 0, bytesFreed: 0 },
+    })
   })
 
   it("drops missing row after queue drain and logs unauthorized", async () => {
@@ -217,6 +230,7 @@ describe("gc.registry worker", () => {
     const runRegistrySpy = spyOn(registryMod, "runRegistryGc").mockResolvedValue({
       reposScanned: 0,
       tagsDeleted: 0,
+      deleteFailures: 0,
       bytesFreed: 0,
     })
 
@@ -229,6 +243,7 @@ describe("gc.registry worker", () => {
     expect(db.setSpy).toHaveBeenCalledWith({
       status: "succeeded",
       finished_at: expect.any(Date),
+      result: expect.any(Object),
     })
   })
 
@@ -303,7 +318,7 @@ describe("runRegistryGc", () => {
 
   it("reclaims orphan blobs on the global sweep even when all apps are deleted", async () => {
     const db = mockDb({ apps: [] })
-    const garbageCollect = mock(async () => ({ ok: true, output: "reclaimed" }))
+    const garbageCollect = mock(async () => ({ status: "succeeded" as const, freedBytes: 2048, output: "reclaimed" }))
     const result = await runRegistryGc({
       db: db as unknown as GcOptions["db"],
       registryClient: mockClient({ garbageCollect }),
@@ -312,9 +327,48 @@ describe("runRegistryGc", () => {
     expect(result).toEqual({
       reposScanned: 0,
       tagsDeleted: 0,
-      bytesFreed: 0,
-      blobReclaim: { ok: true, output: "reclaimed" },
+      deleteFailures: 0,
+      bytesFreed: 2048,
+      blobReclaim: { status: "succeeded", freedBytes: 2048, output: "reclaimed" },
     })
+  })
+
+  it("touches nothing while an image is being published", async () => {
+    const listTags = mock(async () => ["old"])
+    const result = await runExclusiveRegistryGc(
+      {
+        db: mockDb({ apps: [{ id: "app-1" }] }) as unknown as GcOptions["db"],
+        registryClient: mockClient({ listTags }),
+      },
+      async () => null
+    )
+    expect(result).toBeNull()
+    expect(listTags).not.toHaveBeenCalled()
+  })
+
+  it("stops before the collection once the gate is lost", async () => {
+    const garbageCollect = mock(mockClient().garbageCollect)
+    const run = runRegistryGc({
+      db: mockDb({ apps: [] }) as unknown as GcOptions["db"],
+      registryClient: mockClient({ garbageCollect }),
+      fence: async () => {
+        throw new GateLostError()
+      },
+    })
+    expect(run).rejects.toThrow("gate lost")
+    expect(garbageCollect).not.toHaveBeenCalled()
+  })
+
+  it("does not report a failed collection as a success", async () => {
+    const run = runRegistryGc({
+      db: mockDb({ apps: [] }) as unknown as GcOptions["db"],
+      registryClient: mockClient({
+        garbageCollect: async () => {
+          throw new Error("registry garbage-collect exited 1")
+        },
+      }),
+    })
+    expect(run).rejects.toThrow("exited 1")
   })
 
   it("skips repos with 0 tags", async () => {
@@ -587,6 +641,40 @@ describe("runRegistryGc", () => {
 // ---------------------------------------------------------------------------
 // getRegistryUsageForApp
 // ---------------------------------------------------------------------------
+
+describe("relieveDiskPressure", () => {
+  it("sweeps once per minute above the threshold, and never throws", async () => {
+    const garbageCollect = mock(mockClient().garbageCollect)
+    const relieve = (pct: number, now: number, status = "pending") =>
+      relieveDiskPressure(
+        {
+          buildId: "build-1",
+          retryFailed: false,
+          db: {
+            select: (fields: Record<string, unknown>) =>
+              "status" in fields
+                ? { from: () => ({ where: () => ({ limit: async () => [{ status }] }) }) }
+                : mockDb({ apps: [] }).select(fields as never),
+          } as unknown as GcOptions["db"],
+          registryClient: mockClient({ garbageCollect, diskUsagePct: async () => pct }),
+          exclusive: unlocked,
+        },
+        now
+      )
+    await relieve(79, 1_000_000)
+    await relieve(85, 1_000_000, "cancelled")
+    await relieve(85, 1_000_000, "failed")
+    expect(garbageCollect).not.toHaveBeenCalled()
+    await relieve(85, 1_000_000)
+    await relieve(85, 1_030_000)
+    expect(garbageCollect).toHaveBeenCalledTimes(1)
+    garbageCollect.mockImplementation(async () => {
+      throw new Error("agent away")
+    })
+    await relieve(85, 1_060_000)
+    expect(garbageCollect).toHaveBeenCalledTimes(2)
+  })
+})
 
 describe("getRegistryUsageForApp", () => {
   it("returns zero tags and diskPct when repo is empty", async () => {

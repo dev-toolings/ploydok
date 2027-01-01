@@ -49,7 +49,7 @@ The [install script](install.sh) selects one stable tag and checks
 the launcher checksum before calling sudo. If no stable release exists, it
 stops before changing the host. The [launcher](installer/get-ploydok.sh)
 verifies the package signature for that tag. The [installer](installer/server-release)
-checks the five bundled images and preserves existing installations. No GitHub
+checks the four bundled images and preserves existing installations. No GitHub
 account or registry credentials are required.
 
 If the installation stops halfway, fix the reported error and run the same
@@ -183,7 +183,7 @@ the [one-line installer](#install-on-a-vps).
 | --- | --- |
 | `ploydok version` | Print the installed package version. |
 | `ploydok status [--json]` | Show the installed version, update state and last check. Prerelease packages show the deployed commit. |
-| `ploydok doctor` | Verify five image digests, API readiness and BuildKit access from the API. Stable releases also check the updater. |
+| `ploydok doctor` | Verify four image digests, API readiness and BuildKit access from the API. Stable releases also check the updater. |
 | `ploydok update` | Check for a newer stable release, download it and verify its signature without installing. |
 | `ploydok upgrade` | Apply the latest stable release. Use `--version=X.Y.Z` to select a newer release explicitly. |
 | `ploydok auto on` / `ploydok auto off` | Enable or disable installation after ten minutes without build activity. |
@@ -294,7 +294,7 @@ or repaired early.
 
 - Provisioned databases managed as runtime resources.
 - Connection reveal and database env injection.
-- Adminer integration for database inspection.
+- Adminer as an installable service, opened from a database and locked to it.
 - Runtime monitoring for app and database containers.
 
 ### Marketplace Templates
@@ -350,7 +350,7 @@ Inspect and reconcile any partial stack before retrying that deployment.
 - Monitoring page for runtime status, CPU, memory, uptime, restarts and images.
 - Runtime logs and live status updates.
 - Health pings and stale/offline agent states.
-- Authenticated Prometheus collection, Alertmanager paging and measurable
+- Authenticated `/metrics` endpoint for an external Prometheus, with
   deployment/queue/backup SLIs; see the [operations runbooks](./OPERATIONS.md).
 
 ### Security and Operations
@@ -387,7 +387,7 @@ containerized workload and has extra guardrails for popular stacks.
 
 The [release-images workflow](./.github/workflows/release-images.yml) builds
 `linux/amd64` and `linux/arm64` images at
-`ghcr.io/dev-toolings/ploydok-{api,web,agent,caddy,adminer}`.
+`ghcr.io/dev-toolings/ploydok-{api,web,agent,caddy}`.
 
 | Channel    | Trigger                    | Published image tags                | Gates                                         |
 | ---------- | -------------------------- | ----------------------------------- | --------------------------------------------- |
@@ -535,7 +535,7 @@ When local release image builds are explicitly authorized, use the
 scripts/release-local/release.sh --version 0.1.0-rc.local --platform linux/amd64
 ```
 
-It builds all five images by default, scans each selected platform, and pushes
+It builds all four images by default, scans each selected platform, and pushes
 only with `--push` after every scan passes. Use repeated `--image api`,
 `--image web` or another component name to select images. The platform default
 matches CI (`linux/amd64,linux/arm64`). Publishing also requires skopeo and a
@@ -573,7 +573,7 @@ control plane and the workloads it will run:
 | Several applications or frequent builds | 8 vCPU | 16 GB | 200 GB+ NVMe       |
 
 The recommended starting point leaves headroom for BuildKit image builds,
-Docker image and registry growth, Prometheus retention, and temporary overlap
+Docker image and registry growth, and temporary overlap
 during start-first deployments. Application containers and
 managed databases consume resources in addition to the control plane. A 4 GB
 swap file can absorb short peaks on an 8 GB host, but it is not a substitute
@@ -606,7 +606,6 @@ identity trusts
 
 ```bash
 version=1.2.3
-alert_webhook_url="https://alerts.example.com/ploydok"
 asset="ploydok-bootstrap-${version}.tar.gz"
 base="https://github.com/dev-toolings/ploydok/releases/download/v${version}"
 curl -fSLO "${base}/${asset}"
@@ -622,7 +621,7 @@ tmp_dir="$(mktemp -d)"
 tar -C "$tmp_dir" -xzf "$asset"
 commit="$(cat "$tmp_dir/COMMIT")"
 sudo env PLOYDOK_REF="v${version}" PLOYDOK_EXPECTED_COMMIT="$commit" \
-  PLOYDOK_VERSION="$version" PLOYDOK_ALERT_WEBHOOK_URL="$alert_webhook_url" \
+  PLOYDOK_VERSION="$version" \
   bash "$tmp_dir/bootstrap.sh"
 ```
 
@@ -634,16 +633,9 @@ Install in coexist mode when another proxy already owns ports 80 and 443:
 
 ```bash
 sudo env PLOYDOK_REF="v${version}" PLOYDOK_EXPECTED_COMMIT="$commit" \
-  PLOYDOK_VERSION="$version" PLOYDOK_ALERT_WEBHOOK_URL="$alert_webhook_url" \
+  PLOYDOK_VERSION="$version" \
   bash "$tmp_dir/bootstrap.sh" --mode=coexist --yes
 ```
-
-Alerting is recommended for production and optional to install. Provide
-`--alert-webhook-url=<https-url>` or `PLOYDOK_ALERT_WEBHOOK_URL` to enable it;
-the receiver must use HTTPS and accept the standard Alertmanager webhook
-payload. When omitted on a fresh install, the installer logs a WARN and
-disables alerting. An existing receiver is retained when rerunning installation.
-Omit `PLOYDOK_ALERT_WEBHOOK_URL` from the examples above if alerts are not needed.
 
 The installer deploys the control plane as a single-node Docker
 Swarm stack by default. Docker Compose remains available only for explicit
@@ -657,9 +649,6 @@ The installer:
 - writes runtime descriptors under `/opt/ploydok`;
 - stores mutable data under `/var/lib/ploydok`;
 - generates platform secrets and mTLS material;
-- configures authenticated Prometheus collection and optional Alertmanager paging;
-- verifies the authenticated API scrape and Prometheus-to-Alertmanager discovery;
-- verifies receiver reachability when an alert webhook is configured;
 - pulls and verifies platform images;
 - renders Docker Compose and systemd units;
 - starts the platform and waits for health checks;
@@ -697,7 +686,6 @@ Useful flags:
 --data-dir=/var/lib/ploydok
 --version=<tag>
 --image-registry=<registry>
---alert-webhook-url=<https-url>
 ```
 
 For production, use a real HTTPS domain. Browser passkeys require a secure
@@ -718,7 +706,7 @@ release gates; take an independently stored backup before testing an upgrade.
 
 | Component                                                        | During `upgrade`                       | Notes                                            |
 | ---------------------------------------------------------------- | -------------------------------------- | ------------------------------------------------ |
-| `ploydok-api`, `ploydok-web`, `ploydok-agent`, `ploydok-adminer` | restarted                              | New images are pulled and applied.               |
+| `ploydok-api`, `ploydok-web`, `ploydok-agent`                    | restarted                              | New images are pulled and applied.               |
 | `ploydok-caddy`                                                  | not restarted by default               | Use `--include-data-plane` for ingress releases. |
 | `postgres`, `redis`                                              | not restarted unless image tags change | Patch releases usually leave them alone.         |
 | User apps                                                        | not touched                            | Runtime app containers keep serving traffic.     |

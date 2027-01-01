@@ -9,6 +9,7 @@ import {
   getCatalog,
   getTemplateFiles,
   isSafeTemplateId,
+  UpstreamUnavailableError,
 } from "../marketplace/catalog"
 import { applyImageUpdate, planImageUpdate } from "../marketplace/image-update"
 import { prepareTemplateInstall } from "../marketplace/template-toml.js"
@@ -55,7 +56,8 @@ export async function withServiceLock<T>(
 export async function previewServiceUpdate(
   service: ServiceRow
 ): Promise<ServiceUpdatePreview> {
-  const template = (await getCatalog()).templates.find(
+  const catalog = await getCatalog()
+  const template = catalog.templates.find(
     ({ id }) => id === service.template_id
   )
   const base = {
@@ -65,6 +67,9 @@ export async function previewServiceUpdate(
     images: [],
   }
   const connector = service.template_id === CONNECTOR_TEMPLATE
+  if (!connector && !template && catalog.unavailable) {
+    throw new UpstreamUnavailableError("template registry is unreachable")
+  }
   if (!connector && (!template || !isSafeTemplateId(template.id))) {
     return { ...base, blockedBy: "templateMissing" }
   }

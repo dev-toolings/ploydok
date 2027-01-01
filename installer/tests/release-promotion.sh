@@ -7,7 +7,7 @@ export fixture
 fixture="$(mktemp -d)"
 trap 'rm -rf -- "$fixture"' EXIT
 export PATH="$fixture:$PATH"
-export image=ghcr.io/dev-toolings/ploydok-adminer
+export image=ghcr.io/dev-toolings/ploydok-caddy
 # The final newline is part of the digest.
 printf '{"schemaVersion":2,"manifests":[{"size":42}]}\n' >"$fixture/tested"
 printf '{"schemaVersion":2,"manifests":[{"size":11}]}\n' >"$fixture/old"

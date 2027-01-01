@@ -23,6 +23,7 @@ import { handleDomainVerify } from "./handlers/domain-verify"
 import type { DomainVerifyPayload } from "./handlers/domain-verify"
 import {
   runRegistryGc,
+  relieveDiskPressure,
   startRegistryGcCron,
   stopRegistryGcCron,
   GcRegistryOptionsSchema,
@@ -112,7 +113,8 @@ import {
 } from "./jobs/image-update-watch"
 import { handleArchiveBuildLog } from "./handlers/archive-build-log"
 import type { ArchiveBuildLogPayload } from "./handlers/archive-build-log"
-import { DeployCancelledError } from "./app-deploy-lock"
+import { DeployCancelledError, dockerCleanupGate } from "./app-deploy-lock"
+import { withGate, type Fence } from "./build-cleanup-gate"
 import { runQueuedDeployWithLease } from "./queue-deploy-lease"
 import { handleImageScan } from "./handlers/scan-image"
 import {
@@ -164,9 +166,11 @@ async function resolveDeployJobAppId(
   return typeof appId === "string" ? appId : null
 }
 
+/** The caller excludes publications and passes the `fence` of its gate. */
 export async function handleGcRegistryJob(
   db: Db,
-  job: GcRegistryPayload
+  job: GcRegistryPayload,
+  fence: Fence = async () => {}
 ): Promise<void> {
   const { jobId } = job.data as { jobId?: string }
   if (!jobId) {
@@ -228,12 +232,30 @@ export async function handleGcRegistryJob(
   try {
     const result = await runRegistryGc(
       opts.appId
-        ? { db, appFilter: opts.appId, keepPerRepo: opts.keepPerRepo }
-        : { db, keepPerRepo: opts.keepPerRepo }
+        ? {
+            db,
+            appFilter: opts.appId,
+            keepPerRepo: opts.keepPerRepo,
+            // One full collection per deployment would hold back the next
+            // ones. The nightly and disk pressure runs free the layers.
+            skipBlobReclaim: claimed.source === "auto:deploy",
+            fence,
+          }
+        : { db, keepPerRepo: opts.keepPerRepo, fence }
     )
     await db
       .update(system_jobs)
-      .set({ status: "succeeded", finished_at: new Date() })
+      .set({
+        // Set apart from a crash: the rest of the cleanup did run.
+        status: result.deleteFailures > 0 ? "failed" : "succeeded",
+        finished_at: new Date(),
+        result: { ...result },
+        ...(result.deleteFailures > 0
+          ? {
+              error_message: `${result.deleteFailures} old images could not be removed from the registry`,
+            }
+          : {}),
+      })
       .where(eq(system_jobs.id, jobId))
     logger.info({ jobId, ...result }, "gc.registry done")
   } catch (err) {
@@ -292,6 +314,7 @@ export function startWorker(
         const buildId =
           typeof job.data?.buildId === "string" ? job.data.buildId : null
         if (appId && buildId) {
+          await relieveDiskPressure({ db, buildId, retryFailed: attempt > 1 })
           await runQueuedDeployWithLease(db, appId, buildId, runDeploy, job, token, {
             retryFailed: attempt > 1,
           })
@@ -449,8 +472,14 @@ export function startWorker(
     deployWorker,
     new Worker(
       "gc.registry",
-      async (job) => {
-        await handleGcRegistryJob(db, job)
+      async (job, token) => {
+        // Often queued by a deployment that is still finishing: come back then.
+        const done = await withGate(dockerCleanupGate, "writer", (fence) =>
+          handleGcRegistryJob(db, job, fence)
+        )
+        if (done) return
+        await job.moveToDelayed(Date.now() + 15_000, token)
+        throw new DelayedError()
       },
       { connection, concurrency: 1 }
     ),
@@ -538,12 +567,19 @@ export function startWorker(
 
     new Worker(
       "preview.deploy",
-      async (job) => {
+      async (job, token) => {
         logger.info({ jobId: job.id }, "preview.deploy job started")
         try {
-          const payload = await loadPreviewIntentPayload(db, job.data, "deploy")
-          if (payload) await handlePreviewDeploy(db, payload)
-          await completePreviewIntent(db, job.data)
+          // A preview publishes an image, which a registry cleanup could break.
+          const deployed = await withGate(dockerCleanupGate, "reader", async (fence) => {
+            const payload = await loadPreviewIntentPayload(db, job.data, "deploy")
+            if (payload) await handlePreviewDeploy(db, payload, fence)
+            await completePreviewIntent(db, job.data)
+          })
+          if (!deployed) {
+            await job.moveToDelayed(Date.now() + 5_000, token)
+            throw new DelayedError()
+          }
           logger.info({ jobId: job.id }, "preview.deploy done")
         } catch (err) {
           if (err instanceof FatalDeployError) {

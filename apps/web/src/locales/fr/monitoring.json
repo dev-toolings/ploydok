@@ -93,7 +93,7 @@
     "disk": "Disque",
     "unavailable": "Agent injoignable: le monitoring host requiert l'agent Rust en marche.",
     "section": "Santé du serveur hôte",
-    "vps": "Hôte VPS",
+    "vps": "Tout le serveur",
     "serverHealth": "Santé du serveur",
     "uptime": "uptime {{value}}",
     "alerts_one": "{{count}} alerte",
@@ -114,7 +114,8 @@
     "inodes": "inodes {{pct}} %",
     "loadAvg": "Charge moy.",
     "gpu": "GPU",
-    "partial": "partiel : {{error}}"
+    "partial": "partiel : {{error}}",
+    "memorySplit": "Ploydok {{platform}} · Applications {{apps}} · Système et Docker {{system}}"
   },
   "system": {
     "title": "État du système",
@@ -167,7 +168,8 @@
       "caches": {
         "docker": "Cache de build Docker",
         "local": "Caches de build locaux de Ploydok",
-        "buildkit": "Cache BuildKit dédié"
+        "buildkit": "Cache BuildKit dédié",
+        "registry": "Anciennes images du registre local"
       },
       "untagged": "Image sans tag",
       "blocked": "Utilisée par {{names}} : sélectionnez aussi le conteneur.",
@@ -201,7 +203,7 @@
       "title": "Indicateurs disque",
       "used": "Espace utilisé",
       "reclaimable": "Espace récupérable (estimation)",
-      "reclaimableHint": "Couches exclusives des images inutilisées et cache de build non partagé. Les volumes sont exclus.",
+      "reclaimableHint": "Couches exclusives des images inutilisées, cache de build non partagé et anciennes images du registre local. Les volumes sont exclus.",
       "growth": "Croissance sur 7 jours",
       "growthHint": "Comparaison avec la mesure datant d'environ 7 jours.",
       "needsWeek": "Disponible après 7 jours de mesures avec la même capacité disque.",
@@ -245,7 +247,39 @@
       "succeeded": "Réussi",
       "failed": "Échoué",
       "cancelled": "Annulé"
-    }
+    },
+    "registrySkipped": "Les anciennes images du registre ont été conservées : une image est en cours de publication. Réessayez dans quelques minutes.",
+    "shares": {
+      "title": "Qui utilise le disque",
+      "hint": "Tout l'espace utilisé du serveur, compté une seule fois. Le système correspond à ce qui reste.",
+      "unavailable": "La répartition n'a pas pu être mesurée. Actualisez la page dans une minute.",
+      "owners": {
+        "apps": "Applications et bases",
+        "platform": "Ploydok",
+        "build_cache": "Cache de build",
+        "shared": "Couches partagées",
+        "system": "Système et autres"
+      },
+      "kinds": {
+        "data": "Données",
+        "app_volumes": "Volumes des applications",
+        "volume": "Volumes",
+        "images": "Images",
+        "containers": "Conteneurs",
+        "registry": "Registre d'images local",
+        "build_cache": "Cache de build Docker",
+        "buildkit": "Cache BuildKit",
+        "build_files": "Fichiers de build",
+        "layers": "Couches",
+        "static": "Sites statiques"
+      },
+      "sharedHint": "Couches utilisées par plusieurs images Docker.",
+      "systemHint": "Linux, journaux, sauvegardes locales et tout le reste.",
+      "oldImages": "Dont {{bytes}} d'anciennes images, supprimées chaque nuit.",
+      "others_one": "{{count}} autre",
+      "others_other": "{{count}} autres"
+    },
+    "registryLabel": "Nettoyage du registre"
   },
   "advisories": {
     "title": "Avis de sécurité",
@@ -293,5 +327,37 @@
         "crates": "Rust (crates.io)"
       }
     }
+  },
+  "usageDetails": {
+    "trigger": "Détail",
+    "memoryTrigger": "Détail de la mémoire",
+    "diskTrigger": "Détail du disque",
+    "memoryTitle": "Mémoire utilisée",
+    "diskTitle": "Disque utilisé",
+    "memoryHint": "Mémoire que Linux ne peut pas récupérer, sans le cache de fichiers. Relevée toutes les 10 secondes.",
+    "diskHint": "Tout l'espace utilisé du serveur, compté une seule fois.",
+    "unavailable": "Le détail n'a pas pu être mesuré. Réessayez dans une minute.",
+    "openDisk": "Ouvrir la page Disque",
+    "owners": {
+      "apps": "Applications et bases",
+      "platform": "Ploydok",
+      "system": "Système et Docker"
+    },
+    "kinds": {
+      "app": "Application",
+      "database": "Base de données",
+      "service": "Service",
+      "preview": "Preview"
+    },
+    "units": {
+      "docker": "Moteur Docker",
+      "containerd": "Moteur Docker (containerd)",
+      "sessions": "Sessions utilisateur",
+      "systemd": "systemd",
+      "kernel": "Noyau Linux et pilotes",
+      "reserve": "Réserve gardée libre par Linux"
+    },
+    "replicas_one": "{{count}} instance",
+    "replicas_other": "{{count}} instances"
   }
 }

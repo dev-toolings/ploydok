@@ -72,7 +72,16 @@
     "revealPassword": "Révéler le mot de passe",
     "revealing": "Révélation…",
     "opening": "Ouverture…",
-    "createSession": "Créer une session"
+    "createSession": "Créer une session",
+    "checking": "Recherche d'Adminer dans cet espace de travail…",
+    "checkFailed": "Impossible de lire les services de cet espace de travail : {{message}}",
+    "notInstalled": "Adminer n'est pas installé dans cet espace de travail. Installez-le une fois : il ouvre ensuite toutes les bases PostgreSQL, MySQL et MariaDB de l'espace.",
+    "install": "Installer Adminer",
+    "installing": "Installation…",
+    "settling": "Installation d'Adminer en cours. Cette fenêtre continue toute seule.",
+    "notRunning": "Le service Adminer n'est pas démarré. Démarrez-le depuis sa page, puis revenez ici.",
+    "noDomain": "Le service Adminer n'a pas de domaine : un navigateur ne peut pas l'atteindre. Réinstallez-le une fois un domaine configuré sur ce serveur.",
+    "openService": "Voir le service"
   },
   "progress": {
     "watch": "Suivre un import",

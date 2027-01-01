@@ -212,7 +212,7 @@ The perceived wait ends when the next page paints, not when the request resolves
   For VM 237, use `deploy/ansible/pve.yml` by default. Run `--check` first,
   compare the live and target revisions, then let the playbook select the images.
   Keep the release workflows for `main` and `v*` tags intact.
-- All five images live at `ghcr.io/dev-toolings/ploydok-{api,web,agent,caddy,adminer}`.
+- All four images live at `ghcr.io/dev-toolings/ploydok-{api,web,agent,caddy}`.
   Every image must pass `aquasec/trivy:0.67.2 image --exit-code 1
   --ignore-unfixed --severity CRITICAL`. Do not add vulnerability exclusions.
   Version tags cannot be reused with a different digest.
@@ -243,9 +243,7 @@ The perceived wait ends when the next page paints, not when the request resolves
   `PLOYDOK_IMAGE_REGISTRY` and `PLOYDOK_COSIGN_IDENTITY_REGEXP` explicitly.
 - Staging and production x86-64 hosts need AVX2 (Bun): Proxmox VMs use CPU
   type `host` or `x86-64-v3`, never the default `kvm64`.
-- `--alert-webhook-url` is optional. Omission disables alerting with a WARN on
-  fresh installs; configured receivers must use HTTPS. Recommend alerting for
-  production. Keep the exact commands in README.md aligned with installer code.
+- Keep the exact commands in README.md aligned with installer code.
 
 ## Database Migrations
 

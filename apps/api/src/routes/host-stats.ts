@@ -12,6 +12,10 @@ import { childLogger } from "../logger"
 import type { AuthUser } from "../auth/middleware"
 import type { Db } from "@ploydok/db"
 import { memberships } from "@ploydok/db"
+import { MemoryDetailSchema, completeMemory } from "@ploydok/shared"
+import type { MemoryItem } from "@ploydok/shared"
+import { requireInstanceAdmin } from "../auth/instance-admin"
+import { resourceNames } from "../disk/resource-names"
 
 const log = childLogger("host-stats.routes")
 
@@ -47,7 +51,7 @@ export function createHostStatsRouter(
     try {
       const cached = live.freshSnapshot()
       if (cached) return c.json(cached)
-      const r = await getSharedAgent().hostStats({}, 5000)
+      const r = await getSharedAgent().hostStats({ memoryBreakdown: true }, 5000)
       const body = buildHostStatsBody(r, Date.now())
       return c.json(body)
     } catch (err) {
@@ -59,6 +63,42 @@ export function createHostStatsRouter(
         },
         503
       )
+    }
+  })
+
+  // Names the applications of every workspace, unlike the totals above.
+  router.get("/memory", requireInstanceAdmin(db), async (c) => {
+    try {
+      const stats = await getSharedAgent().hostStats(
+        { memoryBreakdown: true },
+        5000
+      )
+      const usedBytes = stats.memTotalBytes - stats.memAvailableBytes
+      const measured = stats.containerMemory?.items ?? []
+      const nameOf = await resourceNames(db)
+      return c.json(
+        MemoryDetailSchema.parse({
+          usedBytes,
+          totalBytes: stats.memTotalBytes,
+          items:
+            measured.length > 0
+              ? completeMemory(
+                  usedBytes,
+                  measured.map((item) => ({
+                    owner: item.owner as MemoryItem["owner"],
+                    kind: item.kind,
+                    name: nameOf(item.resourceId) ?? item.name,
+                    bytes: item.bytes,
+                    count: item.count,
+                  }))
+                )
+              : null,
+        })
+      )
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "agent error"
+      log.warn({ err: message }, "host_memory.failed")
+      return c.json({ error: { code: "AGENT_UNAVAILABLE", message } }, 503)
     }
   })
 

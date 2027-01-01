@@ -39,7 +39,9 @@ export function useMarketplaceCatalog(query: string) {
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     initialPageParam: 0,
     placeholderData: keepPreviousData,
-    staleTime: 10 * 60 * 1000,
+    // A page served without the registry is read again on the next opening.
+    staleTime: ({ state }) =>
+      state.data?.pages.some((page) => page.stale) ? 0 : 10 * 60 * 1000,
     refetchOnWindowFocus: false,
   })
 }

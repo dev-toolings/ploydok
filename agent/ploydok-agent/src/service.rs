@@ -47,9 +47,8 @@ use bollard::models::{
 };
 use bollard::query_parameters::{
     BuildImageOptions, CreateContainerOptions, CreateImageOptions, InspectServiceOptions,
-    ListContainersOptions, ListImagesOptions, LogsOptions, PruneImagesOptions, PushImageOptions,
-    RemoveContainerOptions, RemoveImageOptions, StatsOptions, StopContainerOptions,
-    UpdateServiceOptions,
+    ListImagesOptions, LogsOptions, PruneImagesOptions, PushImageOptions, RemoveContainerOptions,
+    RemoveImageOptions, StatsOptions, StopContainerOptions, UpdateServiceOptions,
 };
 use futures::StreamExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -81,7 +80,7 @@ use ploydok_proto::agent::{
     ServiceCreateResponse, ServicePurgeRequest, ServicePurgeResponse, ServiceRemoveRequest,
     ServiceRemoveResponse, ServiceRollbackRequest, ServiceRollbackResponse, ServiceScaleRequest,
     ServiceScaleResponse, ServiceUpdateImageRequest, ServiceUpdateImageResponse,
-    SignAuditEntryRequest, SignAuditEntryResponse, StatsFrame, SwarmEnsureSingleNodeRequest,
+    SignAuditEntryRequest, SignAuditEntryResponse, StatsFrame, StorageUsage, SwarmEnsureSingleNodeRequest,
     SwarmEnsureSingleNodeResponse, SwarmInfoRequest, SwarmInfoResponse, SwarmServiceSpec,
     SwarmTaskSnapshot,
 };
@@ -108,7 +107,9 @@ mod hook_entrypoint;
 pub mod http_probe;
 pub mod ingress_network;
 mod purge;
+mod registry;
 mod stack_network;
+mod storage;
 
 async fn resolve_and_validate_workload_network(
     docker: &bollard::Docker,
@@ -852,6 +853,7 @@ pub struct AgentService {
     /// Monitoring — background cache of container snapshots + ad-hoc ping.
     monitor: Arc<Monitor>,
     host_sampler: Arc<crate::host_stats::HostSampler>,
+    memory_split: Arc<storage::MemorySplit>,
     /// Audit log signer (Ed25519, persistent key).
     audit_signer: Arc<AuditSigner>,
 }
@@ -874,6 +876,7 @@ impl AgentService {
             monitor,
             audit_signer,
             host_sampler,
+            memory_split: Arc::default(),
         }
     }
 
@@ -1582,7 +1585,15 @@ impl Agent for AgentService {
         &self,
         _request: Request<ImageDfRequest>,
     ) -> Result<Response<ImageDfResponse>, Status> {
-        let df = cleanup::disk_usage(&self.docker).await?;
+        let (df, folders, registry) = tokio::join!(
+            cleanup::disk_usage(&self.docker),
+            storage::folders(),
+            registry::usage(&self.docker),
+        );
+        let df = df?;
+        let registry = registry
+            .inspect_err(|error| tracing::warn!(%error, "registry size unavailable"))
+            .ok();
         // The disk measurements stay available when networks cannot be listed.
         let networks = cleanup::unused_networks(&self.docker)
             .await
@@ -1725,6 +1736,10 @@ impl Agent for AgentService {
             cleanup_reclaimable_bytes: Some(cleanup_reclaimable_bytes),
             cleanup_inventory: Some(cleanup_inventory),
             container_sizes: cleanup::container_sizes(&df),
+            storage: folders.map(|folders| StorageUsage {
+                items: storage::items(&df, &folders, registry.as_ref()),
+            }),
+            registry,
         }))
     }
 
@@ -1897,26 +1912,17 @@ impl Agent for AgentService {
 
     // ── DockerCleanup ───────────────────────────────────────────────────────
     //
-    // Fixed policy, deliberately not a generic Docker command endpoint. Docker
-    // itself protects every image a container references, running or kept
-    // stopped; volumes are never passed to any prune operation.
+    // Fixed policy, deliberately not a generic Docker command endpoint. Images
+    // of a container, running or kept stopped, and of a Swarm service stay;
+    // volumes are never passed to any prune operation.
     async fn docker_cleanup(
         &self,
         _request: Request<DockerCleanupRequest>,
     ) -> Result<Response<DockerCleanupResponse>, Status> {
         let stopped_containers_deleted = cleanup::remove_stopped_containers(&self.docker).await?;
 
-        let mut image_filters = HashMap::new();
-        // `dangling=false` is Docker's equivalent of `image prune --all`: it
-        // includes tagged images that are no longer referenced by a container.
-        image_filters.insert("dangling".to_string(), vec!["false".to_string()]);
-        let images = self
-            .docker
-            .prune_images(Some(PruneImagesOptions {
-                filters: Some(image_filters),
-            }))
-            .await
-            .map_err(|e| bollard_err("prune_images", e))?;
+        let (unused_images_deleted, images_space_reclaimed_bytes) =
+            cleanup::remove_unused_images(&self.docker).await?;
 
         let builder_reclaimed = prune_docker_build_cache().await?;
 
@@ -1929,8 +1935,8 @@ impl Agent for AgentService {
         );
         Ok(Response::new(DockerCleanupResponse {
             stopped_containers_deleted,
-            unused_images_deleted: images.images_deleted.map(|v| v.len() as i32).unwrap_or(0),
-            images_space_reclaimed_bytes: images.space_reclaimed.unwrap_or(0),
+            unused_images_deleted,
+            images_space_reclaimed_bytes,
             builder_cache_space_reclaimed_bytes: builder_reclaimed,
             unused_networks_deleted,
         }))
@@ -1954,7 +1960,7 @@ impl Agent for AgentService {
             .validate_registry_garbage_collect(&req)
             .map_err(|e| *e)?;
         let config_path = if req.config_path.is_empty() {
-            "/etc/docker/registry/config.yml"
+            registry::DEFAULT_CONFIG
         } else {
             req.config_path.as_str()
         };
@@ -1963,34 +1969,10 @@ impl Agent for AgentService {
                 "registry config_path is outside the allowed directory",
             ));
         }
-        let containers = self
-            .docker
-            .list_containers(Some(ListContainersOptions {
-                all: false,
-                ..Default::default()
-            }))
-            .await
-            .map_err(|e| bollard_err("list registry containers", e))?;
-        let container_id = containers
-            .into_iter()
-            .find(is_ploydok_registry_container)
-            .and_then(|container| container.id)
-            .ok_or_else(|| Status::not_found("running registry:2 container not found"))?;
-        let (output, exit_code) = exec_capture(
-            &self.docker,
-            &container_id,
-            vec!["registry", "garbage-collect", "-m", config_path],
-            Some(300),
-        )
-        .await?;
-        let output = String::from_utf8_lossy(&output).to_string();
-        if exit_code != 0 {
-            return Err(Status::internal(format!(
-                "registry garbage-collect exited {exit_code}: {output}"
-            )));
-        }
+        let (container_id, collected) =
+            registry::garbage_collect(&self.docker, config_path).await?;
         audit("registry_garbage_collect", &container_id, Ok(()));
-        Ok(Response::new(RegistryGarbageCollectResponse { output }))
+        Ok(Response::new(collected))
     }
 
     // ── RegistryImageDigest ──────────────────────────────────────────────────
@@ -2694,9 +2676,12 @@ impl Agent for AgentService {
 
     async fn host_stats(
         &self,
-        _request: Request<HostStatsRequest>,
+        request: Request<HostStatsRequest>,
     ) -> Result<Response<HostStatsResponse>, Status> {
-        let resp = self.host_sampler.snapshot().await;
+        let mut resp = self.host_sampler.snapshot().await;
+        if request.into_inner().memory_breakdown {
+            resp.container_memory = self.memory_split.read(&self.docker);
+        }
         Ok(Response::new(resp))
     }
 
@@ -2995,7 +2980,11 @@ impl Agent for AgentService {
         let result = purge::run(&self.docker, &req).await;
         audit(
             "service_purge",
-            &req.service_id,
+            if req.database_id.is_empty() {
+                &req.service_id
+            } else {
+                &req.database_id
+            },
             result.as_ref().map(|_| ()).map_err(|e| e.message()),
         );
         Ok(Response::new(ServicePurgeResponse {
@@ -3732,6 +3721,7 @@ mod cold_image_tests {
             validator: Arc::new(PermissiveValidator),
             audit_signer: AuditSigner::bootstrap(dir.path()).expect("signer"),
             host_sampler: crate::host_stats::HostSampler::new(),
+            memory_split: Arc::default(),
         };
         (service, server, dir)
     }

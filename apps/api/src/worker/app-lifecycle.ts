@@ -22,6 +22,7 @@ import { imageRepoForApp } from "../services/runtime-containers.js"
 import {
   createRunningBuildLookup,
   recordCurrentBuild,
+  type RuntimeIdentity,
 } from "../services/runtime-build.js"
 import {
   currentDeployLease,
@@ -135,10 +136,11 @@ function successfulBuilds(db: Db, appId: string) {
  */
 async function currentBuild(
   db: Db,
-  app: AppRow
+  app: RuntimeIdentity,
+  runningBuild = createRunningBuildLookup(db)
 ): Promise<{ current: ReleaseBuild; history: ReleaseBuild[] } | null> {
   const history = await successfulBuilds(db, app.id)
-  const live = await createRunningBuildLookup(db)(app)
+  const live = await runningBuild(app)
   if (live) {
     // Read by id: a build cancelled during its last hook is online without
     // being a success.
@@ -524,6 +526,21 @@ function defaultRollbackTarget(
     }
     return Boolean(build.release?.composeSource)
   })
+}
+
+/** Images a rollback without a chosen build needs. Retention must keep them. */
+export async function rollbackImages(
+  db: Db,
+  app: RuntimeIdentity,
+  runningBuild?: ReturnType<typeof createRunningBuildLookup>
+): Promise<string[]> {
+  const found = await currentBuild(db, app, runningBuild)
+  const target = found && defaultRollbackTarget(found.current, found.history)
+  if (!target) return []
+  return [
+    ...(target.image_tag ? [target.image_tag] : []),
+    ...Object.values(target.release?.composeImages ?? {}),
+  ]
 }
 
 /**

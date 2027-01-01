@@ -6,7 +6,8 @@ import { app_deploy_leases, apps, createRedis } from "@ploydok/db"
 import { env } from "../env"
 import { acquireGate, type GateRedis } from "./build-cleanup-gate"
 
-const dockerCleanupGate = createRedis(env.REDIS_URL)
+/** Images are published by its readers and reclaimed by its writer. */
+export const dockerCleanupGate = createRedis(env.REDIS_URL)
 
 const DEFAULT_LEASE_MS = 30_000
 const DEFAULT_HEARTBEAT_MS = 10_000
@@ -390,6 +391,9 @@ export async function withAppDeployLease<T>(
 
   try {
     return await leaseContext.run(ctx, async () => {
+      // The transaction above can wait longer than the gate lasts, and a
+      // cleanup may have started since.
+      if (!(await gate.renew())) throw new DeployDeferredError("Deployment queued: waiting for Docker cleanup to finish")
       await fenceDeploySideEffect()
       return task()
     })

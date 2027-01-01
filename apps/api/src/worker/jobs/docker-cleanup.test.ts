@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from "bun:test"
-import { delayUntil2350Utc, isDockerCleanupScheduleEnabled } from "./docker-cleanup"
+import { isDockerCleanupScheduleEnabled, last2350Utc } from "./docker-cleanup"
 
 describe("Docker cleanup schedule", () => {
-  it("targets Dokploy's 23:50 UTC daily schedule", () => {
-    expect(delayUntil2350Utc(new Date("2026-08-23T23:49:00.000Z"))).toBe(60_000)
-    expect(delayUntil2350Utc(new Date("2026-08-23T23:50:00.000Z"))).toBe(
-      24 * 60 * 60 * 1000
-    )
+  it("finds the last 23:50 UTC", () => {
+    const last = (at: string) => last2350Utc(new Date(at)).toISOString()
+    expect(last("2026-09-01T23:49:59.999Z")).toBe("2026-08-31T23:50:00.000Z")
+    expect(last("2026-09-01T23:50:00.000Z")).toBe("2026-09-01T23:50:00.000Z")
   })
 
   it("is explicitly disabled unless the operator enables it", () => {

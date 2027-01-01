@@ -59,23 +59,7 @@ export function createMarketplaceRouter(): Hono<any, any, any> {
 
   // GET /marketplace/templates?q=&cursor=&limit=
   router.get("/templates", requireScope("services:read"), async (c) => {
-    let catalog
-    try {
-      catalog = await getCatalog()
-    } catch (err) {
-      if (err instanceof UpstreamUnavailableError) {
-        return c.json(
-          {
-            error: {
-              code: "UPSTREAM_UNAVAILABLE",
-              message: "Template registry is unreachable",
-            },
-          },
-          503
-        )
-      }
-      throw err
-    }
+    const catalog = await getCatalog()
 
     const q = (c.req.query("q") ?? "").trim().toLowerCase()
     const cursor = parseCursor(c.req.query("cursor"))
@@ -110,6 +94,9 @@ export function createMarketplaceRouter(): Hono<any, any, any> {
     try {
       const catalog = await getCatalog()
       if (!catalog.templates.some((tpl) => tpl.id === id)) {
+        if (catalog.unavailable) {
+          throw new UpstreamUnavailableError("template registry is unreachable")
+        }
         return c.json(
           { error: { code: "NOT_FOUND", message: "Template not found" } },
           404

@@ -40,7 +40,6 @@ import { monitoringRouter, startMonitoringLoop } from "./routes/monitoring"
 import { notificationsRouter } from "./routes/notifications"
 import { secretsRouter } from "./routes/secrets"
 import { createDatabasesRouter } from "./routes/databases"
-import { createAdminerRouter } from "./routes/adminer"
 import { createBackupsRouter } from "./routes/backups"
 import { createStorageDestinationsRouter } from "./routes/storage-destinations"
 import { createAppsDatabasesLinkRouter } from "./routes/apps-databases-link"
@@ -278,13 +277,6 @@ app.use("*", async (c, next) => {
   }
 
   if (c.req.path === "/auth/login/password") {
-    return next()
-  }
-
-  // Adminer is proxied through a high-entropy, authenticated, short-lived
-  // session URL. Adminer forms cannot attach Ploydok's double-submit CSRF
-  // header, so CSRF is enforced at session creation instead.
-  if (c.req.path.startsWith("/adminer/sessions/")) {
     return next()
   }
 
@@ -540,11 +532,6 @@ app.route("/apps", secretsRouter)
 app.use("/databases/*", requireAuth(db))
 app.use("/databases", requireAuth(db))
 app.route("/databases", createDatabasesRouter(db))
-
-// Adminer proxy — all requests require the normal Ploydok session plus a
-// short-lived Adminer session bound to the same user.
-app.use("/adminer/*", requireAuth(db))
-app.route("/adminer", createAdminerRouter())
 
 // Organizations / workspaces — all endpoints require auth.
 app.use("/organizations/*", requireAuth(db))

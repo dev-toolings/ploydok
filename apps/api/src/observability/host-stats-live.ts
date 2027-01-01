@@ -97,7 +97,7 @@ export class HostStatsLive {
 }
 
 export const hostStatsLive = new HostStatsLive({
-  fetch: () => getSharedAgent().hostStats({}, 1500),
+  fetch: () => getSharedAgent().hostStats({ memoryBreakdown: true }, 1500),
   bus: eventBus,
   now: Date.now,
   schedule: (tick, intervalMs) => {

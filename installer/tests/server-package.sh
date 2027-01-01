@@ -9,7 +9,7 @@ workflow="$root/.github/workflows/release-images.yml"
 commit=0123456789abcdef0123456789abcdef01234567
 version=0.1.0-rc.1
 
-# Exercise the exact policy used for all five build and promotion jobs.
+# Exercise the exact policy used for all four build and promotion jobs.
 sed -n '/^  gate-policy:/,/^  quality:/p' "$workflow" |
   sed -n '/^        run: |$/,/^$/p' | sed '1d' >"$tmp/policy.sh"
 policy() {
@@ -85,7 +85,7 @@ case "$1 $2" in
   'image tag') echo "$4" >>"$FAKE_DIR/tags" ;;
   'image rm') echo "$3" >>"$FAKE_DIR/removed" ;;
   'image save')
-    [[ "$3" == --platform && "$4" == "linux/$FAKE_ARCH" && $# == 9 ]]
+    [[ "$3" == --platform && "$4" == "linux/$FAKE_ARCH" && $# == 8 ]]
     [[ ! -e "$FAKE_DIR/fail-save" ]]
     printf '%s\n' "${@:5}" | jq -Rn --arg id "$(printf '%064d' 2)" \
       '[inputs | {RepoTags:[.], Config:("blobs/sha256/" + $id)}]' >manifest.json
@@ -95,7 +95,7 @@ case "$1 $2" in
 esac
 SH
 chmod +x bin/docker
-for component in api web agent adminer caddy; do
+for component in api web agent caddy; do
   printf 'PLOYDOK_%s_IMAGE=ghcr.io/dev-toolings/ploydok-%s@sha256:%064d\n' \
     "${component^^}" "$component" 1 >>sources
 done
@@ -104,7 +104,7 @@ reject() {
   if package "$1" "$2" >/dev/null 2>&1; then echo "accepted invalid $2" >&2; exit 1; fi
   [[ -z "$(ls -A out)" ]]
 }
-head -n4 sources >incomplete
+head -n3 sources >incomplete
 reject "$version" incomplete
 cat sources sources >duplicate
 reject "$version" duplicate
@@ -140,7 +140,7 @@ for FAKE_ARCH in amd64 arm64; do
      "$(<"$FAKE_ARCH/ARCH")" == "$FAKE_ARCH" ]]
   [[ -s "$FAKE_ARCH/installer/server-release" && -s "$FAKE_ARCH/installer/get-ploydok.sh" &&
      -s "$FAKE_ARCH/installer/templates/docker-stack.yml" && ! -e "$FAKE_ARCH/installer/templates/untracked" ]]
-  for component in api web agent adminer caddy; do
+  for component in api web agent caddy; do
     tar -xOf "$FAKE_ARCH/images.tar" manifest.json | jq -r '.[].RepoTags[]' |
       grep -Fxq "ploydok-bundle/ploydok-$component:$commit-$FAKE_ARCH"
     grep -Fxq "$(printf 'PLOYDOK_%s_IMAGE=sha256:%064d' "${component^^}" 2)" "$FAKE_ARCH/image-ids.env"

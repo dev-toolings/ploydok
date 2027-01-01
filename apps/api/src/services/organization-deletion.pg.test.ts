@@ -24,6 +24,7 @@ const events: string[] = []
 let failRemove = false
 let failPurge = false
 const purgedSlugs: string[] = []
+let failDatabasePurge = false
 
 // Exercise the real transaction, role check, inventory and cleanup sequence.
 // Never contact a real agent, registry, queue or cloud provider from this test.
@@ -40,8 +41,18 @@ mock.module("../debug/singletons", () => ({
       if (failRemove) throw new Error("offline")
       events.push("remove:" + containerId)
     },
-    servicePurge: async ({ serviceId }: { serviceId: string }) =>
-      events.push("erase:" + serviceId),
+    servicePurge: async (request: {
+      serviceId: string
+      databaseId: string
+      volumeRoot: string
+      images: string[]
+    }) => {
+      if (!request.databaseId) return events.push("erase:" + request.serviceId)
+      if (failDatabasePurge) throw new Error("offline")
+      return events.push(
+        ["erase-db", request.databaseId, request.volumeRoot, ...request.images].join(" ")
+      )
+    },
   }),
   getSharedCaddy: () => ({
     removeRoute: async (id: string) => events.push("route:" + id),
@@ -74,6 +85,7 @@ describe.skipIf(!TEST_PG_URL)("workspace removal on PostgreSQL", () => {
     failRemove = false
     failPurge = false
     purgedSlugs.length = 0
+    failDatabasePurge = false
     id = "delete-" + crypto.randomUUID().slice(0, 10)
     other = id + "-other"
     owner = id + "-owner"
@@ -274,6 +286,7 @@ describe.skipIf(!TEST_PG_URL)("workspace removal on PostgreSQL", () => {
       // Volumes go last, once nothing else can fail.
       "remove:" + id + "-service",
       "erase:" + id,
+      `erase-db ${id}managed /var/lib/ploydok/volumes/${id}managed postgres:16-alpine`,
       "purge:" + id,
     ])
     // Read before the rows went: it names the Compose volume directory.
@@ -336,6 +349,7 @@ describe.skipIf(!TEST_PG_URL)("workspace removal on PostgreSQL", () => {
     expect(events).toContain("stop:" + id + "-service")
     expect(events).not.toContain("remove:" + id + "-service")
     expect(events).not.toContain("purge:" + id)
+    expect(events.some((event) => event.startsWith("erase-db"))).toBe(false)
     failRemove = false
     expect(
       await deleteOrganizationForUser(db, owner, id, challenge, allowed)
@@ -352,5 +366,19 @@ describe.skipIf(!TEST_PG_URL)("workspace removal on PostgreSQL", () => {
       await deleteOrganizationForUser(db, owner, id, challenge, allowed)
     ).toEqual({ ok: true })
     expect(events.filter((event) => event === "purge:" + id)).toHaveLength(2)
+  })
+  it("keeps the records when the data of a database cannot be erased", async () => {
+    const { challenge } = await review()
+    failDatabasePurge = true
+    expect(
+      await deleteOrganizationForUser(db, owner, id, challenge, allowed)
+    ).toEqual({ ok: false, reason: "cleanup_failed" })
+    expect(
+      await db.select().from(databases).where(eq(databases.project_id, id))
+    ).toHaveLength(2)
+    failDatabasePurge = false
+    expect(
+      await deleteOrganizationForUser(db, owner, id, challenge, allowed)
+    ).toEqual({ ok: true })
   })
 })

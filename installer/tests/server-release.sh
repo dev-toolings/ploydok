@@ -115,7 +115,7 @@ for file in install.sh get-ploydok.sh docker-engine server-updates server-securi
   echo fixture >"installer/$file"
 done
 printf '%040d\n' 1 >COMMIT
-for component in api web agent adminer caddy; do
+for component in api web agent caddy; do
   printf 'PLOYDOK_%s_IMAGE=sha256:%064d\n' "${component^^}" 2 >>image-ids.env
   printf 'ploydok-bundle/ploydok-%s:%040d-amd64\n' "$component" 1 >>tags
 done
@@ -373,7 +373,13 @@ echo 'Resumed Caddy configuration OK'
       *) return 2 ;;
     esac
   }
+  data_root="$tmp/registry-lock"
+  mkdir -p "$data_root/agent"
+  flock() { echo "$*" >"$tmp/registry-flock"; [[ -z "${collecting:-}" ]]; }
+  if (collecting=1 stage_server_images) >/dev/null 2>&1; then exit 1; fi
+  [[ ! -e tag-present ]]
   stage_server_images
+  [[ "$(<"$tmp/registry-flock")" == '-w 320 7' ]]
   (cleanup_release)
   [[ -f digest-present && ! -e bundle-present && ! -e tag-present ]]
 )
@@ -411,6 +417,26 @@ echo 'Active digest retained after release cleanup'
   [[ ! -e "$tmp/deleted" ]]
 )
 echo 'Old platform images removal OK'
+
+# The Adminer image of older releases leaves the registry, then nothing fails
+# once the repository is gone.
+(
+  # shellcheck source=installer/server-release
+  source "$root/installer/server-release"
+  printf '{"tags":["%040d-amd64","custom"]}' 1 >"$tmp/adminer-tags.json"
+  curl() {
+    case "$*" in
+      *ploydok-adminer/tags/list) [[ -z "${gone:-}" ]] && cat "$tmp/adminer-tags.json" ;;
+      *'-X DELETE'*) echo "${*: -1}" >>"$tmp/adminer-deleted" ;;
+      *) printf 'Docker-Content-Digest: sha256:%064d\r\n' 7 ;;
+    esac
+  }
+  remove_retired_image >/dev/null
+  [[ "$(<"$tmp/adminer-deleted")" == "http://$registry/v2/ploydok-adminer/manifests/sha256:$(printf '%064d' 7)" ]]
+  gone=1 remove_retired_image
+  [[ "$(wc -l <"$tmp/adminer-deleted")" == 1 ]]
+)
+echo 'Retired Adminer image removal OK'
 
 # Cache limits reach an installed host once, then restart nothing. Same setup as
 # an upgrade: the real install.sh, without the settings of a new installation.

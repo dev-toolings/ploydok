@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, it, expect, beforeEach, mock } from "bun:test"
+import { getTableName } from "drizzle-orm"
 import { Hono } from "hono"
 import type { AuthUser } from "../auth/middleware"
 import type { Db } from "@ploydok/db"
@@ -13,10 +14,13 @@ import type { DiskUsageResponse } from "@ploydok/shared"
 let fakeInstanceAdmin = true
 let fakeJob: Record<string, unknown> | null = null
 let fakeJobs: Record<string, unknown>[] = []
+let fakeNames: Record<string, { id: string; name: string }[]> = {}
 
 const fakeDb = {
   select: mock((selection?: Record<string, unknown>) => ({
-    from: () => ({
+    from: (table: Parameters<typeof getTableName>[0]) => ({
+      then: (resolve: (rows: unknown) => void) =>
+        resolve(fakeNames[getTableName(table)] ?? []),
       where: () => ({
         limit: async () =>
           selection?.is_instance_admin
@@ -80,6 +84,9 @@ const mockEnqueue = mock(() =>
 // rest of the bun:test run. `getSharedCaddy` is stubbed too so sibling test
 // files that transitively import it (e.g. via worker/index.ts →
 // jobs/caddy-reconcile.ts) don't crash with a missing-export SyntaxError.
+mock.module("../disk/directory-size", () => ({
+  directorySizes: async (root: string) => root.endsWith("builds") ? [{ name: "App_1", bytes: 30 }] : [],
+}))
 mock.module("../debug/singletons", () => ({
   getSharedAgent: () => ({
     imageDf: mockImageDf,
@@ -330,6 +337,39 @@ describe("GET /disk/usage", () => {
     })
     expect(mockImageDf).toHaveBeenCalledTimes(1)
     expect(mockHostStats).toHaveBeenCalledTimes(1)
+  })
+
+  it("names databases in the storage split and counts old registry layers as reclaimable", async () => {
+    const usage = await mockImageDf()
+    mockImageDf.mockImplementationOnce(() =>
+      Promise.resolve({
+        ...usage,
+        cleanupReclaimableBytes: 10,
+        registry: { totalBytes: 90, reclaimableBytes: 40 },
+        storage: {
+          items: [
+            { owner: "apps", kind: "data", name: "ploydok-db-abc", bytes: 70 },
+            { owner: "apps", kind: "data", name: "ploydok-db-gone", bytes: 5 },
+            { owner: "apps", kind: "images", name: "app-app-1", bytes: 4 },
+          ],
+        },
+      } as never)
+    )
+    fakeNames = { databases: [{ id: "ABC", name: "shop" }], apps: [{ id: "App_1", name: "website" }] }
+    const app = buildTestApp(fakeUser())
+    await warmUsage(app)
+    const body = (await (await app.request("/disk/usage")).json()) as DiskUsageResponse
+    expect(body.cleanupReclaimableBytes).toBe(50)
+    expect(body.registryReclaimableBytes).toBe(40)
+    expect(body.topConsumers[0]).toEqual({ kind: "volumes", name: "shop", sizeBytes: 70 })
+    expect(body.storage?.usedBytes).toBe(4_000)
+    expect(body.storage?.items.map(({ kind, name }) => [kind, name])).toEqual([
+      ["data", "shop"],
+      // Its database row is gone: the folder name still identifies it.
+      ["data", "ploydok-db-gone"],
+      ["images", "website"],
+      ["build_files", "website"],
+    ])
   })
 
   it("shares the disk scan without exposing individual IDs in host responses or Redis", async () => {

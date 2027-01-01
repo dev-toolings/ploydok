@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useCallback, useSyncExternalStore } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { MemoryDetailSchema } from "@ploydok/shared"
 import { ApiError, apiFetch } from "./api"
 import { useEventsStatus, useEventsSubscription } from "./events-provider"
 import { usePageVisible } from "./hooks/use-stream-visibility"
+import type { MemoryDetail } from "@ploydok/shared"
 
 export interface HostStats {
   cpu_percent: number
@@ -14,6 +16,9 @@ export interface HostStats {
   // Older APIs omit these. Missing means unknown: readers treat it as 0.
   mem_configured_bytes?: number
   mem_reclaimed_bytes?: number
+  // Null until the agent has measured the containers.
+  mem_platform_bytes?: number | null
+  mem_apps_bytes?: number | null
   swap_total_bytes: number
   swap_used_bytes: number
   load_1: number
@@ -39,6 +44,10 @@ export interface HostStats {
   alerts: Array<string>
   error: string
   fetched_at: number
+}
+
+export async function getMemoryDetail(): Promise<MemoryDetail> {
+  return MemoryDetailSchema.parse(await apiFetch<unknown>("/host-stats/memory"))
 }
 
 const POLL_INTERVAL_MS = 15_000

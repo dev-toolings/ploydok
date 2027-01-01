@@ -19,7 +19,6 @@ PUBLIC_ORIGIN=""
 SETUP_TOKEN_REQUIRED="${PLOYDOK_SETUP_TOKEN_REQUIRED:-}"
 SERVER_INSTALL=0
 RESUME_INSTALL=0
-ALERT_WEBHOOK_URL="${PLOYDOK_ALERT_WEBHOOK_URL:-}"
 SKIP_DOCKER_INSTALL=0
 MANAGE_FIREWALL=0
 YES=0
@@ -33,7 +32,6 @@ PREFLIGHT_LOG=""
 PLOYDOK_API_IMAGE=""
 PLOYDOK_WEB_IMAGE=""
 PLOYDOK_AGENT_IMAGE=""
-PLOYDOK_ADMINER_IMAGE=""
 PLOYDOK_CADDY_IMAGE=""
 
 usage() {
@@ -50,7 +48,6 @@ Options:
   --public-scheme=http|https
   --public-port=<port>
   --domain-base=<default-app-domain-suffix>
-  --alert-webhook-url=<https-url> (optional HTTPS alert receiver; alerts are disabled when omitted)
   --skip-docker-install
   --manage-firewall
   --yes
@@ -85,7 +82,6 @@ for arg in "$@"; do
     --public-scheme=*) PUBLIC_SCHEME="${arg#*=}" ;;
     --public-port=*) PUBLIC_PORT="${arg#*=}" ;;
     --domain-base=*) DOMAIN_BASE="${arg#*=}" ;;
-    --alert-webhook-url=*) ALERT_WEBHOOK_URL="${arg#*=}" ;;
     --skip-docker-install) SKIP_DOCKER_INSTALL=1 ;;
     --manage-firewall) MANAGE_FIREWALL=1 ;;
     --yes) YES=1 ;;
@@ -127,41 +123,6 @@ real_path() {
     printf '%s%s\n' "$ROOT_PREFIX" "$p"
   else
     printf '%s\n' "$p"
-  fi
-}
-
-validate_alerting() {
-  if [[ -z "$ALERT_WEBHOOK_URL" ]]; then
-    warn "alerting disabled: rerun with --alert-webhook-url=<https-url> or PLOYDOK_ALERT_WEBHOOK_URL to enable alerts (saved in $DATA_DIR/secrets/alert-webhook-url)"
-    return 0
-  fi
-  [[ "$ALERT_WEBHOOK_URL" =~ ^https://[^[:space:]]+$ ]] ||
-    die "--alert-webhook-url (or PLOYDOK_ALERT_WEBHOOK_URL) must be an HTTPS Alertmanager-compatible receiver" 2
-  [[ "$ALERT_WEBHOOK_URL" != *$'\n'* && "$ALERT_WEBHOOK_URL" != *$'\r'* ]] ||
-    die "alert webhook URL contains an invalid newline" 2
-}
-
-render_alertmanager() {
-  if [[ -n "$ALERT_WEBHOOK_URL" ]]; then
-    render_template alertmanager.yml
-  else
-    cat <<'YAML'
-# ploydok-monitoring-schema: 1
-# Alerting disabled; monitoring remains available.
-route:
-  receiver: disabled
-receivers:
-  - name: disabled
-YAML
-  fi
-}
-
-load_existing_alerting() {
-  local existing
-  [[ -z "$ALERT_WEBHOOK_URL" ]] || return 0
-  existing="$(real_path "$DATA_DIR/secrets/alert-webhook-url")"
-  if [[ -f "$existing" ]]; then
-    ALERT_WEBHOOK_URL="$(<"$existing")"
   fi
 }
 
@@ -252,11 +213,10 @@ render_template() {
   PLOYDOK_API_IMAGE="${PLOYDOK_API_IMAGE:-$IMAGE_REGISTRY/ploydok-api:$VERSION}" \
   PLOYDOK_WEB_IMAGE="${PLOYDOK_WEB_IMAGE:-$IMAGE_REGISTRY/ploydok-web:$VERSION}" \
   PLOYDOK_AGENT_IMAGE="${PLOYDOK_AGENT_IMAGE:-$IMAGE_REGISTRY/ploydok-agent:$VERSION}" \
-  PLOYDOK_ADMINER_IMAGE="${PLOYDOK_ADMINER_IMAGE:-$IMAGE_REGISTRY/ploydok-adminer:$VERSION}" \
   PLOYDOK_CADDY_IMAGE="${PLOYDOK_CADDY_IMAGE:-$IMAGE_REGISTRY/ploydok-caddy:$VERSION}" \
   PLOYDOK_CONTROL_PLANE_SITE="$control_plane_site" \
   PLOYDOK_CONTROL_PLANE_HOSTS="$control_plane_hosts" \
-  envsubst '$PLOYDOK_VERSION $PLOYDOK_MODE $PLOYDOK_IMAGE_REGISTRY $PLOYDOK_API_IMAGE $PLOYDOK_WEB_IMAGE $PLOYDOK_AGENT_IMAGE $PLOYDOK_ADMINER_IMAGE $PLOYDOK_CADDY_IMAGE $PLOYDOK_INSTALL_DIR $PLOYDOK_DATA_DIR $PLOYDOK_HTTP_PORT $PLOYDOK_HTTPS_PORT $PLOYDOK_HTTP_PUBLISHED_PORT $PLOYDOK_HTTPS_PUBLISHED_PORT $PLOYDOK_HTTP_BIND $PLOYDOK_HTTPS_BIND $PLOYDOK_HTTP3_STACK_PORT $PLOYDOK_HTTP3_COMPOSE_PORT $PLOYDOK_PUBLIC_HOST $PLOYDOK_PUBLIC_SCHEME $PLOYDOK_CADDY_ADMIN_ADDRESS $PLOYDOK_CADDY_GLOBAL_OPTIONS $PLOYDOK_CONTROL_PLANE_SITE $PLOYDOK_CONTROL_PLANE_HOSTS' <"$(install_dir)/templates/$template"
+  envsubst '$PLOYDOK_VERSION $PLOYDOK_MODE $PLOYDOK_IMAGE_REGISTRY $PLOYDOK_API_IMAGE $PLOYDOK_WEB_IMAGE $PLOYDOK_AGENT_IMAGE $PLOYDOK_CADDY_IMAGE $PLOYDOK_INSTALL_DIR $PLOYDOK_DATA_DIR $PLOYDOK_HTTP_PORT $PLOYDOK_HTTPS_PORT $PLOYDOK_HTTP_PUBLISHED_PORT $PLOYDOK_HTTPS_PUBLISHED_PORT $PLOYDOK_HTTP_BIND $PLOYDOK_HTTPS_BIND $PLOYDOK_HTTP3_STACK_PORT $PLOYDOK_HTTP3_COMPOSE_PORT $PLOYDOK_PUBLIC_HOST $PLOYDOK_PUBLIC_SCHEME $PLOYDOK_CADDY_ADMIN_ADDRESS $PLOYDOK_CADDY_GLOBAL_OPTIONS $PLOYDOK_CONTROL_PLANE_SITE $PLOYDOK_CONTROL_PLANE_HOSTS' <"$(install_dir)/templates/$template"
 }
 
 detect_public_host() {
@@ -615,8 +575,6 @@ generate_secrets() {
       metrics_token="$(openssl rand -hex 32)"
       append_env_if_missing "$env_path" PLOYDOK_METRICS_TOKEN "$metrics_token"
     fi
-    write_file "$DATA_DIR/secrets/metrics-token" 0400 65534:65534 <<<"$metrics_token"
-    write_file "$DATA_DIR/secrets/alert-webhook-url" 0400 65534:65534 <<<"$ALERT_WEBHOOK_URL"
     log "existing $DATA_DIR/.env preserved"
     return
   fi
@@ -670,8 +628,6 @@ PLOYDOK_AGENT_CLIENT_KEY=/var/lib/ploydok/pki/client.key
 PLOYDOK_RUNTIME_UID=${runtime_uid}
 PLOYDOK_RUNTIME_GID=${runtime_gid}
 EOF
-  write_file "$DATA_DIR/secrets/metrics-token" 0400 65534:65534 <<<"$metrics_token"
-  write_file "$DATA_DIR/secrets/alert-webhook-url" 0400 65534:65534 <<<"$ALERT_WEBHOOK_URL"
 }
 
 generate_mtls() {
@@ -905,7 +861,7 @@ install_cli() {
 #   identity : https://github.com/dev-toolings/ploydok/.github/workflows/release-images.yml@<ref>
 # Bypass (CI / dry-run / image registry custom non signé) : PLOYDOK_INSTALL_SKIP_COSIGN=1.
 verify_or_pull_images() {
-  local components=(api web agent adminer caddy)
+  local components=(api web agent caddy)
   local cosign_identity_regex='^https://github\.com/dev-toolings/ploydok/\.github/workflows/release-images\.yml@.*$'
   cosign_identity_regex="${PLOYDOK_COSIGN_IDENTITY_REGEXP:-$cosign_identity_regex}"
   local component image resolved
@@ -940,7 +896,6 @@ verify_or_pull_images() {
       api) PLOYDOK_API_IMAGE="$resolved" ;;
       web) PLOYDOK_WEB_IMAGE="$resolved" ;;
       agent) PLOYDOK_AGENT_IMAGE="$resolved" ;;
-      adminer) PLOYDOK_ADMINER_IMAGE="$resolved" ;;
       caddy) PLOYDOK_CADDY_IMAGE="$resolved" ;;
     esac
   done
@@ -964,9 +919,6 @@ write_templates() {
   fi
   render_template validator.toml | write_file "$DATA_DIR/config/validator.toml" 0640 ploydok:ploydok
   render_template buildkitd.toml | write_file "$DATA_DIR/config/buildkitd.toml" 0644 ploydok:ploydok
-  render_template prometheus.yml | write_file "$DATA_DIR/config/prometheus.yml" 0644 ploydok:ploydok
-  render_template ploydok-alerts.yml | write_file "$DATA_DIR/config/ploydok-alerts.yml" 0644 ploydok:ploydok
-  render_alertmanager | write_file "$DATA_DIR/config/alertmanager.yml" 0644 ploydok:ploydok
   render_template ploydok.target | write_file "/etc/systemd/system/ploydok.target" 0644
   if [[ "$MODE" == "coexist" ]]; then
     render_template nginx-ploydok.conf | write_file "/etc/nginx/snippets/ploydok.conf" 0644
@@ -1022,13 +974,6 @@ start_services() {
     run systemctl restart ploydok.service
   fi
   if [[ "$RUNTIME" == "swarm" ]]; then
-    run docker service update --force ploydok_prometheus
-    run docker service update --force ploydok_alertmanager
-  else
-    run docker compose --env-file "$DATA_DIR/.env" -f "$INSTALL_DIR/docker-compose.yml" \
-      up -d --no-deps --force-recreate prometheus alertmanager
-  fi
-  if [[ "$RUNTIME" == "swarm" ]]; then
     if [[ "${PLOYDOK_ENABLE_AUTO_UPDATES:-0}" != "1" ]]; then
       log "automatic Swarm updates disabled by default; use ploydok-cli upgrade with a pinned version"
       if [[ "$DRY_RUN" == "1" ]]; then
@@ -1061,65 +1006,11 @@ wait_health() {
   for _ in $(seq 1 60); do
     if curl -fsS "$url" >/dev/null 2>&1; then
       log "healthcheck OK"
-      wait_monitoring_compose
       return
     fi
     sleep 1
   done
   die "healthcheck timed out: $url" 1
-}
-
-wait_monitoring_compose() {
-  local compose=(docker compose --env-file "$DATA_DIR/.env" -f "$INSTALL_DIR/docker-compose.yml")
-  local service port
-  for service in prometheus alertmanager; do
-    port=9090
-    [[ "$service" == "alertmanager" ]] && port=9093
-    for _ in $(seq 1 60); do
-      if "${compose[@]}" exec -T "$service" wget -qO- "http://127.0.0.1:${port}/-/ready" >/dev/null 2>&1; then
-        log "$service readiness OK"
-        break
-      fi
-      sleep 1
-    done
-    "${compose[@]}" exec -T "$service" wget -qO- "http://127.0.0.1:${port}/-/ready" >/dev/null 2>&1 ||
-      die "$service readiness timed out" 1
-  done
-  for _ in $(seq 1 60); do
-    if "${compose[@]}" exec -T prometheus wget -qO- \
-      'http://127.0.0.1:9090/api/v1/query?query=up%7Bjob%3D%22ploydok-api%22%7D%20%3D%3D%201' |
-        grep -Fq '"result":[{' &&
-      "${compose[@]}" exec -T prometheus wget -qO- \
-        'http://127.0.0.1:9090/api/v1/alertmanagers' |
-        grep -Fq '"activeAlertmanagers":[{'; then
-      log "Prometheus authenticated scrape and Alertmanager discovery OK"
-      return
-    fi
-    sleep 1
-  done
-  die "Prometheus pipeline validation timed out" 1
-}
-
-wait_swarm_service_healthy() {
-  local service="$1" desired running healthy ids id status
-  desired="$(docker service inspect --format '{{.Spec.Mode.Replicated.Replicas}}' "ploydok_${service}" 2>/dev/null || echo 0)"
-  for _ in $(seq 1 90); do
-    ids="$(docker ps -q --filter "label=com.docker.swarm.service.name=ploydok_${service}")"
-    running="$(grep -c . <<<"$ids" || true)"
-    healthy=0
-    while IFS= read -r id; do
-      [[ -n "$id" ]] || continue
-      status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id" 2>/dev/null || true)"
-      [[ "$status" == "healthy" ]] && healthy=$((healthy + 1))
-    done <<<"$ids"
-    if [[ "$desired" -gt 0 && "$running" -ge "$desired" && "$healthy" -ge "$desired" ]]; then
-      log "Swarm $service readiness OK ($healthy/$desired tasks)"
-      return
-    fi
-    sleep 1
-  done
-  docker service ps --no-trunc "ploydok_${service}" >&2 || true
-  die "Swarm $service readiness timed out" 1
 }
 
 wait_health_swarm() {
@@ -1142,67 +1033,12 @@ wait_health_swarm() {
     done <<<"$ids"
     if [[ "$desired" -gt 0 && "$running" -eq "$desired" && "$healthy" -eq "$desired" ]]; then
       log "Swarm API readiness OK ($healthy/$desired tasks)"
-      wait_swarm_service_healthy prometheus
-      wait_swarm_service_healthy alertmanager
-      wait_monitoring_pipeline_swarm
       return
     fi
     sleep 1
   done
   docker service ps --no-trunc ploydok_api >&2 || true
   die "Swarm API readiness timed out" 1
-}
-
-wait_monitoring_pipeline_swarm() {
-  local id
-  id="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_prometheus | head -n1)"
-  [[ -n "$id" ]] || die "Prometheus task missing during pipeline validation" 1
-  for _ in $(seq 1 60); do
-    if docker exec "$id" wget -qO- \
-      'http://127.0.0.1:9090/api/v1/query?query=up%7Bjob%3D%22ploydok-api%22%7D%20%3D%3D%201' |
-        grep -Fq '"result":[{' &&
-      docker exec "$id" wget -qO- \
-        'http://127.0.0.1:9090/api/v1/alertmanagers' |
-        grep -Fq '"activeAlertmanagers":[{'; then
-      log "Prometheus authenticated scrape and Alertmanager discovery OK"
-      return
-    fi
-    sleep 1
-  done
-  die "Prometheus pipeline validation timed out" 1
-}
-
-test_alert_receiver() {
-  [[ -n "$ALERT_WEBHOOK_URL" ]] || return 0
-  local payload api_payload alertmanager_id prometheus_id compose
-  if [[ "$DRY_RUN" == "1" ]]; then
-    log "dry-run: send explicit test notification to the configured alert receiver"
-    return
-  fi
-  log "sending explicit test notification to the configured alert receiver"
-  payload='{"version":"4","groupKey":"ploydok-installer-test","status":"firing","receiver":"operator-webhook","groupLabels":{"alertname":"PloydokInstallerTest"},"commonLabels":{"alertname":"PloydokInstallerTest","severity":"info"},"commonAnnotations":{"summary":"Ploydok alert receiver installation test"},"externalURL":"","alerts":[{"status":"firing","labels":{"alertname":"PloydokInstallerTest","severity":"info"},"annotations":{"summary":"Ploydok alert receiver installation test"},"startsAt":"1970-01-01T00:00:00Z","endsAt":"1970-01-01T00:00:00Z","generatorURL":"","fingerprint":"installer-test"}]}'
-  api_payload='[{"labels":{"alertname":"PloydokInstallerPipelineTest","severity":"info"},"annotations":{"summary":"Ploydok Alertmanager pipeline test"},"startsAt":"2026-01-01T00:00:00Z"}]'
-  if [[ "$RUNTIME" == "swarm" ]]; then
-    alertmanager_id="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_alertmanager | head -n1)"
-    prometheus_id="$(docker ps -q --filter label=com.docker.swarm.service.name=ploydok_prometheus | head -n1)"
-    [[ -n "$alertmanager_id" ]] || die "Alertmanager task missing during receiver test" 1
-    [[ -n "$prometheus_id" ]] || die "Prometheus task missing during Alertmanager pipeline test" 1
-    docker exec "$prometheus_id" wget -qO- --header="Content-Type: application/json" \
-      --post-data="$api_payload" http://alertmanager:9093/api/v2/alerts >/dev/null ||
-      die "Alertmanager pipeline test alert was rejected" 1
-    docker exec "$alertmanager_id" sh -ec \
-      'receiver="$(cat /run/ploydok-secrets/alert-webhook-url)"; wget -qO- --header="Content-Type: application/json" --post-data="$1" "$receiver"' \
-      sh "$payload" >/dev/null || die "alert receiver test notification failed from Alertmanager network" 1
-  else
-    compose=(docker compose --env-file "$DATA_DIR/.env" -f "$INSTALL_DIR/docker-compose.yml")
-    "${compose[@]}" exec -T prometheus wget -qO- --header="Content-Type: application/json" \
-      --post-data="$api_payload" http://alertmanager:9093/api/v2/alerts >/dev/null ||
-      die "Alertmanager pipeline test alert was rejected" 1
-    "${compose[@]}" exec -T alertmanager sh -ec \
-      'receiver="$(cat /run/ploydok-secrets/alert-webhook-url)"; wget -qO- --header="Content-Type: application/json" --post-data="$1" "$receiver"' \
-      sh "$payload" >/dev/null || die "alert receiver test notification failed from Alertmanager network" 1
-  fi
-  log "alert receiver test notification accepted"
 }
 
 db_migrate() {
@@ -1271,8 +1107,6 @@ main() {
   require_root
   preflight
   choose_mode
-  load_existing_alerting
-  validate_alerting
   validate_release_channel
   configure_binds
   resolve_public_endpoint
@@ -1321,7 +1155,6 @@ main() {
   wait_health
   db_migrate
   wait_health
-  test_alert_receiver
   if [[ "$SERVER_INSTALL" == 1 ]]; then
     log "Open ${PUBLIC_ORIGIN}/setup. Read the setup code as root in $DATA_DIR/secrets/setup-token."
   elif [[ "$SETUP_TOKEN_REQUIRED" == "1" ]]; then

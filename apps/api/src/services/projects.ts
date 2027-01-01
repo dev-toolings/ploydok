@@ -140,6 +140,7 @@ export async function ensureProjectDatabasesOnSwarmNetwork(
   projectId: string,
   swarmNetwork: string,
   agent?: Agent,
+  databaseId?: string,
 ): Promise<{ scanned: number; attached: number; alreadyAttached: number }> {
   const rows = await db
     .select({
@@ -153,6 +154,7 @@ export async function ensureProjectDatabasesOnSwarmNetwork(
         eq(databases.project_id, projectId),
         eq(databases.management_mode, "managed"),
         isNotNull(databases.container_id),
+        databaseId ? eq(databases.id, databaseId) : undefined,
       ),
     );
 

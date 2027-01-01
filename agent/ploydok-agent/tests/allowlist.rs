@@ -137,6 +137,7 @@ fn a_service_purge_is_limited_to_its_own_directory() {
                 service_id: "service-123".into(),
                 volume_root: root.clone(),
                 images: Vec::new(),
+                ..Default::default()
             };
             assert_eq!(
                 validator.validate_service_purge(&request).is_ok(),
@@ -150,6 +151,94 @@ fn a_service_purge_is_limited_to_its_own_directory() {
         ..Default::default()
     };
     assert!(validators[0].validate_service_purge(&request).is_err());
+}
+
+#[test]
+fn a_database_purge_is_limited_to_its_own_directory() {
+    use ploydok_proto::agent::ServicePurgeRequest;
+    let validators: [Box<dyn Validator>; 2] = [
+        Box::new(make_validator()),
+        Box::new(ploydok_agent::validator::PermissiveValidator),
+    ];
+    let base = "/var/lib/ploydok/volumes";
+    let id = "vw6P3lLB5e-_rEFyV_XhRG-";
+    let own = format!("{base}/ploydok-db-vw6p3llb5e-refyv-xhrg");
+    let long = "A".repeat(130);
+    for (service_id, database_id, root, allowed) in [
+        ("", id, own.clone(), true),
+        // The name the first version of the API gave.
+        ("", id, format!("{base}/ploydok-db-{id}"), true),
+        (
+            "",
+            &long,
+            format!("{base}/ploydok-db-{}", "a".repeat(120)),
+            true,
+        ),
+        (
+            "",
+            &long,
+            format!("{base}/ploydok-db-{}", "a".repeat(130)),
+            false,
+        ),
+        (
+            "",
+            id,
+            format!("{base}/ploydok-db-VW6P3LLB5E-REFYV-XHRG"),
+            false,
+        ),
+        (
+            "",
+            id,
+            format!("{base}/ploydok-db-vw6P3lLB5e-rEFyV-XhRG"),
+            false,
+        ),
+        ("", id, format!("{base}/ploydok-db-other"), false),
+        ("", id, format!("{base}/ploydok-svc-{id}"), false),
+        ("", id, format!("{own}/data"), false),
+        ("", id, format!("{own}/"), false),
+        ("", id, format!("{own}/.."), false),
+        (
+            "",
+            id,
+            format!("{base}/x/../ploydok-db-vw6p3llb5e-refyv-xhrg"),
+            false,
+        ),
+        ("", id, base.to_string(), false),
+        ("", id, format!("{base}/"), false),
+        (
+            "",
+            id,
+            "/etc/ploydok-db-vw6p3llb5e-refyv-xhrg".to_string(),
+            false,
+        ),
+        ("", id, String::new(), false),
+        ("", "", own.clone(), false),
+        ("", "", format!("{base}/ploydok-db-"), false),
+        ("", "..", format!("{base}/ploydok-db-.."), false),
+        ("", "a/b", format!("{base}/ploydok-db-a-b"), false),
+        ("", "__", format!("{base}/ploydok-db-db"), false),
+        (id, id, own.clone(), false),
+        (
+            "service-123",
+            id,
+            format!("{base}/ploydok-svc-service-123"),
+            false,
+        ),
+    ] {
+        for validator in &validators {
+            let request = ServicePurgeRequest {
+                service_id: service_id.into(),
+                database_id: database_id.into(),
+                volume_root: root.clone(),
+                ..Default::default()
+            };
+            assert_eq!(
+                validator.validate_service_purge(&request).is_ok(),
+                allowed,
+                "{service_id} {database_id} {root}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 VM_ID = "237"
-IMAGES = ("api", "web", "agent", "caddy", "adminer")
+IMAGES = ("api", "web", "agent", "caddy")
 GUEST = Path(__file__).with_name("pve-guest.sh")
 
 
@@ -77,15 +77,12 @@ def affected(path: str) -> set[str]:
         return {"agent", "api"}
     if path.startswith("agent/"):
         return {"agent"}
-    for image in ("caddy", "adminer"):
-        if path in (
-            f"infra/{image}/Dockerfile",
-            f"infra/{image}/Dockerfile.dockerignore",
-            f"infra/{image}/.dockerignore",
-        ):
-            return {image}
-    if path == "infra/adminer/index.php":
-        return {"adminer"}
+    if path in (
+        "infra/caddy/Dockerfile",
+        "infra/caddy/Dockerfile.dockerignore",
+        "infra/caddy/.dockerignore",
+    ):
+        return {"caddy"}
     return set()
 
 

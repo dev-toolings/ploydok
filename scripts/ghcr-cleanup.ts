@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { type Manifest, planRetention, type Version } from "./ghcr-retention"
 
-const packages = ["api", "web", "agent", "caddy", "adminer"].map(
+const packages = ["api", "web", "agent", "caddy"].map(
   (name) => "ploydok-" + name
 )
 const api = (name: string) =>

@@ -84,7 +84,7 @@ quiesce() {
   if [[ "$runtime" == "swarm" ]]; then
     # The agent is a global service and cannot be scaled. With the API stopped
     # it has no mutation caller; workload containers are paused below.
-    for service in api web caddy caddy-admin adminer registry redis prometheus alertmanager; do
+    for service in api web caddy caddy-admin registry redis; do
       replicas="$(docker service inspect --format '{{.Spec.Mode.Replicated.Replicas}}' "ploydok_${service}" 2>/dev/null || printf '1')"
       SWARM_SERVICE_REPLICAS+=("$service:$replicas")
       docker service scale "ploydok_${service}=0"
@@ -106,7 +106,7 @@ quiesce() {
       docker compose --env-file "$env_file" -f "$descriptor" ps --services --filter status=running
     )
     docker compose --env-file "$env_file" -f "$descriptor" stop \
-      api web agent caddy adminer registry redis prometheus alertmanager
+      api web agent caddy registry redis
   fi
   mapfile -t PAUSED_CONTAINERS < <(
     {
@@ -233,7 +233,7 @@ snapshot_files() {
   done
   source="$(real_path "$INSTALL_DIR")"
   [[ -d "$source" ]] && tar -C "$source" -cpf "$payload/install-dir.tar" .
-  for entry in redis-data registry-data caddy-data caddy-config prometheus-data alertmanager-data; do
+  for entry in redis-data registry-data caddy-data caddy-config; do
     local name mountpoint
     name="$(volume_name "$entry")"
     mountpoint="$(volume_mountpoint "$name")"
@@ -305,7 +305,7 @@ validate_payload_structure() {
   for entry in app-volumes volumes; do
     validate_inner_tar "$payload/bind-volumes/$entry.tar"
   done
-  for entry in redis-data registry-data caddy-data caddy-config prometheus-data alertmanager-data; do
+  for entry in redis-data registry-data caddy-data caddy-config; do
     validate_inner_tar "$payload/volumes/$entry.tar"
   done
 }
@@ -362,20 +362,11 @@ ensure_remote_destination() {
 
 wait_for_health() {
   local runtime service id status ready
-  [[ "$DRY_RUN" == "1" ]] && { echo "[ploydok-dr] dry-run: require API, Prometheus and Alertmanager ready"; return; }
+  [[ "$DRY_RUN" == "1" ]] && { echo "[ploydok-dr] dry-run: require API ready"; return; }
   runtime="$(runtime_kind)"
   for _ in $(seq 1 120); do
     ready=1
     curl -fsS "$HEALTH_URL" >/dev/null 2>&1 || ready=0
-    for service in prometheus alertmanager; do
-      if [[ "$runtime" == "swarm" ]]; then
-        id="$(docker ps -q --filter "label=com.docker.swarm.service.name=ploydok_${service}" | head -n1)"
-      else
-        id="$(docker compose --env-file "$(real_path "$DATA_DIR/.env")" -f "$(descriptor_path)" ps -q "$service")"
-      fi
-      status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id" 2>/dev/null || true)"
-      [[ "$status" == "healthy" ]] || ready=0
-    done
     [[ "$ready" == "1" ]] && return
     sleep 1
   done
@@ -545,7 +536,7 @@ EOF
     validate_state_paths
     if [[ "$DRY_RUN" == "1" ]]; then
       echo "[ploydok-dr] dry-run: verify archive checksum, age authentication and payload manifest"
-      echo "[ploydok-dr] dry-run: restore Postgres, Redis, registry, Caddy, monitoring, app volumes, keys, certificates and config"
+      echo "[ploydok-dr] dry-run: restore Postgres, Redis, registry, Caddy, app volumes, keys, certificates and config"
       echo "[ploydok-dr] dry-run: require readiness then run $verify_command"
       exit 0
     fi
@@ -601,7 +592,7 @@ EOF
       tar -C "$target" -xpf "$payload/bind-volumes/$entry.tar"
     done
     tar -C "$(real_path "$INSTALL_DIR")" -cpf "$recovery/install-dir.tar" .
-    for entry in redis-data registry-data caddy-data caddy-config prometheus-data alertmanager-data; do
+    for entry in redis-data registry-data caddy-data caddy-config; do
       mountpoint="$(volume_mountpoint "$(volume_name "$entry")")"
       find "$mountpoint" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
       tar -C "$mountpoint" -xpf "$payload/volumes/$entry.tar"
@@ -635,12 +626,6 @@ EOF
     secrets_dir="$(real_path "$DATA_DIR/secrets")"
     if [[ -d "$secrets_dir" ]]; then
       chown "$target_runtime_uid:$target_runtime_gid" "$secrets_dir"
-      for secret in metrics-token alert-webhook-url; do
-        if [[ -f "$secrets_dir/$secret" ]]; then
-          chown 65534:65534 "$secrets_dir/$secret"
-          chmod 0400 "$secrets_dir/$secret"
-        fi
-      done
     fi
     if ! resume; then
       AUTO_RESUME=0

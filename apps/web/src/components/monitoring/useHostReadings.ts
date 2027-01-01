@@ -46,6 +46,25 @@ export function useHostReadings(data?: HostStats) {
     }
   }
 
+  /** What the containers do not explain: Linux and the Docker engine. */
+  function memorySplit(stats: HostStats): string | undefined {
+    const { mem_platform_bytes: platform, mem_apps_bytes: apps } = stats
+    if (platform == null || apps == null) return undefined
+    // The containers are read less often than the host: a large one that just
+    // stopped would count twice. The next reading is right again.
+    const system = stats.mem_used_bytes - platform - apps
+    if (system < 0) return undefined
+    const amount = (bytes: number) =>
+      bytes < 1024 ** 3
+        ? `${fmt.format(Math.round(bytes / 1024 ** 2))} ${t("host.mib")}`
+        : `${fmt.format(bytes / 1024 ** 3)} ${t("host.gib")}`
+    return t("host.memorySplit", {
+      platform: amount(platform),
+      apps: amount(apps),
+      system: amount(system),
+    })
+  }
+
   return {
     updated: t("host.sampled", { time: clock.time(data.fetched_at) }),
     cpu: {
@@ -64,13 +83,16 @@ export function useHostReadings(data?: HostStats) {
         }),
       }),
     },
-    memory: capacity(
-      data.mem_used_bytes,
-      data.mem_total_bytes,
-      data.mem_available_bytes,
-      data.mem_configured_bytes,
-      "memory"
-    ),
+    memory: {
+      ...capacity(
+        data.mem_used_bytes,
+        data.mem_total_bytes,
+        data.mem_available_bytes,
+        data.mem_configured_bytes,
+        "memory"
+      ),
+      split: memorySplit(data),
+    },
     disk: capacity(
       data.disk_used_bytes,
       data.disk_total_bytes,

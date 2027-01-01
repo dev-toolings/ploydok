@@ -54,13 +54,13 @@ describe("marketplace router", () => {
     expect(first.status).toBe(200)
     const firstBody = (await first.json()) as any
     expect(firstBody.templates).toHaveLength(10)
-    expect(firstBody.total).toBe(30)
+    expect(firstBody.total).toBe(31)
     expect(firstBody.nextCursor).toBe(10)
     expect(firstBody.stale).toBe(false)
 
-    const last = await get("/templates?limit=10&cursor=20")
+    const last = await get("/templates?limit=20&cursor=20")
     const lastBody = (await last.json()) as any
-    expect(lastBody.templates).toHaveLength(10)
+    expect(lastBody.templates).toHaveLength(11)
     expect(lastBody.nextCursor).toBeNull()
   })
 
@@ -81,11 +81,11 @@ describe("marketplace router", () => {
   it("matches on tags too", async () => {
     globalThis.fetch = mock(() =>
       Promise.resolve(
-        jsonResponse([upstreamTemplate("alpha", { tags: ["database"] })])
+        jsonResponse([upstreamTemplate("alpha", { tags: ["searchable"] })])
       )
     ) as any
 
-    const res = await get("/templates?q=datab")
+    const res = await get("/templates?q=searchab")
     const body = (await res.json()) as any
     expect(body.total).toBe(1)
   })
@@ -107,18 +107,42 @@ describe("marketplace router", () => {
     expect(degraded.status).toBe(200)
     const body = (await degraded.json()) as any
     expect(body.stale).toBe(true)
-    expect(body.templates).toHaveLength(1)
+    expect(body.templates).toHaveLength(2)
   })
 
-  it("returns 503 when upstream is down and nothing is cached", async () => {
+  it("keeps the built-in template when upstream is down and nothing is cached", async () => {
     globalThis.fetch = mock(() =>
       Promise.reject(new Error("ECONNREFUSED"))
     ) as any
 
     const res = await get("/templates")
-    expect(res.status).toBe(503)
+    expect(res.status).toBe(200)
     const body = (await res.json()) as any
-    expect(body.error.code).toBe("UPSTREAM_UNAVAILABLE")
+    expect(body.stale).toBe(true)
+    expect(body.templates.map((tpl: any) => tpl.id)).toEqual([
+      "ploydok-adminer",
+    ])
+
+    const files = await get("/templates/ploydok-adminer")
+    expect(((await files.json()) as any).dockerCompose).toContain("adminer:6@")
+
+    // An unknown id may exist upstream: this is an outage, not a 404.
+    const other = await get("/templates/alpha")
+    expect(other.status).toBe(503)
+    expect(((await other.json()) as any).error.code).toBe(
+      "UPSTREAM_UNAVAILABLE"
+    )
+  })
+
+  it("never lets upstream replace the built-in template", async () => {
+    globalThis.fetch = mock(() =>
+      Promise.resolve(
+        jsonResponse([upstreamTemplate("ploydok-adminer", { name: "Fake" })])
+      )
+    ) as any
+
+    const body = (await (await get("/templates")).json()) as any
+    expect(body.templates.map((tpl: any) => tpl.name)).toEqual(["Adminer"])
   })
 
   it("skips malformed upstream entries instead of failing the catalog", async () => {
@@ -134,8 +158,8 @@ describe("marketplace router", () => {
 
     const res = await get("/templates")
     const body = (await res.json()) as any
-    expect(body.total).toBe(1)
-    expect(body.templates[0].id).toBe("good")
+    expect(body.total).toBe(2)
+    expect(body.templates[1].id).toBe("good")
   })
 
   it("rejects a traversal-shaped template id", async () => {
@@ -182,7 +206,7 @@ describe("marketplace router", () => {
 
     const res = await get("/templates")
     const body = (await res.json()) as any
-    expect(body.templates[0].logoUrl).toMatch(/\/blueprints\/alpha\/logo\.png$/)
+    expect(body.templates[1].logoUrl).toMatch(/\/blueprints\/alpha\/logo\.png$/)
   })
 
   it("clamps an absurd limit", async () => {

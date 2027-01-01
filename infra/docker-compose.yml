@@ -62,17 +62,6 @@ services:
       - ploydok
       - ploydok-public
 
-  adminer:
-    build:
-      context: ./adminer
-      dockerfile: Dockerfile
-    container_name: ploydok-adminer
-    labels:
-      ploydok.kind: infra
-      ploydok.service: adminer
-    networks:
-      - ploydok
-
   registry:
     image: registry:2
     labels:

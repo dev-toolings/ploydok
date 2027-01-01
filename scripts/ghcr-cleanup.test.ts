@@ -40,7 +40,7 @@ function fixture() {
 }
 
 describe("GHCR cleanup", () => {
-  it("binds the dry run to all five packages, then verifies each result", async () => {
+  it("binds the dry run to all four packages, then verifies each result", async () => {
     const r = fixture()
     const plan = await cleanup(r, env)
     expect(r.removed).toEqual([])
@@ -50,13 +50,12 @@ describe("GHCR cleanup", () => {
       "ploydok-web/3",
       "ploydok-agent/3",
       "ploydok-caddy/3",
-      "ploydok-adminer/3",
     ])
   })
   it("fails closed on a changed inventory or a missing plan", async () => {
     const r = fixture()
     const plan = await cleanup(r, env)
-    r.list("ploydok-adminer")[2]!.id = 8
+    r.list("ploydok-caddy")[2]!.id = 8
     for (const expected of ["", plan]) {
       await expect(
         cleanup(r, { ...env, DRY_RUN: "false", EXPECTED_PLAN: expected })
@@ -66,7 +65,7 @@ describe("GHCR cleanup", () => {
   })
   it("requires the current edge release everywhere", async () => {
     const r = fixture()
-    r.list("ploydok-adminer")[0]!.metadata.container.tags[0] = "main-ddddddd"
+    r.list("ploydok-caddy")[0]!.metadata.container.tags[0] = "main-ddddddd"
     await expect(cleanup(r, env)).rejects.toThrow("not promoted")
     expect(r.removed).toEqual([])
   })

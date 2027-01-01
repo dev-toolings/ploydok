@@ -567,7 +567,36 @@ message RestoreResult {
 // Host stats (Sprint 6.6: VPS health monitoring)
 // ─────────────────────────────────────────────────────────────────────────────
 
-message HostStatsRequest {}
+message HostStatsRequest {
+  // Also split the used memory between Ploydok and the applications. Reads
+  // every running container, so only a page that shows the split asks for it.
+  bool memory_breakdown = 1;
+}
+
+// Memory that Linux cannot reclaim: the page cache is left out, as it is from
+// mem_used_bytes. The rest of the used memory belongs to the system.
+message ContainerMemory {
+  uint64 platform_bytes = 1;
+  uint64 apps_bytes = 2;
+  // Every container, then every service of the host when the agent sees them.
+  // Absent from older agents.
+  repeated MemoryItem items = 3;
+}
+
+message MemoryItem {
+  // "apps" | "platform" | "system"
+  string owner = 1;
+  // "app" | "database" | "service" | "preview" ... from the container label,
+  // "platform", "host" for a systemd unit, or "reserve" for what Linux keeps.
+  string kind = 2;
+  // Application, database or service id. Empty for the platform and the host.
+  string resource_id = 3;
+  // Swarm service, container or systemd unit name.
+  string name = 4;
+  uint64 bytes = 5;
+  // Containers merged in this item: the replicas of one service.
+  uint32 count = 6;
+}
 
 message HostStatsResponse {
   // CPU usage averaged on a short window (0.0 → 100.0).
@@ -601,6 +630,8 @@ message HostStatsResponse {
   string gpu_name = 22;              // first GPU's product name, empty if none
   uint64 mem_configured_bytes = 23;  // online sysfs memory blocks, 0 if unknown
   uint64 disk_device_bytes = 24;     // backing block device, 0 if unknown
+  // Absent unless requested, or when a container could not be measured.
+  ContainerMemory container_memory = 25;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -632,6 +663,31 @@ message ImageDfResponse {
   CleanupInventory cleanup_inventory = 5;
   // Absent if the agent or engine does not report individual containers.
   ContainerSizes container_sizes = 6;
+  // Who uses the disk. Absent from older agents.
+  StorageUsage storage = 7;
+  // Absent when the registry is not running or could not be measured.
+  RegistryUsage registry = 8;
+}
+
+message StorageUsage { repeated StorageItem items = 1; }
+
+// Allocated bytes, each counted in exactly one item. What no item covers
+// belongs to the system or to something Ploydok does not manage.
+message StorageItem {
+  // "apps" | "platform" | "build_cache" | "shared"
+  string owner = 1;
+  // "data" | "app_volumes" | "volume" | "images" | "containers" | "registry"
+  // | "build_cache" | "buildkit" | "layers"
+  string kind = 2;
+  // Folder, volume or image repository name. Empty for a total.
+  string name = 3;
+  int64 bytes = 4;
+}
+
+message RegistryUsage {
+  int64 total_bytes = 1;
+  // What a garbage collection would free now.
+  int64 reclaimable_bytes = 2;
 }
 
 message ContainerSizes {
@@ -737,7 +793,11 @@ message RegistryGarbageCollectRequest {
   // normalized absolute paths below /etc/docker/registry with no dot segments.
   string config_path = 1;
 }
-message RegistryGarbageCollectResponse { string output = 1; }
+message RegistryGarbageCollectResponse {
+  string output = 1;
+  // Measured on the blob storage before and after. Absent from older agents.
+  optional int64 freed_bytes = 2;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Registry image digest (image auto-update watch)
@@ -866,14 +926,18 @@ message ServiceRemoveRequest {
 
 message ServiceRemoveResponse {}
 
-// Erases what a deleted marketplace service leaves on the host. Refused while
-// one of its containers runs. Repeating it is safe.
+// Erases what a deleted marketplace service or managed database leaves on the
+// host. Refused while one of its containers runs. Repeating it is safe.
 message ServicePurgeRequest {
+  // Empty for a database.
   string service_id = 1;
-  // Directory holding every volume and configuration file of the service.
+  // Directory holding every volume and configuration file of the resource.
   string volume_root = 2;
   // Removed only when no container uses them.
   repeated string images = 3;
+  // Set instead of service_id. An older agent ignores it, finds no service id
+  // and refuses the request with PERMISSION_DENIED.
+  string database_id = 4;
 }
 
 message ServicePurgeResponse {

@@ -2,6 +2,7 @@
 import * as React from "react"
 import { toast } from "sonner"
 import { useTranslation } from "react-i18next"
+import { Link } from "@tanstack/react-router"
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
 import { Label } from "@workspace/ui/components/label"
@@ -13,25 +14,56 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../i18n/dialog"
-import { apiBaseUrl } from "../../lib/api/base"
 import { copyToClipboard } from "../../lib/clipboard"
 import {
   useCreateAdminerSession,
   useRevealDatabaseCredentials,
 } from "../../lib/databases"
 import i18n from "../../lib/i18n"
+import { useMarketplaceTemplateFiles } from "../../lib/marketplace"
+import { useCurrentOrganizationSlug } from "../../lib/organizations"
+import { useInstallService, useServices } from "../../lib/services"
 import type { AdminerSessionLaunch, Database } from "../../lib/databases"
 
 const AUTO_HIDE_PASSWORD_MS = 30_000
+/** Built-in template: apps/api/src/adminer/template.ts. */
+const ADMINER_TEMPLATE_ID = "ploydok-adminer"
 
 interface OpenAdminerDialogProps {
   database: Database | null
   onClose: () => void
 }
 
-function adminerUrl(path: string): string {
-  const base = apiBaseUrl().replace(/\/+$/, "")
-  return `${base}${path}`
+/**
+ * State of the Adminer service of this workspace. The API checks it again when
+ * the session is created; reading it first avoids asking for a code in vain.
+ */
+function useAdminerService(database: Database | null) {
+  const query = useServices(database?.project_id, Boolean(database))
+  const installed = (query.data ?? []).filter(
+    (service) =>
+      service.template_id === ADMINER_TEMPLATE_ID &&
+      service.status !== "deleting"
+  )
+  const running = installed.filter((service) => service.status === "running")
+  const service =
+    running.find((candidate) => candidate.domain) ?? running.at(0) ?? installed.at(0)
+  const settling =
+    service?.status === "pending" || service?.status === "created"
+  const state = query.data
+    ? !service
+      ? "notInstalled"
+      : settling
+        ? "settling"
+        : service.status !== "running"
+          ? "notRunning"
+          : service.domain
+            ? "ready"
+            : "noDomain"
+    : query.error
+      ? "checkFailed"
+      : "checking"
+  return { state, service, error: query.error } as const
 }
 
 function safeDecode(value: string): string {
@@ -88,9 +120,15 @@ export function OpenAdminerDialog({
   const [passwordCountdown, setPasswordCountdown] = React.useState(0)
   const createSession = useCreateAdminerSession()
   const reveal = useRevealDatabaseCredentials()
+  const orgSlug = useCurrentOrganizationSlug()
+  const adminer = useAdminerService(database)
+  const template = useMarketplaceTemplateFiles(
+    adminer.state === "notInstalled" ? ADMINER_TEMPLATE_ID : null
+  )
+  const install = useInstallService()
 
   const open = Boolean(database)
-  const launchUrl = launch ? adminerUrl(launch.path) : null
+  const ready = adminer.state === "ready"
 
   React.useEffect(() => {
     if (!revealedPassword) {
@@ -133,6 +171,18 @@ export function OpenAdminerDialog({
         },
       }
     )
+  }
+
+  function handleInstall() {
+    if (!database || !template.data) return
+    install.mutate({
+      projectId: database.project_id,
+      templateId: ADMINER_TEMPLATE_ID,
+      templateVersion: "6",
+      name: "Adminer",
+      compose: template.data.dockerCompose,
+      templateToml: template.data.templateToml,
+    })
   }
 
   function handleRevealPassword() {
@@ -236,6 +286,23 @@ export function OpenAdminerDialog({
                 </div>
               ) : null}
             </div>
+          ) : !ready ? (
+            <div
+              role="status"
+              aria-busy={
+                adminer.state === "checking" || adminer.state === "settling"
+              }
+              className="flex flex-col gap-2 rounded-lg bg-panel-inset p-3 text-sm text-muted-foreground"
+            >
+              <p>
+                {t(`adminer.${adminer.state}`, {
+                  message: adminer.error?.message,
+                })}
+              </p>
+              {template.error ? (
+                <p className="text-destructive">{template.error.message}</p>
+              ) : null}
+            </div>
           ) : (
             <div className="flex flex-col gap-2">
               <Label htmlFor="adminer-totp">{t("adminer.totp")}</Label>
@@ -266,7 +333,7 @@ export function OpenAdminerDialog({
           >
             {t("common:close")}
           </Button>
-          {launch && launchUrl ? (
+          {launch ? (
             <>
               <Button
                 type="button"
@@ -281,17 +348,50 @@ export function OpenAdminerDialog({
                     : t("adminer.revealPassword")}
               </Button>
               {revealedPassword ? (
-                <Button asChild>
-                  <a href={launchUrl} target="_blank" rel="noreferrer">
+                // A POST keeps the token out of the address bar and access logs.
+                <form
+                  method="post"
+                  action={launch.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <input
+                    type="hidden"
+                    name="ploydok_token"
+                    value={launch.token}
+                  />
+                  <Button type="submit" className="w-full">
                     {t("adminer.title")}
-                  </a>
-                </Button>
+                  </Button>
+                </form>
               ) : (
                 <Button type="button" disabled>
                   {t("adminer.title")}
                 </Button>
               )}
             </>
+          ) : adminer.state === "notInstalled" ? (
+            <Button
+              type="button"
+              onClick={handleInstall}
+              loading={install.isPending}
+              disabled={!template.data}
+            >
+              {install.isPending
+                ? t("adminer.installing")
+                : t("adminer.install")}
+            </Button>
+          ) : !ready ? (
+            adminer.service && orgSlug ? (
+              <Button asChild variant="outline">
+                <Link
+                  to="/orgs/$orgSlug/services/$id"
+                  params={{ orgSlug, id: adminer.service.id }}
+                >
+                  {t("adminer.openService")}
+                </Link>
+              </Button>
+            ) : null
           ) : (
             <Button
               type="button"

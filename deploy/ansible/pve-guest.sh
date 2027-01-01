@@ -3,7 +3,7 @@
 # Executed via the QEMU guest agent, never on a fresh machine.
 set -Eeuo pipefail
 umask 077
-images=(api web agent caddy adminer)
+images=(api web agent caddy)
 registry=127.0.0.1:5000
 accept='Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
 

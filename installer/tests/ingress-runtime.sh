@@ -34,7 +34,6 @@ echo 'standalone ingress DR quiesce/resume tests OK'
 
 # Upgrade must wait for real readiness, including standalone runtime revision.
 source <(sed -n '/^swarm_healthcheck() {$/,/^}$/p' "$ROOT/installer/ploydok-cli")
-swarm_monitoring_healthcheck() { return 0; }
 sleep() { :; }
 docker() {
   case "$1 $2" in
