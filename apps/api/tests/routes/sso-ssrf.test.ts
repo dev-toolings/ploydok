@@ -22,6 +22,9 @@ mock.module("@ploydok/db/queries", () => ({
   hasRole: mock(async () => true),
   hasFeature: mock(async () => true),
   hasQuota: mock(async () => true),
+  getOrgPlan: mock(async () => ({
+    plan: { features: { sso: true }, quotas: {} },
+  })),
 }))
 
 mock.module("../../src/github/app-credentials", () => ({

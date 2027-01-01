@@ -12,6 +12,10 @@ const restoreDatabaseMock = mock(async (chunks: AsyncIterable<RestoreChunk>) => 
 mock.module("../../src/backups/storage", () => ({
   openBackupArtifact: async () => Readable.from([Buffer.alloc(10), Buffer.alloc(20)]),
   resolveBackupDestination: mock(() => { throw new Error("local test source") }),
+  buildBackupFilename: () => "restore-test.dump",
+  buildBackupLocation: () => "/tmp/restore-test.dump",
+  deleteBackupArtifact: async () => {},
+  writeBackupStream: async () => {},
 }))
 
 mock.module("../../src/logger", () => ({
