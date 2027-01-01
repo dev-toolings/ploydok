@@ -163,13 +163,10 @@ is_ipv4_host() {
 render_template() {
   local template="$1"
   local public_host="${PUBLIC_HOST:-localhost}"
-  local caddy_admin_address="0.0.0.0:2019"
+  local caddy_admin_address="unix//run/caddy-admin/admin.sock|0660"
   local caddy_global_options=""
   local control_plane_hosts="localhost ploydok.local"
   local control_plane_site
-  if [[ "$RUNTIME" == "swarm" ]]; then
-    caddy_admin_address="unix//run/caddy-admin/admin.sock|0660"
-  fi
   # Clients connecting to a literal IP usually send no TLS server name.
   # In a container the listener's own address is not the dashboard IP.
   if [[ "${PUBLIC_SCHEME:-https}" == https ]] && is_ipv4_host "$public_host"; then
@@ -558,12 +555,8 @@ generate_secrets() {
     append_env_if_missing "$env_path" PLOYDOK_BUILD_DIR "/var/lib/ploydok/builds"
     append_env_if_missing "$env_path" PLOYDOK_STATIC_ROOT "/var/lib/ploydok/static"
     append_env_if_missing "$env_path" PLOYDOK_LOCAL_STORAGE_DIR "/var/lib/ploydok/storage"
-    if [[ "$RUNTIME" == "swarm" ]]; then
-      append_env_if_missing "$env_path" CADDY_ADMIN_URL "http://caddy-admin:2019"
-      replace_env_if_equals "$env_path" CADDY_ADMIN_URL "http://caddy:2019" "http://caddy-admin:2019"
-    else
-      append_env_if_missing "$env_path" CADDY_ADMIN_URL "http://caddy:2019"
-    fi
+    append_env_if_missing "$env_path" CADDY_ADMIN_URL "http://caddy-admin:2019"
+    replace_env_if_equals "$env_path" CADDY_ADMIN_URL "http://caddy:2019" "http://caddy-admin:2019"
     append_env_if_missing "$env_path" PLOYDOK_AGENT_ADDR "agent:50051"
     append_env_if_missing "$env_path" PLOYDOK_AGENT_CA "/var/lib/ploydok/pki/ca.pem"
     append_env_if_missing "$env_path" PLOYDOK_AGENT_CLIENT_CERT "/var/lib/ploydok/pki/client.pem"
@@ -620,7 +613,7 @@ PLOYDOK_BUILDKIT_ADDR=tcp://buildkitd:1234
 PLOYDOK_BUILD_DIR=/var/lib/ploydok/builds
 PLOYDOK_STATIC_ROOT=/var/lib/ploydok/static
 PLOYDOK_LOCAL_STORAGE_DIR=/var/lib/ploydok/storage
-CADDY_ADMIN_URL=$([[ "$RUNTIME" == "swarm" ]] && printf 'http://caddy-admin:2019' || printf 'http://caddy:2019')
+CADDY_ADMIN_URL=http://caddy-admin:2019
 PLOYDOK_AGENT_ADDR=agent:50051
 PLOYDOK_AGENT_CA=/var/lib/ploydok/pki/ca.pem
 PLOYDOK_AGENT_CLIENT_CERT=/var/lib/ploydok/pki/client.pem
@@ -915,6 +908,7 @@ write_templates() {
   else
     render_template docker-compose.yml | write_file "$INSTALL_DIR/docker-compose.yml" 0640 "$INSTALL_OWNER:$INSTALL_OWNER"
     render_template Caddyfile | write_file "$INSTALL_DIR/Caddyfile" 0644 "$INSTALL_OWNER:$INSTALL_OWNER"
+    render_template CaddyAdminProxyfile | write_file "$INSTALL_DIR/CaddyAdminProxyfile" 0644 "$INSTALL_OWNER:$INSTALL_OWNER"
     render_template ploydok-compose.service | write_file "/etc/systemd/system/ploydok.service" 0644
   fi
   render_template validator.toml | write_file "$DATA_DIR/config/validator.toml" 0640 ploydok:ploydok

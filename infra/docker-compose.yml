@@ -14,6 +14,8 @@ networks:
   # network and Caddy joins dynamically via the agent's NetworkConnect RPC.
   ploydok-ingress:
     external: true
+  ploydok-management:
+    driver: bridge
 
 volumes:
   registry-data:
@@ -22,6 +24,7 @@ volumes:
   redis-data:
   caddy-data:
   caddy-config:
+  caddy-admin-socket:
   agent-target:
   agent-cargo-registry:
 
@@ -40,10 +43,10 @@ services:
       - "8181:80"
       - "8543:443"
       - "16432-16532:16432-16532"
-      - "127.0.0.1:2020:2019"
     volumes:
       - caddy-data:/data
       - caddy-config:/config
+      - caddy-admin-socket:/run/caddy-admin
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       # Racine des sites statiques. Chemin HOTE variable (l'API dev tourne sous
       # l'uid de l'utilisateur, qui n'a pas les droits sur /var/lib), chemin
@@ -53,7 +56,7 @@ services:
     environment:
       PLOYDOK_DOMAIN: ${PLOYDOK_DOMAIN:-localhost}
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:2019/config/"]
+      test: ["CMD", "test", "-S", "/run/caddy-admin/admin.sock"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -61,6 +64,38 @@ services:
     networks:
       - ploydok
       - ploydok-public
+
+  # Local API runs on the host, so this proxy publishes admin on loopback only.
+  # Caddy itself never listens on TCP 2019, including after it joins a project
+  # network.
+  caddy-admin:
+    image: ploydok-caddy:local
+    labels:
+      ploydok.kind: infra
+      ploydok.service: caddy-admin
+    command:
+      - caddy
+      - run
+      - --config
+      - /etc/caddy/CaddyAdminProxyfile
+      - --adapter
+      - caddyfile
+    ports:
+      - "127.0.0.1:2020:2019"
+    volumes:
+      - caddy-admin-socket:/run/caddy-admin
+      - ./caddy/CaddyAdminProxyfile:/etc/caddy/CaddyAdminProxyfile:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:2019/config/"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      caddy:
+        condition: service_healthy
+    networks:
+      - ploydok-management
 
   registry:
     image: registry:2

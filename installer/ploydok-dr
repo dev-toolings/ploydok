@@ -106,7 +106,7 @@ quiesce() {
       docker compose --env-file "$env_file" -f "$descriptor" ps --services --filter status=running
     )
     docker compose --env-file "$env_file" -f "$descriptor" stop \
-      api web agent caddy registry redis
+      api web agent caddy caddy-admin registry redis
   fi
   mapfile -t PAUSED_CONTAINERS < <(
     {

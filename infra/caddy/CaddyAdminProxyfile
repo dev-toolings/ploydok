@@ -1,0 +1,10 @@
+{
+	admin off
+	auto_https off
+}
+
+# Host-published on 127.0.0.1:2020 for the local API. The listener stays off
+# project networks; Caddy itself only speaks admin through the Unix socket.
+:2019 {
+	reverse_proxy unix//run/caddy-admin/admin.sock
+}

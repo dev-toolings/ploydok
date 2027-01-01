@@ -37,6 +37,7 @@ services:
       - "127.0.0.1:3335:3335"
     networks:
       - ploydok
+      - ploydok-management
 
   web:
     image: ${PLOYDOK_WEB_IMAGE}
@@ -105,6 +106,7 @@ services:
       com.centurylinklabs.watchtower.enable: "false"
     volumes:
       - ${PLOYDOK_INSTALL_DIR}/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-admin-socket:/run/caddy-admin
       - caddy-data:/data
       - caddy-config:/config
       - ${PLOYDOK_DATA_DIR}/static:/var/lib/ploydok/static:ro
@@ -112,10 +114,39 @@ services:
       - "${PLOYDOK_HTTP_BIND}:80"
       - "${PLOYDOK_HTTPS_BIND}:443"
       # HTTP/3 (UDP) is only published when Ploydok owns public port 443.${PLOYDOK_HTTP3_COMPOSE_PORT}
-      - "127.0.0.1:2019:2019"
     networks:
       - ploydok
       - ploydok-public
+
+  # The public Caddy process exposes its admin API only through a Unix socket.
+  # This bridge is the sole TCP entrypoint and stays off ploydok-public, so
+  # managed workloads cannot mutate global ingress state.
+  caddy-admin:
+    image: ${PLOYDOK_CADDY_IMAGE}
+    restart: unless-stopped
+    labels:
+      ploydok.kind: infra
+      ploydok.component: caddy-admin
+      com.centurylinklabs.watchtower.enable: "false"
+    command:
+      - caddy
+      - run
+      - --config
+      - /etc/caddy/CaddyAdminProxyfile
+      - --adapter
+      - caddyfile
+    volumes:
+      - ${PLOYDOK_INSTALL_DIR}/CaddyAdminProxyfile:/etc/caddy/CaddyAdminProxyfile:ro
+      - caddy-admin-socket:/run/caddy-admin
+    networks:
+      - ploydok-management
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 2 -O /dev/null http://127.0.0.1:2019/config/"]
+      interval: 3s
+      timeout: 3s
+      retries: 3
+    depends_on:
+      - caddy
 
   postgres:
     image: postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
@@ -186,9 +217,13 @@ networks:
   ploydok-public:
     name: ploydok-public
     driver: bridge
+  ploydok-management:
+    driver: bridge
+    internal: true
 volumes:
   caddy-data:
   caddy-config:
+  caddy-admin-socket:
   postgres-data:
   redis-data:
   registry-data:
