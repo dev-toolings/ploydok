@@ -144,6 +144,7 @@ export const cloudflare_tunnels = pgTable(
     created_at: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),
+    deleting_at: timestamp("deleting_at", { withTimezone: true, mode: "date" }),
   },
   (table) => [unique().on(table.connection_id, table.name)]
 )

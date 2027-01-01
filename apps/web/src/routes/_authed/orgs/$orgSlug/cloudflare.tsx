@@ -432,17 +432,6 @@ function ConnectedPage({
     orgSlug,
     tab === "tunnels" && allowed("tunnels") ? account : ""
   )
-  // Only the first tab participates in the page load. Later changes keep the tabs visible.
-  const [initialTab] = React.useState(tab)
-  if (
-    tab === initialTab &&
-    !selected &&
-    !chosenAccount &&
-    ((applications.isEnabled && applications.isPending) ||
-      (records.isEnabled && records.isPending) ||
-      (tunnels.isEnabled && tunnels.isPending))
-  )
-    return <ConnectionPage />
   const summary = available.length ? (
     <span className="block [overflow-wrap:anywhere]">
       {t("summary", {
@@ -498,7 +487,10 @@ function ConnectedPage({
             canPurge={allowed("cdn")}
           />
         </TabsContent>
-        <TabsContent value="dns">
+        <TabsContent value="dns" className="space-y-3">
+          <p className="max-w-2xl text-[13px] leading-5 text-pretty text-muted-foreground">
+            {t("dnsPanel.advanced")}
+          </p>
           {zone ? (
             <DnsPanel
               key={zone.id}

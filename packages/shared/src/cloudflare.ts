@@ -339,10 +339,19 @@ export interface CloudflareTunnel {
   managed: boolean
   serviceId: string | null
   serviceStatus: string | null
+  creating?: boolean
+  deleting: boolean
   routes: CloudflareTunnelRoute[]
   remoteRouteCount: number | null
 }
+export interface CloudflareForeignTunnel {
+  id: string
+  name: string
+  status: CloudflareTunnel["status"]
+}
 export interface CloudflareTunnelList {
   tunnels: CloudflareTunnel[]
+  /** Account tunnels this workspace does not own. Display only. */
+  foreign: CloudflareForeignTunnel[]
   applications: { id: string; name: string; domain: string; status: string }[]
 }

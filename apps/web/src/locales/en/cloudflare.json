@@ -44,9 +44,9 @@
   },
   "title": "Cloudflare",
   "tabs": {
-    "applications": "Applications",
+    "applications": "Hostnames",
     "dns": "DNS",
-    "tunnels": "Tunnels",
+    "tunnels": "Connector",
     "access": "Cloudflare Access"
   },
   "ownerOnly": "Only workspace owners can manage this connection.",
@@ -119,7 +119,9 @@
   "connections_other": "{{count}} connections",
   "routeCount_one": "{{count}} route",
   "routeCount_other": "{{count}} routes",
-  "noTunnels": "No tunnel in this workspace.",
+  "noTunnels": "No connector in this workspace.",
+  "noTunnelsHint": "Publish a domain in tunnel mode from an application. Ploydok creates the workspace connector for you.",
+  "openApps": "Open applications",
   "viewService": "Connector logs",
   "service": {
     "created": "Created",
@@ -174,8 +176,10 @@
     "route": "Publish route"
   },
   "connectorChanged": "Connector action requested.",
+  "tunnelCreating": "Creating tunnel {{name}}…",
   "tunnelCreated": "Tunnel created without a local connector.",
   "connectorQueued": "Connector installation queued.",
+  "tunnelDeleting": "Deleting tunnel {{name}}…",
   "tunnelDeleted": "Tunnel deleted.",
   "dnsRetained": "This DNS record is not managed by the tunnel and will be kept.",
   "alsoDelete": "Also remove the DNS record created for this route",
@@ -305,7 +309,8 @@
     "replaceHint": "Ploydok checks that the new token reaches every zone in use."
   },
   "apps": {
-    "empty": "Deploy an application to see its domains, access and cache here.",
+    "empty": "Deploy an application, then add a domain. This list shows how each hostname is reached.",
+    "intro": "Each hostname of this workspace, with its access mode and cache. Configure domains from the application.",
     "noHost": "No domain",
     "outside": "Outside accessible zones",
     "tunnel": "Tunnel {{name}}",
@@ -318,7 +323,7 @@
     "fixNamed": "Fix the cache of {{name}}",
     "unknown": "Not detected",
     "open": "View applications",
-    "emptyTitle": "No applications in this workspace",
+    "emptyTitle": "No hostname in this workspace",
     "domainsAccess": "Domains and access",
     "unverified": "Access unverified"
   },
@@ -406,6 +411,7 @@
   },
   "dnsPanel": {
     "title": "DNS records",
+    "advanced": "Advanced editor for records Ploydok does not manage, such as MX and TXT. Publish an application hostname from the application.",
     "before": "Before",
     "after": "After",
     "proxy": "Proxy",
@@ -417,11 +423,65 @@
     "seconds": "{{ttl}} s"
   },
   "tunnelPanel": {
-    "description": "This list shows tunnels created in this workspace. Other tunnels on the Cloudflare account stay in the Cloudflare dashboard. Add a route to publish an application on your domain.",
+    "description": "Health of the connector this workspace runs. Publish a hostname from the application. DNS stays on the DNS tab.",
     "open": "Open in Cloudflare",
     "tokenHint": "Already have a tunnel? Use its token to install the connector on this server.",
+    "foreignTitle": "Other tunnels on this Cloudflare account",
+    "foreignHint": "Ploydok does not manage these tunnels. Their routes stay in the Cloudflare dashboard.",
+    "foreignNamed": "{{name}}, {{status}}",
     "actions": "Actions for {{name}}",
     "follow": "Track connector installation"
+  },
+  "tunnelGuide": {
+    "open": "Guide",
+    "title": "Cloudflare Tunnel guide",
+    "intro": "A tunnel connects this server to Cloudflare without a public IP or an open inbound port. Based on the Cloudflare Tunnel documentation.",
+    "howTitle": "How it works",
+    "how": {
+      "install": "Install cloudflared on the server. Ploydok runs it as a workspace service.",
+      "connect": "cloudflared opens outbound, encrypted connections to Cloudflare. Each connector keeps four long-lived connections to two data centers.",
+      "route": "Map a public hostname to a local service, for example app.example.com to the application origin.",
+      "protect": "Visitors reach Cloudflare first. CDN, WAF and DDoS protection apply before traffic enters the tunnel."
+    },
+    "partsTitle": "Tunnel, connector, replica, route",
+    "parts": {
+      "tunnel": {
+        "title": "Tunnel",
+        "body": "A persistent object in the Cloudflare account, identified by a UUID. Routes and DNS point at that ID."
+      },
+      "connector": {
+        "title": "Connector",
+        "body": "One running cloudflared process. It starts inside the network and keeps the tunnel connected."
+      },
+      "replica": {
+        "title": "Replica",
+        "body": "Another connector on the same tunnel ID. If one replica stops, Cloudflare can send new traffic through another."
+      },
+      "route": {
+        "title": "Published application",
+        "body": "A public hostname mapped to a local service. A connected tunnel with no route does not make any site reachable."
+      }
+    },
+    "routeTitle": "DNS and public hostnames",
+    "routeBody": "Cloudflare gives the tunnel a hostname UUID.cfargotunnel.com. A proxied CNAME from your domain to that hostname sends visitors through the tunnel. The DNS record stays if the connector stops: visitors then see a Cloudflare error until the tunnel is healthy again.",
+    "managedTitle": "Remotely managed tunnels",
+    "managedBody": "A tunnel created in the dashboard or by API stores its configuration in Cloudflare. Running it only needs the tunnel token. Anyone with that token can start a connector. In the dashboard, open Networking, then Tunnels.",
+    "statusTitle": "Tunnel status",
+    "status": {
+      "healthy": "At least one connector is connected and serving.",
+      "degraded": "The tunnel is up, but not every expected connection is healthy.",
+      "down": "No usable connector is connected.",
+      "inactive": "The tunnel exists and no connector is running."
+    },
+    "ploydokTitle": "What Ploydok manages",
+    "ploydokBody": "Publish a hostname from the application. Ploydok creates or reuses this workspace tunnel, installs the connector, writes the CNAME and the route. Other tunnels on the same Cloudflare account, such as a lab tunnel, stay in the Cloudflare dashboard. Ploydok lists them for reference and does not change their routes.",
+    "docsTitle": "Cloudflare documentation",
+    "docs": {
+      "overview": "Cloudflare Tunnel overview",
+      "concepts": "Tunnel fundamentals",
+      "routing": "Routing and DNS",
+      "dashboard": "Create a tunnel in the dashboard"
+    }
   },
   "onboarding": {
     "alternatives": "Other options",
@@ -467,11 +527,11 @@
     },
     "domains": {
       "title": "Manage domains and cache",
-      "body": "In Applications, open an application by name to configure domains and CDN. Use its row menu to purge the cache. In DNS, choose a zone and review changes before publishing."
+      "body": "In Hostnames, open an application by name to configure domains and CDN. Use its row menu to purge the cache. In DNS, choose a zone and review changes before publishing."
     },
     "tunnels": {
       "title": "Publish through a tunnel",
-      "body": "Create a tunnel in this workspace and install a connector. Expand the tunnel to add a route to an application. Tunnels that belong to another workspace or to the lab stay in the Cloudflare dashboard. For a tunnel you already run elsewhere, its token is enough to install a connector here."
+      "body": "Add a domain on the application and choose tunnel access. Ploydok creates the workspace connector. The Connector tab shows its health. Other tunnels on the Cloudflare account are listed for reference and stay managed in the Cloudflare dashboard. For a tunnel you already run elsewhere, its token is enough to install a connector here."
     },
     "tokens": {
       "title": "Which token do I need?",
