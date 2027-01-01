@@ -622,9 +622,7 @@ export async function runSwarmDeploy(
       singleNodeSwarmRequest()
     )
 
-    const volumes = await listRuntimeAppVolumeMounts(db, appId, {
-      ensureDirectories: true,
-    })
+    const volumes = await listRuntimeAppVolumeMounts(db, appId)
     if (replicas > 1 && volumes.some((volume) => !volume.readOnly)) {
       throw new SingleReplicaVolumeError()
     }
