@@ -51,4 +51,32 @@ describe("image layer cache", () => {
       )
     }
   )
+
+  it("receives the daily key from the image workflow", () => {
+    const workflow = Bun.YAML.parse(
+      readFileSync(
+        new URL(".github/workflows/release-images.yml", repoRoot),
+        "utf8"
+      )
+    ) as {
+      jobs: {
+        build: {
+          steps: Array<{
+            id?: string
+            run?: string
+            with?: Record<string, unknown>
+          }>
+        }
+      }
+    }
+    const steps = workflow.jobs.build.steps
+    const key = steps.findIndex((step) => step.id === "apt")
+    const build = steps.findIndex((step) => step.id === "build")
+
+    expect(steps[key]?.run).toContain("refresh=$(date -u +%F)")
+    expect(build).toBeGreaterThan(key)
+    expect(steps[build]?.with?.["build-args"]).toContain(
+      "PLOYDOK_APT_REFRESH=${{ steps.apt.outputs.refresh }}"
+    )
+  })
 })
