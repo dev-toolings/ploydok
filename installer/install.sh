@@ -163,13 +163,10 @@ is_ipv4_host() {
 render_template() {
   local template="$1"
   local public_host="${PUBLIC_HOST:-localhost}"
-  local caddy_admin_address="0.0.0.0:2019"
+  local caddy_admin_address="unix//run/caddy-admin/admin.sock|0660"
   local caddy_global_options=""
   local control_plane_hosts="localhost ploydok.local"
   local control_plane_site
-  if [[ "$RUNTIME" == "swarm" ]]; then
-    caddy_admin_address="unix//run/caddy-admin/admin.sock|0660"
-  fi
   # Clients connecting to a literal IP usually send no TLS server name.
   # In a container the listener's own address is not the dashboard IP.
   if [[ "${PUBLIC_SCHEME:-https}" == https ]] && is_ipv4_host "$public_host"; then
@@ -273,11 +270,10 @@ resolve_public_endpoint() {
     PUBLIC_PORT="$HTTP_PORT"
   fi
 
-  # Default matches Coolify, Dokploy and OpenShip: /setup is a registration
-  # form until the first admin exists. Set PLOYDOK_SETUP_TOKEN_REQUIRED=1 to
-  # keep the one-shot token lock.
+  # Production installs lock /setup behind a one-shot token. Set
+  # PLOYDOK_SETUP_TOKEN_REQUIRED=0 only for an explicitly open first boot.
   if [[ -z "$SETUP_TOKEN_REQUIRED" ]]; then
-    SETUP_TOKEN_REQUIRED="0"
+    SETUP_TOKEN_REQUIRED="1"
   fi
 
   DOMAIN_BASE="$(derive_domain_base "$PUBLIC_HOST")"
@@ -558,12 +554,8 @@ generate_secrets() {
     append_env_if_missing "$env_path" PLOYDOK_BUILD_DIR "/var/lib/ploydok/builds"
     append_env_if_missing "$env_path" PLOYDOK_STATIC_ROOT "/var/lib/ploydok/static"
     append_env_if_missing "$env_path" PLOYDOK_LOCAL_STORAGE_DIR "/var/lib/ploydok/storage"
-    if [[ "$RUNTIME" == "swarm" ]]; then
-      append_env_if_missing "$env_path" CADDY_ADMIN_URL "http://caddy-admin:2019"
-      replace_env_if_equals "$env_path" CADDY_ADMIN_URL "http://caddy:2019" "http://caddy-admin:2019"
-    else
-      append_env_if_missing "$env_path" CADDY_ADMIN_URL "http://caddy:2019"
-    fi
+    append_env_if_missing "$env_path" CADDY_ADMIN_URL "http://caddy-admin:2019"
+    replace_env_if_equals "$env_path" CADDY_ADMIN_URL "http://caddy:2019" "http://caddy-admin:2019"
     append_env_if_missing "$env_path" PLOYDOK_AGENT_ADDR "agent:50051"
     append_env_if_missing "$env_path" PLOYDOK_AGENT_CA "/var/lib/ploydok/pki/ca.pem"
     append_env_if_missing "$env_path" PLOYDOK_AGENT_CLIENT_CERT "/var/lib/ploydok/pki/client.pem"
@@ -620,7 +612,7 @@ PLOYDOK_BUILDKIT_ADDR=tcp://buildkitd:1234
 PLOYDOK_BUILD_DIR=/var/lib/ploydok/builds
 PLOYDOK_STATIC_ROOT=/var/lib/ploydok/static
 PLOYDOK_LOCAL_STORAGE_DIR=/var/lib/ploydok/storage
-CADDY_ADMIN_URL=$([[ "$RUNTIME" == "swarm" ]] && printf 'http://caddy-admin:2019' || printf 'http://caddy:2019')
+CADDY_ADMIN_URL=http://caddy-admin:2019
 PLOYDOK_AGENT_ADDR=agent:50051
 PLOYDOK_AGENT_CA=/var/lib/ploydok/pki/ca.pem
 PLOYDOK_AGENT_CLIENT_CERT=/var/lib/ploydok/pki/client.pem
@@ -737,13 +729,92 @@ EOF
   chmod 0600 "$pki_dir"/*.key
 }
 
-install_docker() {
-  log "Docker not found; installing via get.docker.com (skip with --skip-docker-install)"
+# Docker Inc. release keys. The apt key signs Debian/Ubuntu packages; the rpm
+# key signs CentOS/RHEL/Fedora packages. Refuse any other fingerprint.
+DOCKER_APT_KEY="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
+DOCKER_RPM_KEY="060A61C51B558A7F742B77AAC52FEB6B621E9F35"
+DOCKER_DOWNLOAD="https://download.docker.com/linux"
+
+verify_docker_signing_key() {
+  local keyfile="$1"
+  local expected="$2"
+  command -v gpg >/dev/null 2>&1 || die "gpg is required to verify the Docker signing key" 3
+  gpg --show-keys --with-colons "$keyfile" | grep -q "^fpr:.*:${expected}:" ||
+    die "unexpected signing key for the Docker repository" 3
+}
+
+install_docker_apt() {
+  local id="$1"
+  local codename arch keyfile
+  command -v apt-get >/dev/null 2>&1 || die "apt-get is required to install Docker on $id" 3
+  # shellcheck source=/dev/null
+  codename="$(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")"
+  [[ -n "$codename" ]] || die "could not determine the distribution codename" 3
+  arch="$(dpkg --print-architecture)"
+  keyfile="$(mktemp)"
   if [[ "$DRY_RUN" == "1" ]]; then
-    log "dry-run: curl -fsSL https://get.docker.com | sh"
+    log "dry-run: install Docker from ${DOCKER_DOWNLOAD}/${id} with signed-by key verification"
+    rm -f "$keyfile"
     return
   fi
-  curl -fsSL https://get.docker.com | sh >/dev/null
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update
+  apt-get install -y --no-install-recommends ca-certificates curl gnupg
+  install -m 0755 -d /etc/apt/keyrings
+  curl -q --proto '=https' -fsSL "${DOCKER_DOWNLOAD}/${id}/gpg" -o "$keyfile"
+  verify_docker_signing_key "$keyfile" "$DOCKER_APT_KEY"
+  install -m 0644 "$keyfile" /etc/apt/keyrings/docker.asc
+  rm -f "$keyfile"
+  printf 'Types: deb\nURIs: %s/%s\nSuites: %s\nComponents: stable\nArchitectures: %s\nSigned-By: /etc/apt/keyrings/docker.asc\n' \
+    "$DOCKER_DOWNLOAD" "$id" "$codename" "$arch" >/etc/apt/sources.list.d/docker.sources
+  apt-get update
+  apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+}
+
+install_docker_dnf() {
+  local repo_id="$1"
+  local keyfile
+  command -v dnf >/dev/null 2>&1 || die "dnf is required to install Docker on this host" 3
+  keyfile="$(mktemp)"
+  if [[ "$DRY_RUN" == "1" ]]; then
+    log "dry-run: install Docker from ${DOCKER_DOWNLOAD}/${repo_id} with rpm key verification"
+    rm -f "$keyfile"
+    return
+  fi
+  dnf -y install dnf-plugins-core gnupg2 curl ca-certificates
+  curl -q --proto '=https' -fsSL "${DOCKER_DOWNLOAD}/${repo_id}/gpg" -o "$keyfile"
+  verify_docker_signing_key "$keyfile" "$DOCKER_RPM_KEY"
+  install -m 0644 "$keyfile" /etc/pki/rpm-gpg/docker.gpg
+  rm -f "$keyfile"
+  rpm --import /etc/pki/rpm-gpg/docker.gpg
+  cat >/etc/yum.repos.d/docker-ce.repo <<EOF
+[docker-ce-stable]
+name=Docker CE Stable - \$basearch
+baseurl=${DOCKER_DOWNLOAD}/${repo_id}/\$releasever/\$basearch/stable
+enabled=1
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/docker.gpg
+EOF
+  dnf -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+}
+
+install_docker() {
+  local id=""
+  log "Docker not found; installing from Docker's signed package repository (skip with --skip-docker-install)"
+  if [[ -r /etc/os-release ]]; then
+    # shellcheck source=/dev/null
+    id="$(. /etc/os-release && echo "$ID")"
+  fi
+  case "$id" in
+    ubuntu|debian) install_docker_apt "$id" ;;
+    fedora) install_docker_dnf fedora ;;
+    rhel) install_docker_dnf rhel ;;
+    centos|rocky|almalinux|ol) install_docker_dnf centos ;;
+    *) die "automatic Docker installation supports Debian, Ubuntu, and dnf-based RHEL clones only" 3 ;;
+  esac
+  if [[ "$DRY_RUN" == "1" ]]; then
+    return
+  fi
   systemctl enable --now docker >/dev/null 2>&1 || true
   command -v docker >/dev/null 2>&1 || die "Docker installation failed" 3
 }
@@ -915,6 +986,7 @@ write_templates() {
   else
     render_template docker-compose.yml | write_file "$INSTALL_DIR/docker-compose.yml" 0640 "$INSTALL_OWNER:$INSTALL_OWNER"
     render_template Caddyfile | write_file "$INSTALL_DIR/Caddyfile" 0644 "$INSTALL_OWNER:$INSTALL_OWNER"
+    render_template CaddyAdminProxyfile | write_file "$INSTALL_DIR/CaddyAdminProxyfile" 0644 "$INSTALL_OWNER:$INSTALL_OWNER"
     render_template ploydok-compose.service | write_file "/etc/systemd/system/ploydok.service" 0644
   fi
   render_template validator.toml | write_file "$DATA_DIR/config/validator.toml" 0640 ploydok:ploydok
@@ -1133,11 +1205,12 @@ main() {
       "$(real_path "$DATA_DIR/.env")"
   fi
   generate_secrets
-  if [[ "$SERVER_INSTALL" == 1 ]]; then
+  SETUP_TOKEN_REQUIRED="$(read_env_value "$(real_path "$DATA_DIR/.env")" PLOYDOK_SETUP_TOKEN_REQUIRED)"
+  if [[ "$SETUP_TOKEN_REQUIRED" == "1" ]]; then
     local code
     code="$(read_env_value "$(real_path "$DATA_DIR/.env")" PLOYDOK_SETUP_TOKEN)"
     [[ -n "$code" ]] || code="$(openssl rand -hex 32)"
-    write_file "$DATA_DIR/secrets/setup-token" 0400 root:root <<<"$code"
+    write_file "$DATA_DIR/secrets/setup-token" 0600 root:root <<<"$code"
     append_env_if_missing "$(real_path "$DATA_DIR/.env")" PLOYDOK_SETUP_TOKEN "$code"
   fi
   generate_mtls
@@ -1155,10 +1228,9 @@ main() {
   wait_health
   db_migrate
   wait_health
-  if [[ "$SERVER_INSTALL" == 1 ]]; then
-    log "Open ${PUBLIC_ORIGIN}/setup. Read the setup code as root in $DATA_DIR/secrets/setup-token."
-  elif [[ "$SETUP_TOKEN_REQUIRED" == "1" ]]; then
-    log "Ploydok installed. First admin is locked: open the URL printed in the API logs, or set PLOYDOK_SETUP_TOKEN."
+  if [[ "$SETUP_TOKEN_REQUIRED" == "1" ]]; then
+    log "Open ${PUBLIC_ORIGIN}/setup."
+    log "Read the setup code: sudo cat $DATA_DIR/secrets/setup-token"
   else
     log "Ploydok installed. Open ${PUBLIC_ORIGIN}/setup and create the first admin. The first person to submit the form owns the instance."
   fi

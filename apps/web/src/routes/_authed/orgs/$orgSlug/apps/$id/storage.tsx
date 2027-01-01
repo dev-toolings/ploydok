@@ -33,6 +33,7 @@ import {
   useUpdateAppVolume,
 } from "../../../../../../lib/app-volumes"
 import { useTargetBackupNow } from "../../../../../../lib/backups"
+import { useCanManageRuntime } from "../../../../../../lib/memberships"
 import i18n from "../../../../../../lib/i18n"
 import { LocalDateTime } from "../../../../../../lib/time-zone"
 import type { AppVolume } from "../../../../../../lib/app-volumes"
@@ -55,7 +56,8 @@ function formatBytes(bytes: number | null): string {
 
 function AppStoragePage(): React.JSX.Element {
   const { t } = useTranslation(["apps", "common"])
-  const { id: appId } = Route.useParams()
+  const { id: appId, orgSlug } = Route.useParams()
+  const { canManageRuntime } = useCanManageRuntime(orgSlug)
   const { data: volumes = [], isLoading } = useAppVolumes(appId)
   const createVolume = useCreateAppVolume(appId)
   const [guideOpen, setGuideOpen] = React.useState(false)
@@ -169,7 +171,12 @@ function AppStoragePage(): React.JSX.Element {
       ) : (
         <div className="grid gap-4">
           {volumes.map((volume) => (
-            <VolumePanel key={volume.id} appId={appId} volume={volume} />
+            <VolumePanel
+              key={volume.id}
+              appId={appId}
+              volume={volume}
+              canManage={canManageRuntime}
+            />
           ))}
         </div>
       )}
@@ -360,9 +367,11 @@ function StorageSkeleton(): React.JSX.Element {
 function VolumePanel({
   appId,
   volume,
+  canManage,
 }: {
   appId: string
   volume: AppVolume
+  canManage: boolean
 }): React.JSX.Element {
   const { t } = useTranslation(["apps", "common"])
   const updateVolume = useUpdateAppVolume(appId)
@@ -434,16 +443,18 @@ function VolumePanel({
               <RiPencilLine className="size-3.5" aria-hidden="true" />
               Edit
             </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="gap-1.5"
-              onClick={() => backupNow.mutate()}
-              loading={backupNow.isPending}
-            >
-              <RiArchiveLine className="size-3.5" aria-hidden="true" />
-              {backupNow.isPending ? "Starting..." : "Backup now"}
-            </Button>
+            {canManage && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-1.5"
+                onClick={() => backupNow.mutate()}
+                loading={backupNow.isPending}
+              >
+                <RiArchiveLine className="size-3.5" aria-hidden="true" />
+                {backupNow.isPending ? "Starting..." : "Backup now"}
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="sm"
@@ -547,8 +558,9 @@ function VolumePanel({
             <BackupsList
               target={{ kind: "app-volume", appId, volumeId: volume.id }}
               restoreLabel={volume.name}
-              onBackupNow={() => backupNow.mutate()}
+              onBackupNow={canManage ? () => backupNow.mutate() : undefined}
               backupNowLoading={backupNow.isPending}
+              canManage={canManage}
             />
           </div>
 
@@ -562,6 +574,7 @@ function VolumePanel({
             </div>
             <BackupConfigPanel
               target={{ kind: "app-volume", appId, volumeId: volume.id }}
+              canManage={canManage}
             />
           </div>
         </div>

@@ -52,6 +52,24 @@ RUN rm -rf packages/ui \
 
 FROM moby/buildkit:v0.35.2-rootless AS buildkit
 
+FROM debian:bookworm-slim AS railpack
+ARG TARGETARCH
+ARG RAILPACK_VERSION=0.46.2
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/* \
+ && case "$TARGETARCH" in \
+      amd64) artifact="railpack-v${RAILPACK_VERSION}-x86_64-unknown-linux-musl.tar.gz"; checksum="95342c705a29a0bed31108d03726dbdfb9d4e128464926e13430ce2cf3ebca6c" ;; \
+      arm64) artifact="railpack-v${RAILPACK_VERSION}-arm64-unknown-linux-musl.tar.gz"; checksum="0b78b33ae8c3331a8442a0956959dea3b5febda0de1525d8c088c7544c779984" ;; \
+      *) echo "unsupported Railpack architecture: $TARGETARCH" >&2; exit 2 ;; \
+    esac \
+ && curl -fsSL --retry 3 \
+      "https://github.com/railwayapp/railpack/releases/download/v${RAILPACK_VERSION}/${artifact}" \
+      -o /tmp/railpack.tar.gz \
+ && echo "${checksum}  /tmp/railpack.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/railpack.tar.gz -C /usr/local/bin railpack \
+ && chmod 0755 /usr/local/bin/railpack
+
 FROM debian:bookworm-slim AS nixpacks
 ARG TARGETARCH
 ARG NIXPACKS_VERSION=1.41.0
@@ -93,6 +111,7 @@ ENV NODE_ENV=prod \
 
 COPY --from=buildkit /usr/bin/buildctl /usr/local/bin/buildctl
 COPY --from=nixpacks /usr/local/bin/nixpacks /usr/local/bin/nixpacks
+COPY --from=railpack /usr/local/bin/railpack /usr/local/bin/railpack
 # Two layers: a source edit leaves the dependency layer unchanged on the hosts.
 COPY --from=dependencies /app /app
 COPY --from=sources /app /app

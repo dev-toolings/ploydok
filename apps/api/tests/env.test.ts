@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { afterEach, describe, expect, it } from "bun:test"
-import { defaultStateDir, resolveRegistryApiUrl } from "../src/env"
+import {
+  defaultStateDir,
+  resolveRegistryApiUrl,
+  resolveSetupTokenRequired,
+} from "../src/env"
 
 const originalNodeEnv = Bun.env["NODE_ENV"]
 const originalHome = Bun.env["HOME"]
@@ -55,5 +59,16 @@ describe("defaultStateDir", () => {
     Bun.env["NODE_ENV"] = "dev"
     delete Bun.env["HOME"]
     expect(defaultStateDir("static")).toBe("/tmp/.ploydok-dev/static")
+  })
+})
+
+describe("resolveSetupTokenRequired", () => {
+  it("defaults to locked in production", () => {
+    expect(resolveSetupTokenRequired("prod", undefined)).toBe(true)
+  })
+
+  it("defaults to open outside production", () => {
+    expect(resolveSetupTokenRequired("dev", undefined)).toBe(false)
+    expect(resolveSetupTokenRequired("test", undefined)).toBe(false)
   })
 })

@@ -5,7 +5,7 @@ import type { Db } from "@ploydok/db"
 import type { AuthUser } from "../../src/auth/middleware"
 
 type MembershipResult = {
-  role: "owner" | "member"
+  role: "owner" | "admin" | "member"
   accepted_at: Date | null
 } | null
 
@@ -53,12 +53,16 @@ function buildDb(projectRows: Array<{ id: string }>): Db {
   return db as unknown as Db
 }
 
-function buildApp(db: Db, roles: Array<"owner" | "member">, withUser = true) {
+function buildApp(
+  db: Db,
+  roles: Array<"owner" | "admin" | "member">,
+  withUser = true
+) {
   const app = new Hono<{
     Variables: {
       user: AuthUser
       org_id: string
-      membership_role: "owner" | "member"
+      membership_role: "owner" | "admin" | "member"
     }
   }>()
   app.use("*", async (c, next) => {
@@ -149,5 +153,41 @@ describe("requireRole", () => {
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ org_id: "org-a", role: "member" })
+  })
+
+  it("returns 200 for an accepted admin on a runtime route", async () => {
+    membershipResult = { role: "admin", accepted_at: new Date() }
+    const app = buildApp(buildDb([{ id: "org-a" }]), ["owner", "admin"])
+
+    const res = await app.request("/org-a/thing")
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ org_id: "org-a", role: "admin" })
+  })
+
+  it("returns 403 when an admin hits an owner-only route", async () => {
+    membershipResult = { role: "admin", accepted_at: new Date() }
+    const app = buildApp(buildDb([{ id: "org-a" }]), ["owner"])
+
+    const res = await app.request("/org-a/thing")
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({
+      error: { code: "FORBIDDEN", message: "Insufficient permissions" },
+    })
+  })
+
+  it("returns 200 for an accepted admin on a route open to every org role", async () => {
+    membershipResult = { role: "admin", accepted_at: new Date() }
+    const app = buildApp(buildDb([{ id: "org-a" }]), [
+      "owner",
+      "admin",
+      "member",
+    ])
+
+    const res = await app.request("/org-a/thing")
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ org_id: "org-a", role: "admin" })
   })
 })

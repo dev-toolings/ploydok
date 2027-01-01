@@ -37,7 +37,11 @@ async function encryptSensitiveFields(config: Record<string, unknown>): Promise<
   const result = { ...config }
   for (const field of fields) {
     const value = result[field]
-    if (typeof value === "string" && value.length > 0) {
+    if (
+      typeof value === "string" &&
+      value.length > 0 &&
+      !value.startsWith("enc:")
+    ) {
       const { enc, nonce } = await encryptField(value)
       result[field] = `enc:${nonce.toString("base64")}:${enc.toString("base64")}`
     }
@@ -63,6 +67,37 @@ async function decryptSensitiveFields(config: Record<string, unknown>): Promise<
   return result
 }
 
+function redactSensitiveFields(
+  config: Record<string, unknown>
+): Record<string, unknown> {
+  const kind = config.kind as string
+  const fields = SENSITIVE_FIELDS[kind] ?? []
+  const result = { ...config }
+  for (const field of fields) {
+    const value = result[field]
+    const configured = typeof value === "string" && value.length > 0
+    result[`${field}_configured`] = configured
+    if (configured) result[field] = ""
+  }
+  return result
+}
+
+function keepExistingSecrets(
+  incoming: Record<string, unknown>,
+  existing: Record<string, unknown>
+): Record<string, unknown> {
+  const kind = incoming.kind as string
+  const fields = SENSITIVE_FIELDS[kind] ?? []
+  const result = { ...incoming }
+  for (const field of fields) {
+    const value = result[field]
+    if (typeof value !== "string" || value.length === 0) {
+      if (typeof existing[field] === "string") result[field] = existing[field]
+    }
+  }
+  return result
+}
+
 // ── Validation ────────────────────────────────────────────────────────────────
 
 const CreateChannelBody = z.object({
@@ -75,7 +110,16 @@ const CreateChannelBody = z.object({
 
 const PatchChannelBody = z.object({
   name: z.string().min(1).max(128).optional(),
-  config: NotificationConfigSchema.optional(),
+  config: z
+    .union([
+      NotificationConfigSchema,
+      z.object({
+        kind: z.literal("telegram"),
+        bot_token: z.string(),
+        chat_id: z.string().min(1),
+      }),
+    ])
+    .optional(),
   events: z.array(NotificationEventEnum).min(1).optional(),
   enabled: z.boolean().optional(),
 })
@@ -226,7 +270,7 @@ export function createNotificationsRouter(db: Db): Hono<Env> {
         project_id: ch.project_id ?? null,
         kind: ch.kind,
         name: ch.name,
-        config: await decryptSensitiveFields(ch.config as Record<string, unknown>),
+        config: redactSensitiveFields(ch.config as Record<string, unknown>),
         events: ch.events,
         enabled: ch.enabled,
         last_error: ch.last_error ?? null,
@@ -294,8 +338,23 @@ export function createNotificationsRouter(db: Db): Hono<Env> {
     }
     const input = parsed.data
 
-    if (input.config !== undefined) {
-      const configError = await validateNotificationConfig(input.config as Record<string, unknown>)
+    const mergedConfig =
+      input.config !== undefined
+        ? keepExistingSecrets(
+            input.config as Record<string, unknown>,
+            existing.config as Record<string, unknown>
+          )
+        : undefined
+
+    if (mergedConfig !== undefined) {
+      const parsedConfig = NotificationConfigSchema.safeParse(mergedConfig)
+      if (!parsedConfig.success) {
+        return c.json(
+          { error: "invalid_body", details: parsedConfig.error.flatten() },
+          400
+        )
+      }
+      const configError = await validateNotificationConfig(mergedConfig)
       if (configError) {
         return c.json({ error: "invalid_body", message: configError }, 400)
       }
@@ -305,9 +364,9 @@ export function createNotificationsRouter(db: Db): Hono<Env> {
     if (input.name !== undefined) patch.name = input.name
     if (input.events !== undefined) patch.events = input.events
     if (input.enabled !== undefined) patch.enabled = input.enabled
-    if (input.config !== undefined) {
-      patch.config = await encryptSensitiveFields(input.config as Record<string, unknown>)
-      patch.kind = input.config.kind
+    if (mergedConfig !== undefined) {
+      patch.config = await encryptSensitiveFields(mergedConfig)
+      patch.kind = mergedConfig.kind as typeof notification_channels.$inferInsert.kind
     }
 
     await db

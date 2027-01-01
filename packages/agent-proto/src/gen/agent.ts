@@ -606,7 +606,7 @@ export interface ReadContainerFileResponse {
 export interface DumpRequest {
   /** Container id or name of the database container. */
   containerId: string;
-  /** "postgres" | "redis" | "mongo" */
+  /** "postgres" | "redis" | "mongo" | "mysql" | "mariadb" */
   kind: string;
   /** age public-key recipient (e.g. "age1..."). Empty → no encryption. */
   ageRecipient: string;

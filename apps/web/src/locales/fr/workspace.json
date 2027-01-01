@@ -112,6 +112,7 @@
     "invalidEmail": "Saisissez une adresse e-mail valide",
     "role": "Rôle",
     "member": "Membre",
+    "admin": "Admin",
     "owner": "Propriétaire",
     "ownerLater": "Propriétaire (v2+)",
     "you": "(vous)",
@@ -222,7 +223,11 @@
       "database": "Base de données",
       "organization": "Espace",
       "github_installation": "Installation GitHub",
+      "github_app": "App GitHub",
+      "api_token": "Jeton d'API",
+      "user": "Utilisateur",
       "cloudflare_connection": "Cloudflare",
+      "cloudflare_oauth_client": "Client OAuth Cloudflare",
       "webhook": "Webhook"
     },
     "actions": {
@@ -316,7 +321,8 @@
     "openingStripe": "Ouverture de Stripe…",
     "manage": "Gérer l'abonnement",
     "upgrade": "Passer au niveau supérieur",
-    "current": "Plan actuel"
+    "current": "Plan actuel",
+    "ownerOnly": "Seuls les propriétaires de l'espace peuvent gérer la facturation."
   },
   "branding": {
     "title": "Identité visuelle",
@@ -353,8 +359,39 @@
   },
   "webhooks": {
     "title": "Webhooks d'événements",
+    "description": "Envoyez les événements de l'espace vers une adresse HTTPS.",
+    "panelDescription": "Chaque webhook reçoit une charge JSON signée pour les événements sélectionnés.",
     "deliveries": "Livraisons",
-    "rotateSecret": "Pivoter le secret"
+    "rotateSecret": "Pivoter le secret",
+    "create": "Ajouter un webhook",
+    "edit": "Modifier",
+    "save": "Enregistrer",
+    "cancel": "Annuler",
+    "delete": "Supprimer",
+    "test": "Envoyer un test",
+    "name": "Nom",
+    "url": "URL du point de terminaison",
+    "events": "Événements",
+    "editorHint": "L'URL doit être une adresse HTTPS publique. Les réseaux privés sont refusés.",
+    "empty": "Aucun webhook d'événements pour l'instant",
+    "emptyHint": "Ajoutez un webhook pour prévenir un service externe quand une app, une base ou un service change.",
+    "loadFailed": "Impossible de charger les webhooks d'événements.",
+    "enabled": "Activé",
+    "disabled": "Désactivé",
+    "toggle": "Activer {{name}}",
+    "lastTriggered": "Dernier envoi",
+    "neverTriggered": "Jamais déclenché",
+    "lastStatus": "HTTP {{status}}",
+    "created": "Webhook créé",
+    "saved": "Webhook enregistré",
+    "deleted": "Webhook supprimé",
+    "saveFailed": "Impossible d'enregistrer ce webhook",
+    "testOk": "Test livré (HTTP {{status}}, {{latency}} ms)",
+    "testFailed": "Échec du test (HTTP {{status}}) {{error}}",
+    "testFailedGeneric": "Impossible d'envoyer le test",
+    "secretTitle": "Copiez le secret de signature",
+    "secretHint": "Ce secret n'est affiché qu'une fois. Conservez-le maintenant ; les envois suivants sont signés avec lui.",
+    "secretDone": "Terminé"
   },
   "sharedEnv": {
     "title": "Environnement partagé"
@@ -367,7 +404,8 @@
     "danger": "Zone dangereuse",
     "dangerHint": "Vérifiez les ressources concernées avant de supprimer définitivement cet espace.",
     "delete": "Supprimer l’espace",
-    "github": "GitHub"
+    "github": "GitHub",
+    "ownerOnly": "Seuls les propriétaires de l'espace peuvent ouvrir cette page."
   },
   "github": {
     "title": "Dépôts GitHub",
@@ -430,7 +468,8 @@
     "testConnectionFailed": "Impossible de tester la connexion",
     "deleteConfirm": "Voulez-vous vraiment supprimer la configuration SSO ?",
     "deleted": "Configuration SSO supprimée",
-    "deleteFailed": "Impossible de supprimer la configuration SSO"
+    "deleteFailed": "Impossible de supprimer la configuration SSO",
+    "ownerOnly": "Seuls les propriétaires de l'espace peuvent gérer le SSO."
   },
   "deployments": {
     "title": "Déploiements",

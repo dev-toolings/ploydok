@@ -58,7 +58,7 @@ export function createApplicationVariablesRouter(db: Db) {
     const projectId = c.req.param("id")
     const environmentId = c.req.query("environmentId")
     if (!orgId || !projectId || environmentId === "") return invalid(c)
-    if (!(await hasRole(db, orgId, c.get("user").id, ["owner"])))
+    if (!(await hasRole(db, orgId, c.get("user").id, ["owner", "admin"])))
       return c.json(
         { error: { code: "FORBIDDEN", message: "Insufficient permissions" } },
         403

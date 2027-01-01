@@ -26,6 +26,7 @@ import {
 import { createPageHead } from "../../../../../lib/page-metadata"
 import { ShellPage } from "../../../../../components/layout/AppShell"
 import {
+  databaseKindSupportsBackup,
   useDatabase,
   useStartDatabase,
   useStopDatabase,
@@ -51,6 +52,7 @@ import {
   organizationPath,
   useCurrentOrganizationSlug,
 } from "../../../../../lib/organizations"
+import { useCanManageRuntime } from "../../../../../lib/memberships"
 import type { ContainerSnapshot } from "@ploydok/shared"
 import type { DbExposureMode } from "../../../../../lib/databases"
 
@@ -223,6 +225,7 @@ function DatabaseDetailPage(): React.JSX.Element {
   const dbId = routeDbId!
   const navigate = useNavigate()
   const currentOrgSlug = useCurrentOrganizationSlug()
+  const { canManageRuntime } = useCanManageRuntime(currentOrgSlug)
   const { data: db, isLoading, error, refetch } = useDatabase(dbId)
   const [revealOpen, setRevealOpen] = React.useState(false)
   const [adminerOpen, setAdminerOpen] = React.useState(false)
@@ -271,6 +274,7 @@ function DatabaseDetailPage(): React.JSX.Element {
   }
 
   const isExternal = db.management_mode === "external"
+  const backupSupported = databaseKindSupportsBackup(db.kind)
   const adminerSupported =
     !isExternal &&
     (db.kind === "postgres" || db.kind === "mysql" || db.kind === "mariadb")
@@ -607,6 +611,13 @@ function DatabaseDetailPage(): React.JSX.Element {
                   {t("detail.backupsExternalBody")}
                 </AlertDescription>
               </Alert>
+            ) : !backupSupported ? (
+              <Alert>
+                <AlertTitle>{t("detail.backupsUnsupportedTitle")}</AlertTitle>
+                <AlertDescription>
+                  {t("detail.backupsUnsupportedBody")}
+                </AlertDescription>
+              </Alert>
             ) : (
               <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(320px,420px)]">
                 <div className="rounded-lg border p-4">
@@ -619,22 +630,25 @@ function DatabaseDetailPage(): React.JSX.Element {
                         {t("detail.backupsHint")}
                       </p>
                     </div>
-                    <Button
-                      variant="outline"
-                      onClick={() => backupNow()}
-                      loading={isBackingUp}
-                    >
-                      {isBackingUp
-                        ? t("detail.backupStarting")
-                        : t("detail.backupNow")}
-                    </Button>
+                    {canManageRuntime && (
+                      <Button
+                        variant="outline"
+                        onClick={() => backupNow()}
+                        loading={isBackingUp}
+                      >
+                        {isBackingUp
+                          ? t("detail.backupStarting")
+                          : t("detail.backupNow")}
+                      </Button>
+                    )}
                   </div>
                   <BackupsList
                     target={{ kind: "database", databaseId: dbId }}
                     restoreLabel={db.name}
-                    restore={restore}
-                    onBackupNow={() => backupNow()}
+                    restore={canManageRuntime ? restore : undefined}
+                    onBackupNow={canManageRuntime ? () => backupNow() : undefined}
                     backupNowLoading={isBackingUp}
+                    canManage={canManageRuntime}
                   />
                 </div>
 
@@ -649,6 +663,7 @@ function DatabaseDetailPage(): React.JSX.Element {
                   </div>
                   <BackupConfigPanel
                     target={{ kind: "database", databaseId: dbId }}
+                    canManage={canManageRuntime}
                   />
                 </div>
               </div>

@@ -29,6 +29,7 @@ interface TwilioFields {
 interface WhatsAppFormProps {
   provider: WhatsAppProvider
   twilio: TwilioFields
+  tokenConfigured?: boolean
   onProviderChange: (p: WhatsAppProvider) => void
   onTwilioChange: (fields: Partial<TwilioFields>) => void
 }
@@ -36,6 +37,7 @@ interface WhatsAppFormProps {
 export function WhatsAppForm({
   provider,
   twilio,
+  tokenConfigured = false,
   onProviderChange,
   onTwilioChange,
 }: WhatsAppFormProps): React.JSX.Element {
@@ -98,6 +100,11 @@ export function WhatsAppForm({
                 onChange={(e) => onTwilioChange({ auth_token: e.target.value })}
               />
             </FieldContent>
+            {tokenConfigured ? (
+              <FieldDescription>
+                {t("notifications.secretKept")}
+              </FieldDescription>
+            ) : null}
           </Field>
 
           <Field>

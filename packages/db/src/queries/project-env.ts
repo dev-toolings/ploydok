@@ -2,11 +2,12 @@
 //
 // Project-level env var queries — thin wrappers over Drizzle for shared env vars.
 //
-import { and, eq, isNotNull } from "drizzle-orm"
+import { and, eq, inArray, isNotNull } from "drizzle-orm"
 import { nanoid } from "nanoid"
 import { project_env_vars, projects, memberships } from "../schema"
 import type { Db } from "../client"
 import type { ProjectEnvVarRow } from "../schema"
+import { RUNTIME_MEMBERSHIP_ROLES } from "./memberships"
 
 type ProjectRow = typeof projects.$inferSelect
 
@@ -68,7 +69,7 @@ export async function getProjectForOwner(
       and(
         eq(memberships.org_id, projects.id),
         eq(memberships.user_id, userId),
-        eq(memberships.role, "owner"),
+        inArray(memberships.role, [...RUNTIME_MEMBERSHIP_ROLES]),
         isNotNull(memberships.accepted_at)
       )
     )

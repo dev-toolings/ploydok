@@ -21,6 +21,7 @@ import { apiFetch } from "../../../../../../lib/api/client"
 import { useApp } from "../../../../../../lib/apps"
 import { ApiError } from "../../../../../../lib/api/errors"
 import { useDateFormat } from "../../../../../../lib/time-zone"
+import { useCanManageRuntime } from "../../../../../../lib/memberships"
 
 export const Route = createFileRoute(
   "/_authed/orgs/$orgSlug/apps/$id/previews"
@@ -42,7 +43,8 @@ interface PreviewDeployment {
 
 function PreviewsPage() {
   const { t } = useTranslation("apps")
-  const { id: appId } = Route.useParams()
+  const { id: appId, orgSlug } = Route.useParams()
+  const { canManageRuntime } = useCanManageRuntime(orgSlug)
   const { data: app } = useApp(appId)
   const previewsOn = app?.previewEnabled === true
 
@@ -92,7 +94,9 @@ function PreviewsPage() {
         <PreviewSettings
           key={`${app.previewEnabled}-${app.previewWildcard ?? ""}-${app.previewTtlDays}`}
           appId={appId}
-          isGitHub={app.gitProvider === "github"}
+          gitPreviews={
+            app.gitProvider === "github" || app.gitProvider === "gitlab"
+          }
           buildUnsupported={PREVIEW_UNSUPPORTED_BUILD_METHODS.has(
             app.buildMethod ?? ""
           )}
@@ -100,6 +104,7 @@ function PreviewsPage() {
           wildcard={app.previewWildcard ?? ""}
           ttlDays={app.previewTtlDays ?? 7}
           fallbackDomain={`preview.${app.slug}`}
+          canManage={canManageRuntime}
         />
       )}
 
@@ -165,7 +170,12 @@ function PreviewsPage() {
           <h2 className="mb-3 text-base font-medium">{t("previews.active")}</h2>
           <div className="space-y-3">
             {activePreview.map((p) => (
-              <PreviewCard key={p.id} preview={p} appId={appId} />
+              <PreviewCard
+                key={p.id}
+                preview={p}
+                appId={appId}
+                canManage={canManageRuntime}
+              />
             ))}
           </div>
         </div>
@@ -176,7 +186,12 @@ function PreviewsPage() {
           <h2 className="mb-3 text-base font-medium">{t("previews.inactive")}</h2>
           <div className="space-y-3">
             {inactivePreview.map((p) => (
-              <PreviewCard key={p.id} preview={p} appId={appId} />
+              <PreviewCard
+                key={p.id}
+                preview={p}
+                appId={appId}
+                canManage={canManageRuntime}
+              />
             ))}
           </div>
         </div>
@@ -190,7 +205,7 @@ const PREVIEW_DOMAIN_PATTERN =
 
 // Mirror of apps/api/src/worker/preview-build-methods.ts. The API stays the
 // authority: it answers PREVIEWS_UNSUPPORTED_BUILD_METHOD for anything else.
-const PREVIEW_UNSUPPORTED_BUILD_METHODS = new Set(["compose", "railpack"])
+const PREVIEW_UNSUPPORTED_BUILD_METHODS = new Set(["compose"])
 
 const PREVIEW_ERROR_KEYS = {
   PREVIEW_DOMAIN_CONFLICT: "previews.settings.domainTaken",
@@ -199,20 +214,22 @@ const PREVIEW_ERROR_KEYS = {
 
 function PreviewSettings({
   appId,
-  isGitHub,
+  gitPreviews,
   buildUnsupported,
   enabled,
   wildcard,
   ttlDays,
   fallbackDomain,
+  canManage,
 }: {
   appId: string
-  isGitHub: boolean
+  gitPreviews: boolean
   buildUnsupported: boolean
   enabled: boolean
   wildcard: string
   ttlDays: number
   fallbackDomain: string
+  canManage: boolean
 }) {
   const { t } = useTranslation("apps")
   const queryClient = useQueryClient()
@@ -274,9 +291,15 @@ function PreviewSettings({
           noValidate
           onSubmit={(event) => {
             event.preventDefault()
-            if (!domainInvalid && !daysInvalid && dirty) save.mutate()
+            if (canManage && !domainInvalid && !daysInvalid && dirty)
+              save.mutate()
           }}
         >
+          {!canManage && (
+            <p className="text-xs text-muted-foreground">
+              {t("previews.ownerOnly")}
+            </p>
+          )}
           <div className="flex items-start justify-between gap-4">
             <div className="space-y-1">
               <Label htmlFor={`${ids}-on`}>{t("previews.settings.enable")}</Label>
@@ -284,7 +307,7 @@ function PreviewSettings({
                 id={`${ids}-on-hint`}
                 className="text-xs text-muted-foreground"
               >
-                {!isGitHub
+                {!gitPreviews
                   ? t("previews.settings.githubOnly")
                   : buildUnsupported
                     ? t("previews.settings.buildUnsupported")
@@ -297,7 +320,10 @@ function PreviewSettings({
               onCheckedChange={setOn}
               // Still lets an app that became unsupported switch previews off.
               disabled={
-                !isGitHub || (buildUnsupported && !on) || save.isPending
+                !canManage ||
+                !gitPreviews ||
+                (buildUnsupported && !on) ||
+                save.isPending
               }
               aria-describedby={`${ids}-on-hint`}
             />
@@ -315,7 +341,7 @@ function PreviewSettings({
                 placeholder={fallbackDomain}
                 value={domain}
                 onChange={(event) => setDomain(event.target.value)}
-                disabled={!isGitHub || save.isPending}
+                disabled={!canManage || !gitPreviews || save.isPending}
                 aria-invalid={domainInvalid}
                 aria-describedby={`${ids}-domain-hint`}
               />
@@ -345,7 +371,7 @@ function PreviewSettings({
                 max={30}
                 value={days}
                 onChange={(event) => setDays(event.target.value)}
-                disabled={!isGitHub || save.isPending}
+                disabled={!canManage || !gitPreviews || save.isPending}
                 aria-invalid={daysInvalid}
                 aria-describedby={`${ids}-days-hint`}
               />
@@ -362,14 +388,16 @@ function PreviewSettings({
               </p>
             </div>
           </div>
-          <Button
-            type="submit"
-            size="sm"
-            loading={save.isPending}
-            disabled={!isGitHub || !dirty || domainInvalid || daysInvalid}
-          >
-            {t("previews.settings.save")}
-          </Button>
+          {canManage && (
+            <Button
+              type="submit"
+              size="sm"
+              loading={save.isPending}
+              disabled={!gitPreviews || !dirty || domainInvalid || daysInvalid}
+            >
+              {t("previews.settings.save")}
+            </Button>
+          )}
         </form>
       </CardContent>
     </Card>
@@ -379,9 +407,11 @@ function PreviewSettings({
 function PreviewCard({
   preview,
   appId,
+  canManage,
 }: {
   preview: PreviewDeployment
   appId: string
+  canManage: boolean
 }) {
   const { t } = useTranslation("apps")
   const queryClient = useQueryClient()
@@ -396,7 +426,9 @@ function PreviewCard({
       })
     },
     onError: (err) => {
-      console.error("Failed to teardown preview:", err)
+      toast.error(
+        err instanceof ApiError ? err.message : t("previews.teardownFailed")
+      )
     },
   })
 
@@ -455,7 +487,7 @@ function PreviewCard({
           <p className="text-sm">{expiresAt}</p>
         </div>
 
-        {preview.status === "running" && (
+        {canManage && preview.status === "running" && (
           <Button
             variant="destructive"
             size="sm"

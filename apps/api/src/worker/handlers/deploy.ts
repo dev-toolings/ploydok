@@ -47,6 +47,7 @@ import { detectDockerfilePort } from "../detect-port"
 import { buildImage } from "../buildkit"
 import { logBus } from "../log-bus"
 import { nixpacksBuild } from "../nixpacks"
+import { railpackPrepare } from "../railpack"
 import { DiskFullError, diskGuard, tagManifest } from "../registry"
 import { notifyPlatform } from "../../notify/platform"
 import { workerLog } from "../logger"
@@ -451,10 +452,10 @@ export async function restoreInterruptedAppState(
 }
 
 function defaultRuntimePortForStack(
-  method: "docker" | "nixpacks" | "static",
+  method: "docker" | "nixpacks" | "railpack" | "static" | "compose",
   classification: StackClassification
 ): number | null {
-  if (method !== "nixpacks") return null
+  if (method !== "nixpacks" && method !== "railpack") return null
   return frameworkGuardrailDefaults(classification).defaults.runtimePort ?? null
 }
 
@@ -742,30 +743,34 @@ export async function handleDeploy(
       : null
   const allowLegacyAmbiguous = Boolean(previousSuccessfulBuild)
   const rawMethod = presetFields.build_method
-  if (rawMethod === "railpack") {
-    recordDeploymentOutcome("application_failed")
-    throw new FatalDeployError(
-      `build_method="${rawMethod}" is not yet supported`
-    )
-  }
-  const normalizedMethod: "docker" | "nixpacks" | "static" | "compose" | "auto" =
+  const normalizedMethod:
+    | "docker"
+    | "nixpacks"
+    | "railpack"
+    | "static"
+    | "compose"
+    | "auto" =
     rawMethod === "docker" || rawMethod === "dockerfile"
       ? "docker"
       : rawMethod === "nixpacks"
         ? "nixpacks"
-        : rawMethod === "static"
-          ? "static"
-          : rawMethod === "compose"
-            ? "compose"
-            : "auto"
+        : rawMethod === "railpack"
+          ? "railpack"
+          : rawMethod === "static"
+            ? "static"
+            : rawMethod === "compose"
+              ? "compose"
+              : "auto"
   const resolvedBuildMethod =
     normalizedMethod === "nixpacks"
       ? "nixpacks"
-      : normalizedMethod === "static"
-        ? "static"
-        : normalizedMethod === "compose"
-          ? "compose"
-          : "docker"
+      : normalizedMethod === "railpack"
+        ? "railpack"
+        : normalizedMethod === "static"
+          ? "static"
+          : normalizedMethod === "compose"
+            ? "compose"
+            : "docker"
 
   // Hydrate build record with build_method, commitSha, commitMessage.
   await db
@@ -1216,6 +1221,7 @@ export async function handleDeploy(
     const detectedOverride =
       normalizedMethod === "docker" ||
       normalizedMethod === "nixpacks" ||
+      normalizedMethod === "railpack" ||
       normalizedMethod === "static" ||
       normalizedMethod === "compose"
         ? normalizedMethod
@@ -1283,7 +1289,7 @@ export async function handleDeploy(
       onLog(`[deploy] using saved framework preset ${selectedPreset.id}`)
     }
     if (
-      detected.method === "nixpacks" &&
+      (detected.method === "nixpacks" || detected.method === "railpack") &&
       !selectedPreset &&
       startCommand === null &&
       workspaceClassification.suggestedStartCommand
@@ -1652,6 +1658,85 @@ export async function handleDeploy(
           log.warn(
             { pubErr, buildId },
             "eventBus publish deploy.status_change (buildkit) failed (non-fatal)"
+          )
+        }
+      }
+    } else if (detected.method === "railpack") {
+      const railpackCache = path.join(
+        env.PLOYDOK_BUILD_DIR,
+        app.id,
+        ".railpack-cache"
+      )
+      log.info({ buildId, imageRef, pushRef }, "starting railpack build")
+      try {
+        await fenceDeploySideEffect()
+        const prepared = await railpackPrepare({
+          workspacePath,
+          cacheDir: railpackCache,
+          ...(app.root_dir !== null && { rootDir: app.root_dir }),
+          ...(installCommand !== null && { installCmd: installCommand }),
+          ...(buildCommand !== null && { buildCmd: buildCommand }),
+          ...(startCommand !== null && { startCmd: startCommand }),
+          ...(Object.keys(buildEnv).length > 0 && { buildEnv }),
+          onLog,
+          ...(currentDeployAbortSignal()
+            ? { signal: currentDeployAbortSignal()! }
+            : {}),
+        })
+        try {
+          await fenceDeploySideEffect()
+          await buildImage({
+            contextDir: prepared.contextDir,
+            dockerfile: prepared.planFile,
+            imageRef: pushRef,
+            railpackFrontend: prepared.frontend,
+            cacheKey: app.id,
+            secretsHash: prepared.secretsHash,
+            buildSecrets: buildEnv,
+            runtimeOnlyEnvKeys: Object.keys(runtimeSecretEnv).filter(
+              (key) => !(key in buildEnv)
+            ),
+            onLog,
+            ...(currentDeployAbortSignal()
+              ? { signal: currentDeployAbortSignal()! }
+              : {}),
+          })
+        } finally {
+          await fs.promises.rm(prepared.planDir, {
+            recursive: true,
+            force: true,
+          })
+        }
+      } catch (railpackErr) {
+        throw classifyAgentError(railpackErr)
+      }
+
+      log.info({ buildId, imageRef }, "railpack build + push done")
+      await updateBuildStatus(db, buildId, "running", { imageTag: imageRef })
+
+      if (payload.kind === "tag" && payload.tag) {
+        await fenceDeploySideEffect()
+        await tagManifest(repo, releaseId, payload.tag).catch((tagErr) => {
+          log.warn(
+            { tagErr, buildId, tag: payload.tag },
+            "tag manifest push failed (non-fatal)"
+          )
+        })
+      }
+
+      if (ownerId) {
+        try {
+          eventBus.publish(`user:${ownerId}`, {
+            type: "deploy.status_change",
+            appId: app.id,
+            buildId,
+            message: "Image poussée au registry",
+            data: { imageTag: imageRef },
+          })
+        } catch (pubErr) {
+          log.warn(
+            { pubErr, buildId },
+            "eventBus publish deploy.status_change (railpack) failed (non-fatal)"
           )
         }
       }

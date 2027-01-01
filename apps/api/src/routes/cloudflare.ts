@@ -48,7 +48,7 @@ export type CloudflareEnv = {
   Variables: {
     user: AuthUser
     org_id: string
-    membership_role: "owner" | "member"
+    membership_role: "owner" | "admin" | "member"
   }
 }
 
@@ -65,6 +65,15 @@ export function cloudflareErrorResponse(error: Error, c: Context) {
         },
       },
       error.status
+    )
+  }
+  if ((error as { code?: string }).code === "QUOTA_EXCEEDED") {
+    const quotaErr = error as Error & { body?: unknown }
+    return c.json(
+      quotaErr.body ?? {
+        error: { code: "QUOTA_EXCEEDED", message: error.message },
+      },
+      402
     )
   }
   // The message of a database or network error can quote its parameters.
@@ -90,7 +99,7 @@ export function createCloudflareRouter(
 ) {
   const router = new Hono<CloudflareEnv>()
   const base = "/:orgSlug/cloudflare"
-  const write = requireRole(db, ["owner"])
+  const write = requireRole(db, ["owner", "admin"])
   const fetchFn = options.fetchFn
   router.use(base + "/*", requireScope("admin:*"), write, async (c, next) => {
     c.header("Cache-Control", "no-store")

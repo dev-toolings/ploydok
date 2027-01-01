@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, test, beforeEach, afterEach, spyOn } from "bun:test"
-import { env } from "../../src/env"
+import { Hono } from "hono"
+import { env, resolveSetupTokenRequired } from "../../src/env"
 import {
   __resetSetupTokenForTest,
   bootstrapSetupToken,
@@ -11,6 +12,7 @@ import {
   setupSessionMaxAge,
   validateSetupToken,
 } from "../../src/auth/setup-token"
+import { createAuthRouter, setupOriginTrusted } from "../../src/routes/auth"
 import type { Db } from "@ploydok/db"
 
 function makeDb(userCount: number): Db {
@@ -140,5 +142,109 @@ describe("setup-token", () => {
     await bootstrapSetupToken(makeDb(0))
     const second = getSetupTokenState()
     expect(first.expires_at).toBe(second.expires_at)
+  })
+})
+
+describe("setup token default", () => {
+  test("requires the token in production unless the operator turns it off", () => {
+    expect(resolveSetupTokenRequired("prod", undefined)).toBe(true)
+    expect(resolveSetupTokenRequired("prod", false)).toBe(false)
+    expect(resolveSetupTokenRequired("prod", true)).toBe(true)
+  })
+
+  test("keeps setup open in explicit non-prod environments", () => {
+    expect(resolveSetupTokenRequired("dev", undefined)).toBe(false)
+    expect(resolveSetupTokenRequired("test", undefined)).toBe(false)
+    expect(resolveSetupTokenRequired("dev", true)).toBe(true)
+  })
+})
+
+describe("setup origin lock", () => {
+  const mutableEnv = env as {
+    NODE_ENV: "dev" | "prod" | "test"
+    PLOYDOK_SETUP_TOKEN_REQUIRED: boolean
+  }
+  let nodeEnv = mutableEnv.NODE_ENV
+  let tokenRequired = mutableEnv.PLOYDOK_SETUP_TOKEN_REQUIRED
+
+  beforeEach(() => {
+    nodeEnv = mutableEnv.NODE_ENV
+    tokenRequired = mutableEnv.PLOYDOK_SETUP_TOKEN_REQUIRED
+    mutableEnv.PLOYDOK_SETUP_TOKEN_REQUIRED = true
+    __resetSetupTokenForTest()
+  })
+
+  afterEach(() => {
+    mutableEnv.NODE_ENV = nodeEnv
+    mutableEnv.PLOYDOK_SETUP_TOKEN_REQUIRED = tokenRequired
+  })
+
+  test("rejects a missing or untrusted Origin in production", () => {
+    mutableEnv.NODE_ENV = "prod"
+    expect(
+      setupOriginTrusted(new Request("http://ploydok.test/auth/setup/password"))
+    ).toBe(false)
+    expect(
+      setupOriginTrusted(
+        new Request("http://ploydok.test/auth/setup/password", {
+          headers: { origin: "https://evil.example" },
+        })
+      )
+    ).toBe(false)
+    expect(
+      setupOriginTrusted(
+        new Request("http://ploydok.test/auth/setup/password", {
+          headers: { origin: env.WEB_ORIGIN },
+        })
+      )
+    ).toBe(true)
+  })
+
+  test("still allows a missing Origin outside production", () => {
+    mutableEnv.NODE_ENV = "test"
+    expect(
+      setupOriginTrusted(new Request("http://ploydok.test/auth/setup/password"))
+    ).toBe(true)
+  })
+
+  test("POST /auth/setup/password rejects a missing Origin in production", async () => {
+    mutableEnv.NODE_ENV = "prod"
+    const app = new Hono()
+    app.route("/", createAuthRouter(makeDb(0)))
+    const res = await app.request("/auth/setup/password", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        email: "owner@example.test",
+        display_name: "Owner",
+        password: "correct-horse-battery",
+      }),
+    })
+    expect(res.status).toBe(403)
+    expect(await res.json()).toMatchObject({
+      error: { code: "ORIGIN_NOT_ALLOWED" },
+    })
+  })
+
+  test("POST /auth/setup/password without a token is 403 when the lock is on", async () => {
+    const app = new Hono()
+    app.route("/", createAuthRouter(makeDb(0)))
+    await bootstrapSetupToken(makeDb(0))
+    const res = await app.request("/auth/setup/password", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: env.WEB_ORIGIN,
+      },
+      body: JSON.stringify({
+        email: "owner@example.test",
+        display_name: "Owner",
+        password: "correct-horse-battery",
+      }),
+    })
+    expect(res.status).toBe(403)
+    expect(await res.json()).toMatchObject({
+      error: { code: "SETUP_TOKEN_INVALID" },
+    })
   })
 })

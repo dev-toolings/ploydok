@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it, mock } from "bun:test"
 
+const auditEntries: Array<Record<string, unknown>> = []
+
 mock.module("@ploydok/db/queries", () => ({
   getActiveToken: async () => ({
     id: "tok_1",
@@ -17,7 +19,9 @@ mock.module("@ploydok/db/queries", () => ({
     display_name: "Dev",
   }),
   updateTokenLastUsed: async () => {},
-  insertAuditEntry: async () => {},
+  insertAuditEntry: async (_db: unknown, entry: Record<string, unknown>) => {
+    auditEntries.push(entry)
+  },
 }))
 
 const { authenticatePat } = await import("../../src/auth/pat")
@@ -48,5 +52,18 @@ describe("authenticatePat with an MCP token", () => {
       kind: "ok",
       user: { token_kind: "mcp", token_org_id: "org_1", token_app_ids: ["a1"] },
     })
+  })
+
+  it("records api_token.used against the token organization", async () => {
+    auditEntries.length = 0
+    await authenticatePat(ctx("/mcp"), db)
+    expect(auditEntries).toMatchObject([
+      {
+        action: "api_token.used",
+        target_type: "api_token",
+        target_id: "tok_1",
+        org_id: "org_1",
+      },
+    ])
   })
 })

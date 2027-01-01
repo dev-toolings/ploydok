@@ -49,7 +49,7 @@
     "tunnels": "Connecteur",
     "access": "Cloudflare Access"
   },
-  "ownerOnly": "Seuls les propriétaires de cet espace peuvent gérer cette connexion.",
+  "ownerOnly": "Seuls les propriétaires et les admins de cet espace peuvent gérer cette connexion.",
   "apiToken": "Jeton API Cloudflare",
   "tokenHint": "Ploydok le chiffre et ne le réaffiche jamais.",
   "accountId": "Identifiant du compte (facultatif pour les jetons utilisateur)",
@@ -179,6 +179,8 @@
   "tunnelCreating": "Création du tunnel {{name}}…",
   "tunnelCreated": "Tunnel créé sans connecteur local.",
   "connectorQueued": "Installation du connecteur en attente.",
+  "connectorInstalled": "Connecteur installé.",
+  "installFailed": "L’installation du connecteur a échoué. Réessayez depuis ce tunnel.",
   "tunnelDeleting": "Suppression du tunnel {{name}}…",
   "tunnelDeleted": "Tunnel supprimé.",
   "dnsRetained": "Cet enregistrement DNS est géré séparément et sera conservé.",

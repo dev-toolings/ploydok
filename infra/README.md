@@ -11,8 +11,8 @@ make infra-up
 ```
 
 Le Compose local démarre Postgres, Redis, Caddy, BuildKit, le registry et
-l'agent. Caddy écoute sur `8181`/`8543`; son API d'administration interne `2019`
-est publiée uniquement sur `127.0.0.1:2020`.
+l'agent. Caddy écoute sur `8181`/`8543`; son API d'administration passe par un
+socket Unix, et le proxy `caddy-admin` la publie uniquement sur `127.0.0.1:2020`.
 
 ## Vérifier l'admin API
 
@@ -48,12 +48,14 @@ cette commande.
 
 **L'admin API Caddy ne doit JAMAIS être exposée publiquement.**
 
-Le mapping `127.0.0.1:2020:2019` empêche une exposition sur les interfaces
-publiques de l'hôte. Ne le remplacez jamais par un binding `0.0.0.0`.
+Caddy n'écoute plus l'admin API en TCP. Le mapping `127.0.0.1:2020:2019` du
+proxy `caddy-admin` empêche une exposition sur les interfaces publiques de
+l'hôte. Ne le remplacez jamais par un binding `0.0.0.0`.
 
 Cette protection locale ne décrit pas à elle seule la frontière de production :
 le réseau d'administration Caddy du stack doit également rester inaccessible
-aux workloads utilisateurs.
+aux workloads utilisateurs. Caddy rejoint les réseaux projet, donc l'admin TCP
+ne doit jamais y être publié.
 
 ## Configuration Caddy
 

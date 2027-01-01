@@ -40,6 +40,10 @@ mock.module("@ploydok/db", () => ({
     id: "id",
     slug: "slug",
   },
+  apps: {},
+  services: {},
+  memberships: {},
+  billing_plans: { slug: "slug" },
 }))
 
 mock.module("@ploydok/db/queries", () => ({
@@ -122,6 +126,9 @@ mock.module("@ploydok/db/queries", () => ({
   listPendingInvitationsForOrg: async () => [],
   removeMembership: async () => undefined,
   updateMembershipRole: async () => undefined,
+  hasFeature: async () => true,
+  hasQuota: async () => true,
+  getOrgPlan: async () => null,
 }))
 
 mock.module("../../src/mailer", () => ({
@@ -334,6 +341,22 @@ describe("GET /:orgId/members", () => {
 })
 
 describe("POST /:orgId/members/invite", () => {
+  it("lets an owner invite an admin", async () => {
+    const res = await buildApp(buildDb()).request("/org-a/members/invite", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "admin@example.com", role: "admin" }),
+    })
+
+    expect(res.status).toBe(202)
+    expect(createdInvitations).toHaveLength(1)
+    expect(createdInvitations[0]).toMatchObject({
+      org_id: "org-a",
+      email: "admin@example.com",
+      role: "admin",
+    })
+  })
+
   it("keeps one active pending invitation per normalized org email", async () => {
     createdInvitations.push({
       id: "active",

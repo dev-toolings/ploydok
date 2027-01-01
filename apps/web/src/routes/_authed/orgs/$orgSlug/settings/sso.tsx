@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createFileRoute } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { Alert, AlertDescription } from "@workspace/ui/components/alert"
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -23,6 +24,7 @@ import {
   testSSOConnection,
   updateSSOConfig,
 } from "../../../../../lib/sso"
+import { useMembers } from "../../../../../lib/memberships"
 import type {
   SSOConfigCreateBody,
   SSOConfigSummary,
@@ -36,6 +38,12 @@ export const Route = createFileRoute("/_authed/orgs/$orgSlug/settings/sso")({
 
 function SSOSettingsPage() {
   const { orgSlug } = Route.useParams()
+  const { t } = useTranslation("workspace")
+  const membersQuery = useMembers(orgSlug)
+  const isOwner =
+    membersQuery.data?.members.some(
+      (member) => member.is_me && member.role === "owner"
+    ) ?? false
 
   const [config, setConfig] = useState<SSOConfigSummary | null>(null)
   const [configLoading, setConfigLoading] = useState(true)
@@ -159,6 +167,17 @@ function SSOSettingsPage() {
       scopes: "openid email profile",
     })
     setSuccess("SSO configuration deleted")
+  }
+
+  if (membersQuery.isLoading) {
+    return <Skeleton className="h-48 w-full rounded-2xl" />
+  }
+  if (!isOwner) {
+    return (
+      <p className="text-sm text-muted-foreground" role="alert">
+        {t("sso.ownerOnly")}
+      </p>
+    )
   }
 
   return (

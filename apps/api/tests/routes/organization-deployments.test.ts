@@ -18,7 +18,7 @@ let accessibleOrganization: { id: string; slug: string } | null = {
   id: "org-1",
   slug: "workspace-one",
 }
-let membershipRole: "owner" | "member" = "owner"
+let membershipRole: "owner" | "admin" | "member" = "owner"
 let accepted = true
 let listCalls: Array<{ organizationId: string; options: unknown }> = []
 let activityCalls: Array<{ organizationId: string; since: Date }> = []
@@ -279,6 +279,19 @@ describe("GET /organizations/:orgSlug/deployments", () => {
       totalPages: 2,
       hasNext: false,
     })
+  })
+
+  it("lets an admin manage deployments", async () => {
+    reset()
+    membershipRole = "admin"
+    const app = await buildApp(user)
+    const response = await app.request(
+      "/organizations/workspace-one/deployments"
+    )
+    const body = (await response.json()) as { canManage: boolean }
+
+    expect(response.status).toBe(200)
+    expect(body.canManage).toBe(true)
   })
 
   it("marks member workspaces read-only for mutating UI actions", async () => {

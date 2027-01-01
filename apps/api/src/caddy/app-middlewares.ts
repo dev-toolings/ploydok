@@ -4,6 +4,7 @@ import { apps } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { decryptField } from "../github/app-credentials"
 import { childLogger } from "../logger"
+import { orgHasFeature } from "../billing/feature-gate"
 import type { CaddyMiddlewares } from "./types"
 
 const log = childLogger("caddy-middlewares")
@@ -62,7 +63,12 @@ export async function appRouteMiddlewares(
     middlewares.ipAllowlist = app.protection_ip_allowlist
   if (app.protection_rate_limit_rps)
     middlewares.rateLimit = { rps: app.protection_rate_limit_rps }
-  if (app.caddy_extra_handlers) {
+  // Stored handlers from a previous paid plan must not be applied after a
+  // downgrade. Stripe-less instances skip the check (orgHasFeature bypass).
+  if (
+    app.caddy_extra_handlers &&
+    (await orgHasFeature(db, app.project_id, "caddy_override"))
+  ) {
     try {
       middlewares.extraHandlers = JSON.parse(app.caddy_extra_handlers)
     } catch {

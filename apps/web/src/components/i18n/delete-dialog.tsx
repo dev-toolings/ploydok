@@ -36,6 +36,7 @@ export type DeleteKind =
   | "tunnel"
   | "variable"
   | "volume"
+  | "webhook"
   | "workspace"
 
 interface DeleteDialogProps {

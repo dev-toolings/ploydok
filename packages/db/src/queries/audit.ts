@@ -16,9 +16,12 @@ import {
   type SQL,
 } from "drizzle-orm"
 import {
+  api_tokens,
   apps,
   audit_log,
+  cloudflare_oauth_client,
   databases,
+  github_app,
   projects,
   provider_installations,
   services,
@@ -63,6 +66,9 @@ export interface AuditResolvedEntities {
   databases: Map<string, { id: string; name: string }>
   projects: Map<string, { id: string; name: string; slug: string }>
   installations: Map<string, { id: string; account_login: string }>
+  githubApps: Map<string, { id: string; name: string; slug: string }>
+  apiTokens: Map<string, { id: string; name: string }>
+  oauthClients: Map<string, { id: string; client_id: string }>
 }
 
 // LIKE wildcards coming from a caller-supplied string must stay literal.
@@ -271,6 +277,9 @@ export async function resolveAuditEntities(
   const databaseIds = new Set<string>()
   const projectIds = new Set<string>()
   const installationIds = new Set<string>()
+  const githubAppIds = new Set<string>()
+  const apiTokenIds = new Set<string>()
+  const oauthClientIds = new Set<string>()
 
   for (const row of rows) {
     if (row.user_id) userIds.add(row.user_id)
@@ -292,6 +301,18 @@ export async function resolveAuditEntities(
       case "github_installation":
         installationIds.add(row.target_id)
         break
+      case "github_app":
+        githubAppIds.add(row.target_id)
+        break
+      case "api_token":
+        apiTokenIds.add(row.target_id)
+        break
+      case "user":
+        userIds.add(row.target_id)
+        break
+      case "cloudflare_oauth_client":
+        oauthClientIds.add(row.target_id)
+        break
     }
   }
 
@@ -302,6 +323,9 @@ export async function resolveAuditEntities(
     databaseRows,
     projectRows,
     installationRows,
+    githubAppRows,
+    apiTokenRows,
+    oauthClientRows,
   ] = await Promise.all([
     userIds.size > 0
       ? db
@@ -358,6 +382,36 @@ export async function resolveAuditEntities(
           .from(provider_installations)
           .where(inArray(provider_installations.id, [...installationIds]))
       : Promise.resolve([]),
+    githubAppIds.size > 0
+      ? db
+          .select({
+            id: github_app.id,
+            name: github_app.name,
+            slug: github_app.slug,
+          })
+          .from(github_app)
+          .where(inArray(github_app.id, [...githubAppIds]))
+      : Promise.resolve([]),
+    apiTokenIds.size > 0
+      ? db
+          .select({ id: api_tokens.id, name: api_tokens.name })
+          .from(api_tokens)
+          .where(
+            and(
+              inArray(api_tokens.id, [...apiTokenIds]),
+              eq(api_tokens.org_id, orgId)
+            )
+          )
+      : Promise.resolve([]),
+    oauthClientIds.size > 0
+      ? db
+          .select({
+            id: cloudflare_oauth_client.id,
+            client_id: cloudflare_oauth_client.client_id,
+          })
+          .from(cloudflare_oauth_client)
+          .where(inArray(cloudflare_oauth_client.id, [...oauthClientIds]))
+      : Promise.resolve([]),
   ])
 
   return {
@@ -372,6 +426,9 @@ export async function resolveAuditEntities(
     databases: new Map(databaseRows.map((d) => [d.id, d])),
     projects: new Map(projectRows.map((p) => [p.id, p])),
     installations: new Map(installationRows.map((i) => [i.id, i])),
+    githubApps: new Map(githubAppRows.map((a) => [a.id, a])),
+    apiTokens: new Map(apiTokenRows.map((t) => [t.id, t])),
+    oauthClients: new Map(oauthClientRows.map((c) => [c.id, c])),
   }
 }
 

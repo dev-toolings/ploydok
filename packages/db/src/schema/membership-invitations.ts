@@ -12,7 +12,7 @@ export const membership_invitations = pgTable(
       .notNull()
       .references(() => projects.id, { onDelete: "cascade" }),
     email: text("email").notNull(),
-    role: text("role").notNull(), // 'member' only in v1
+    role: text("role").notNull(), // 'admin' | 'member'
     token_hash: text("token_hash").notNull(),
     expires_at: timestamp("expires_at", {
       withTimezone: true,

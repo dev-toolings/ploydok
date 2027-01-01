@@ -35,7 +35,7 @@ if [[ "$1" == "volume" && "$2" == "inspect" ]]; then
   name="${@: -1}"
   printf '%s/%s\n' "$PLOYDOK_DR_FAKE_VOLUMES" "$name"
 elif [[ "$1" == "compose" && " $* " == *" ps --services "* ]]; then
-  printf '%s\n' api web agent caddy postgres redis registry
+  printf '%s\n' api web agent caddy caddy-admin postgres redis registry
 elif [[ "$1" == "compose" && " $* " == *" ps -q "* ]]; then
   printf 'fake-container\n'
 elif [[ "$1" == "compose" && " $* " == *" pg_dump "* ]]; then
@@ -263,7 +263,7 @@ grep -Fq 'app-volume-sentinel' "$TMP/root/var/lib/ploydok/app-volumes/state"
 grep -Fq 'managed-db-sentinel' "$TMP/root/var/lib/ploydok/volumes/state"
 "${backup_runner[@]}" grep -Fxq 'anchor-sentinel' "$TMP/root/var/lib/ploydok/audit/anchors.log"
 grep -Fq 'registry-data' "$TMP/fake-volumes/ploydok_registry-data/state"
-grep -Fq ' up -d --force-recreate api web agent caddy postgres redis registry' \
+grep -Fq ' up -d --force-recreate api web agent caddy caddy-admin postgres redis registry' \
   "$TMP/docker.log"
 
 cat >"$TMP/verify-fails" <<'EOF'
@@ -290,6 +290,6 @@ failed_restore_status=$?
 set -e
 [[ "$failed_restore_status" -ne 0 ]] || { echo "failed restore verifier was ignored" >&2; exit 1; }
 grep -F ' stop ' "$TMP/docker.log" | tail -n 1 | \
-  grep -Fq ' stop api web agent caddy registry redis'
+  grep -Fq ' stop api web agent caddy caddy-admin registry redis'
 
 echo "disaster recovery archive tests OK"

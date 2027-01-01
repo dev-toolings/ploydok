@@ -19,6 +19,7 @@ mock.module("@ploydok/db/queries", () => ({
   listEnabledWebhooksForEvent: listEnabledWebhooksForEventMock,
   updateEventWebhook: updateEventWebhookMock,
   getMembership: mock(async () => null),
+  hasRole: mock(async () => false),
   isOrgOwner: mock(async () => false),
   listEventWebhooks: mock(async () => []),
   getEventWebhook: mock(async () => null),

@@ -69,6 +69,52 @@ until [ "$(redis-cli PING 2>/dev/null)" = PONG ]; do
   sleep 1
 done"#;
 
+/// Credentials come from the container environment into a mode-0600 option
+/// file. `mysqldump -p…` would put the password on argv, visible in `ps`.
+const MYSQL_DUMP: &str = r#"set -eu
+umask 077
+cnf="$(mktemp /tmp/ploydok-mysql.XXXXXX)"
+trap 'rm -f "$cnf"' EXIT
+pass="${MYSQL_ROOT_PASSWORD:-}"
+[ -n "$pass" ]
+db="${MYSQL_DATABASE:-app}"
+esc="$(printf '%s' "$pass" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+printf '[client]\nuser=root\npassword="%s"\n' "$esc" >"$cnf"
+mysqldump --defaults-extra-file="$cnf" --single-transaction --routines --triggers "$db""#;
+
+const MYSQL_RESTORE: &str = r#"set -eu
+umask 077
+cnf="$(mktemp /tmp/ploydok-mysql.XXXXXX)"
+trap 'rm -f "$cnf"' EXIT
+pass="${MYSQL_ROOT_PASSWORD:-}"
+[ -n "$pass" ]
+db="${MYSQL_DATABASE:-app}"
+esc="$(printf '%s' "$pass" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+printf '[client]\nuser=root\npassword="%s"\n' "$esc" >"$cnf"
+mysql --defaults-extra-file="$cnf" --binary-mode "$db""#;
+
+const MARIADB_DUMP: &str = r#"set -eu
+umask 077
+cnf="$(mktemp /tmp/ploydok-mysql.XXXXXX)"
+trap 'rm -f "$cnf"' EXIT
+pass="${MARIADB_ROOT_PASSWORD:-${MYSQL_ROOT_PASSWORD:-}}"
+[ -n "$pass" ]
+db="${MARIADB_DATABASE:-${MYSQL_DATABASE:-app}}"
+esc="$(printf '%s' "$pass" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+printf '[client]\nuser=root\npassword="%s"\n' "$esc" >"$cnf"
+mariadb-dump --defaults-extra-file="$cnf" --single-transaction --routines --triggers "$db""#;
+
+const MARIADB_RESTORE: &str = r#"set -eu
+umask 077
+cnf="$(mktemp /tmp/ploydok-mysql.XXXXXX)"
+trap 'rm -f "$cnf"' EXIT
+pass="${MARIADB_ROOT_PASSWORD:-${MYSQL_ROOT_PASSWORD:-}}"
+[ -n "$pass" ]
+db="${MARIADB_DATABASE:-${MYSQL_DATABASE:-app}}"
+esc="$(printf '%s' "$pass" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+printf '[client]\nuser=root\npassword="%s"\n' "$esc" >"$cnf"
+mariadb --defaults-extra-file="$cnf" --binary-mode "$db""#;
+
 /// The identity is the first line of stdin. `read` and `printf` are shell
 /// builtins: the key is never on disk nor in the argv of a process.
 const AGE_DECRYPT: &str = r#"IFS= read -r identity
@@ -79,11 +125,17 @@ fn sh(script: &'static str) -> Vec<&'static str> {
     vec!["sh", "-c", script]
 }
 
+pub(super) fn supports_transfer(kind: &str) -> bool {
+    matches!(kind, "postgres" | "redis" | "mongo" | "mysql" | "mariadb")
+}
+
 fn dump_cmd(kind: &str) -> Result<Vec<&'static str>> {
     Ok(match kind {
         "postgres" => sh(POSTGRES_DUMP),
         "redis" => vec!["redis-cli", "--rdb", "-"],
         "mongo" => sh(MONGO_DUMP),
+        "mysql" => sh(MYSQL_DUMP),
+        "mariadb" => sh(MARIADB_DUMP),
         _ => bail!("unsupported dump kind"),
     })
 }
@@ -93,6 +145,8 @@ fn restore_cmd(kind: &str) -> Result<Vec<&'static str>> {
         "postgres" => sh(POSTGRES_RESTORE),
         "redis" => sh(REDIS_RECEIVE),
         "mongo" => sh(MONGO_RESTORE),
+        "mysql" => sh(MYSQL_RESTORE),
+        "mariadb" => sh(MARIADB_RESTORE),
         _ => bail!("unsupported restore kind"),
     })
 }
@@ -525,14 +579,62 @@ mod tests {
         for script in [POSTGRES_DUMP, POSTGRES_RESTORE] {
             assert!(script.contains(r#"-U "${POSTGRES_USER:-ploydok}" -d "${POSTGRES_DB:-app}""#));
         }
-        for kind in ["mysql", "mariadb", "libsql", ""] {
+        for kind in ["libsql", ""] {
             assert!(dump_cmd(kind).is_err());
             assert!(restore_cmd(kind).is_err());
+            assert!(!supports_transfer(kind));
+        }
+        for kind in ["postgres", "redis", "mongo", "mysql", "mariadb"] {
+            assert!(supports_transfer(kind));
         }
         let cmd = ["--requirepass", "secret"].map(String::from);
         assert_eq!(redis_auth(&cmd).unwrap(), "REDISCLI_AUTH=secret");
         assert!(redis_auth(&cmd[..1]).is_none());
         assert!(redis_auth(&[]).is_none());
+    }
+
+    #[test]
+    fn mysql_and_mariadb_commands_keep_secrets_off_argv() {
+        let mysql_dump = dump_cmd("mysql").unwrap();
+        let mysql_restore = restore_cmd("mysql").unwrap();
+        let mariadb_dump = dump_cmd("mariadb").unwrap();
+        let mariadb_restore = restore_cmd("mariadb").unwrap();
+
+        assert_eq!(mysql_dump[0], "sh");
+        assert_eq!(mysql_restore[0], "sh");
+        assert_eq!(mariadb_dump[0], "sh");
+        assert_eq!(mariadb_restore[0], "sh");
+
+        for script in [MYSQL_DUMP, MARIADB_DUMP] {
+            assert!(script.contains("--single-transaction"));
+            assert!(script.contains("--routines"));
+            assert!(script.contains("--triggers"));
+            assert!(script.contains("--defaults-extra-file=\"$cnf\""));
+            assert!(!script.contains("--password"));
+            assert!(!script.contains(" -p"));
+            assert!(!script.contains("MYSQL_PWD"));
+        }
+        assert!(MYSQL_DUMP.contains("mysqldump --defaults-extra-file"));
+        assert!(MARIADB_DUMP.contains("mariadb-dump --defaults-extra-file"));
+        assert!(MYSQL_DUMP.contains("${MYSQL_ROOT_PASSWORD:-}"));
+        assert!(MARIADB_DUMP.contains("${MARIADB_ROOT_PASSWORD:-${MYSQL_ROOT_PASSWORD:-}}"));
+
+        for script in [MYSQL_RESTORE, MARIADB_RESTORE] {
+            assert!(script.contains("--defaults-extra-file=\"$cnf\""));
+            assert!(script.contains("--binary-mode"));
+            assert!(!script.contains("--password"));
+            assert!(!script.contains(" -p"));
+            assert!(!script.contains("MYSQL_PWD"));
+        }
+        assert!(MYSQL_RESTORE.contains("mysql --defaults-extra-file"));
+        assert!(MARIADB_RESTORE.contains("mariadb --defaults-extra-file"));
+
+        // The joined argv is what `ps` would show for the exec.
+        for cmd in [mysql_dump, mysql_restore, mariadb_dump, mariadb_restore] {
+            let argv = cmd.join(" ");
+            assert!(!argv.contains("--password"));
+            assert!(!argv.contains("MYSQL_PWD="));
+        }
     }
 
     #[tokio::test]
@@ -695,13 +797,17 @@ mod tests {
             assert_ne!(changed, expected);
 
             // None of these may alter the live data.
-            if db.kind != "mongo" {
+            // Mongo archives and MySQL dumps can apply a prefix before failing:
+            // DDL commits immediately, so a truncated restore is not atomic.
+            if !matches!(db.kind, "mongo" | "mysql" | "mariadb") {
                 let truncated = &data[..data.len() - data.len() / 4];
                 if !identity.is_empty() || db.kind == "redis" {
                     assert!(db.restore(truncated, identity).await.is_err());
                 }
                 assert!(db.restore(b"not a dump", identity).await.is_err());
                 assert_eq!(db.sh(read).await, changed);
+            } else if matches!(db.kind, "mysql" | "mariadb") {
+                assert!(db.restore(b"not a dump", identity).await.is_err());
             }
             if !identity.is_empty() {
                 let error = db.restore(&data, &age_keys().1).await.unwrap_err();
@@ -782,6 +888,68 @@ mod tests {
             &format!("{shell} 'db.t.insertMany([...Array(5000).keys()].map(i => ({{_id: i, v: i}})))' >/dev/null"),
             &format!("{shell} 'db.t.updateMany({{_id: {{$lt: 100}}}}, {{$set: {{v: -1}}}}); db.t.deleteOne({{_id: 4999}})' >/dev/null"),
             &format!("{shell} 'JSON.stringify(db.t.aggregate([{{$group: {{_id: null, n: {{$sum: 1}}, s: {{$sum: \"$v\"}}}}}}]).toArray())'"),
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs Docker, mysql:8.4 and age"]
+    async fn mysql_round_trip() {
+        let env = [
+            "MYSQL_DATABASE=app",
+            "MYSQL_USER=ploydok",
+            "MYSQL_PASSWORD=mysql-secret",
+            "MYSQL_ROOT_PASSWORD=mysql-root-secret",
+        ];
+        let mysql = "mysql -uroot -pmysql-root-secret app -N -e";
+        let ready = "mysqladmin ping -h 127.0.0.1 -uroot -pmysql-root-secret --silent";
+        let db = Database::start("mysql", "mysql:8.4", &env, &[], ready).await;
+        check(
+            db,
+            &format!(
+                "{mysql} \"CREATE TABLE t(id int primary key, v varchar(64)); \
+                 INSERT INTO t SELECT n, MD5(n) FROM (SELECT a.N + b.N * 10 + c.N * 100 + 1 AS n \
+                 FROM (SELECT 0 N UNION SELECT 1 UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 \
+                 UNION SELECT 5 UNION SELECT 6 UNION SELECT 7 UNION SELECT 8 UNION SELECT 9) a, \
+                 (SELECT 0 N UNION SELECT 1 UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 \
+                 UNION SELECT 5 UNION SELECT 6 UNION SELECT 7 UNION SELECT 8 UNION SELECT 9) b, \
+                 (SELECT 0 N UNION SELECT 1 UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 \
+                 UNION SELECT 5 UNION SELECT 6 UNION SELECT 7 UNION SELECT 8 UNION SELECT 9) c) s; \
+                 CREATE TABLE c(t_id int); INSERT INTO c VALUES (7)\""
+            ),
+            &format!("{mysql} \"DELETE FROM c; UPDATE t SET v = 'x' WHERE id < 100\""),
+            &format!("{mysql} \"SELECT count(*), SUM(CRC32(v)), (SELECT count(*) FROM c) FROM t\""),
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs Docker, mariadb:11.4 and age"]
+    async fn mariadb_round_trip() {
+        let env = [
+            "MARIADB_DATABASE=app",
+            "MARIADB_USER=ploydok",
+            "MARIADB_PASSWORD=mariadb-secret",
+            "MARIADB_ROOT_PASSWORD=mariadb-root-secret",
+        ];
+        let mysql = "mariadb -uroot -pmariadb-root-secret app -N -e";
+        let ready = "mariadb-admin ping -h 127.0.0.1 -uroot -pmariadb-root-secret --silent";
+        let db = Database::start("mariadb", "mariadb:11.4", &env, &[], ready).await;
+        check(
+            db,
+            &format!(
+                "{mysql} \"CREATE TABLE t(id int primary key, v varchar(64)); \
+                 INSERT INTO t SELECT n, MD5(n) FROM (SELECT a.N + b.N * 10 + c.N * 100 + 1 AS n \
+                 FROM (SELECT 0 N UNION SELECT 1 UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 \
+                 UNION SELECT 5 UNION SELECT 6 UNION SELECT 7 UNION SELECT 8 UNION SELECT 9) a, \
+                 (SELECT 0 N UNION SELECT 1 UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 \
+                 UNION SELECT 5 UNION SELECT 6 UNION SELECT 7 UNION SELECT 8 UNION SELECT 9) b, \
+                 (SELECT 0 N UNION SELECT 1 UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 \
+                 UNION SELECT 5 UNION SELECT 6 UNION SELECT 7 UNION SELECT 8 UNION SELECT 9) c) s; \
+                 CREATE TABLE c(t_id int); INSERT INTO c VALUES (7)\""
+            ),
+            &format!("{mysql} \"DELETE FROM c; UPDATE t SET v = 'x' WHERE id < 100\""),
+            &format!("{mysql} \"SELECT count(*), SUM(CRC32(v)), (SELECT count(*) FROM c) FROM t\""),
         )
         .await;
     }

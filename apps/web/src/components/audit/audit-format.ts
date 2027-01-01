@@ -22,7 +22,11 @@ export const KNOWN_TARGET_TYPES = [
   "database",
   "organization",
   "github_installation",
+  "github_app",
+  "api_token",
+  "user",
   "cloudflare_connection",
+  "cloudflare_oauth_client",
 ] as const
 
 const KNOWN_ACTION_I18N_KEYS: Record<string, string> = {
@@ -79,7 +83,11 @@ const KNOWN_TARGET_TYPE_I18N_KEYS: Record<string, string> = {
   database: "audit.targets.database",
   organization: "audit.targets.organization",
   github_installation: "audit.targets.github_installation",
+  github_app: "audit.targets.github_app",
+  api_token: "audit.targets.api_token",
+  user: "audit.targets.user",
   cloudflare_connection: "audit.targets.cloudflare_connection",
+  cloudflare_oauth_client: "audit.targets.cloudflare_oauth_client",
   webhook: "audit.targets.webhook",
 }
 
@@ -140,6 +148,14 @@ export function getAuditTargetUrl(
       return `/orgs/${encodedOrg}/cloudflare`
     case "github_installation":
       return `/orgs/${encodedOrg}/settings/github`
+    case "github_app":
+      return "/settings/git-providers"
+    case "api_token":
+      return "/settings/access-tokens"
+    case "cloudflare_oauth_client":
+      return `/orgs/${encodedOrg}/cloudflare`
+    case "user":
+      return `/orgs/${encodedOrg}/members`
     default:
       return null
   }

@@ -21,13 +21,13 @@ mock.module("../../src/debug/singletons", () => ({
 
 const { runBackupOnce } = await import("../../src/databases/backup")
 
-function buildDb() {
+function buildDb(kind = "postgres") {
   const config = {
     id: "config", database_id: "db", destination_kind: "local", destination_id: null,
     s3_prefix: null, age_recipient_public_key: null, retention_days: 7, enabled: true,
   }
   const results: unknown[][] = [
-    [{ id: "db", kind: "postgres", container_id: "container" }], [config], [config], [],
+    [{ id: "db", kind, container_id: "container" }], [config], [config], [],
   ]
   const updates: Array<Record<string, unknown>> = []
   const chain = (rows: unknown[]) => {
@@ -77,4 +77,17 @@ describe("runBackupOnce", () => {
     expect(await runBackupOnce(db, "db")).toMatchObject({ status: "succeeded", sizeBytes: 8 })
     expect(updates[0]).toMatchObject({ status: "succeeded", error: null })
   })
+
+  it.each(["mysql", "mariadb"] as const)(
+    "dumps a managed %s database",
+    async (kind) => {
+      dump = async function* () { yield { data: Buffer.from("complete") } }
+      const { db, updates } = buildDb(kind)
+      expect(await runBackupOnce(db, "db")).toMatchObject({
+        status: "succeeded",
+        sizeBytes: 8,
+      })
+      expect(updates[0]).toMatchObject({ status: "succeeded", error: null })
+    }
+  )
 })

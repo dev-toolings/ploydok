@@ -168,7 +168,13 @@ function PendingInvitationRow({
         </p>
       </div>
       <div className="flex items-center gap-3">
-        <Badge variant="secondary">{invitation.role}</Badge>
+        <Badge variant="secondary">
+          {invitation.role === "admin"
+            ? t("members.admin")
+            : invitation.role === "owner"
+              ? t("members.owner")
+              : t("members.member")}
+        </Badge>
         {isOwner && (
           <Button
             size="sm"

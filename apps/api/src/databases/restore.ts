@@ -20,6 +20,7 @@ import { isRemoteLocation } from "../storage/object-store"
 import { openBackupArtifact, resolveBackupDestination } from "../backups/storage"
 import { childLogger } from "../logger"
 import type { RestoreChunk } from "@ploydok/agent-proto"
+import { databaseKindSupportsBackup } from "./backup"
 
 const log = childLogger("databases.restore")
 
@@ -70,6 +71,9 @@ export async function runRestore(db: Db, opts: RestoreOptions): Promise<{ ok: bo
   const dbRow = dbRows[0]
   if (!dbRow) throw new Error(`Database not found: ${databaseId}`)
   if (!dbRow.container_id) throw new Error(`Database ${databaseId} has no container_id`)
+  if (!databaseKindSupportsBackup(dbRow.kind)) {
+    throw new Error(`Restore is not supported for database kind ${dbRow.kind}`)
+  }
 
   restoreLog.info({ databaseId: dbRow.id, kind: dbRow.kind }, "restore started")
   const totalBytes = backup.size_bytes && backup.size_bytes > 0 ? backup.size_bytes : null

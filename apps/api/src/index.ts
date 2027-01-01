@@ -24,6 +24,7 @@ import { migrateDockerAppsToSwarmOnBoot } from "./services/swarm-migration.js"
 import { settleInterruptedRestarts } from "./worker/app-lifecycle.js"
 import {
   assertNoCaseInsensitiveAppDomainDuplicates,
+  backfillEnvVars,
   backfillStorageDestinations,
 } from "@ploydok/db"
 import {
@@ -65,6 +66,7 @@ async function runMigrationsOnBoot(): Promise<void> {
     const migratedDb = drizzle(sql)
     await migrate(migratedDb, { migrationsFolder })
     await backfillStorageDestinations(migratedDb, env.MASTER_KEY)
+    await backfillEnvVars(migratedDb, env.MASTER_KEY)
     log.info("drizzle migrations applied")
   } finally {
     await sql`SELECT pg_advisory_unlock(hashtext('ploydok:drizzle-migrations'))`.catch(

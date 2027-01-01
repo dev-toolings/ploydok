@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { sql } from "drizzle-orm"
 import {
   customType,
   index,
-  unique,
   pgTable,
   text,
   timestamp,
@@ -145,8 +145,17 @@ export const cloudflare_tunnels = pgTable(
       .notNull()
       .defaultNow(),
     deleting_at: timestamp("deleting_at", { withTimezone: true, mode: "date" }),
+    installing_at: timestamp("installing_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    last_install_error: text("last_install_error"),
   },
-  (table) => [unique().on(table.connection_id, table.name)]
+  (table) => [
+    uniqueIndex("cloudflare_tunnels_connection_name_live_idx")
+      .on(table.connection_id, table.name)
+      .where(sql`${table.deleting_at} is null`),
+  ]
 )
 
 export const cloudflare_tunnel_routes = pgTable(

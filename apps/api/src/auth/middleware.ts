@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Context, Next } from "hono"
 import { eq } from "drizzle-orm"
-import { users, passkeys, totp_secrets, sessions } from "@ploydok/db"
+import { users, passkeys, totp_secrets } from "@ploydok/db"
 import { verifyAccessToken, ACCESS_COOKIE } from "./jwt"
 import { countActive } from "./backup-codes"
 import type { Db } from "@ploydok/db"
 import { authenticatePat } from "./pat"
 import { getMcpPrincipal } from "./mcp-principal"
 import { routeAcceptsApiTokens } from "./require-scope"
+import { isActiveSession } from "./session-guard"
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -63,9 +64,9 @@ export interface AppVariables {
   org_id: string
   /**
    * Membership role of the current user in `org_id`, as validated by
-   * `requireRole`. `"owner" | "member"` in v1.
+   * `requireRole`. `"owner" | "admin" | "member"`.
    */
-  membership_role: "owner" | "member"
+  membership_role: "owner" | "admin" | "member"
 }
 
 // ---------------------------------------------------------------------------
@@ -163,24 +164,7 @@ export function requireAuth(db: Db) {
     }
 
     // Query every cookie-auth request so logout/session revocation takes effect immediately.
-    const sessionRows = await db
-      .select({
-        id: sessions.id,
-        user_id: sessions.user_id,
-        revoked_at: sessions.revoked_at,
-        expires_at: sessions.expires_at,
-      })
-      .from(sessions)
-      .where(eq(sessions.id, sessionId))
-      .limit(1)
-
-    const session = sessionRows[0]
-    if (
-      !session ||
-      session.user_id !== userId ||
-      session.revoked_at !== null ||
-      session.expires_at <= new Date()
-    ) {
+    if (!(await isActiveSession(db, userId, sessionId))) {
       return c.json(
         {
           error: {

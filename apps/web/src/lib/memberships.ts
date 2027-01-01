@@ -99,6 +99,25 @@ export function useMembers(orgSlug: string) {
   })
 }
 
+export function useIsOrgOwner(orgSlug: string | null | undefined) {
+  const members = useMembers(orgSlug ?? "")
+  const isOwner =
+    members.data?.members.some(
+      (member) => member.is_me && member.role === "owner"
+    ) ?? false
+  return { isOwner, isLoading: members.isLoading }
+}
+
+export function useCanManageRuntime(orgSlug: string | null | undefined) {
+  const members = useMembers(orgSlug ?? "")
+  const canManageRuntime =
+    members.data?.members.some(
+      (member) =>
+        member.is_me && (member.role === "owner" || member.role === "admin")
+    ) ?? false
+  return { canManageRuntime, isLoading: members.isLoading }
+}
+
 export function useInviteMember() {
   const qc = useQueryClient()
   return useMutation({
@@ -166,7 +185,7 @@ export function useUpdateMemberRole() {
     }: {
       orgSlug: string
       userId: string
-      role: "owner" | "member"
+      role: "owner" | "admin" | "member"
     }) => {
       return apiFetch<{ ok: boolean }>(
         `/orgs/${orgSlug}/members/${userId}/role`,

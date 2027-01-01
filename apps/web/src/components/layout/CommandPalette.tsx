@@ -37,6 +37,7 @@ import {
 } from "@workspace/ui/components/command"
 import { useApps } from "../../lib/apps"
 import { useMe } from "../../lib/auth"
+import { useIsOrgOwner } from "../../lib/memberships"
 import { useDeployApp, useStopApp } from "../../lib/apps-mutations"
 import { useCommandPaletteContext } from "../../lib/hooks/command-palette-context"
 import {
@@ -81,6 +82,7 @@ interface NavEntry {
   params?: Record<string, string>
   search?: Record<string, unknown>
   adminOnly?: boolean
+  ownerOnly?: boolean
 }
 
 const NAV_SECTIONS: Array<NavSection> = [
@@ -190,6 +192,7 @@ const NAV_ITEMS: Array<NavEntry> = [
     icon: RiFileListLine,
     to: "/dashboard",
     orgPathSuffix: "audit",
+    ownerOnly: true,
   },
   {
     id: "nav-cloudflare",
@@ -326,6 +329,7 @@ function CommandPaletteContent({
   const organization = useCurrentOrganization()
   const currentOrgSlug = useCurrentOrganizationSlug()
   const { data: me } = useMe()
+  const { isOwner } = useIsOrgOwner(currentOrgSlug)
   const { data: apps } = useApps(organization?.id)
 
   const currentAppMatch = matches.find(
@@ -350,7 +354,9 @@ function CommandPaletteContent({
   )
 
   const visibleNav = NAV_ITEMS.filter(
-    (item) => !item.adminOnly || me?.is_instance_admin
+    (item) =>
+      (!item.adminOnly || me?.is_instance_admin) &&
+      (!item.ownerOnly || isOwner)
   )
 
   return (

@@ -10,7 +10,7 @@ import { streamSSE } from "hono/streaming"
 import { runtimeEntry, streamRuntimeLogs } from "./runtime-log-stream"
 import type { Queue } from "bullmq"
 import { z } from "zod"
-import { and, desc, eq, gt, isNotNull, ne, or, sql } from "drizzle-orm"
+import { and, desc, eq, gt, inArray, isNotNull, ne, or, sql } from "drizzle-orm"
 import { nanoid } from "nanoid"
 import { createDb } from "@ploydok/db"
 import {
@@ -65,6 +65,7 @@ import {
   listBuildsForApp,
   uniqueSlug,
   updateApp,
+  refreshLivePreviewExpiries,
   type AppRow,
   completeClaimedCreationSaga,
   createCreationSaga,
@@ -158,6 +159,7 @@ import {
   syncAppDomainAliases,
 } from "../domains/routing"
 import { appRouteMiddlewares } from "../caddy/app-middlewares"
+import { assertOrgQuota } from "../billing/feature-gate"
 import { CaddyClient } from "../caddy/client"
 import { ContainerHealthStatus } from "@ploydok/agent-proto"
 import {
@@ -328,10 +330,7 @@ const IdempotencyKeySchema = z
   .max(160)
   .regex(/^[A-Za-z0-9._:-]+$/, "Invalid idempotency key")
 
-const DeployableBuildMethodSchema = BuildMethodSchema.refine(
-  (method) => method !== "railpack",
-  { message: "Railpack is planned but not available in agent-only production" }
-)
+const DeployableBuildMethodSchema = BuildMethodSchema
 
 // Base object schema (no .refine so it stays composable with .omit/.extend).
 const CreateAppBodyBase = z.object({
@@ -1680,7 +1679,7 @@ export function createAppsRouter(db: Db): Hono {
           and(
             eq(memberships.org_id, projects.id),
             eq(memberships.user_id, user.id),
-            eq(memberships.role, "owner"),
+            inArray(memberships.role, ["owner", "admin"]),
             isNotNull(memberships.accepted_at)
           )
         )
@@ -1863,6 +1862,13 @@ export function createAppsRouter(db: Db): Hono {
       : null
     if (existingCreationApp && !creationSaga) {
       return c.json({ app: serializeApp(existingCreationApp) }, 200)
+    }
+
+    if (!existingCreationApp) {
+      const quota = await assertOrgQuota(db, projectId, "apps_count")
+      if (!quota.ok) {
+        return c.json(quota.body, quota.status)
+      }
     }
 
     // 5. INSERT
@@ -2288,15 +2294,16 @@ export function createAppsRouter(db: Db): Hono {
     if (refusal) return c.json({ error: refusal }, 409)
     if (
       body.preview_enabled &&
-      (body.gitProvider ?? existing.git_provider) !== "github"
+      (body.gitProvider ?? existing.git_provider) !== "github" &&
+      (body.gitProvider ?? existing.git_provider) !== "gitlab"
     ) {
-      // The preview worker only builds GitHub sources: refusing here beats a
-      // setting that silently never produces a preview.
+      // The preview worker builds GitHub and GitLab sources: refusing here
+      // beats a setting that silently never produces a preview.
       return c.json(
         {
           error: {
             code: "PREVIEWS_REQUIRE_GITHUB",
-            message: "Pull request previews need a GitHub source",
+            message: "Pull request previews need a GitHub or GitLab source",
           },
         },
         400
@@ -2607,6 +2614,10 @@ export function createAppsRouter(db: Db): Hono {
     // enqueue failed halfway must be able to finish it.
     if (body.preview_enabled === false) {
       await teardownAppPreviews(db, appId, user.id)
+    }
+
+    if (body.preview_ttl_days !== undefined) {
+      await refreshLivePreviewExpiries(db, appId, body.preview_ttl_days)
     }
 
     // The restart policy belongs to the service definition, so a running app

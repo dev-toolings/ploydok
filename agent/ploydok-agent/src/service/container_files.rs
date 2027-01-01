@@ -5,6 +5,8 @@
 //! Alpine images ship BusyBox, whose `find` has no `-printf`. `find -exec` and
 //! `stat -c` with raw values behave the same in BusyBox and GNU coreutils.
 
+use std::io::Read;
+
 use ploydok_proto::agent::FileEntry;
 
 const FILE_TYPE_MASK: u32 = 0o170000;
@@ -30,6 +32,51 @@ pub(super) fn list_command(path: &str) -> Vec<&str> {
         "{}",
         "+",
     ]
+}
+
+/// Outcome of reading a regular file out of a Docker archive tarball.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ArchiveRead {
+    File { content: Vec<u8>, total_size: u64 },
+    Symlink,
+    NotRegular,
+    Empty,
+}
+
+/// Parse a Docker `GET /containers/{id}/archive` tarball.
+///
+/// Docker does not follow the final path element when it is a symlink, so a
+/// race that swaps a regular file for a link shows up as a symlink entry
+/// rather than the target's bytes.
+pub(super) fn read_regular_file_from_archive(tar_bytes: &[u8], max_bytes: u64) -> ArchiveRead {
+    let mut archive = tar::Archive::new(tar_bytes);
+    let Ok(entries) = archive.entries() else {
+        return ArchiveRead::Empty;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return ArchiveRead::Empty;
+        };
+        let entry_type = entry.header().entry_type();
+        if entry_type.is_symlink() || entry_type.is_hard_link() {
+            return ArchiveRead::Symlink;
+        }
+        if !entry_type.is_file() {
+            return ArchiveRead::NotRegular;
+        }
+        let total_size = entry.header().size().unwrap_or(0);
+        let mut content = Vec::new();
+        let cap = max_bytes.min(total_size) as usize;
+        let mut limited = entry.take(cap as u64);
+        if limited.read_to_end(&mut content).is_err() {
+            return ArchiveRead::Empty;
+        }
+        return ArchiveRead::File {
+            content,
+            total_size,
+        };
+    }
+    ArchiveRead::Empty
 }
 
 /// Parses the output of [`list_command`], ignoring malformed lines.
@@ -94,5 +141,52 @@ mod tests {
     #[test]
     fn ignores_a_line_cut_by_the_output_cap() {
         assert!(parse_entries("/etc", b"81a4\t547\t17359").is_empty());
+    }
+
+    fn tar_with(
+        entry_type: tar::EntryType,
+        name: &str,
+        body: &[u8],
+        link: Option<&str>,
+    ) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(entry_type);
+        header.set_size(if entry_type.is_file() {
+            body.len() as u64
+        } else {
+            0
+        });
+        header.set_mode(0o644);
+        header.set_cksum();
+        if let Some(target) = link {
+            header.set_link_name(target).unwrap();
+        }
+        builder.append_data(&mut header, name, body).unwrap();
+        builder.into_inner().unwrap()
+    }
+
+    #[test]
+    fn archive_reads_a_regular_file_and_honours_the_byte_cap() {
+        let tar = tar_with(tar::EntryType::Regular, "notes.txt", b"hello world", None);
+        match read_regular_file_from_archive(&tar, 5) {
+            ArchiveRead::File {
+                content,
+                total_size,
+            } => {
+                assert_eq!(content, b"hello");
+                assert_eq!(total_size, 11);
+            }
+            other => panic!("expected file, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn archive_refuses_a_symlink_entry() {
+        let tar = tar_with(tar::EntryType::Symlink, "shadow", b"", Some("/etc/shadow"));
+        assert_eq!(
+            read_regular_file_from_archive(&tar, 1024),
+            ArchiveRead::Symlink
+        );
     }
 }

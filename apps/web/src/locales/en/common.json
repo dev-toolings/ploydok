@@ -255,6 +255,7 @@
       "tunnel": "Delete this tunnel?",
       "variable": "Delete this shared variable?",
       "volume": "Delete this volume?",
+      "webhook": "Delete this event webhook?",
       "workspace": "Delete this workspace?"
     },
     "hint": {
@@ -276,6 +277,7 @@
       "tunnel": "The tunnel is removed from Cloudflare with its local connector. Existing DNS records are kept.",
       "variable": "Changes take effect on the next deployment.",
       "volume": "All the files it contains are erased from the server.",
+      "webhook": "The endpoint will stop receiving organization events.",
       "workspace": "The resources listed below are erased with it. Members lose their access."
     }
   }

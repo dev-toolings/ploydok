@@ -255,6 +255,7 @@
       "tunnel": "Voulez-vous supprimer le tunnel ?",
       "variable": "Voulez-vous supprimer la variable partagée ?",
       "volume": "Voulez-vous supprimer le volume ?",
+      "webhook": "Voulez-vous supprimer ce webhook d'événements ?",
       "workspace": "Voulez-vous supprimer l’espace de travail ?"
     },
     "hint": {
@@ -276,6 +277,7 @@
       "tunnel": "Le tunnel est supprimé chez Cloudflare avec son connecteur local. Les enregistrements DNS existants sont conservés.",
       "variable": "Le changement prendra effet au prochain déploiement.",
       "volume": "Tous les fichiers qu’il contient sont effacés du serveur.",
+      "webhook": "Le point de terminaison ne recevra plus les événements de l'espace.",
       "workspace": "Les ressources ci-dessous sont effacées avec lui. Les membres perdent leur accès."
     }
   }

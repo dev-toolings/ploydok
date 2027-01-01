@@ -184,6 +184,7 @@ type DeletingToast = {
 }
 
 const deletingTunnelToasts = new Map<string, DeletingToast>()
+const installingTunnelToasts = new Map<string, DeletingToast>()
 const inflightCreates = new Map<string, Map<string, TunnelRow>>()
 const inflightDeletes = new Map<string, Set<string>>()
 
@@ -266,6 +267,54 @@ function settleDeletingToasts(
   }
 }
 
+function settleInstallingToasts(
+  org: string,
+  accountId: string,
+  tunnels: CloudflareTunnelList["tunnels"]
+) {
+  if (!installingTunnelToasts.size) return
+  const byId = new Map(tunnels.map((tunnel) => [tunnel.id, tunnel]))
+  for (const [toastKey, entry] of installingTunnelToasts) {
+    if (entry.org !== org || entry.accountId !== accountId) continue
+    const current = byId.get(entry.tunnelId)
+    if (!current) {
+      installingTunnelToasts.delete(toastKey)
+      continue
+    }
+    if (current.serviceId) {
+      installingTunnelToasts.delete(toastKey)
+      toast.success(i18n.t("cloudflare:connectorInstalled"), {
+        id: entry.toastId,
+      })
+    } else if (current.installError) {
+      installingTunnelToasts.delete(toastKey)
+      toast.error(i18n.t("cloudflare:installFailed"), { id: entry.toastId })
+    }
+  }
+}
+
+function watchInstallingTunnel(toastKey: string) {
+  const deadline = Date.now() + 60_000
+  const tick = () => {
+    const entry = installingTunnelToasts.get(toastKey)
+    if (!entry) return
+    void apiFetch<CloudflareTunnelList>(
+      base(entry.org) + "/tunnels?accountId=" + entry.accountId
+    )
+      .then((list) => {
+        if (!installingTunnelToasts.has(toastKey)) return
+        settleInstallingToasts(entry.org, entry.accountId, list.tunnels)
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!installingTunnelToasts.has(toastKey)) return
+        if (Date.now() >= deadline) return
+        setTimeout(tick, 2_500)
+      })
+  }
+  setTimeout(tick, 2_500)
+}
+
 function watchDeletingTunnel(toastKey: string) {
   const deadline = Date.now() + 60_000
   const tick = () => {
@@ -298,6 +347,7 @@ export function useTunnels(org: string, accountId: string) {
         base(org) + "/tunnels?accountId=" + accountId
       )
       settleDeletingToasts(org, accountId, list.tunnels)
+      settleInstallingToasts(org, accountId, list.tunnels)
       return mergeInflightTunnels(org, accountId, list)
     },
     enabled: !!accountId,
@@ -318,6 +368,7 @@ export function useTunnels(org: string, accountId: string) {
       base(org) + "/tunnels?accountId=" + accountId + "&refresh=1"
     )
     settleDeletingToasts(org, accountId, fresh.tunnels)
+    settleInstallingToasts(org, accountId, fresh.tunnels)
     qc.setQueryData(queryKey, mergeInflightTunnels(org, accountId, fresh))
   }
   return { ...query, refresh }
@@ -399,6 +450,7 @@ export function useCloudflareAction<T = { warning?: string }>(org: string) {
           serviceStatus: install ? "pending" : null,
           creating: true,
           deleting: false,
+          installError: null,
           routes: [],
           remoteRouteCount: 0,
         }
@@ -471,6 +523,20 @@ export function useCloudflareAction<T = { warning?: string }>(org: string) {
         if (accountId && context?.tempId)
           dropInflightCreate(org, accountId, context.tempId)
         if (created.id && name && accountId) {
+          if (install && context?.toastId) {
+            toast.loading(i18n.t("cloudflare:connectorQueued"), {
+              id: context.toastId,
+            })
+            const toastKey = deletingToastKey(org, accountId, created.id)
+            installingTunnelToasts.set(toastKey, {
+              toastId: context.toastId,
+              settled: false,
+              org,
+              accountId,
+              tunnelId: created.id,
+            })
+            watchInstallingTunnel(toastKey)
+          }
           const next = {
             id: created.id,
             name,
@@ -482,6 +548,7 @@ export function useCloudflareAction<T = { warning?: string }>(org: string) {
             serviceStatus: install ? "pending" : null,
             creating: false,
             deleting: false,
+            installError: null,
             routes: [],
             remoteRouteCount: 0,
           }
@@ -525,7 +592,16 @@ export function useCloudflareAction<T = { warning?: string }>(org: string) {
         data.warning
       ) {
         toast.warning(cloudflareMessage(data.warning), toastOptions)
-      } else if (input.success)
+      } else if (
+        input.success &&
+        !(
+          input.method === "POST" &&
+          input.path === "/tunnels" &&
+          input.body &&
+          "install" in input.body &&
+          input.body.install
+        )
+      )
         toast.success(i18n.t("cloudflare:" + input.success), toastOptions)
     },
     onError: (error, input, context) => {

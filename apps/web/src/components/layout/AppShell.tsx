@@ -23,7 +23,6 @@ import {
   RiHardDriveLine,
   RiHistoryLine,
   RiKey2Line,
-  RiKeyLine,
   RiLoader4Line,
   RiLogoutBoxRLine,
   RiMenuLine,
@@ -97,6 +96,7 @@ import {
   useCurrentOrganizationSlug,
   useOrganizations,
 } from "../../lib/organizations"
+import { useIsOrgOwner } from "../../lib/memberships"
 import { useTheme } from "../theme/ThemeToggle"
 import { CommandPaletteRoot } from "./CommandPalette"
 import { AppActivityIndicator } from "./AppActivityIndicator"
@@ -141,6 +141,7 @@ interface NavItem {
   fallbackHref?: string
   comingSoon?: boolean
   tooltipKey?: string
+  ownerOnly?: boolean
 }
 
 interface ResolvedNavItem {
@@ -186,18 +187,16 @@ const workspaceNav: Array<NavItem> = [
 const platformNav: Array<NavItem> = [
   { id: "storage", icon: RiHardDrive3Line, orgPathSuffix: "storage" },
   { id: "members", icon: RiTeamLine, orgPathSuffix: "members" },
-  { id: "audit", icon: RiFileListLine, orgPathSuffix: "audit" },
   {
-    id: "sharedEnv",
-    icon: RiKeyLine,
-    comingSoon: true,
-    tooltipKey: "nav.sharedEnvTooltip",
+    id: "audit",
+    icon: RiFileListLine,
+    orgPathSuffix: "audit",
+    ownerOnly: true,
   },
   {
     id: "eventWebhooks",
     icon: RiSendPlane2Line,
-    comingSoon: true,
-    tooltipKey: "nav.eventWebhooksTooltip",
+    orgPathSuffix: "event-webhooks",
   },
   {
     id: "tags",
@@ -208,7 +207,11 @@ const platformNav: Array<NavItem> = [
 ]
 
 const integrationsNav: Array<NavItem> = [
-  { id: "cloudflare", icon: RiCloudLine, orgPathSuffix: "cloudflare" },
+  {
+    id: "cloudflare",
+    icon: RiCloudLine,
+    orgPathSuffix: "cloudflare",
+  },
   {
     id: "gitProviders",
     icon: RiPlugLine,
@@ -595,6 +598,7 @@ export function AppShell({
   // feeds the switcher and must not hold the sidebar in a second skeleton.
   const workspaceLoading = orgsLoading && !currentOrganization
   const currentOrgSlug = useCurrentOrganizationSlug()
+  const { isOwner } = useIsOrgOwner(currentOrgSlug)
   const logout = useLogout()
   const router = useRouter()
   const { resolved: resolvedTheme, setMode: setThemeMode } = useTheme()
@@ -714,14 +718,16 @@ export function AppShell({
     {
       id: "platform",
       title: t("nav.platform"),
-      items: platformNav.map((item) => resolveNavItem(item, currentOrgSlug, t)),
+      items: platformNav
+        .filter((item) => !item.ownerOnly || isOwner)
+        .map((item) => resolveNavItem(item, currentOrgSlug, t)),
     },
     {
       id: "integrations",
       title: t("nav.integrations"),
-      items: integrationsNav.map((item) =>
-        resolveNavItem(item, currentOrgSlug, t)
-      ),
+      items: integrationsNav
+        .filter((item) => !item.ownerOnly || isOwner)
+        .map((item) => resolveNavItem(item, currentOrgSlug, t)),
     },
     ...(me?.is_instance_admin
       ? [

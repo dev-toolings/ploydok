@@ -309,6 +309,10 @@ export function ChannelDialog({
             <TelegramForm
               botToken={form.botToken}
               chatId={form.chatId}
+              tokenConfigured={
+                channel?.config.kind === "telegram" &&
+                Boolean(channel.config.bot_token_configured)
+              }
               onBotTokenChange={(v) => setForm((p) => ({ ...p, botToken: v }))}
               onChatIdChange={(v) => setForm((p) => ({ ...p, chatId: v }))}
             />
@@ -322,6 +326,11 @@ export function ChannelDialog({
                 phone_from: form.waPhoneFrom,
                 phone_to: form.waPhoneTo,
               }}
+              tokenConfigured={
+                channel?.config.kind === "whatsapp" &&
+                "auth_token_configured" in channel.config &&
+                Boolean(channel.config.auth_token_configured)
+              }
               onProviderChange={(v) =>
                 setForm((p) => ({ ...p, waProvider: v }))
               }

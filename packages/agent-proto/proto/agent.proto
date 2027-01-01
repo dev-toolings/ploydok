@@ -532,7 +532,7 @@ message ReadContainerFileResponse {
 message DumpRequest {
   // Container id or name of the database container.
   string container_id = 1;
-  // "postgres" | "redis" | "mongo"
+  // "postgres" | "redis" | "mongo" | "mysql" | "mariadb"
   string kind = 2;
   // age public-key recipient (e.g. "age1..."). Empty → no encryption.
   string age_recipient = 3;

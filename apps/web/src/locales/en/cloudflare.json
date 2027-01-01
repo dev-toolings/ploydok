@@ -49,7 +49,7 @@
     "tunnels": "Connector",
     "access": "Cloudflare Access"
   },
-  "ownerOnly": "Only workspace owners can manage this connection.",
+  "ownerOnly": "Only workspace owners and admins can manage this connection.",
   "apiToken": "Cloudflare API token",
   "tokenHint": "Ploydok encrypts it and never displays it again.",
   "accountId": "Account ID (optional for user tokens)",
@@ -179,6 +179,8 @@
   "tunnelCreating": "Creating tunnel {{name}}…",
   "tunnelCreated": "Tunnel created without a local connector.",
   "connectorQueued": "Connector installation queued.",
+  "connectorInstalled": "Connector installed.",
+  "installFailed": "Connector installation failed. Retry from this tunnel.",
   "tunnelDeleting": "Deleting tunnel {{name}}…",
   "tunnelDeleted": "Tunnel deleted.",
   "dnsRetained": "This DNS record is not managed by the tunnel and will be kept.",

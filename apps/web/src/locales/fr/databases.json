@@ -150,7 +150,8 @@
     "encryptHint": "Lorsque cette clé est définie, chaque sauvegarde est chiffrée avec age avant l'envoi. La clé privée n'est nécessaire qu'à la restauration et n'est jamais stockée par Ploydok.",
     "loading": "Chargement de la configuration de sauvegarde",
     "loadingList": "Chargement des sauvegardes",
-    "save": "Enregistrer la configuration"
+    "save": "Enregistrer la configuration",
+    "ownerOnly": "Seuls les propriétaires et les admins de l'organisation peuvent modifier la configuration des sauvegardes, lancer une sauvegarde, restaurer ou vérifier une sauvegarde."
   },
   "backupsList": {
     "date": "Date",
@@ -330,6 +331,8 @@
     "backupsExternalBody": "Ploydok n'exécute pas encore de sauvegardes ni de restaurations sur les points de terminaison PostgreSQL externes. Conservez la politique de sauvegarde du serveur ou du fournisseur avant de lier des applications de production.",
     "backupsTitle": "Sauvegardes de la base",
     "backupsHint": "Sauvegardes manuelles et planifiées pour cette base.",
+    "backupsUnsupportedTitle": "Sauvegardes indisponibles",
+    "backupsUnsupportedBody": "Ploydok peut sauvegarder et restaurer PostgreSQL, MySQL, MariaDB, Redis et MongoDB. Ce moteur n'a pas encore de sauvegarde gérée.",
     "backupNow": "Sauvegarder maintenant",
     "backupStarting": "Démarrage…",
     "policyTitle": "Politique de sauvegarde",

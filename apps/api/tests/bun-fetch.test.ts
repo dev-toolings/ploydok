@@ -46,24 +46,17 @@ describe("Bun fetch bindings", () => {
     "/ws/databases/db-1/logs",
     "/ws/services/service-1/logs",
     "/ws/apps/app-1/exec",
-  ])("upgrades %s before rejecting the missing cookie", async (path) => {
-    let opened = false
-    let socket: WebSocket | undefined
-    try {
-      const closed = await new Promise<CloseEvent>((resolve, reject) => {
-        socket = new WebSocket(`${baseUrl.replace("http:", "ws:")}${path}`)
-        socket.onopen = () => {
-          opened = true
-        }
-        socket.onclose = resolve
-        socket.onerror = () =>
-          reject(new Error(`WebSocket upgrade failed: ${path}`))
-      })
-      expect(opened).toBe(true)
-      expect(closed.code).toBe(4001)
-    } finally {
-      socket?.close()
-    }
+  ])("rejects %s with 401 before upgrade when the cookie is missing", async (path) => {
+    const response = await fetch(`${baseUrl}${path}`, {
+      headers: { upgrade: "websocket", connection: "Upgrade" },
+    })
+    expect(response.status).toBe(401)
+    expect(await response.json()).toEqual({
+      error: {
+        code: "UNAUTHENTICATED",
+        message: "Authentication required",
+      },
+    })
   })
 
   it("passes the socket IP to invitation rate limiting despite spoofed headers", async () => {

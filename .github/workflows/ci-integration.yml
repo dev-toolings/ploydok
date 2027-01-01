@@ -144,7 +144,7 @@ jobs:
           echo "PLOYDOK_STATIC_ROOT=$RUNNER_TEMP/ploydok-static" >> "$GITHUB_ENV"
 
       - name: Start Caddy
-        run: docker compose -f infra/docker-compose.yml up -d --no-build caddy
+        run: docker compose -f infra/docker-compose.yml up -d --no-build caddy caddy-admin
 
       - name: Wait for Caddy admin API
         run: |

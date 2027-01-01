@@ -20,21 +20,30 @@ type WebhookUpdatePayload = {
 }
 
 let ownerAllowed = true
+let membershipAccepted = true
 
 const getMembershipMock = mock(async () => ({
   org_id: "org-1",
   user_id: "user-1",
   role: "owner",
 }))
+const hasRoleMock = mock(async () => membershipAccepted)
 const isOrgOwnerMock = mock(async () => ownerAllowed)
-const createEventWebhookMock = mock(async (_db: Db, payload: WebhookCreatePayload) => ({
-  ...payload,
-  last_triggered_at: null,
-  last_response_status: null,
-  last_error: null,
-}))
+const createEventWebhookMock = mock(
+  async (_db: Db, payload: WebhookCreatePayload) => ({
+    ...payload,
+    last_triggered_at: null,
+    last_response_status: null,
+    last_error: null,
+  })
+)
 const updateEventWebhookMock = mock(
-  async (_db: Db, _id: string, _orgId: string, updates: WebhookUpdatePayload) => ({
+  async (
+    _db: Db,
+    _id: string,
+    _orgId: string,
+    updates: WebhookUpdatePayload
+  ) => ({
     id: "wh-1",
     org_id: "org-1",
     name: updates.name ?? "Webhook",
@@ -68,6 +77,7 @@ const getEventWebhookMock = mock(async () => ({
 mock.module("@ploydok/db/queries", () => ({
   getAppForUser: mock(async () => null),
   getMembership: getMembershipMock,
+  hasRole: hasRoleMock,
   isOrgOwner: isOrgOwnerMock,
   listEventWebhooks: mock(async () => []),
   getEventWebhook: getEventWebhookMock,
@@ -92,7 +102,8 @@ mock.module("../../src/github/app-credentials", () => ({
   decryptField: mock(async () => "secret"),
 }))
 
-const { createEventWebhooksRouter } = await import("../../src/routes/event-webhooks")
+const { createEventWebhooksRouter } =
+  await import("../../src/routes/event-webhooks")
 
 function buildDb(): Db {
   const db = {
@@ -132,7 +143,9 @@ const sessionUser: AuthUser = {
 describe("event-webhooks routes", () => {
   beforeEach(() => {
     ownerAllowed = true
+    membershipAccepted = true
     getMembershipMock.mockClear()
+    hasRoleMock.mockClear()
     isOrgOwnerMock.mockClear()
     createEventWebhookMock.mockClear()
     updateEventWebhookMock.mockClear()
@@ -155,6 +168,31 @@ describe("event-webhooks routes", () => {
     expect(res.status).toBe(400)
     const body = (await res.json()) as { error: { code: string } }
     expect(body.error.code).toBe("VALIDATION_ERROR")
+    expect(createEventWebhookMock).not.toHaveBeenCalled()
+  })
+
+  it("rejects unspecified, CGNAT, multicast, and IPv6 loopback webhook destinations", async () => {
+    const app = buildApp(sessionUser)
+    for (const url of [
+      "http://0.0.0.0/hook",
+      "http://100.64.0.10/hook",
+      "http://224.0.0.1/hook",
+      "http://[::]/hook",
+      "http://[ff02::1]/hook",
+    ]) {
+      const res = await app.request("/orgs/org-1/event-webhooks", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: "Blocked",
+          url,
+          events: ["deploy.succeeded"],
+        }),
+      })
+      expect(res.status).toBe(400)
+      const body = (await res.json()) as { error: { code: string } }
+      expect(body.error.code).toBe("VALIDATION_ERROR")
+    }
     expect(createEventWebhookMock).not.toHaveBeenCalled()
   })
 
@@ -212,6 +250,32 @@ describe("event-webhooks routes", () => {
     expect(deleteEventWebhookMock).not.toHaveBeenCalled()
   })
 
+  it("rejects list and test when membership is not accepted", async () => {
+    membershipAccepted = false
+    const app = buildApp(sessionUser)
+
+    const listRes = await app.request("/orgs/org-1/event-webhooks")
+    const testRes = await app.request("/orgs/org-1/event-webhooks/wh-1/test", {
+      method: "POST",
+    })
+
+    expect(listRes.status).toBe(403)
+    expect(testRes.status).toBe(403)
+    expect(await listRes.json()).toEqual({
+      error: { code: "FORBIDDEN", message: "Access denied" },
+    })
+    expect(getEventWebhookMock).not.toHaveBeenCalled()
+  })
+
+  it("lists webhooks for an accepted member", async () => {
+    ownerAllowed = false
+    const app = buildApp(sessionUser)
+    const res = await app.request("/orgs/org-1/event-webhooks")
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ webhooks: [] })
+    expect(hasRoleMock).toHaveBeenCalled()
+  })
+
   it("rejects testing a stored webhook that points to a private address", async () => {
     getEventWebhookMock.mockImplementationOnce(async () => ({
       id: "wh-1",
@@ -240,7 +304,9 @@ describe("event-webhooks routes", () => {
 
   it("rejects webhook test redirects before following them", async () => {
     const originalFetch = globalThis.fetch
-    globalThis.fetch = mock(async () => new Response(null, { status: 302 })) as never
+    globalThis.fetch = mock(
+      async () => new Response(null, { status: 302 })
+    ) as never
 
     try {
       const app = buildApp(sessionUser)
@@ -249,7 +315,9 @@ describe("event-webhooks routes", () => {
       })
 
       expect(res.status).toBe(400)
-      const body = (await res.json()) as { error: { code: string; message: string } }
+      const body = (await res.json()) as {
+        error: { code: string; message: string }
+      }
       expect(body.error.code).toBe("VALIDATION_ERROR")
       expect(body.error.message).toBe("Webhook redirects are not allowed")
       expect(globalThis.fetch).toHaveBeenCalledWith(

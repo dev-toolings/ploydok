@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { describe, it, expect, mock } from "bun:test"
+import { afterEach, beforeEach, describe, it, expect, mock } from "bun:test"
 import type { Db } from "@ploydok/db"
 import { createSSORouter } from "../../src/routes/sso"
+import { setBillingEnforcedForTests } from "../../src/billing/feature-gate"
 import { asUser } from "../helpers/as-user"
 
 const FREE_PLAN = {
@@ -49,6 +50,13 @@ const MUTATING: Array<{ method: string; path: string }> = [
 ]
 
 describe("SSO mutating routes", () => {
+  beforeEach(() => {
+    setBillingEnforcedForTests(true)
+  })
+  afterEach(() => {
+    setBillingEnforcedForTests(undefined)
+  })
+
   for (const { method, path } of MUTATING) {
     it(`${method} ${path} returns 403 when sso is not on the plan`, async () => {
       const router = asUser(createSSORouter(mockDb({})))

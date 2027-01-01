@@ -63,6 +63,13 @@ function makeEntities(
     installations: new Map([
       ["inst-1", { id: "inst-1", account_login: "acme-gh" }],
     ]),
+    githubApps: new Map([
+      ["singleton", { id: "singleton", name: "Ploydok", slug: "ploydok" }],
+    ]),
+    apiTokens: new Map([["tok-1", { id: "tok-1", name: "CI deploy" }]]),
+    oauthClients: new Map([
+      ["singleton", { id: "singleton", client_id: "cf-client" }],
+    ]),
     ...overrides,
   }
 }
@@ -312,6 +319,78 @@ describe("GET /audit", () => {
       exists: true,
     })
     expect(parsed.events[3]?.signed).toBe(true)
+  })
+
+  it("resolves github_app, api_token, user, and cloudflare_oauth_client targets", async () => {
+    const rows: AuditLogRow[] = [
+      makeRow({
+        id: 4,
+        action: "github.webhook.activated",
+        target_type: "github_app",
+        target_id: "singleton",
+      }),
+      makeRow({
+        id: 3,
+        action: "api_token.used",
+        target_type: "api_token",
+        target_id: "tok-1",
+      }),
+      makeRow({
+        id: 2,
+        action: "2fa.verified",
+        target_type: "user",
+        target_id: OWNER_ID,
+      }),
+      makeRow({
+        id: 1,
+        action: "cloudflare.oauth_client_saved",
+        target_type: "cloudflare_oauth_client",
+        target_id: "singleton",
+      }),
+    ]
+
+    const { app } = createTestApp({
+      listAuditEventsForOrg: mock(async () => ({
+        events: rows,
+        nextCursor: null,
+      })) as unknown as NonNullable<AuditRouterDeps["listAuditEventsForOrg"]>,
+    })
+
+    const res = await app.fetch(
+      new Request(`http://localhost/?orgId=${ORG_ID}`)
+    )
+    expect(res.status).toBe(200)
+    const parsed = AuditListResponseSchema.parse(await res.json())
+    expect(parsed.events.map((event) => event.target)).toEqual([
+      {
+        type: "github_app",
+        id: "singleton",
+        name: "Ploydok",
+        slug: "ploydok",
+        exists: true,
+      },
+      {
+        type: "api_token",
+        id: "tok-1",
+        name: "CI deploy",
+        slug: null,
+        exists: true,
+      },
+      {
+        type: "user",
+        id: OWNER_ID,
+        name: "Alice Owner",
+        slug: null,
+        exists: true,
+      },
+      {
+        type: "cloudflare_oauth_client",
+        id: "singleton",
+        name: "cf-client",
+        slug: null,
+        exists: true,
+      },
+    ])
   })
 
   it("forwards all filter query params to list and count queries", async () => {

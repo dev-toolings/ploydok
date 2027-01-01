@@ -5,7 +5,7 @@ import { AgentError } from "../agent/errors"
 import { logContainers } from "../services/log-provenance"
 import type { MiddlewareHandler } from "hono"
 import { z } from "zod"
-import { and, desc, eq, isNotNull, sql } from "drizzle-orm"
+import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm"
 import { nanoid } from "nanoid"
 import {
   apps,
@@ -306,7 +306,7 @@ async function getDbForOwner(db: Db, dbId: string, userId: string) {
       and(
         eq(memberships.org_id, projects.id),
         eq(memberships.user_id, userId),
-        eq(memberships.role, "owner"),
+        inArray(memberships.role, ["owner", "admin"]),
         isNotNull(memberships.accepted_at)
       )
     )
@@ -368,7 +368,7 @@ export function createDatabasesRouter(db: Db): Hono<any, any, any> {
         and(
           eq(memberships.org_id, projects.id),
           eq(memberships.user_id, user.id),
-          eq(memberships.role, "owner"),
+          inArray(memberships.role, ["owner", "admin"]),
           isNotNull(memberships.accepted_at)
         )
       )
@@ -484,7 +484,7 @@ export function createDatabasesRouter(db: Db): Hono<any, any, any> {
         and(
           eq(memberships.org_id, projects.id),
           eq(memberships.user_id, user.id),
-          eq(memberships.role, "owner"),
+          inArray(memberships.role, ["owner", "admin"]),
           isNotNull(memberships.accepted_at)
         )
       )

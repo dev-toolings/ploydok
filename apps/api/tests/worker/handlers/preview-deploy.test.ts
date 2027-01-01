@@ -125,6 +125,24 @@ mock.module("../../../src/worker/detect-port", () => ({
 mock.module("../../../src/worker/nixpacks", () => ({
   nixpacksBuild: mock(async () => {}),
 }))
+mock.module("../../../src/worker/railpack", () => ({
+  railpackPrepare: mock(async () => ({
+    contextDir: "/tmp/preview-workspace",
+    planFile: "/tmp/railpack-plan.json",
+    planDir: "/tmp/railpack-plan",
+    frontend: "ghcr.io/railwayapp/railpack-frontend:v0.46.2",
+    secretsHash: "hash",
+  })),
+}))
+mock.module("../../../src/gitlab/connection", () => ({
+  assertGitLabProjectSelection: mock(async () => ({
+    accessToken: "glpat",
+    provider: {
+      cloneUrlWithToken: () => "https://gitlab.example/acme/repo.git",
+    },
+    project: { cloneUrl: "https://gitlab.example/acme/repo.git" },
+  })),
+}))
 mock.module("../../../src/env", () => ({
   defaultStateDir: (name: string) => `/tmp/ploydok-test/${name}`,
   env: {

@@ -58,7 +58,6 @@ import { createSSORouter } from "./routes/sso"
 import { createBrandingRouter } from "./routes/branding"
 import { createEventWebhooksRouter } from "./routes/event-webhooks"
 import { createScheduledJobsRouter } from "./routes/scheduled-jobs"
-import { createProjectEnvRouter } from "./routes/project-env"
 import { createOrgMonitoringRouter } from "./routes/org-monitoring"
 import { createHostStatsRouter } from "./routes/host-stats"
 import { createDiskRouter } from "./routes/disk"
@@ -630,13 +629,6 @@ scheduledJobsOrgScoped.route(
   createScheduledJobsRouter(db)
 )
 app.route("/orgs", scheduledJobsOrgScoped)
-
-// Project-level shared env vars — /orgs/:orgSlug/shared-env/*.
-app.use("/orgs/*/shared-env/*", requireAuth(db))
-app.use("/orgs/*/shared-env", requireAuth(db))
-const projectEnvOrgScoped = new Hono()
-projectEnvOrgScoped.route("/:orgSlug/shared-env", createProjectEnvRouter(db))
-app.route("/orgs", projectEnvOrgScoped)
 
 // Organization-scoped monitoring — all endpoints require auth + org membership.
 app.use("/organizations/*/monitoring/*", requireAuth(db))

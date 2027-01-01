@@ -16,6 +16,12 @@ import {
   SetupAdminBodySchema,
 } from "@ploydok/shared"
 import { env } from "../env"
+import { trustedClientIp } from "../security/client-ip"
+import {
+  allowLoginOptionsAttempt,
+  allowPasswordLoginAttempt,
+  clearPasswordLoginRateLimit,
+} from "../security/auth-rate-limit"
 import {
   generateRegOptions,
   verifyRegResponse,
@@ -77,8 +83,6 @@ type AuthenticatorTransportFuture =
 
 const isSecure = shouldUseSecureCookies()
 const PENDING_SETUP_TTL_MS = 30 * 60 * 1000
-const PASSWORD_LOGIN_LIMIT = 10
-const PASSWORD_LOGIN_WINDOW_MS = 5 * 60 * 1000
 
 interface PendingSetupAdmin {
   email: string
@@ -87,10 +91,6 @@ interface PendingSetupAdmin {
 }
 
 const pendingSetupAdmins = new Map<string, PendingSetupAdmin>()
-const passwordLoginAttempts = new Map<
-  string,
-  { count: number; resetAt: number }
->()
 
 function setCookies(
   headers: Headers,
@@ -141,12 +141,22 @@ function readSetupToken(
 }
 
 // Les routes /auth/setup/* sont exemptées du double-submit CSRF (aucune session
-// active au first boot). Tant que le token venait du corps, un POST cross-site
-// ne pouvait pas le deviner ; porté par un cookie, il partirait tout seul. Un
-// navigateur ne peut pas supprimer Origin, donc son absence = appel serveur.
-function setupOriginTrusted(req: Request): boolean {
+// active au first boot). Un navigateur ne peut pas supprimer Origin sur un POST
+// cross-site. En prod, Origin doit donc être présent et égal à WEB_ORIGIN.
+// Hors prod, l'absence d'Origin reste un appel serveur (tests, curl).
+export function setupOriginTrusted(req: Request): boolean {
   const origin = req.headers.get("origin")
-  return origin === null || origin === env.WEB_ORIGIN
+  if (origin === env.WEB_ORIGIN) return true
+  if (origin === null) return env.NODE_ENV !== "prod"
+  return false
+}
+
+function rejectUntrustedSetupOrigin(c: Context): Response | null {
+  if (setupOriginTrusted(c.req.raw)) return null
+  return c.json(
+    { error: { code: "ORIGIN_NOT_ALLOWED", message: "Origin rejected" } },
+    403
+  )
 }
 
 function clearSetupSessionCookie(headers: Headers): void {
@@ -156,10 +166,22 @@ function clearSetupSessionCookie(headers: Headers): void {
   )
 }
 
-function getClientInfo(req: Request): { userAgent: string; ip: string } {
+function getClientInfo(c: Context): { userAgent: string; ip: string } {
   return {
-    userAgent: req.headers.get("user-agent") ?? "unknown",
-    ip: req.headers.get("x-forwarded-for") ?? "unknown",
+    userAgent: c.req.raw.headers.get("user-agent") ?? "unknown",
+    ip: trustedClientIp(c) ?? "unknown",
+  }
+}
+
+function dummyAllowCredential(): {
+  id: string
+  type: "public-key"
+} {
+  return {
+    id: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString(
+      "base64url"
+    ),
+    type: "public-key",
   }
 }
 
@@ -208,25 +230,6 @@ function cleanupPendingSetupAdmins(): void {
       pendingSetupAdmins.delete(userId)
     }
   }
-}
-
-function checkPasswordLoginRateLimit(ip: string, email: string): boolean {
-  const key = `${ip}:${email}`
-  const now = Date.now()
-  const current = passwordLoginAttempts.get(key)
-  if (!current || current.resetAt <= now) {
-    passwordLoginAttempts.set(key, {
-      count: 1,
-      resetAt: now + PASSWORD_LOGIN_WINDOW_MS,
-    })
-    return true
-  }
-  current.count += 1
-  return current.count <= PASSWORD_LOGIN_LIMIT
-}
-
-function clearPasswordLoginRateLimit(ip: string, email: string): void {
-  passwordLoginAttempts.delete(`${ip}:${email}`)
 }
 
 async function getUserMeta(db: Db, userId: string) {
@@ -313,6 +316,9 @@ export function createAuthRouter(db: Db): Hono {
   // une page tierce de faire émettre le cookie à la place du wizard.
   // -------------------------------------------------------------------------
   auth.post("/auth/setup/session", async (c) => {
+    const originRejected = rejectUntrustedSetupOrigin(c)
+    if (originRejected) return originRejected
+
     const existingUser = await db.select({ id: users.id }).from(users).limit(1)
     if (existingUser.length > 0) {
       clearSetupToken()
@@ -338,13 +344,6 @@ export function createAuthRouter(db: Db): Hono {
               "Setup sessions are disabled on this instance — open /setup with the token printed at first boot",
           },
         },
-        403
-      )
-    }
-
-    if (!setupOriginTrusted(c.req.raw)) {
-      return c.json(
-        { error: { code: "ORIGIN_NOT_ALLOWED", message: "Origin rejected" } },
         403
       )
     }
@@ -375,6 +374,9 @@ export function createAuthRouter(db: Db): Hono {
   // login, when the instance has a trusted HTTPS origin.
   // -------------------------------------------------------------------------
   auth.post("/auth/setup/password", async (c) => {
+    const originRejected = rejectUntrustedSetupOrigin(c)
+    if (originRejected) return originRejected
+
     const raw = await c.req.json<unknown>().catch(() => ({}))
 
     const existingUser = await db.select({ id: users.id }).from(users).limit(1)
@@ -409,12 +411,6 @@ export function createAuthRouter(db: Db): Hono {
     const { email, display_name: displayName, password } = parsed.data
 
     const credential = readSetupToken(c.req.raw, parsed.data.token)
-    if (credential.fromCookie && !setupOriginTrusted(c.req.raw)) {
-      return c.json(
-        { error: { code: "ORIGIN_NOT_ALLOWED", message: "Origin rejected" } },
-        403
-      )
-    }
 
     if (
       env.PLOYDOK_SETUP_TOKEN_REQUIRED &&
@@ -479,7 +475,7 @@ export function createAuthRouter(db: Db): Hono {
     await ensureDefaultOrganizationForUser(db, user.id, user.display_name)
     const backupCodes = await BackupCodes.generate(db, user.id)
 
-    const { userAgent, ip } = getClientInfo(c.req.raw)
+    const { userAgent, ip } = getClientInfo(c)
     const { sessionId, refreshToken } = await Sessions.createSession(db, {
       userId: user.id,
       userAgent,
@@ -524,6 +520,9 @@ export function createAuthRouter(db: Db): Hono {
   // bootstrapped with no usable login method.
   // -------------------------------------------------------------------------
   auth.post("/auth/setup/options", async (c) => {
+    const originRejected = rejectUntrustedSetupOrigin(c)
+    if (originRejected) return originRejected
+
     const body = await c.req
       .json<{ token?: string; email?: string; display_name?: string }>()
       .catch(
@@ -545,12 +544,6 @@ export function createAuthRouter(db: Db): Hono {
     }
 
     const credential = readSetupToken(c.req.raw, body.token)
-    if (credential.fromCookie && !setupOriginTrusted(c.req.raw)) {
-      return c.json(
-        { error: { code: "ORIGIN_NOT_ALLOWED", message: "Origin rejected" } },
-        403
-      )
-    }
 
     if (!validateSetupToken(credential.token)) {
       return c.json(
@@ -609,6 +602,9 @@ export function createAuthRouter(db: Db): Hono {
   // wipes the setup token.
   // -------------------------------------------------------------------------
   auth.post("/auth/setup/verify", async (c) => {
+    const originRejected = rejectUntrustedSetupOrigin(c)
+    if (originRejected) return originRejected
+
     const body = (await c.req.json()) as {
       userId?: string
       credential?: unknown
@@ -756,7 +752,7 @@ export function createAuthRouter(db: Db): Hono {
     await ensureDefaultOrganizationForUser(db, user.id, user.display_name)
     const backupCodes = await BackupCodes.generate(db, user.id)
 
-    const { userAgent, ip } = getClientInfo(c.req.raw)
+    const { userAgent, ip } = getClientInfo(c)
     const { sessionId, refreshToken } = await Sessions.createSession(db, {
       userId: user.id,
       userAgent,
@@ -915,7 +911,7 @@ export function createAuthRouter(db: Db): Hono {
       last_used_at: now,
     })
 
-    const { userAgent, ip } = getClientInfo(c.req.raw)
+    const { userAgent, ip } = getClientInfo(c)
     const { sessionId, refreshToken } = await Sessions.createSession(db, {
       userId: body.userId,
       userAgent,
@@ -978,8 +974,8 @@ export function createAuthRouter(db: Db): Hono {
       )
     }
 
-    const { userAgent, ip } = getClientInfo(c.req.raw)
-    if (!checkPasswordLoginRateLimit(ip, email)) {
+    const { userAgent, ip } = getClientInfo(c)
+    if (!(await allowPasswordLoginAttempt(c, email))) {
       return c.json(
         {
           error: {
@@ -1019,7 +1015,7 @@ export function createAuthRouter(db: Db): Hono {
       )
     }
 
-    clearPasswordLoginRateLimit(ip, email)
+    await clearPasswordLoginRateLimit(c, email)
 
     const { sessionId, refreshToken } = await Sessions.createSession(db, {
       userId: user.id,
@@ -1056,71 +1052,63 @@ export function createAuthRouter(db: Db): Hono {
   // GET /auth/login/options
   // -------------------------------------------------------------------------
   auth.get("/auth/login/options", async (c) => {
+    if (!(await allowLoginOptionsAttempt(c))) {
+      return c.json(
+        {
+          error: {
+            code: "RATE_LIMITED",
+            message: "Too many login attempts. Try again in a few minutes.",
+          },
+        },
+        429
+      )
+    }
+
     const email = c.req.query("email")?.trim().toLowerCase()
 
-    let userId: string | undefined
+    let allowCredentials:
+      | Array<{
+          id: string
+          type: "public-key"
+          transports?: AuthenticatorTransportFuture[]
+        }>
+      | undefined
 
     if (email) {
       const userRows = await db
-        .select()
+        .select({ id: users.id })
         .from(users)
         .where(eq(users.email, email))
         .limit(1)
       const user = userRows[0]
-      if (!user) {
-        return c.json(
-          {
-            error: {
-              code: "PASSKEY_NOT_FOUND",
-              message: "No passkey is registered for this email",
-            },
-          },
-          404
-        )
-      }
-      userId = user.id
+      const userPasskeys = user
+        ? await db
+            .select({
+              credential_id: passkeys.credential_id,
+              transports: passkeys.transports,
+            })
+            .from(passkeys)
+            .where(eq(passkeys.user_id, user.id))
+        : []
+
+      allowCredentials =
+        userPasskeys.length > 0
+          ? userPasskeys.map((pk) => ({
+              id: pk.credential_id,
+              type: "public-key" as const,
+              transports: JSON.parse(
+                pk.transports
+              ) as AuthenticatorTransportFuture[],
+            }))
+          : [dummyAllowCredential()]
     }
 
-    let options
-    if (userId) {
-      const userPasskeys = await db
-        .select({
-          credential_id: passkeys.credential_id,
-          transports: passkeys.transports,
-        })
-        .from(passkeys)
-        .where(eq(passkeys.user_id, userId))
+    const options = await generateAuthOptions({
+      ...(allowCredentials ? { allowCredentials } : {}),
+      userVerification: "required",
+    })
 
-      const allowCredentials = userPasskeys.map((pk) => ({
-        id: pk.credential_id,
-        type: "public-key" as const,
-        transports: JSON.parse(pk.transports) as AuthenticatorTransportFuture[],
-      }))
-
-      if (allowCredentials.length === 0) {
-        return c.json(
-          {
-            error: {
-              code: "PASSKEY_NOT_FOUND",
-              message: "No passkey is registered for this email",
-            },
-          },
-          404
-        )
-      }
-
-      options = await generateAuthOptions({
-        allowCredentials,
-        userVerification: "required",
-      })
-    } else {
-      // Usernameless or user not found — don't reveal non-existence
-      options = await generateAuthOptions({ userVerification: "required" })
-    }
-
-    const challengeKey = userId
-      ? `auth:${userId}`
-      : `auth:anon:${options.challenge.slice(0, 16)}`
+    const challengeKey = `auth:anon:${nanoid()}`
     setChallenge(challengeKey, options.challenge)
 
     return c.json({ options, _challengeKey: challengeKey })
@@ -1232,7 +1220,7 @@ export function createAuthRouter(db: Db): Hono {
       )
     }
 
-    const { userAgent, ip } = getClientInfo(c.req.raw)
+    const { userAgent, ip } = getClientInfo(c)
     const { sessionId, refreshToken } = await Sessions.createSession(db, {
       userId: user.id,
       userAgent,
@@ -1402,8 +1390,8 @@ export function createAuthRouter(db: Db): Hono {
     }
 
     const email = body.email.trim().toLowerCase()
-    const { userAgent, ip } = getClientInfo(c.req.raw)
-    if (!checkPasswordLoginRateLimit(ip, email)) {
+    const { userAgent, ip } = getClientInfo(c)
+    if (!(await allowPasswordLoginAttempt(c, email))) {
       return c.json(
         {
           error: {
@@ -1445,7 +1433,7 @@ export function createAuthRouter(db: Db): Hono {
       )
     }
 
-    clearPasswordLoginRateLimit(ip, email)
+    await clearPasswordLoginRateLimit(c, email)
     const { sessionId, refreshToken } = await Sessions.createSession(db, {
       userId: user.id,
       userAgent,
@@ -1819,7 +1807,7 @@ export function createAuthRouter(db: Db): Hono {
       )
     }
 
-    const { userAgent, ip } = getClientInfo(c.req.raw)
+    const { userAgent, ip } = getClientInfo(c)
     const { sessionId, refreshToken } = await Sessions.createSession(db, {
       userId: user.id,
       userAgent,

@@ -113,7 +113,7 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
     const projectId = c.req.query("projectId")
 
     if (projectId) {
-      if (!(await hasRole(db, projectId, user.id, ["owner"]))) {
+      if (!(await hasRole(db, projectId, user.id, ["owner", "admin"]))) {
         return c.json(
           { error: { code: "NOT_FOUND", message: "Project not found" } },
           404
@@ -188,6 +188,18 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
         return c.json(
           { error: { code: "FORBIDDEN", message: "Forbidden" } },
           403
+        )
+      }
+      if (code === "QUOTA_EXCEEDED") {
+        const quotaErr = err as { body?: unknown; message?: string }
+        return c.json(
+          quotaErr.body ?? {
+            error: {
+              code: "QUOTA_EXCEEDED",
+              message: quotaErr.message ?? "Plan quota exceeded",
+            },
+          },
+          402
         )
       }
       const message = err instanceof Error ? err.message : String(err)

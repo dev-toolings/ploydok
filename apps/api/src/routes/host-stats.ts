@@ -6,12 +6,10 @@ import {
   hostStatsLive,
   type HostStatsLive,
 } from "../observability/host-stats-live"
-import { eq, inArray, and } from "drizzle-orm"
 import { getSharedAgent } from "../debug/singletons"
 import { childLogger } from "../logger"
 import type { AuthUser } from "../auth/middleware"
 import type { Db } from "@ploydok/db"
-import { memberships } from "@ploydok/db"
 import { MemoryDetailSchema, completeMemory } from "@ploydok/shared"
 import type { MemoryItem } from "@ploydok/shared"
 import { requireInstanceAdmin } from "../auth/instance-admin"
@@ -21,33 +19,14 @@ const log = childLogger("host-stats.routes")
 
 type AppEnv = { Variables: { user?: AuthUser } }
 
-async function isUserAdmin(db: Db, userId: string): Promise<boolean> {
-  const rows = await db
-    .select({ id: memberships.id })
-    .from(memberships)
-    .where(
-      and(eq(memberships.user_id, userId), inArray(memberships.role, ["owner"]))
-    )
-    .limit(1)
-
-  return rows.length > 0
-}
-
 export function createHostStatsRouter(
   db: Db,
   live: HostStatsLive = hostStatsLive
 ): Hono<AppEnv> {
   const router = new Hono<AppEnv>()
+  const instanceAdmin = requireInstanceAdmin(db)
 
-  router.get("/", async (c) => {
-    const user = c.get("user") as AuthUser | undefined
-    if (!user) return c.json({ error: "Unauthorized" }, 401)
-
-    const isAdmin = await isUserAdmin(db, user.id)
-    if (!isAdmin) {
-      return c.json({ error: "admin_required" }, 403)
-    }
-
+  router.get("/", instanceAdmin, async (c) => {
     try {
       const cached = live.freshSnapshot()
       if (cached) return c.json(cached)
@@ -67,7 +46,7 @@ export function createHostStatsRouter(
   })
 
   // Names the applications of every workspace, unlike the totals above.
-  router.get("/memory", requireInstanceAdmin(db), async (c) => {
+  router.get("/memory", instanceAdmin, async (c) => {
     try {
       const stats = await getSharedAgent().hostStats(
         { memoryBreakdown: true },
@@ -103,12 +82,9 @@ export function createHostStatsRouter(
   })
 
   const watchBody = z.object({ clientId: z.string().min(8).max(64) })
-  router.on(["POST", "DELETE"], "/watch", async (c) => {
+  router.on(["POST", "DELETE"], "/watch", instanceAdmin, async (c) => {
     const user = c.get("user")
     if (!user) return c.json({ error: "Unauthorized" }, 401)
-    if (!(await isUserAdmin(db, user.id))) {
-      return c.json({ error: "admin_required" }, 403)
-    }
     const parsed = watchBody.safeParse(await c.req.json().catch(() => null))
     if (!parsed.success) return c.json({ error: "invalid_client_id" }, 400)
     if (c.req.method === "DELETE") {

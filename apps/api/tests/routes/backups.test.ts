@@ -23,12 +23,15 @@ import { nanoid } from "nanoid"
 
 const testPgUrl = Bun.env.PLOYDOK_TEST_PG_URL ?? Bun.env.DATABASE_URL
 
+const hasRoleMock = mock(async () => true)
+
 mock.module("@ploydok/db/queries", () => ({
   getAppForUser: mock(async () => ({
     id: "app-1",
     project_id: "proj-1",
     name: "demo-app",
   })),
+  hasRole: hasRoleMock,
   insertAuditEntry: async (
     db: { insert: (table: unknown) => { values: (row: unknown) => unknown } },
     entry: unknown
@@ -64,6 +67,19 @@ mock.module("bullmq", () => ({
 const runRestoreMock = mock(async () => ({ ok: true as const }))
 mock.module("../../src/databases/restore", () => ({ runRestore: runRestoreMock }))
 
+const runBackupOnceMock = mock(async () => ({
+  backupId: "backup-now-1",
+  status: "succeeded" as const,
+  sizeBytes: 8,
+  location: "/tmp/backup-now.dump",
+}))
+mock.module("../../src/databases/backup", () => ({
+  BACKUP_DATABASE_KINDS: ["postgres", "mysql", "mariadb", "redis", "mongo"],
+  databaseKindSupportsBackup: (kind: string) =>
+    ["postgres", "mysql", "mariadb", "redis", "mongo"].includes(kind),
+  runBackupOnce: runBackupOnceMock,
+}))
+
 const { createBackupsRouter } = await import("../../src/routes/backups")
 const { eventBus } = await import("../../src/worker/event-bus")
 
@@ -93,6 +109,7 @@ function makeChain(results: unknown[]) {
 const tempDirs: string[] = []
 
 afterEach(async () => {
+  hasRoleMock.mockImplementation(async () => true)
   await Promise.all(
     tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))
   )
@@ -1185,7 +1202,7 @@ describe("database backup routes", () => {
   it("refuses a restore backup from another database without invoking restore", async () => {
     runRestoreMock.mockClear()
     const { db, inserts, updates, deletes } = buildDb([
-      [{ db: { id: "db-a", name: "primary", project_id: "project-a" } }],
+      [{ db: { id: "db-a", name: "primary", kind: "postgres", project_id: "project-a" } }],
       [{ id: "backup-b", database_id: "db-b" }],
     ])
 
@@ -1225,7 +1242,7 @@ describe("database backup routes", () => {
   it("passes the URL database as the restore target for an owned backup", async () => {
     runRestoreMock.mockClear()
     const { db, inserts, updates, deletes } = buildDb([
-      [{ db: { id: "db-a", name: "primary" } }],
+      [{ db: { id: "db-a", name: "primary", kind: "postgres" } }],
       [{ id: "backup-a", database_id: "db-a" }],
     ])
 
@@ -1268,6 +1285,71 @@ describe("database backup routes", () => {
     expect(inserts).toHaveLength(0)
     expect(updates).toHaveLength(0)
     expect(deletes).toHaveLength(0)
+  })
+
+  it.each(["mysql", "mariadb"] as const)(
+    "accepts backup-now and restore for a managed %s database",
+    async (kind) => {
+      runBackupOnceMock.mockClear()
+      runRestoreMock.mockClear()
+
+      const backupNowDb = buildDb([
+        [{ db: { id: "db-sql", name: "sql", kind, project_id: "project-a" } }],
+        [{ id: "cfg-sql" }],
+      ])
+      const backupNow = await wrapRouter(backupNowDb.db).fetch(
+        req("POST", "/databases/db-sql/backup-now")
+      )
+      expect(backupNow.status).toBe(200)
+      expect(runBackupOnceMock).toHaveBeenCalledWith(backupNowDb.db, "db-sql")
+
+      const restoreDb = buildDb([
+        [{ db: { id: "db-sql", name: "sql", kind } }],
+        [{ id: "backup-sql", database_id: "db-sql" }],
+      ])
+      const restore = await wrapRouter(restoreDb.db).fetch(
+        req("POST", "/databases/db-sql/restore", {
+          backupId: "backup-sql",
+          confirm: "restore sql",
+        })
+      )
+      expect(restore.status).toBe(200)
+      expect(await restore.json()).toEqual({ ok: true })
+      expect(runRestoreMock).toHaveBeenCalledWith(restoreDb.db, {
+        backupId: "backup-sql",
+        databaseId: "db-sql",
+        onProgress: expect.any(Function),
+      })
+    }
+  )
+
+  it("refuses backup-now and restore for an engine without dump support", async () => {
+    runBackupOnceMock.mockClear()
+    runRestoreMock.mockClear()
+    const { db } = buildDb([
+      [{ db: { id: "db-libsql", name: "lite", kind: "libsql" } }],
+    ])
+
+    const backupNow = await wrapRouter(db).fetch(
+      req("POST", "/databases/db-libsql/backup-now")
+    )
+    expect(backupNow.status).toBe(409)
+    expect(await backupNow.json()).toMatchObject({
+      error: { code: "BACKUP_UNSUPPORTED" },
+    })
+    expect(runBackupOnceMock).not.toHaveBeenCalled()
+
+    const restoreDb = buildDb([
+      [{ db: { id: "db-libsql", name: "lite", kind: "libsql" } }],
+    ])
+    const restore = await wrapRouter(restoreDb.db).fetch(
+      req("POST", "/databases/db-libsql/restore", {
+        backupId: "backup-lite",
+        confirm: "restore lite",
+      })
+    )
+    expect(restore.status).toBe(409)
+    expect(runRestoreMock).not.toHaveBeenCalled()
   })
 
   it("refuses database backup deletion without the database write scope", async () => {
@@ -1507,4 +1589,108 @@ describe("database backup routes", () => {
       }
     }
   )
+})
+
+describe("backup mutation RBAC", () => {
+  const dbRow = {
+    db: { id: "db-a", name: "primary", kind: "postgres", project_id: "project-a" },
+  }
+  const volumeRow = {
+    id: "vol-1",
+    app_id: "app-1",
+    name: "data",
+    mount_path: "/data",
+    size_limit_bytes: null,
+    created_at: new Date("2026-04-28T09:00:00.000Z"),
+  }
+
+  it("forbids a member from changing backup config, running backup-now, restoring, or verifying", async () => {
+    hasRoleMock.mockImplementation(async () => false)
+    runRestoreMock.mockClear()
+
+    const config = await wrapRouter(buildDb([[dbRow]]).db).fetch(
+      req("PUT", "/databases/db-a/backup-config", { retentionDays: 14 })
+    )
+    const backupNow = await wrapRouter(buildDb([[dbRow]]).db).fetch(
+      req("POST", "/databases/db-a/backup-now")
+    )
+    const restore = await wrapRouter(buildDb([[dbRow]]).db).fetch(
+      req("POST", "/databases/db-a/restore", {
+        backupId: "backup-a",
+        confirm: "restore primary",
+      })
+    )
+    const verify = await wrapRouter(buildDb([[dbRow]]).db).fetch(
+      req("POST", "/databases/db-a/backups/b-1/verify")
+    )
+
+    for (const res of [config, backupNow, restore, verify]) {
+      expect(res.status).toBe(403)
+      expect(await res.json()).toEqual({
+        error: {
+          code: "FORBIDDEN",
+          message: "Only organization owners and admins can perform this action",
+        },
+      })
+    }
+    expect(runRestoreMock).not.toHaveBeenCalled()
+  })
+
+  it("forbids a member from mutating volume backup config, backup-now, or verify", async () => {
+    hasRoleMock.mockImplementation(async () => false)
+
+    const config = await wrapRouter(
+      buildDb([[volumeRow], [{ projectId: "proj-1" }]]).db
+    ).fetch(
+      req("PUT", "/apps/app-1/volumes/vol-1/backup-config", {
+        retentionDays: 14,
+      })
+    )
+    const backupNow = await wrapRouter(buildDb([[volumeRow]]).db).fetch(
+      req("POST", "/apps/app-1/volumes/vol-1/backup-now")
+    )
+    const verify = await wrapRouter(buildDb([[volumeRow]]).db).fetch(
+      req("POST", "/apps/app-1/volumes/vol-1/backups/b-1/verify")
+    )
+
+    for (const res of [config, backupNow, verify]) {
+      expect(res.status).toBe(403)
+    }
+  })
+
+  it("lets an owner update backup config and restore", async () => {
+    hasRoleMock.mockImplementation(async () => true)
+    runRestoreMock.mockClear()
+
+    const created = {
+      id: "cfg-1",
+      database_id: "db-a",
+      destination_id: null,
+      destination_kind: "local",
+      s3_prefix: null,
+      schedule_cron: "0 3 * * *",
+      retention_days: 14,
+      age_recipient_public_key: null,
+      enabled: true,
+      last_run_at: null,
+      last_error: null,
+      created_at: new Date("2026-04-28T10:00:00.000Z"),
+    }
+    const config = await wrapRouter(
+      buildDb([[dbRow], [], [created]]).db
+    ).fetch(req("PUT", "/databases/db-a/backup-config", { retentionDays: 14 }))
+    expect(config.status).toBe(201)
+
+    const restore = await wrapRouter(
+      buildDb([[dbRow], [{ id: "backup-a", database_id: "db-a" }]]).db
+    ).fetch(
+      req("POST", "/databases/db-a/restore", {
+        backupId: "backup-a",
+        confirm: "restore primary",
+      })
+    )
+    expect(restore.status).toBe(200)
+    expect(await restore.json()).toEqual({ ok: true })
+    expect(runRestoreMock).toHaveBeenCalled()
+  })
 })

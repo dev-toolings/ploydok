@@ -15,7 +15,7 @@ import { drizzle } from "drizzle-orm/postgres-js"
 import { migrate } from "drizzle-orm/postgres-js/migrator"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { createDb } from "@ploydok/db"
+import { backfillEnvVars, createDb } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 
 const here = fileURLToPath(new URL(".", import.meta.url))
@@ -31,16 +31,21 @@ let _migrated = false
  * Applies migrations once per process (idempotent).
  * Returns cleanup function to close the connection.
  */
-export async function makeTestDb(): Promise<{ db: Db; cleanup: () => Promise<void> }> {
+export async function makeTestDb(): Promise<{
+  db: Db
+  cleanup: () => Promise<void>
+}> {
   if (!TEST_PG_URL) {
     throw new Error(
-      "[test] PLOYDOK_TEST_PG_URL not set — cannot create test DB. Set it and retry.",
+      "[test] PLOYDOK_TEST_PG_URL not set — cannot create test DB. Set it and retry."
     )
   }
 
   if (!_migrated) {
     const migSql = postgres(TEST_PG_URL, { max: 1 })
-    await migrate(drizzle(migSql), { migrationsFolder: MIGRATIONS_DIR })
+    const migDb = drizzle(migSql)
+    await migrate(migDb, { migrationsFolder: MIGRATIONS_DIR })
+    await backfillEnvVars(migDb, Bun.env["MASTER_KEY"])
     await migSql.end()
     _migrated = true
   }

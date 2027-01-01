@@ -26,7 +26,8 @@ use std::sync::Arc;
 
 use tokio::net::{TcpListener, UnixListener};
 use tokio::signal::unix::{signal, SignalKind};
-use tokio_stream::wrappers::{TcpListenerStream, UnixListenerStream};
+use tokio_stream::wrappers::TcpListenerStream;
+use tokio_stream::{wrappers::UnixListenerStream, StreamExt};
 use tonic::transport::Server;
 use tracing::{info, warn};
 
@@ -37,6 +38,7 @@ mod audit_signer;
 mod boot_guard;
 mod buildkit_profile;
 mod host_stats;
+mod ingest;
 mod pki;
 #[allow(clippy::result_large_err)]
 mod service;
@@ -46,7 +48,9 @@ mod validator;
 use audit_signer::AuditSigner;
 use boot_guard::assert_insecure_safe_from_process_env;
 use service::AgentService;
-use socket_config::{validate_socket_path, ALLOWED_SOCKET_DIRS};
+use socket_config::{
+    peer_policy_from_env, validate_socket_path, ALLOWED_SOCKET_DIRS, SOCKET_DIR_MODE, SOCKET_MODE,
+};
 use validator::{StrictValidator, Validator};
 
 const DEFAULT_SOCKET: &str = "/run/ploydok/agent.sock";
@@ -140,12 +144,15 @@ async fn main() -> anyhow::Result<()> {
         )?;
     }
 
-    let server = builder.add_service(AgentServer::new(AgentService::new(
-        docker,
-        validator,
-        audit_signer,
-        host_sampler,
-    )));
+    let server = builder.add_service(
+        AgentServer::new(AgentService::new(
+            docker,
+            validator,
+            audit_signer,
+            host_sampler,
+        ))
+        .max_decoding_message_size(ingest::MAX_GRPC_DECODE_BYTES),
+    );
     // Swarm sends SIGTERM after starting the replacement. Let tonic send
     // GOAWAY and finish in-flight RPCs within Docker's shutdown grace period.
     let mut terminate = signal(SignalKind::terminate())?;
@@ -159,7 +166,9 @@ async fn main() -> anyhow::Result<()> {
         let stream = TcpListenerStream::new(listener);
         info!(addr = %addr, "ploydok-agent listening");
 
-        server.serve_with_incoming_shutdown(stream, shutdown).await?;
+        server
+            .serve_with_incoming_shutdown(stream, shutdown)
+            .await?;
     } else if let Some(socket_path) = socket_path {
         let parent = socket_path
             .parent()
@@ -169,34 +178,77 @@ async fn main() -> anyhow::Result<()> {
             std::fs::create_dir_all(parent)?;
             info!(path = %parent.display(), "created socket parent directory");
         }
+        if let Err(err) =
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(SOCKET_DIR_MODE))
+        {
+            warn!(?err, path = %parent.display(),
+                "failed to chmod 0o750 on socket directory");
+        }
+
+        let peer = peer_policy_from_env()?;
+        if unsafe { libc::geteuid() } == 0 {
+            if let Err(err) = std::os::unix::fs::chown(parent, Some(peer.uid), Some(peer.gid)) {
+                warn!(?err, path = %parent.display(),
+                    "failed to chown socket directory to the allowed peer");
+            }
+        }
 
         if socket_path.exists() {
             std::fs::remove_file(&socket_path)?;
             info!(path = %socket_path.display(), "removed stale socket file");
         }
 
-        // Allow non-root host clients (e.g. the API running as the dev user) to
-        // connect when the agent runs as root inside its container. We narrow
-        // the umask so the socket is born with mode 0o666, eliminating the
-        // race window before a post-bind chmod.
-        //
+        // Birth the socket as 0o660 so there is no window at 0o666 before chmod.
         // SAFETY: umask() is process-global and not thread-safe. We call it
         // during single-threaded boot before any file-creating task is spawned.
-        let prev_umask = unsafe { libc::umask(0o111) };
+        let prev_umask = unsafe { libc::umask(0o117) };
         let listener = UnixListener::bind(&socket_path)?;
         unsafe {
             libc::umask(prev_umask);
         }
         if let Err(err) =
-            std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o666))
+            std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(SOCKET_MODE))
         {
             warn!(?err, socket = %socket_path.display(),
-                "failed to chmod 0o666 on socket; non-root host clients may fail to connect");
+                "failed to chmod 0o660 on socket; allowed clients may fail to connect");
         }
-        let stream = UnixListenerStream::new(listener);
-        info!(socket = %socket_path.display(), "ploydok-agent listening");
+        if unsafe { libc::geteuid() } == 0 {
+            if let Err(err) = std::os::unix::fs::chown(&socket_path, Some(peer.uid), Some(peer.gid))
+            {
+                warn!(?err, socket = %socket_path.display(),
+                    "failed to chown socket to the allowed peer");
+            }
+        }
+        let stream = UnixListenerStream::new(listener).filter_map(move |conn| match conn {
+            Ok(stream) => match stream.peer_cred() {
+                Ok(cred) if peer.allows(cred.uid(), cred.gid()) => Some(Ok(stream)),
+                Ok(cred) => {
+                    warn!(
+                        uid = cred.uid(),
+                        gid = cred.gid(),
+                        allowed_uid = peer.uid,
+                        allowed_gid = peer.gid,
+                        "rejected Unix socket peer"
+                    );
+                    None
+                }
+                Err(err) => {
+                    warn!(?err, "failed to read SO_PEERCRED");
+                    None
+                }
+            },
+            Err(err) => Some(Err(err)),
+        });
+        info!(
+            socket = %socket_path.display(),
+            peer_uid = peer.uid,
+            peer_gid = peer.gid,
+            "ploydok-agent listening"
+        );
 
-        server.serve_with_incoming_shutdown(stream, shutdown).await?;
+        server
+            .serve_with_incoming_shutdown(stream, shutdown)
+            .await?;
     }
 
     Ok(())

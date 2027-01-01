@@ -45,8 +45,11 @@ export function createBillingRouter(db: Db) {
       where: eq(projects.slug, slug),
     })
 
-    if (!org || !(await hasRole(db, org.id, user.id, ["owner"]))) {
+    if (!org) {
       return c.json({ error: "Organization not found" }, { status: 404 })
+    }
+    if (!(await hasRole(db, org.id, user.id, ["owner"]))) {
+      return c.json({ error: "Forbidden" }, { status: 403 })
     }
 
     try {
@@ -85,8 +88,11 @@ export function createBillingRouter(db: Db) {
       where: eq(projects.slug, slug),
     })
 
-    if (!org || !(await hasRole(db, org.id, user.id, ["owner"]))) {
+    if (!org) {
       return c.json({ error: "Organization not found" }, { status: 404 })
+    }
+    if (!(await hasRole(db, org.id, user.id, ["owner"]))) {
+      return c.json({ error: "Forbidden" }, { status: 403 })
     }
 
     const sub = await db.query.org_subscriptions.findFirst({
@@ -124,8 +130,11 @@ export function createBillingRouter(db: Db) {
       where: eq(projects.slug, slug),
     })
 
-    if (!org || !(await hasRole(db, org.id, user.id, ["owner"]))) {
+    if (!org) {
       return c.json({ error: "Organization not found" }, { status: 404 })
+    }
+    if (!(await hasRole(db, org.id, user.id, ["owner"]))) {
+      return c.json({ error: "Forbidden" }, { status: 403 })
     }
 
     const result = await getOrgPlan(db, org.id)

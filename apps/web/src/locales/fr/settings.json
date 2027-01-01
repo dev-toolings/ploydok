@@ -271,7 +271,7 @@
     "applicationId": "Application ID (client_id)",
     "secret": "Secret (client_secret)",
     "webhookSecret": "Secret webhook (X-Gitlab-Token)",
-    "webhookHint": "Secret partagé à coller dans chaque webhook GitLab de projet.",
+    "webhookHint": "Secret partagé à coller dans chaque webhook GitLab de projet. Activez les événements Push, et Merge request si vous voulez les previews.",
     "howTo": "Comment créer l'application OAuth côté GitLab ?",
     "openPrefs": "GitLab → Préférences → Applications",
     "orInstance": "(ou",
@@ -458,6 +458,7 @@
     "whatsappNotActive": "Les notifications WhatsApp ne sont pas encore actives — la configuration peut tout de même être enregistrée pour plus tard.",
     "telegramBotToken": "Token du bot",
     "telegramBotHint": "Obtenu via @BotFather avec la commande /newbot.",
+    "secretKept": "Laissez vide pour conserver le token actuel.",
     "telegramChatId": "Chat ID",
     "telegramSteps": "Configuration pas à pas",
     "telegramStep1": "Ouvrez @BotFather sur Telegram, envoyez /newbot, suivez les instructions et copiez le token.",
@@ -763,13 +764,13 @@
       "allAppsHint": "Désactivez pour choisir des apps. Un jeton limité à des apps ne lit ni les services ni les bases de données.",
       "noApps": "Cette organisation n'a pas encore d'app.",
       "allowDeploy": "Autoriser les déploiements",
-      "allowDeployHint": "Déployer, redémarrer, arrêter, revenir en arrière et mettre à l'échelle. Réservé aux propriétaires de l'organisation.",
+      "allowDeployHint": "Déployer, redémarrer, arrêter, revenir en arrière et mettre à l'échelle. Réservé aux propriétaires et aux admins de l'organisation.",
       "required": "Le nom et l'organisation sont obligatoires",
       "pickApps": "Choisissez au moins une app",
       "create": "Créer le jeton",
       "creating": "Création...",
       "allowConfig": "Autoriser la modification de configuration",
-      "allowConfigHint": "Changer l'image, le port et le healthcheck d'une app. Réservé aux propriétaires de l'organisation."
+      "allowConfigHint": "Changer l'image, le port et le healthcheck d'une app. Réservé aux propriétaires et aux admins de l'organisation."
     },
     "created": {
       "title": "Votre jeton MCP",

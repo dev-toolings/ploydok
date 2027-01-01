@@ -30,9 +30,26 @@ const ownerQuery = {
   where: () => ownerQuery,
   limit: async () => [{ id: "owned-project" }],
 }
+const wsSession = {
+  id: "session-1",
+  user_id: "owner",
+  revoked_at: null as Date | null,
+  expires_at: new Date(Date.now() + 60_000),
+}
+const sessionQuery = {
+  from: () => sessionQuery,
+  innerJoin: () => sessionQuery,
+  where: () => sessionQuery,
+  limit: async () => [wsSession],
+}
 mock.module("@ploydok/db", () => ({
   ...database,
-  createDb: () => ({ select: () => ownerQuery }),
+  createDb: () => ({
+    select: () => ({
+      from: (table: unknown) =>
+        table === database.sessions ? sessionQuery : ownerQuery,
+    }),
+  }),
 }))
 
 const { wsRouter } = await import("../../src/routes/ws")
@@ -84,6 +101,8 @@ describe("wsRouter auth", () => {
       },
     } as unknown as Agent)
     try {
+      wsSession.user_id = "member"
+      wsSession.revoked_at = null
       const token = await signAccessToken({
         userId: "member", email: "member@example.test", sessionId: "session-1",
       })
@@ -135,6 +154,8 @@ describe("wsRouter auth", () => {
     const ws = new WSContext({ send, close, readyState: 1 })
 
     try {
+      wsSession.user_id = "owner"
+      wsSession.revoked_at = null
       const token = await signAccessToken({
         userId: "owner",
         email: "owner@example.test",
@@ -171,6 +192,27 @@ describe("wsRouter auth", () => {
       replay.mockRestore()
       subscribe.mockRestore()
     }
+  })
+
+  it("rejects a revoked session with 401 before upgrade", async () => {
+    wsSession.user_id = "owner"
+    wsSession.revoked_at = new Date()
+    const token = await signAccessToken({
+      userId: "owner",
+      email: "owner@example.test",
+      sessionId: "session-1",
+    })
+    const res = await wsRouter.fetch(
+      new Request("http://localhost/apps/owned-app/logs", {
+        headers: {
+          upgrade: "websocket",
+          cookie: `${ACCESS_COOKIE}=${token}`,
+        },
+      }),
+      wsEnv
+    )
+    expect(res.status).toBe(401)
+    wsSession.revoked_at = null
   })
 
   it("/apps/:id/build/:buildId — plain GET without cookie returns non-200", async () => {
