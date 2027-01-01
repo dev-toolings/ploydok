@@ -30,6 +30,19 @@ import {
 
 const log = childLogger("databases.backup")
 
+/** Engines the agent can dump and restore, including optional Age encryption. */
+export const BACKUP_DATABASE_KINDS = [
+  "postgres",
+  "mysql",
+  "mariadb",
+  "redis",
+  "mongo",
+] as const
+
+export function databaseKindSupportsBackup(kind: string): boolean {
+  return (BACKUP_DATABASE_KINDS as readonly string[]).includes(kind)
+}
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -63,6 +76,9 @@ async function prepareBackup(
   const dbRow = dbRows[0]
   if (!dbRow) throw new Error(`Database not found: ${databaseId}`)
   if (!dbRow.container_id) throw new Error(`Database ${databaseId} has no container_id`)
+  if (!databaseKindSupportsBackup(dbRow.kind)) {
+    throw new Error(`Backup is not supported for database kind ${dbRow.kind}`)
+  }
 
   const selectedConfigRows = await db
     .select()

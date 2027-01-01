@@ -12,6 +12,18 @@ import { servicesKeys } from "./services"
 
 export type DbKind =
   "postgres" | "mysql" | "mariadb" | "redis" | "mongo" | "libsql"
+
+const BACKUP_DATABASE_KINDS = new Set<DbKind>([
+  "postgres",
+  "mysql",
+  "mariadb",
+  "redis",
+  "mongo",
+])
+
+export function databaseKindSupportsBackup(kind: DbKind): boolean {
+  return BACKUP_DATABASE_KINDS.has(kind)
+}
 export type DbPlan = "small" | "medium" | "large"
 export type DbStatus =
   "creating" | "starting" | "running" | "stopped" | "degraded" | "failed"

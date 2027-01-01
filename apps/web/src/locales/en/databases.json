@@ -330,6 +330,8 @@
     "backupsExternalBody": "Ploydok does not run backup or restore jobs against external PostgreSQL endpoints yet. Keep the server or provider backup policy enabled before linking production apps.",
     "backupsTitle": "Database backups",
     "backupsHint": "Manual and scheduled backups for this database.",
+    "backupsUnsupportedTitle": "Backups unavailable",
+    "backupsUnsupportedBody": "Ploydok can dump and restore PostgreSQL, MySQL, MariaDB, Redis, and MongoDB. This engine has no managed backup yet.",
     "backupNow": "Backup now",
     "backupStarting": "Starting…",
     "policyTitle": "Backup policy",

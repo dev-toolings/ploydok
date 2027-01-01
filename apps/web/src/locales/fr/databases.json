@@ -330,6 +330,8 @@
     "backupsExternalBody": "Ploydok n'exécute pas encore de sauvegardes ni de restaurations sur les points de terminaison PostgreSQL externes. Conservez la politique de sauvegarde du serveur ou du fournisseur avant de lier des applications de production.",
     "backupsTitle": "Sauvegardes de la base",
     "backupsHint": "Sauvegardes manuelles et planifiées pour cette base.",
+    "backupsUnsupportedTitle": "Sauvegardes indisponibles",
+    "backupsUnsupportedBody": "Ploydok peut sauvegarder et restaurer PostgreSQL, MySQL, MariaDB, Redis et MongoDB. Ce moteur n'a pas encore de sauvegarde gérée.",
     "backupNow": "Sauvegarder maintenant",
     "backupStarting": "Démarrage…",
     "policyTitle": "Politique de sauvegarde",

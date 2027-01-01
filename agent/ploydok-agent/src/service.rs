@@ -80,9 +80,9 @@ use ploydok_proto::agent::{
     ServiceCreateResponse, ServicePurgeRequest, ServicePurgeResponse, ServiceRemoveRequest,
     ServiceRemoveResponse, ServiceRollbackRequest, ServiceRollbackResponse, ServiceScaleRequest,
     ServiceScaleResponse, ServiceUpdateImageRequest, ServiceUpdateImageResponse,
-    SignAuditEntryRequest, SignAuditEntryResponse, StatsFrame, StorageUsage, SwarmEnsureSingleNodeRequest,
-    SwarmEnsureSingleNodeResponse, SwarmInfoRequest, SwarmInfoResponse, SwarmServiceSpec,
-    SwarmTaskSnapshot,
+    SignAuditEntryRequest, SignAuditEntryResponse, StatsFrame, StorageUsage,
+    SwarmEnsureSingleNodeRequest, SwarmEnsureSingleNodeResponse, SwarmInfoRequest,
+    SwarmInfoResponse, SwarmServiceSpec, SwarmTaskSnapshot,
 };
 
 use crate::audit::{audit, audit_with_client, client_identity_from_request};
@@ -2653,7 +2653,7 @@ impl Agent for AgentService {
         );
 
         // Validate kind
-        if !["postgres", "redis", "mongo"].contains(&kind.as_str()) {
+        if !db_transfer::supports_transfer(&kind) {
             audit_with_client(
                 "dump_database",
                 &container_id,
@@ -3251,7 +3251,7 @@ impl Agent for AgentService {
             "restore_database: starting"
         );
 
-        if !["postgres", "redis", "mongo"].contains(&kind.as_str()) {
+        if !db_transfer::supports_transfer(&kind) {
             return Err(Status::invalid_argument(format!(
                 "unsupported db kind: {kind}"
             )));

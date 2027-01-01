@@ -26,6 +26,7 @@ import {
 import { createPageHead } from "../../../../../lib/page-metadata"
 import { ShellPage } from "../../../../../components/layout/AppShell"
 import {
+  databaseKindSupportsBackup,
   useDatabase,
   useStartDatabase,
   useStopDatabase,
@@ -271,6 +272,7 @@ function DatabaseDetailPage(): React.JSX.Element {
   }
 
   const isExternal = db.management_mode === "external"
+  const backupSupported = databaseKindSupportsBackup(db.kind)
   const adminerSupported =
     !isExternal &&
     (db.kind === "postgres" || db.kind === "mysql" || db.kind === "mariadb")
@@ -605,6 +607,13 @@ function DatabaseDetailPage(): React.JSX.Element {
                 <AlertTitle>{t("detail.backupsExternalTitle")}</AlertTitle>
                 <AlertDescription>
                   {t("detail.backupsExternalBody")}
+                </AlertDescription>
+              </Alert>
+            ) : !backupSupported ? (
+              <Alert>
+                <AlertTitle>{t("detail.backupsUnsupportedTitle")}</AlertTitle>
+                <AlertDescription>
+                  {t("detail.backupsUnsupportedBody")}
                 </AlertDescription>
               </Alert>
             ) : (

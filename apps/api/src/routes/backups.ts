@@ -20,7 +20,10 @@ import { nanoid } from "nanoid"
 import { getAppForUser, insertAuditEntry } from "@ploydok/db/queries"
 import { S3EndpointSchema, tokenHasScope } from "@ploydok/shared"
 import { requireTotpVerified } from "../auth/second-factor"
-import { runBackupOnce } from "../databases/backup"
+import {
+  databaseKindSupportsBackup,
+  runBackupOnce,
+} from "../databases/backup"
 import { runVolumeBackupOnce } from "../backups/volume"
 import { runRestore } from "../databases/restore"
 import { eventBus } from "../worker/event-bus"
@@ -1098,6 +1101,18 @@ export function createBackupsRouter(db: Db): Hono<any, any, any> {
         404
       )
 
+    if (!databaseKindSupportsBackup(dbRow.kind)) {
+      return c.json(
+        {
+          error: {
+            code: "BACKUP_UNSUPPORTED",
+            message: "Backup is not supported for this database engine",
+          },
+        },
+        409
+      )
+    }
+
     const enabledConfig = await db
       .select({ id: backup_configs.id })
       .from(backup_configs)
@@ -1298,6 +1313,18 @@ export function createBackupsRouter(db: Db): Hono<any, any, any> {
           { error: { code: "NOT_FOUND", message: "Database not found" } },
           404
         )
+
+      if (!databaseKindSupportsBackup(dbRow.kind)) {
+        return c.json(
+          {
+            error: {
+              code: "BACKUP_UNSUPPORTED",
+              message: "Restore is not supported for this database engine",
+            },
+          },
+          409
+        )
+      }
 
       const body = await c.req.json().catch(() => null)
       const parsed = RestoreBody.safeParse(body)
