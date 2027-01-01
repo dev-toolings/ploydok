@@ -211,8 +211,7 @@
     "expired": "Authorization for this workspace expired. Published sites stay online.",
     "missing": "This connection does not include “{{feature}}” access.",
     "update": "Update at Cloudflare",
-    "add": "Add access",
-    "unavailable": "Records will appear when Ploydok can read your zones."
+    "add": "Add access"
   },
   "feature": {
     "dns": {
@@ -415,6 +414,9 @@
     "seconds": "{{ttl}} s"
   },
   "tunnelPanel": {
+    "description": "A tunnel connects your server to Cloudflare without opening an inbound port. Add a route to publish an application on your domain.",
+    "open": "Open in Cloudflare",
+    "tokenHint": "Already have a tunnel? Use its token to install the connector on this server.",
     "actions": "Actions for {{name}}",
     "follow": "Track connector installation"
   },
@@ -439,7 +441,6 @@
     "connection": "Workspace connection",
     "certificates": "Certificates",
     "addTunnels": "Enable tunnels",
-    "dnsUnavailable": "DNS records unavailable",
     "checkAgain": "Check again",
     "useToken": "Switch to the API token",
     "useTokenHint": "Keep this workspace connected with its saved token.",

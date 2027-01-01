@@ -20,11 +20,7 @@ import { Badge } from "@workspace/ui/components/badge"
 import { Switch } from "@workspace/ui/components/switch"
 import { Label } from "@workspace/ui/components/label"
 import { Skeleton } from "@workspace/ui/components/skeleton"
-import {
-  cloudflareMessage,
-  useCloudflareAction,
-  useDnsRecords,
-} from "../../lib/cloudflare"
+import { cloudflareMessage, useCloudflareAction } from "../../lib/cloudflare"
 import {
   Dialog,
   DialogContent,
@@ -36,6 +32,7 @@ import {
 import { DeleteDialog } from "../i18n/delete-dialog"
 import { usePendingAction } from "../../lib/hooks/use-pending-action"
 import { Choice, Problem, TextField } from "./Controls"
+import type { useDnsRecords } from "../../lib/cloudflare"
 import type {
   CloudflareDnsInput,
   CloudflareDnsRecord,
@@ -339,15 +336,16 @@ export function DnsPanel({
   org,
   zone,
   zones,
+  records,
   onZoneChange,
   refreshZones,
 }: DnsProps & {
   zones: Array<CloudflareZone>
+  records: ReturnType<typeof useDnsRecords>
   onZoneChange: (id: string) => void
   refreshZones: () => Promise<unknown>
 }) {
   const { t } = useTranslation(["cloudflare", "common"])
-  const records = useDnsRecords(org, zone.id)
   const [search, setSearch] = React.useState("")
   const [editor, setEditor] = React.useState<Editor | null>(null)
   const heading = React.useRef<HTMLHeadingElement>(null)

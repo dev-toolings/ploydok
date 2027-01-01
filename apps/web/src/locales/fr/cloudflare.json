@@ -211,8 +211,7 @@
     "expired": "L’autorisation de cet espace a expiré. Les sites publiés restent en ligne.",
     "missing": "Cette connexion n’inclut pas l’accès « {{feature}} ».",
     "update": "Mettre à jour chez Cloudflare",
-    "add": "Ajouter l’accès",
-    "unavailable": "Les enregistrements s’afficheront quand Ploydok pourra lire vos zones."
+    "add": "Ajouter l’accès"
   },
   "feature": {
     "dns": {
@@ -415,6 +414,9 @@
     "seconds": "{{ttl}} s"
   },
   "tunnelPanel": {
+    "description": "Un tunnel relie votre serveur à Cloudflare sans ouvrir de port entrant. Ajoutez une route pour publier une application sur votre domaine.",
+    "open": "Voir sur Cloudflare",
+    "tokenHint": "Vous avez déjà un tunnel ? Son jeton permet d’installer le connecteur sur ce serveur.",
     "actions": "Actions pour {{name}}",
     "follow": "Suivre l’installation du connecteur"
   },
@@ -439,7 +441,6 @@
     "connection": "Connexion de l’espace",
     "certificates": "Certificats",
     "addTunnels": "Activer les tunnels",
-    "dnsUnavailable": "Enregistrements DNS indisponibles",
     "checkAgain": "Vérifier à nouveau",
     "useToken": "Passer au jeton API",
     "useTokenHint": "Conservez l’accès de cet espace avec le jeton enregistré.",

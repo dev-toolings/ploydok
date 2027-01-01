@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router"
 import {
   RiAddLine,
   RiArrowDownSLine,
+  RiArrowRightUpLine,
   RiMoreLine,
   RiRefreshLine,
 } from "@remixicon/react"
@@ -25,11 +26,7 @@ import {
   CloudflareHostnameSchema,
   cloudflareZoneForHostname,
 } from "@ploydok/shared"
-import {
-  cloudflareMessage,
-  useCloudflareAction,
-  useTunnels,
-} from "../../lib/cloudflare"
+import { cloudflareMessage, useCloudflareAction } from "../../lib/cloudflare"
 import { ShellPanel } from "../layout/AppShell"
 import {
   Dialog,
@@ -42,7 +39,7 @@ import {
 import { DeleteDialog } from "../i18n/delete-dialog"
 import { CdnRemovalAlert } from "../domains/CdnRemovalAlert"
 import { Choice, Confirmation, Problem, TextField } from "./Controls"
-import { Row } from "./Section"
+import type { useTunnels } from "../../lib/cloudflare"
 import type {
   CloudflareTunnel,
   CloudflareTunnelList,
@@ -634,7 +631,9 @@ function TunnelRow({
   )
 }
 
-export function TunnelPanel(props: TunnelProps) {
+type TunnelPanelProps = TunnelProps & { data: ReturnType<typeof useTunnels> }
+
+export function TunnelPanel(props: TunnelPanelProps) {
   return (
     <AccountTunnels
       key={JSON.stringify([props.org, props.accountId])}
@@ -643,9 +642,8 @@ export function TunnelPanel(props: TunnelProps) {
   )
 }
 
-function AccountTunnels({ org, accountId, zones }: TunnelProps) {
+function AccountTunnels({ org, accountId, zones, data }: TunnelPanelProps) {
   const { t } = useTranslation(["cloudflare", "common"])
-  const data = useTunnels(org, accountId)
   const [action, setAction] = React.useState<TunnelAction | null>(null)
   const [serviceId, setServiceId] = React.useState<string>()
   const [refreshing, setRefreshing] = React.useState(false)
@@ -663,23 +661,16 @@ function AccountTunnels({ org, accountId, zones }: TunnelProps) {
       setRefreshing(false)
     }
   }
-  const manual = (
-    <Button
-      type="button"
-      variant={accountId ? "ghost" : "outline"}
-      className="h-auto min-h-11 max-w-full py-1 whitespace-normal sm:min-h-8"
-      onClick={(event) => open({ kind: "manual" }, event.currentTarget)}
-    >
-      {t("manual")}
-    </Button>
-  )
+  const dashboardUrl = accountId
+    ? `https://dash.cloudflare.com/${encodeURIComponent(accountId)}/tunnels`
+    : "https://dash.cloudflare.com/?to=/:account/tunnels"
   return (
     <ShellPanel className="space-y-3">
-      {accountId ? (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-medium">{t("tabs.tunnels")}</h2>
+      <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
+        <div className="min-w-0 flex-1 basis-80 space-y-1">
+          <div className="flex min-h-8 items-center gap-2">
+            <h2 className="text-sm font-medium">{t("tabs.tunnels")}</h2>
+            {accountId && (
               <Button
                 type="button"
                 variant="ghost"
@@ -692,7 +683,20 @@ function AccountTunnels({ org, accountId, zones }: TunnelProps) {
               >
                 <RiRefreshLine aria-hidden="true" />
               </Button>
-            </div>
+            )}
+          </div>
+          <p className="max-w-2xl text-[13px] leading-5 text-pretty text-muted-foreground">
+            {t("tunnelPanel.description")}
+          </p>
+        </div>
+        <div className="ml-auto flex max-w-full flex-wrap justify-end gap-2">
+          <Button asChild variant="outline" className="max-sm:min-h-11">
+            <a href={dashboardUrl} target="_blank" rel="noopener noreferrer">
+              {t("tunnelPanel.open")}
+              <RiArrowRightUpLine aria-hidden="true" />
+            </a>
+          </Button>
+          {accountId && (
             <Button
               ref={create}
               type="button"
@@ -702,38 +706,47 @@ function AccountTunnels({ org, accountId, zones }: TunnelProps) {
               <RiAddLine aria-hidden="true" />
               {t("tunnelAction.new")}
             </Button>
-          </div>
-          {data.isLoading ? (
-            <Skeleton aria-busy="true" className="h-32" />
-          ) : data.error ? (
-            <Problem
-              error={data.error}
-              retry={() => void refresh()}
-              busy={refreshing}
-            />
-          ) : !data.data?.tunnels.length ? (
-            <p className="rounded-xl bg-panel-inset p-6 text-center text-sm text-muted-foreground">
-              {t("noTunnels")}
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {data.data.tunnels.map((tunnel) => (
-                <TunnelRow
-                  key={tunnel.id}
-                  org={org}
-                  tunnel={tunnel}
-                  open={open}
-                />
-              ))}
-            </div>
           )}
-          {manual}
-        </>
-      ) : (
-        <Row label={t("welcome.tunnel")} hint={t("welcome.tunnelHint")}>
-          {manual}
-        </Row>
-      )}
+        </div>
+      </div>
+      {accountId &&
+        (data.isLoading ? (
+          <Skeleton aria-busy="true" className="h-32" />
+        ) : data.error ? (
+          <Problem
+            error={data.error}
+            retry={() => void refresh()}
+            busy={refreshing}
+          />
+        ) : !data.data?.tunnels.length ? (
+          <p className="rounded-xl bg-panel-inset p-6 text-center text-sm text-muted-foreground">
+            {t("noTunnels")}
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {data.data.tunnels.map((tunnel) => (
+              <TunnelRow
+                key={tunnel.id}
+                org={org}
+                tunnel={tunnel}
+                open={open}
+              />
+            ))}
+          </div>
+        ))}
+      <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
+        <p className="min-w-0 flex-1 basis-64 text-[13px] leading-5 text-pretty text-muted-foreground">
+          {t("tunnelPanel.tokenHint")}
+        </p>
+        <Button
+          type="button"
+          variant={accountId ? "ghost" : "outline"}
+          className="h-auto min-h-11 max-w-full py-1 whitespace-normal sm:min-h-8"
+          onClick={(event) => open({ kind: "manual" }, event.currentTarget)}
+        >
+          {t("manual")}
+        </Button>
+      </div>
       {serviceId && <InstallationLink org={org} serviceId={serviceId} />}
       {action && (
         <TunnelDialog

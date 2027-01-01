@@ -16,6 +16,7 @@ import { invalidateGetCache, resetCsrfToken } from "../../../lib/api"
 import {
   requestCloudflareAccess,
   takeCloudflareReturn,
+  useDnsRecords,
 } from "../../../lib/cloudflare"
 import type { CloudflareDnsRecord, CloudflareZone } from "@ploydok/shared"
 
@@ -53,6 +54,24 @@ function intercept(response: object) {
   return calls
 }
 
+function DnsFixture({
+  refreshZones,
+}: {
+  refreshZones: () => Promise<unknown>
+}) {
+  const records = useDnsRecords("dev", zone.id)
+  return (
+    <DnsPanel
+      org="dev"
+      zone={zone}
+      records={records}
+      zones={[zone]}
+      onZoneChange={() => undefined}
+      refreshZones={refreshZones}
+    />
+  )
+}
+
 function renderDns(refreshZones = () => Promise.resolve({ error: null })) {
   const client = new QueryClient({
     defaultOptions: { queries: { staleTime: Infinity } },
@@ -60,13 +79,7 @@ function renderDns(refreshZones = () => Promise.resolve({ error: null })) {
   client.setQueryData(["cloudflare", "dev", "records", zone.id], [mx])
   return render(
     <QueryClientProvider client={client}>
-      <DnsPanel
-        org="dev"
-        zone={zone}
-        zones={[zone]}
-        onZoneChange={() => undefined}
-        refreshZones={refreshZones}
-      />
+      <DnsFixture refreshZones={refreshZones} />
     </QueryClientProvider>
   )
 }
@@ -194,7 +207,6 @@ describe("Cloudflare workspace", () => {
             org="dev"
             zones={[zone]}
             open
-            refused={false}
             returnTo="applications"
             onOpenChange={() => undefined}
             onReturnFocus={() => undefined}
