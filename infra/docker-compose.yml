@@ -17,6 +17,7 @@ networks:
 
 volumes:
   registry-data:
+  buildkit-state:
   postgres-data:
   redis-data:
   caddy-data:
@@ -90,6 +91,27 @@ services:
       timeout: 5s
       retries: 3
       start_period: 5s
+    networks:
+      - ploydok
+
+  # Dev only, hence privileged: production runs the rootless image. The version
+  # follows installer/templates/docker-compose.yml.
+  buildkitd:
+    image: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+    container_name: ploydok-buildkitd
+    privileged: true
+    labels:
+      ploydok.kind: infra
+      ploydok.service: buildkitd
+    volumes:
+      - buildkit-state:/var/lib/buildkit
+      - ./buildkit/buildkitd.toml:/etc/buildkit/buildkitd.toml:ro
+    healthcheck:
+      test: ["CMD", "buildctl", "debug", "workers"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - ploydok
 

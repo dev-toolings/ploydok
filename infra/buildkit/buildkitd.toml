@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # BuildKit daemon config, dev only.
-# Loaded by the `ploydok-dev` Docker buildx builder that `make infra-up`
-# creates (driver docker-container, network=ploydok_ploydok). It declares the local dev
-# registry as insecure (plain HTTP, no TLS) so builds can push to it.
-# `registry:5000` resolves because the builder joins the compose network.
+# Mounted by the `buildkitd` service of infra/docker-compose.yml, which the
+# `ploydok-dev` buildx builder points at. It declares the local dev registry as
+# insecure (plain HTTP, no TLS) so builds can push to it. `registry:5000`
+# resolves on the compose network.
 
 # Snapshotter: kernel-native overlayfs, no fuse needed. Override with
 # `snapshotter = "native"` on kernels older than 5.13.

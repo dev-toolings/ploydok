@@ -15,7 +15,8 @@ const ENV_FILE = join(ROOT, "apps/api/.env.local")
 const API_SRC = join(ROOT, "apps/api/src")
 const TEST_DB_NAME = "ploydok_test"
 const TEST_REDIS_DB = "15"
-const MARKER = "PLOYDOK_TEST_PG_URL"
+// Also matches suites that import TEST_PG_URL from test/db-helpers.
+const MARKER = "TEST_PG_URL"
 
 function fail(message: string): never {
   console.error(`[test-pg] ${message}`)
