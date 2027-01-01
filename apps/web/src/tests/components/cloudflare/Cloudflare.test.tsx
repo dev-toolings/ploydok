@@ -215,7 +215,11 @@ describe("Cloudflare workspace", () => {
               method: "oauth",
               accountId: null,
               hasApiToken: true,
-              client: { configured: true, canManage: true },
+              client: {
+                configured: true,
+                canManage: true,
+                redirectUri: "http://localhost:5173/cloudflare/callback",
+              },
               oauth: {
                 status: "active",
                 features: ["dns"],

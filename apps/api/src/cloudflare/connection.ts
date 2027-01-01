@@ -26,6 +26,7 @@ import {
   type CloudflareFetch,
 } from "./client"
 import {
+  cloudflareRedirectUri,
   encryptTokens,
   exchangeCode,
   getGrant,
@@ -139,7 +140,11 @@ export async function describeConnection(
           refreshedAt: granted.grant.refreshed_at.toISOString(),
         }
       : null,
-    client: { configured: !!client, canManage },
+    client: {
+      configured: !!client,
+      canManage,
+      redirectUri: cloudflareRedirectUri(),
+    },
   }
 }
 

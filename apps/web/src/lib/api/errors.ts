@@ -59,7 +59,8 @@ export class ApiError extends Error {
      * champ fautif au lieu de n'afficher qu'un bandeau global.
      */
     public fields?: Record<string, string>,
-    public request?: ApiRequestContext
+    public request?: ApiRequestContext,
+    public redirectUri?: string
   ) {
     super(message)
     this.name = "ApiError"

@@ -139,7 +139,7 @@ export function ConnectWelcome({
           }}
         >
           <DialogContent
-            className="max-h-[94dvh] grid-cols-1 grid-rows-[auto_minmax(0,1fr)] sm:max-w-lg max-sm:[&>[data-slot=dialog-close]]:size-11"
+            className="max-h-[94dvh] grid-cols-1 grid-rows-[auto_minmax(0,1fr)] sm:max-w-xl max-sm:[&>[data-slot=dialog-close]]:size-11"
             onCloseAutoFocus={(event) => {
               event.preventDefault()
               const trigger = open === "token" ? token : authorize

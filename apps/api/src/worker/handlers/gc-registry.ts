@@ -277,34 +277,33 @@ export async function runRegistryGc(opts: GcOptions): Promise<GcResult> {
       if (!isProtected) return 0
       let deleted = 0
       for (const item of extras) {
-        const label = `${repo}:${item.tags.join(",")} (${item.digest})`
         if (isProtected(item)) {
-          // eslint-disable-next-line no-console
-          console.log(`[gc-registry] skipped protected ${label}`)
+          log.debug(
+            { repo, digest: item.digest, tags: item.tags },
+            "skipped protected image"
+          )
           continue
         }
         try {
           await fence()
           await rc.deleteDigest(repo, item.digest)
           deleted++
-          // eslint-disable-next-line no-console
-          console.log(`[gc-registry] deleted ${label}`)
+          log.info(
+            { repo, digest: item.digest, tags: item.tags },
+            "deleted image"
+          )
         } catch (err) {
           if (err instanceof GateLostError) throw err
           // The other images can still go. The job reports the failure.
           deleteFailures++
-          // eslint-disable-next-line no-console
-          console.warn(`[gc-registry] failed to delete ${label}:`, err)
+          log.warn({ err, repo, digest: item.digest }, "failed to delete image")
         }
       }
       return deleted
     })
   }
 
-  // eslint-disable-next-line no-console
-  console.log(
-    `[gc-registry] manifests pass — scanned ${reposScanned} repos, deleted ${tagsDeleted} tags`
-  )
+  log.info({ reposScanned, tagsDeleted }, "manifests pass")
 
   let blobReclaim: GcResult["blobReclaim"]
   // The daily global sweep must also reclaim blobs orphaned by app deletion,
@@ -492,9 +491,9 @@ export async function runAggressiveDiskGuard(
   const pct = await rc.diskUsagePct()
   if (pct < thresholdPct) return null
 
-  // eslint-disable-next-line no-console
-  console.warn(
-    `[gc-registry] disk pressure ${pct}% >= ${thresholdPct}% — aggressive sweep keep=${keepPerRepoUnderPressure}`
+  log.warn(
+    { pct, thresholdPct, keepPerRepo: keepPerRepoUnderPressure },
+    "disk pressure aggressive sweep"
   )
 
   return runExclusiveRegistryGc(
@@ -630,19 +629,14 @@ export function startRegistryGcCron(opts: StartGcCronOptions): void {
             .then((r: (typeof system_jobs.$inferSelect)[]) => r[0]!),
         buildPayload: (row) => ({ jobId: row.id }),
       })
-      // eslint-disable-next-line no-console
-      console.log("[gc-registry] cron tick enqueued", { jobId })
+      log.info({ jobId }, "cron tick enqueued")
     } catch (err) {
-      // eslint-disable-next-line no-console
-      console.error("[gc-registry] cron tick error:", err)
+      log.error({ err }, "cron tick error")
     }
   }
 
   const delay = msUntilNextUtcHour(hourUtc)
-  // eslint-disable-next-line no-console
-  console.log(
-    `[gc-registry] cron scheduled — first run in ${Math.round(delay / 60_000)} min (at ${hourUtc}:00 UTC)`
-  )
+  log.info({ delayMin: Math.round(delay / 60_000), hourUtc }, "cron scheduled")
 
   _cronTimer = setTimeout(() => {
     void tick()

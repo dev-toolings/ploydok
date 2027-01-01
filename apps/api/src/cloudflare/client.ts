@@ -38,7 +38,8 @@ interface CfZone {
 export class CloudflareError extends Error {
   constructor(
     readonly code: string,
-    readonly status: 400 | 403 | 404 | 409 | 429 | 502 = 400
+    readonly status: 400 | 403 | 404 | 409 | 429 | 502 = 400,
+    readonly redirectUri?: string
   ) {
     super(code)
   }
@@ -458,5 +459,4 @@ export class CloudflareClient {
     for (let i = 0; i < files.length; i += 30)
       await send({ files: files.slice(i, i + 30) })
   }
-
 }

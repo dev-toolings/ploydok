@@ -195,7 +195,7 @@ function RenewAccess({
       <DialogTrigger asChild>
         <Button type="button">{label}</Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[90dvh] grid-cols-1 grid-rows-[auto_minmax(0,1fr)]">
+      <DialogContent className="max-h-[90dvh] grid-cols-1 grid-rows-[auto_minmax(0,1fr)] sm:max-w-xl">
         <DialogHeader className="pr-10">
           <DialogTitle>{label}</DialogTitle>
           <DialogDescription>

@@ -25,7 +25,15 @@ export function cloudflareMessage(error: unknown): string {
         ? error
         : ""
   const id = "cloudflare:errors." + code
-  return i18n.t(i18n.exists(id) ? id : "cloudflare:errors.CF_UNAVAILABLE")
+  const redirect =
+    error instanceof ApiError && error.redirectUri
+      ? error.redirectUri
+      : typeof window !== "undefined"
+        ? new URL("/cloudflare/callback", window.location.origin).toString()
+        : ""
+  return i18n.t(i18n.exists(id) ? id : "cloudflare:errors.CF_UNAVAILABLE", {
+    redirect,
+  })
 }
 
 export function useCloudflareConnection(org: string, enabled = true) {

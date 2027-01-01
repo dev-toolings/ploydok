@@ -35,6 +35,7 @@ import {
 import {
   getOAuthClientRow,
   redisAuthorizationStore,
+  cloudflareRedirectUri,
   startAuthorization,
   type AuthorizationStore,
 } from "../cloudflare/oauth"
@@ -55,7 +56,13 @@ const log = childLogger("cloudflare")
 export function cloudflareErrorResponse(error: Error, c: Context) {
   if (error instanceof CloudflareError) {
     return c.json(
-      { error: { code: error.code, message: error.code } },
+      {
+        error: {
+          code: error.code,
+          message: error.code,
+          ...(error.redirectUri ? { redirectUri: error.redirectUri } : {}),
+        },
+      },
       error.status
     )
   }
@@ -124,11 +131,17 @@ export function createCloudflareRouter(
     const client = await getOAuthClientRow(db)
     if (!client) throw new CloudflareError("CF_OAUTH_NOT_CONFIGURED", 409)
     const user = c.get("user")
+    const redirectUri = cloudflareRedirectUri()
     const url = await startAuthorization(
       { id: client.client_id },
       options.store ?? redisAuthorizationStore,
       { userId: user.id, sessionId: user.session_id, orgId: c.get("org_id") },
-      features
+      features,
+      fetchFn
+    )
+    log.info(
+      { orgId: c.get("org_id"), redirectUri, features },
+      "cloudflare oauth start"
     )
     return c.json({ url })
   })

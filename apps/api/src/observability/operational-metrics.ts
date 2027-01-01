@@ -4,6 +4,7 @@ import { readFile, stat } from "node:fs/promises"
 import type { Db } from "@ploydok/db"
 import type { HostStatsResponse } from "@ploydok/agent-proto"
 import { getSharedAgent } from "../debug/singletons"
+import { childLogger } from "../logger"
 import { buildHealthReport } from "./health"
 import { counter, gauge } from "./metrics"
 import type { HealthReport } from "./health"
@@ -15,6 +16,8 @@ import {
   timestampSeconds,
   type BackupFreshnessRow,
 } from "../backups/freshness"
+
+const log = childLogger("operational-metrics")
 
 interface OperationalCounts extends Record<string, unknown> {
   deployments_total_15m: string | number
@@ -360,7 +363,7 @@ export async function collectOperationalMetrics(
       number(row.certificates_expiring_1d)
     )
   } catch (error) {
-    console.error("[operational-metrics] SQL collection failed", error)
+    log.error({ err: error }, "SQL collection failed")
     failed = true
   }
 
@@ -377,7 +380,7 @@ export async function collectOperationalMetrics(
       }).length
     )
   } catch (error) {
-    console.error("[operational-metrics] backup freshness collection failed", error)
+    log.error({ err: error }, "backup freshness collection failed")
     failed = true
   }
 
@@ -393,7 +396,7 @@ export async function collectOperationalMetrics(
       stamps.lastFailureTimestampSeconds
     )
   } catch (error) {
-    console.error("[operational-metrics] backup stamp collection failed", error)
+    log.error({ err: error }, "backup stamp collection failed")
     failed = true
     controlPlaneBackupConfigured.set(undefined, 0)
     controlPlaneBackupLastSuccess.set(undefined, 0)
@@ -421,7 +424,7 @@ export async function collectOperationalMetrics(
       failed = true
     }
   } catch (error) {
-    console.error("[operational-metrics] agent host stats collection failed", error)
+    log.error({ err: error }, "agent host stats collection failed")
     failed = true
     agentUp.set(undefined, 0)
   }
@@ -432,7 +435,7 @@ export async function collectOperationalMetrics(
       componentReady.set({ component }, state.status === "ok" ? 1 : 0)
     }
   } catch (error) {
-    console.error("[operational-metrics] readiness collection failed", error)
+    log.error({ err: error }, "readiness collection failed")
     failed = true
     for (const component of ["db", "agent", "caddy", "ingress"]) {
       componentReady.set({ component }, 0)

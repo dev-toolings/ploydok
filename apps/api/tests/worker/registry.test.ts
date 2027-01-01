@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * Unit tests for the registry client.
+ *
+ * All HTTP calls are intercepted via a global `fetch` mock so no real registry
+ * is required. We test listTags, getManifest, deleteDigest, and
+ * diskGuard.
+ */
+import { describe, it, expect, beforeEach, afterEach, spyOn, mock } from "bun:test";
+
+// ---------------------------------------------------------------------------
+// fetch mock helpers
+// ---------------------------------------------------------------------------
+
+function makeResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      ...headers,
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// listTags
+// ---------------------------------------------------------------------------
+
+describe("listTags", () => {
+  let fetchSpy: ReturnType<typeof spyOn>;
+
+  afterEach(() => {
+    fetchSpy?.mockRestore?.();
+    mock.restore();
+  });
+
+  it("returns tags array on 200", async () => {
+    fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+      makeResponse({ name: "myapp", tags: ["v1", "v2", "latest"] }),
+    );
+
+    const { listTags } = await import("../../src/worker/registry");
+    const tags = await listTags("myapp");
+
+    expect(tags).toEqual(["v1", "v2", "latest"]);
+  });
+
+  it("returns [] on 404 (repo not found)", async () => {
+    fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+      makeResponse({ errors: [] }, 404),
+    );
+
+    const { listTags } = await import("../../src/worker/registry");
+    const tags = await listTags("nonexistent");
+
+    expect(tags).toEqual([]);
+  });
+
+  it("throws on unexpected status", async () => {
+    fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+      makeResponse({ errors: ["internal error"] }, 500),
+    );
+
+    const { listTags } = await import("../../src/worker/registry");
+
+    await expect(listTags("myapp")).rejects.toThrow(/500/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// getManifest
+// ---------------------------------------------------------------------------
+
+describe("getManifest", () => {
+  let fetchSpy: ReturnType<typeof spyOn>;
+
+  afterEach(() => {
+    fetchSpy?.mockRestore?.();
+    mock.restore();
+  });
+
+  it("returns manifest with digest from header on 200", async () => {
+    const manifestBody = {
+      schemaVersion: 2,
+      mediaType: "application/vnd.docker.distribution.manifest.v2+json",
+    };
+
+    fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+      makeResponse(manifestBody, 200, {
+        "Docker-Content-Digest": "sha256:abc123abc123abc123abc123abc123abc123abc123abc123abc123abc123abcd",
+      }),
+    );
+
+    const { getManifest } = await import("../../src/worker/registry");
+    const m = await getManifest("myapp", "latest");
+
+    expect(m).not.toBeNull();
+    expect(m?.digest).toBe("sha256:abc123abc123abc123abc123abc123abc123abc123abc123abc123abc123abcd");
+    expect(m?.schemaVersion).toBe(2);
+  });
+
+  it("returns null on 404", async () => {
+    fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+      makeResponse({}, 404),
+    );
+
+    const { getManifest } = await import("../../src/worker/registry");
+    const m = await getManifest("myapp", "nonexistent");
+
+    expect(m).toBeNull();
+  });
+
+  it("throws on 500", async () => {
+    fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+      makeResponse({}, 500),
+    );
+
+    const { getManifest } = await import("../../src/worker/registry");
+
+    await expect(getManifest("myapp", "latest")).rejects.toThrow(/500/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// deleteDigest
+// ---------------------------------------------------------------------------
+
+describe("deleteDigest", () => {
+  let fetchSpy: ReturnType<typeof spyOn>;
+
+  afterEach(() => {
+    fetchSpy?.mockRestore?.();
+    mock.restore();
+  });
+
+  it("succeeds on 202 (accepted by registry)", async () => {
+    fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(null, { status: 202 }),
+    );
+
+    const { deleteDigest } = await import("../../src/worker/registry");
+
+    // Should not throw.
+    await expect(
+      deleteDigest("myapp", "sha256:deadbeef"),
+    ).resolves.toBeUndefined();
+  });
+
+  it("no-ops silently on 404", async () => {
+    fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(null, { status: 404 }),
+    );
+
+    const { deleteDigest } = await import("../../src/worker/registry");
+
+    await expect(
+      deleteDigest("myapp", "sha256:doesnotexist"),
+    ).resolves.toBeUndefined();
+  });
+
+  it("throws on unexpected error", async () => {
+    fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+      makeResponse({ error: "not allowed" }, 403),
+    );
+
+    const { deleteDigest } = await import("../../src/worker/registry");
+
+    await expect(
+      deleteDigest("myapp", "sha256:abc"),
+    ).rejects.toThrow(/403/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// diskGuard
+// ---------------------------------------------------------------------------
+
+describe("diskGuard", () => {
+  afterEach(() => mock.restore());
+
+  const GB = 1e9;
+  async function guard(stats: { used: number; total: number; error?: string }) {
+    const singletons = await import("../../src/debug/singletons");
+    spyOn(singletons, "getSharedAgent").mockReturnValue({
+      hostStats: async () => ({
+        diskUsedBytes: stats.used,
+        diskTotalBytes: stats.total,
+        error: stats.error ?? "",
+      }),
+    } as unknown as ReturnType<typeof singletons.getSharedAgent>);
+    const { diskGuard } = await import("../../src/worker/registry");
+    return diskGuard(80);
+  }
+
+  it("follows the host disk, whatever its size", async () => {
+    await expect(guard({ used: 30 * GB, total: 40 * GB })).resolves.toBeUndefined();
+    await expect(guard({ used: 34 * GB, total: 40 * GB })).rejects.toThrow(/85%.*above threshold/);
+    await expect(guard({ used: 34 * GB, total: 100 * GB })).resolves.toBeUndefined();
+  });
+
+  it("refuses to treat an unknown disk as an empty one", async () => {
+    await expect(guard({ used: 0, total: 0, error: "disk:ENOENT" })).rejects.toThrow(
+      /disk usage unavailable: disk:ENOENT/,
+    );
+  });
+});
+
+describe("deleteRepository", () => {
+  afterEach(() => mock.restore());
+
+  it("deletes all manifests including latest and undated tags once per digest", async () => {
+    const digest = `sha256:${"a".repeat(64)}`;
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+      url,
+      init
+    ) => {
+      if (String(url).includes("tags/list"))
+        return makeResponse({ tags: ["latest", "old"] });
+      if (init?.method === "DELETE") return makeResponse({}, 202);
+      return makeResponse({ schemaVersion: 2 }, 200, {
+        "Docker-Content-Digest": digest,
+      });
+    }) as typeof fetch);
+    const { deleteRepository } = await import("../../src/worker/registry");
+    expect(await deleteRepository("app-demo")).toEqual({
+      tagsDeleted: 2,
+      errors: [],
+    });
+    const deletes = fetchSpy.mock.calls.filter(
+      ([, init]) => init?.method === "DELETE"
+    );
+    expect(deletes).toHaveLength(1);
+    expect(String(deletes[0]?.[0])).toEndWith(
+      `/v2/app-demo/manifests/${digest}`
+    );
+    expect(
+      fetchSpy.mock.calls.every(([url]) =>
+        String(url).includes("/v2/app-demo/")
+      )
+    ).toBeTrue();
+  });
+
+  it("reports unresolved digests and DELETE failures and still deletes other manifests", async () => {
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+      url,
+      init
+    ) => {
+      const target = String(url);
+      if (target.includes("tags/list"))
+        return makeResponse({ tags: ["missing-digest", "blocked", "good"] });
+      if (init?.method === "DELETE")
+        return makeResponse({}, target.endsWith("b".repeat(64)) ? 405 : 202);
+      const tag = target.split("/").at(-1);
+      return makeResponse(
+        { schemaVersion: 2 },
+        200,
+        tag === "missing-digest"
+          ? {}
+          : {
+              "Docker-Content-Digest": `sha256:${(tag === "blocked" ? "b" : "c").repeat(64)}`,
+            }
+      );
+    }) as typeof fetch);
+    const { deleteRepository } = await import("../../src/worker/registry");
+    const result = await deleteRepository("app-demo");
+    expect(result.tagsDeleted).toBe(1);
+    expect(result.errors).toHaveLength(2);
+    expect(result.errors.join(";")).toContain(
+      "missing or invalid Docker-Content-Digest"
+    );
+    expect(result.errors.join(";")).toContain("405");
+    expect(
+      fetchSpy.mock.calls.filter(([, init]) => init?.method === "DELETE")
+    ).toHaveLength(2);
+  });
+
+  it("follows registry tag pagination", async () => {
+    const fetchSpy = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        makeResponse({ tags: ["a"] }, 200, {
+          Link: '</v2/app-demo/tags/list?n=1&last=a>; rel="next"',
+        })
+      )
+      .mockResolvedValueOnce(makeResponse({ tags: ["b"] }));
+    const { listTags } = await import("../../src/worker/registry");
+    expect(await listTags("app-demo")).toEqual(["a", "b"]);
+    expect(String(fetchSpy.mock.calls[1]?.[0])).toEndWith(
+      "/v2/app-demo/tags/list?n=1&last=a"
+    );
+  });
+});

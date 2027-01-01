@@ -2910,9 +2910,9 @@ export function createAppsRouter(db: Db): Hono {
         })
       } catch (err) {
         // Archive corrupt — fall through to filesystem fallback.
-        console.warn(
-          `decompressLog failed for buildId=${buildId}:`,
-          err instanceof Error ? err.message : err
+        childLogger("apps-build-log").warn(
+          { err, buildId },
+          "decompressLog failed"
         )
       }
     }
