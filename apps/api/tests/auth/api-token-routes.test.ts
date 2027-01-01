@@ -133,7 +133,7 @@ describe("API token access to the routes", () => {
     ["POST", "/orgs/x/scheduled-jobs"],
     ["POST", "/orgs/x/scheduled-jobs/x/run"],
     ["POST", "/orgs/x/members/invite"],
-    ["GET", "/orgs/x/shared-env/x/env/reveal/KEY"],
+    ["POST", "/apps/x/secrets"],
   ])("refuses a read-only token on %s %s", async (method, path) => {
     expect(await callWithToken(method, path, ["apps:read"])).toEqual({
       status: 403,

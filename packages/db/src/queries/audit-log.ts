@@ -3,10 +3,13 @@ import { createHash } from "node:crypto"
 import { desc, eq, inArray, is, isNotNull, sql } from "drizzle-orm"
 import { PgTransaction } from "drizzle-orm/pg-core"
 import {
+  api_tokens,
   apps,
   audit_anchors,
   audit_log,
   databases,
+  org_github_installations,
+  provider_installations,
   services,
 } from "../schema"
 import type { Db } from "../client"
@@ -99,6 +102,54 @@ async function resolveOrgIds(
       .where(inArray(table.id, [...new Set(ids)]))
     for (const row of rows) orgByTarget.set(`${type}:${row.id}`, row.org_id)
   }
+
+  const tokenIds = entries
+    .filter((e) => e.org_id === undefined && e.target_type === "api_token")
+    .map((e) => e.target_id)
+  if (tokenIds.length > 0) {
+    const rows = await tx
+      .select({ id: api_tokens.id, org_id: api_tokens.org_id })
+      .from(api_tokens)
+      .where(inArray(api_tokens.id, [...new Set(tokenIds)]))
+    for (const row of rows) {
+      if (row.org_id) orgByTarget.set(`api_token:${row.id}`, row.org_id)
+    }
+  }
+
+  const githubAppIds = entries
+    .filter((e) => e.org_id === undefined && e.target_type === "github_app")
+    .map((e) => e.target_id)
+  if (githubAppIds.length > 0) {
+    const rows = await tx
+      .select({
+        app_id: provider_installations.github_app_id,
+        org_id: org_github_installations.org_id,
+      })
+      .from(org_github_installations)
+      .innerJoin(
+        provider_installations,
+        eq(
+          provider_installations.id,
+          org_github_installations.installation_id
+        )
+      )
+      .where(
+        inArray(provider_installations.github_app_id, [...new Set(githubAppIds)])
+      )
+    const orgsByApp = new Map<string, Set<string>>()
+    for (const row of rows) {
+      if (!row.app_id) continue
+      const orgs = orgsByApp.get(row.app_id) ?? new Set<string>()
+      orgs.add(row.org_id)
+      orgsByApp.set(row.app_id, orgs)
+    }
+    for (const [appId, orgs] of orgsByApp) {
+      if (orgs.size === 1) {
+        orgByTarget.set(`github_app:${appId}`, [...orgs][0]!)
+      }
+    }
+  }
+
   return entries.map((e) => {
     if (e.org_id !== undefined) return e.org_id || null
     if (e.target_type === "organization") return e.target_id

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { and, eq, lte, inArray } from "drizzle-orm"
+import { and, eq, lte, inArray, ne } from "drizzle-orm"
 import type { Db } from "../client"
 import {
   preview_deployments,
@@ -98,8 +98,18 @@ export async function listPreviewDeploymentsForApp(
     )
 }
 
+const LIVE_PREVIEW_STATUSES = [
+  "pending",
+  "building",
+  "running",
+  "tearing_down",
+  "failed",
+] as const
+
 /**
- * List all expired preview deployments (expires_at < now).
+ * List expired preview deployments that still occupy a row the cleanup
+ * job can tear down: running, stuck teardown, failed, and stale
+ * pending/building builds.
  */
 export async function listExpiredPreviews(
   db: Db
@@ -111,7 +121,28 @@ export async function listExpiredPreviews(
     .where(
       and(
         lte(preview_deployments.expires_at, now),
-        inArray(preview_deployments.status, ["running", "tearing_down"])
+        inArray(preview_deployments.status, [...LIVE_PREVIEW_STATUSES])
+      )
+    )
+}
+
+/**
+ * Recalculate expires_at for previews that are still live after the app
+ * TTL changes. Torn-down rows keep their previous expiry.
+ */
+export async function refreshLivePreviewExpiries(
+  db: Db,
+  appId: string,
+  ttlDays: number
+): Promise<void> {
+  const expiresAt = new Date(Date.now() + ttlDays * 24 * 60 * 60 * 1000)
+  await db
+    .update(preview_deployments)
+    .set({ expires_at: expiresAt, updated_at: new Date() })
+    .where(
+      and(
+        eq(preview_deployments.app_id, appId),
+        ne(preview_deployments.status, "torn_down")
       )
     )
 }

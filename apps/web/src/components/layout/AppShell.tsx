@@ -23,7 +23,6 @@ import {
   RiHardDriveLine,
   RiHistoryLine,
   RiKey2Line,
-  RiKeyLine,
   RiLoader4Line,
   RiLogoutBoxRLine,
   RiMenuLine,
@@ -195,16 +194,9 @@ const platformNav: Array<NavItem> = [
     ownerOnly: true,
   },
   {
-    id: "sharedEnv",
-    icon: RiKeyLine,
-    comingSoon: true,
-    tooltipKey: "nav.sharedEnvTooltip",
-  },
-  {
     id: "eventWebhooks",
     icon: RiSendPlane2Line,
-    comingSoon: true,
-    tooltipKey: "nav.eventWebhooksTooltip",
+    orgPathSuffix: "event-webhooks",
   },
   {
     id: "tags",
