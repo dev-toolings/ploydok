@@ -10,6 +10,7 @@ import {
 import { getProjectEnv } from "@ploydok/db/queries"
 import type { Db } from "@ploydok/db"
 import { decryptSecret } from "./crypto"
+import { decryptEnvVarValue } from "./env-var-value"
 import { FatalDeployError } from "../worker/errors"
 import { normalizeLinkedDatabaseConnectionString } from "../databases/connection-strings"
 
@@ -50,11 +51,23 @@ async function fetchEnvVars(
 ): Promise<Record<string, string>> {
   try {
     const rows = await db
-      .select({ key: env_vars.key, value: env_vars.value })
+      .select({
+        key: env_vars.key,
+        value: env_vars.value,
+        value_enc: env_vars.value_enc,
+        value_nonce: env_vars.value_nonce,
+      })
       .from(env_vars)
       .where(eq(env_vars.app_id, appId))
-    return Object.fromEntries(rows.map((r) => [r.key, r.value]))
-  } catch {
+    const entries = await Promise.all(
+      rows.map(
+        async (row) =>
+          [row.key, await decryptEnvVarValue(row, { fatal: true })] as const
+      )
+    )
+    return Object.fromEntries(entries)
+  } catch (err) {
+    if (err instanceof FatalDeployError) throw err
     return {}
   }
 }

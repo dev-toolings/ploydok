@@ -206,11 +206,14 @@ describe.skipIf(!TEST_PG_URL)("framework env guardrails with database", () => {
   it("repairs an existing empty Laravel APP_KEY env var", async () => {
     const { db, appId, projectId } = await createAppFixture()
     const envId = nanoid()
+    const empty = await encryptSecret("")
     await db.insert(env_vars).values({
       id: envId,
       app_id: appId,
       key: "APP_KEY",
-      value: "",
+      value: null,
+      value_enc: empty.enc,
+      value_nonce: empty.nonce,
       secret: true,
     })
 
@@ -222,10 +225,10 @@ describe.skipIf(!TEST_PG_URL)("framework env guardrails with database", () => {
     })
 
     expect(result.repaired).toContain("APP_KEY")
-    const [row] = await db
-      .select()
-      .from(env_vars)
-      .where(eq(env_vars.id, envId))
-    expect(row!.value).toMatch(/^base64:[A-Za-z0-9+/]+=*$/)
+    const [row] = await db.select().from(env_vars).where(eq(env_vars.id, envId))
+    expect(row!.value).toBeNull()
+    expect(await decryptSecret(row!.value_enc!, row!.value_nonce!)).toMatch(
+      /^base64:[A-Za-z0-9+/]+=*$/
+    )
   })
 })

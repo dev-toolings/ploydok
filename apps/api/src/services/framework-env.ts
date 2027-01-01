@@ -7,6 +7,7 @@ import type { Db } from "@ploydok/db"
 import type { StackClassification } from "@ploydok/shared"
 import { frameworkGuardrailDefaults } from "@ploydok/shared"
 import { decryptSecret, encryptSecret } from "../secrets/crypto"
+import { decryptEnvVarValue } from "../secrets/env-var-value"
 
 export function generateLaravelAppKey(): string {
   return `base64:${randomBytes(32).toString("base64")}`
@@ -76,9 +77,10 @@ const EXTERNAL_DATABASE_SIGNAL_KEYS = [
   "DB_PASSWORD",
 ]
 
-export function sanitizeLaravelEnvValues(
-  input: Record<string, string>
-): { values: Record<string, string>; repaired: string[] } {
+export function sanitizeLaravelEnvValues(input: Record<string, string>): {
+  values: Record<string, string>
+  repaired: string[]
+} {
   const values = { ...input }
   const repaired: string[] = []
   const appKey = values.APP_KEY
@@ -96,7 +98,9 @@ export function sanitizeLaravelEnvValues(
   )
   const isZeroConfigSqlite =
     !hasExternalDatabaseSignal &&
-    (dbConnection === undefined || dbConnection === "" || dbConnection === "sqlite")
+    (dbConnection === undefined ||
+      dbConnection === "" ||
+      dbConnection === "sqlite")
 
   if (isZeroConfigSqlite) {
     for (const key of LARAVEL_ZERO_CONFIG_DRIVER_KEYS) {
@@ -142,7 +146,8 @@ export function sanitizeFrameworkEnvValues(
   }
 
   const needsSecretKeyBase =
-    (classification?.stack === "ruby" && classification.framework === "Rails") ||
+    (classification?.stack === "ruby" &&
+      classification.framework === "Rails") ||
     (classification?.stack === "elixir" &&
       classification.framework === "Phoenix")
   if (
@@ -164,9 +169,7 @@ function isProblematicFrameworkEnvValue(
   sanitized: Record<string, string>
 ): boolean {
   if (
-    (key === "APP_KEY" ||
-      key === "APP_SECRET" ||
-      key === "SECRET_KEY_BASE") &&
+    (key === "APP_KEY" || key === "APP_SECRET" || key === "SECRET_KEY_BASE") &&
     value.trim() === ""
   ) {
     return true
@@ -184,14 +187,18 @@ export function assertDeployableFrameworkEnv(
     throw new Error("Laravel APP_KEY is empty after framework env preparation")
   }
   if (classification.stack === "symfony" && !env.APP_SECRET?.trim()) {
-    throw new Error("Symfony APP_SECRET is empty after framework env preparation")
+    throw new Error(
+      "Symfony APP_SECRET is empty after framework env preparation"
+    )
   }
   if (
     classification.stack === "ruby" &&
     classification.framework === "Rails" &&
     !env.SECRET_KEY_BASE?.trim()
   ) {
-    throw new Error("Rails SECRET_KEY_BASE is empty after framework env preparation")
+    throw new Error(
+      "Rails SECRET_KEY_BASE is empty after framework env preparation"
+    )
   }
   if (
     classification.stack === "elixir" &&
@@ -228,7 +235,13 @@ export async function ensureFrameworkEnvVars(params: {
       .from(secrets)
       .where(eq(secrets.app_id, params.appId)),
     params.db
-      .select({ id: env_vars.id, key: env_vars.key, value: env_vars.value })
+      .select({
+        id: env_vars.id,
+        key: env_vars.key,
+        value: env_vars.value,
+        value_enc: env_vars.value_enc,
+        value_nonce: env_vars.value_nonce,
+      })
       .from(env_vars)
       .where(eq(env_vars.app_id, params.appId)),
   ])
@@ -252,7 +265,13 @@ export async function ensureFrameworkEnvVars(params: {
   const currentValues = Object.fromEntries(
     decryptedSecretRows.map((row) => [row.key, row.value])
   )
-  for (const row of envRows) currentValues[row.key] = row.value
+  const decryptedEnvRows = await Promise.all(
+    envRows.map(async (row) => ({
+      ...row,
+      value: await decryptEnvVarValue(row),
+    }))
+  )
+  for (const row of decryptedEnvRows) currentValues[row.key] = row.value
   const sanitized = sanitizeFrameworkEnvValues(
     params.classification,
     currentValues
@@ -263,7 +282,7 @@ export async function ensureFrameworkEnvVars(params: {
     const preparedValue = sanitized[key] ?? value
     if (existingKeys.has(key)) {
       const secretRow = secretRows.find((row) => row.key === key)
-      const envRow = envRows.find((row) => row.key === key)
+      const envRow = decryptedEnvRows.find((row) => row.key === key)
       if (secretRow && secretRow.phase !== phase) {
         await params.db
           .update(secrets)
@@ -272,10 +291,24 @@ export async function ensureFrameworkEnvVars(params: {
       }
 
       {
-        if (envRow && isProblematicFrameworkEnvValue(params.classification, key, envRow.value, sanitized)) {
+        if (
+          envRow &&
+          isProblematicFrameworkEnvValue(
+            params.classification,
+            key,
+            envRow.value,
+            sanitized
+          )
+        ) {
+          const { enc, nonce } = await encryptSecret(preparedValue)
           await params.db
             .update(env_vars)
-            .set({ value: preparedValue, updated_at: new Date() })
+            .set({
+              value: null,
+              value_enc: enc,
+              value_nonce: nonce,
+              updated_at: new Date(),
+            })
             .where(eq(env_vars.id, envRow.id))
           repaired.push(key)
           continue

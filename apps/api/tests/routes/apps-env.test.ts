@@ -2,7 +2,16 @@
 import { describe, it, expect, beforeEach } from "bun:test"
 import { Hono } from "hono"
 import { nanoid } from "nanoid"
-import { users, projects, apps, memberships, passkeys } from "@ploydok/db"
+import {
+  users,
+  projects,
+  apps,
+  memberships,
+  passkeys,
+  env_vars,
+} from "@ploydok/db"
+import { eq } from "drizzle-orm"
+import { decryptSecret } from "../../src/secrets/crypto"
 import type { Db } from "@ploydok/db"
 import { makeTestDb as makePgTestDb, TEST_PG_URL } from "../helpers/db-helpers"
 import { createAppsEnvRouter } from "../../src/routes/apps-env"
@@ -22,7 +31,10 @@ type TestDb = Db
 // Fixtures helpers
 // ---------------------------------------------------------------------------
 
-async function createTestUser(db: TestDb, overrides: Partial<{ id: string; email: string }> = {}) {
+async function createTestUser(
+  db: TestDb,
+  overrides: Partial<{ id: string; email: string }> = {}
+) {
   const id = overrides.id ?? nanoid()
   const now = new Date()
   await db.insert(users).values({
@@ -193,7 +205,11 @@ describe.skipIf(skip)("GET /apps/:id/env", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         vars: [
-          { key: "DATABASE_URL", value: "postgres://localhost/db", secret: false },
+          {
+            key: "DATABASE_URL",
+            value: "postgres://localhost/db",
+            secret: false,
+          },
           { key: "API_SECRET", value: "super-secret", secret: true },
         ],
       }),
@@ -214,6 +230,27 @@ describe.skipIf(skip)("GET /apps/:id/env", () => {
     // Secret value must be masked in GET response.
     expect(secretVar?.value).toBe("********")
     expect(secretVar?.secret).toBe(true)
+
+    const stored = await db
+      .select()
+      .from(env_vars)
+      .where(eq(env_vars.app_id, appId))
+    const storedSecret = stored.find((row) => row.key === "API_SECRET")
+    const storedPlain = stored.find((row) => row.key === "DATABASE_URL")
+    expect(storedSecret?.value).toBeNull()
+    expect(storedPlain?.value).toBeNull()
+    expect(storedSecret?.value_enc).toBeTruthy()
+    expect(
+      Buffer.from(storedSecret!.value_enc!).includes(
+        Buffer.from("super-secret")
+      )
+    ).toBe(false)
+    expect(
+      await decryptSecret(storedSecret!.value_enc!, storedSecret!.value_nonce!)
+    ).toBe("super-secret")
+    expect(
+      await decryptSecret(storedPlain!.value_enc!, storedPlain!.value_nonce!)
+    ).toBe("postgres://localhost/db")
   })
 })
 
