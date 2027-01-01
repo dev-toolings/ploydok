@@ -465,6 +465,7 @@ function responseError(
       message?: string
       fields?: Record<string, string>
       req_id?: string
+      redirectUri?: string
     }
     // The TOTP guard answers { code, message } without the error wrapper.
     code?: string
@@ -496,7 +497,8 @@ function responseError(
     code,
     message,
     payload?.error?.fields,
-    request
+    request,
+    payload?.error?.redirectUri
   )
 }
 

@@ -255,7 +255,7 @@ export interface CloudflareConnection {
     grantedAt: string
     refreshedAt: string
   } | null
-  client: { configured: boolean; canManage: boolean }
+  client: { configured: boolean; canManage: boolean; redirectUri: string }
 }
 
 /** The OAuth application of the instance, for its administrators. */

@@ -19,6 +19,7 @@ import { CloudflareError, type CloudflareFetch } from "./client"
 
 const OAUTH_BASE = "https://dash.cloudflare.com/oauth2"
 const CLIENT_ROW = "singleton"
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"])
 /** Renew early enough for a multi-step operation to finish on one token. */
 const REFRESH_SKEW_MS = 5 * 60_000
 const STATE_TTL_SECONDS = 15 * 60
@@ -36,8 +37,56 @@ export interface TokenSet {
   scopes: string[] | null
 }
 
-export function cloudflareRedirectUri() {
-  return new URL("/cloudflare/callback", env.WEB_ORIGIN).toString()
+export function cloudflareRedirectUri(
+  origin = env.WEB_ORIGIN,
+  nodeEnv = env.NODE_ENV
+) {
+  assertRedirectMatchesEnv(nodeEnv, origin)
+  return new URL("/cloudflare/callback", origin).toString()
+}
+
+/** Local callbacks stay on loopback. Production callbacks stay on https. */
+export function assertRedirectMatchesEnv(
+  nodeEnv: typeof env.NODE_ENV,
+  origin: string
+) {
+  const url = new URL(origin)
+  const loopback = LOOPBACK.has(url.hostname)
+  if (nodeEnv === "prod" && (url.protocol !== "https:" || loopback))
+    throw new CloudflareError("CF_OAUTH_ORIGIN", 409)
+  if (nodeEnv === "dev" && !loopback)
+    throw new CloudflareError("CF_OAUTH_ORIGIN", 409)
+}
+
+/**
+ * Cloudflare answers a bad redirect_uri with /oauth/error before any consent
+ * screen. Catch that here so the browser stays in Ploydok.
+ */
+export async function assertAuthorizeAccepted(
+  authorizeUrl: string,
+  fetchFn: CloudflareFetch = fetch
+) {
+  let res: Response
+  try {
+    res = await fetchFn(authorizeUrl, { method: "GET", redirect: "manual" })
+  } catch {
+    throw new CloudflareError("CF_UNAVAILABLE", 502)
+  }
+  const location = res.headers.get("location")
+  if (!location) return
+  const next = new URL(location, authorizeUrl)
+  const description = next.searchParams.get("error_description") ?? ""
+  if (
+    next.pathname === "/oauth/error" ||
+    next.searchParams.get("error") === "invalid_request" ||
+    description.includes("redirect_uri")
+  ) {
+    throw new CloudflareError(
+      "CF_OAUTH_REDIRECT",
+      409,
+      new URL(authorizeUrl).searchParams.get("redirect_uri") ?? undefined
+    )
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -251,7 +300,8 @@ export async function startAuthorization(
   client: Pick<OAuthClient, "id">,
   store: AuthorizationStore,
   request: { userId: string; sessionId: string; orgId: string },
-  features: CloudflareFeature[]
+  features: CloudflareFeature[],
+  fetchFn?: CloudflareFetch
 ): Promise<string> {
   // DNS is the base of every other feature: zones are how we find hostnames.
   const scopes = [...new Set<CloudflareFeature>(["dns", ...features])].flatMap(
@@ -259,17 +309,19 @@ export async function startAuthorization(
   )
   const state = randomBytes(32).toString("base64url")
   const verifier = newVerifier()
+  const redirectUri = cloudflareRedirectUri()
   await store.put(state, { ...request, verifier, scopes })
   const url = new URL(`${OAUTH_BASE}/auth`)
   url.search = new URLSearchParams({
     response_type: "code",
     client_id: client.id,
-    redirect_uri: cloudflareRedirectUri(),
+    redirect_uri: redirectUri,
     scope: [...scopes, "offline_access"].join(" "),
     state,
     code_challenge: createHash("sha256").update(verifier).digest("base64url"),
     code_challenge_method: "S256",
   }).toString()
+  await assertAuthorizeAccepted(url.toString(), fetchFn)
   return url.toString()
 }
 

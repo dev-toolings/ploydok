@@ -119,7 +119,7 @@
   "connections_other": "{{count}} connections",
   "routeCount_one": "{{count}} route",
   "routeCount_other": "{{count}} routes",
-  "noTunnels": "No tunnels on this account.",
+  "noTunnels": "No tunnel in this workspace.",
   "viewService": "Connector logs",
   "service": {
     "created": "Created",
@@ -130,7 +130,6 @@
     "deleting": "Removing",
     "unknown": "Unknown"
   },
-  "unmanaged": "Managed outside this workspace",
   "addRoute": "Add route",
   "editRoute": "Update route",
   "removeRoute": "Remove route",
@@ -208,6 +207,8 @@
     "always": "always included",
     "continue": "Continue to Cloudflare",
     "reconnect": "Reconnect Cloudflare",
+    "redirectHint": "Add this callback URL to the OAuth client of this instance, then reconnect.",
+    "openClients": "Update the OAuth client at Cloudflare",
     "expired": "Authorization for this workspace expired. Published sites stay online.",
     "missing": "This connection does not include “{{feature}}” access.",
     "update": "Update at Cloudflare",
@@ -399,7 +400,9 @@
     "CF_OAUTH_REJECTED": "Cloudflare refused the request. Check the redirect URL and the scopes of the OAuth application.",
     "CF_OAUTH_NO_REFRESH": "The OAuth application does not allow renewal. Add the “Refresh Token” grant type at Cloudflare, then try again.",
     "CF_OAUTH_STATE": "This connection request expired or comes from another session. Start again from the Cloudflare page of your workspace.",
-    "CF_OAUTH_DENIED": "Authorization cancelled at Cloudflare. Nothing changed."
+    "CF_OAUTH_DENIED": "Authorization cancelled at Cloudflare. Nothing changed.",
+    "CF_OAUTH_REDIRECT": "Cloudflare refused the redirect URL {{redirect}}. Add that exact URL to the OAuth client of this instance.",
+    "CF_OAUTH_ORIGIN": "This instance WEB_ORIGIN does not match its environment. Local uses a loopback URL. Production uses https."
   },
   "dnsPanel": {
     "title": "DNS records",
@@ -414,7 +417,7 @@
     "seconds": "{{ttl}} s"
   },
   "tunnelPanel": {
-    "description": "A tunnel connects your server to Cloudflare without opening an inbound port. Add a route to publish an application on your domain.",
+    "description": "This list shows tunnels created in this workspace. Other tunnels on the Cloudflare account stay in the Cloudflare dashboard. Add a route to publish an application on your domain.",
     "open": "Open in Cloudflare",
     "tokenHint": "Already have a tunnel? Use its token to install the connector on this server.",
     "actions": "Actions for {{name}}",
@@ -468,7 +471,7 @@
     },
     "tunnels": {
       "title": "Publish through a tunnel",
-      "body": "Choose the account, create a tunnel and install a connector. Expand the tunnel to add a route to an application. For an existing tunnel, you only need its token to install the connector."
+      "body": "Create a tunnel in this workspace and install a connector. Expand the tunnel to add a route to an application. Tunnels that belong to another workspace or to the lab stay in the Cloudflare dashboard. For a tunnel you already run elsewhere, its token is enough to install a connector here."
     },
     "tokens": {
       "title": "Which token do I need?",

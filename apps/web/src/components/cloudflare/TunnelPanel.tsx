@@ -564,7 +564,6 @@ function TunnelRow({
               {t("connections", { count: tunnel.connections })}
               {tunnel.remoteRouteCount !== null &&
                 " · " + t("routeCount", { count: tunnel.remoteRouteCount })}
-              {!tunnel.managed && " · " + t("unmanaged")}
             </span>
           </span>
         </Button>
@@ -590,22 +589,20 @@ function TunnelRow({
               </Link>
             )}
           </div>
-          {tunnel.managed && (
-            <div className="flex max-w-full items-center gap-1">
-              <Button
-                variant="outline"
-                className="h-auto min-h-11 shrink py-1 whitespace-normal sm:min-h-8"
-                onClick={(event) =>
-                  open({ kind: "route", tunnel }, event.currentTarget)
-                }
-              >
-                {t("addRoute")}
-              </Button>
-              <TunnelMenu tunnel={tunnel} open={open} />
-            </div>
-          )}
+          <div className="flex max-w-full items-center gap-1">
+            <Button
+              variant="outline"
+              className="h-auto min-h-11 shrink py-1 whitespace-normal sm:min-h-8"
+              onClick={(event) =>
+                open({ kind: "route", tunnel }, event.currentTarget)
+              }
+            >
+              {t("addRoute")}
+            </Button>
+            <TunnelMenu tunnel={tunnel} open={open} />
+          </div>
         </div>
-        {tunnel.managed && tunnel.remoteRouteCount === null && (
+        {tunnel.remoteRouteCount === null && (
           <p className="py-2 text-destructive">{t("cannotReadRoutes")}</p>
         )}
         {tunnel.routes.map((route) => (

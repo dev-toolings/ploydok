@@ -38,8 +38,10 @@ import {
   type TunnelRuntime,
 } from "../cloudflare/runtime"
 import type { CloudflareEnv } from "./cloudflare"
+import { childLogger } from "../logger"
 
 export type { TunnelRuntime }
+const log = childLogger("cloudflare.tunnels")
 const confirmName = z.object({ confirm: z.string().min(1) })
 const manualConnector = z
   .object({
@@ -159,62 +161,76 @@ export function createTunnelRouter(
       )
     const cached = new Set(sites.map((site) => site.hostname))
     const byId = new Map(cloud.map((row) => [row.id, row]))
-    const ids = new Set([...byId.keys(), ...local.map((t) => t.tunnel.id)])
+    // Account tunnels this workspace did not create stay off the list.
     const tunnels = await Promise.all(
-      [...ids].map(async (id): Promise<CloudflareTunnel> => {
-        const cf = byId.get(id)
-        const tracked = local.find((item) => item.tunnel.id === id)
-        const config =
-          tracked && cf ? await remote.config(id).catch(() => null) : null
-        const linked = await Promise.all(
-          routes
-            .filter((r) => r.tunnel_id === id)
-            .map(async (r): Promise<CloudflareTunnelRoute> => {
-              const app = targets.find((a) => a.id === r.app_id)
-              const ready =
-                app && ["running", "serving"].includes(app.status)
-              const route = config?.ingress.find(
-                (x) => x.hostname === r.hostname
-              )
-              const published =
-                ready &&
-                (await runtime.tunnelHosts(app.id).catch(() => undefined))
-              return {
-                hostname: r.hostname,
-                appId: r.app_id,
-                zoneId: r.zone_id,
-                origin: r.origin_host,
-                dnsRecordId: r.dns_record_id,
-                requireAccess: !!route?.originRequest?.access?.required,
-                cdn: cached.has(r.hostname),
-                status:
-                  config &&
-                  r.status === "configured" &&
-                  route?.originRequest?.httpHostHeader !== r.hostname
-                    ? "drift"
-                    : r.status,
-                originStatus:
-                  published === undefined
-                    ? "unknown"
-                    : published && published.includes(r.hostname)
-                      ? "ready"
-                      : "unavailable",
-              }
-            })
-        )
-        return {
-          id,
-          name: cf?.name ?? tracked!.tunnel.name,
-          status: cf?.status ?? "unknown",
-          ...(cf ? connectionCounts(cf) : { replicas: 0, connections: 0 }),
-          managed: !!tracked,
-          serviceId: tracked?.tunnel.service_id ?? null,
-          serviceStatus: tracked?.serviceStatus ?? null,
-          routes: linked,
-          remoteRouteCount:
-            config?.ingress.filter((r) => r.hostname || r.path).length ?? null,
+      local.map(
+        async ({ tunnel, serviceStatus }): Promise<CloudflareTunnel> => {
+          const cf = byId.get(tunnel.id)
+          const config = cf
+            ? await remote.config(tunnel.id).catch((err) => {
+                log.warn(
+                  { err, tunnelId: tunnel.id },
+                  "tunnel config unavailable"
+                )
+                return null
+              })
+            : null
+          const linked = await Promise.all(
+            routes
+              .filter((r) => r.tunnel_id === tunnel.id)
+              .map(async (r): Promise<CloudflareTunnelRoute> => {
+                const app = targets.find((a) => a.id === r.app_id)
+                const ready = app && ["running", "serving"].includes(app.status)
+                const route = config?.ingress.find(
+                  (x) => x.hostname === r.hostname
+                )
+                const published =
+                  ready &&
+                  (await runtime.tunnelHosts(app.id).catch((err) => {
+                    log.warn(
+                      { err, appId: app.id, hostname: r.hostname },
+                      "tunnel hosts unavailable"
+                    )
+                    return undefined
+                  }))
+                return {
+                  hostname: r.hostname,
+                  appId: r.app_id,
+                  zoneId: r.zone_id,
+                  origin: r.origin_host,
+                  dnsRecordId: r.dns_record_id,
+                  requireAccess: !!route?.originRequest?.access?.required,
+                  cdn: cached.has(r.hostname),
+                  status:
+                    config &&
+                    r.status === "configured" &&
+                    route?.originRequest?.httpHostHeader !== r.hostname
+                      ? "drift"
+                      : r.status,
+                  originStatus:
+                    published === undefined
+                      ? "unknown"
+                      : published && published.includes(r.hostname)
+                        ? "ready"
+                        : "unavailable",
+                }
+              })
+          )
+          return {
+            id: tunnel.id,
+            name: cf?.name ?? tunnel.name,
+            status: cf?.status ?? "unknown",
+            ...(cf ? connectionCounts(cf) : { replicas: 0, connections: 0 }),
+            managed: true,
+            serviceId: tunnel.service_id,
+            serviceStatus: serviceStatus ?? null,
+            routes: linked,
+            remoteRouteCount:
+              config?.ingress.filter((r) => r.hostname || r.path).length ??
+              null,
+          }
         }
-      })
+      )
     )
     return c.json({
       tunnels,
@@ -248,7 +264,8 @@ export function createTunnelRouter(
         remote
       )
       return c.json({ id, serviceId }, 201)
-    } catch {
+    } catch (err) {
+      log.warn({ err, tunnelId: id }, "tunnel connector install failed")
       return c.json({ id, serviceId: null, warning: "CF_INSTALL" }, 202)
     }
   })

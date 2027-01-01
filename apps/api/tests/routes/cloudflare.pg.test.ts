@@ -117,15 +117,13 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
         updated_at: now,
       }))
     )
-    await db
-      .insert(projects)
-      .values({
-        id: org,
-        name: org,
-        slug: org,
-        owner_id: owner.id,
-        created_at: now,
-      })
+    await db.insert(projects).values({
+      id: org,
+      name: org,
+      slug: org,
+      owner_id: owner.id,
+      created_at: now,
+    })
     await db.insert(memberships).values([
       {
         id: owner.id,
@@ -180,7 +178,10 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
           publish: (id) =>
             publishTunnelHosts(
               db,
-              { setTunnelHosts: async (app, hosts) => void (served[app] = hosts) },
+              {
+                setTunnelHosts: async (app, hosts) =>
+                  void (served[app] = hosts),
+              },
               id
             ),
           dropDomain: async (id) => void dropped.push(id),
@@ -207,8 +208,9 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
             })
             return id
           },
-          action: async () => {
-            throw new Error("unexpected connector action")
+          action: async (_user, serviceId, op) => {
+            if (op !== "delete") throw new Error("unexpected connector action")
+            await db.delete(services).where(eq(services.id, serviceId))
           },
         },
       })
@@ -398,11 +400,14 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
     await connect()
     const put = (body: object) =>
       send("PUT", cdn + "/cloudflare", { zone_id: cf.zone.id, ...body })
-    const stray = await put({ hostname: "typo.example.test", origin: "192.0.2.10" })
+    const stray = await put({
+      hostname: "typo.example.test",
+      origin: "192.0.2.10",
+    })
     expect(stray.data.error.code).toBe("CF_HOST_NOT_ATTACHED")
-    expect(
-      (await put({ hostname: "app.example.test" })).data.error.code
-    ).toBe("CF_ORIGIN_REQUIRED")
+    expect((await put({ hostname: "app.example.test" })).data.error.code).toBe(
+      "CF_ORIGIN_REQUIRED"
+    )
     expect(cf.rules).toHaveLength(0)
 
     await db
@@ -466,7 +471,9 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
     expect((await send("DELETE", url + "?remove_cdn=true")).status).toBe(200)
     expect(cf.rules).toHaveLength(0)
     expect(served[appId]).toEqual([])
-    expect([...cf.records.values()].some((r) => r.name === hostname)).toBeFalse()
+    expect(
+      [...cf.records.values()].some((r) => r.name === hostname)
+    ).toBeFalse()
     expect((await send("GET", cdn + "/cloudflare")).data.status).toBeNull()
     expect((await send("GET", cdn)).data).toMatchObject({
       mode: "off",
@@ -666,7 +673,7 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
     expect(cf.tunnels.size).toBe(0)
   })
 
-  it("keeps a failed connector install visible and does not change unmanaged tunnels", async () => {
+  it("lists only workspace tunnels, retries a failed connector, and leaves foreign tunnels alone", async () => {
     await connect()
     const foreign = {
       id: crypto.randomUUID(),
@@ -686,9 +693,17 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
       "GET",
       base + "/tunnels?accountId=" + cf.accountId
     )
-    expect(listing.data.tunnels).toHaveLength(2)
-    expect(listing.data.tunnels[0].managed).toBeFalse()
-    expect(listing.data.tunnels[1].managed).toBeTrue()
+    expect(listing.data.tunnels).toHaveLength(1)
+    expect(listing.data.tunnels[0]).toMatchObject({
+      name: "qa",
+      managed: true,
+      serviceId: null,
+    })
+    expect(
+      listing.data.tunnels.some(
+        (tunnel: { id: string }) => tunnel.id === foreign.id
+      )
+    ).toBeFalse()
     expect(
       (
         await send("DELETE", base + "/tunnels/" + foreign.id, {
@@ -697,6 +712,55 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
       ).status
     ).toBe(404)
     expect(cf.tunnels.has(foreign.id)).toBeTrue()
+
+    const id = result.data.id as string
+    runConnector = true
+    expect(
+      (
+        await send("POST", base + "/tunnels/" + id + "/connector", {
+          action: "install",
+        })
+      ).status
+    ).toBe(200)
+    expect(installCalls).toBe(2)
+    const retried = await send(
+      "GET",
+      base + "/tunnels?accountId=" + cf.accountId
+    )
+    expect(retried.data.tunnels[0].serviceId).toBeString()
+
+    cf.tunnels.get(id)!.status = "inactive"
+    cf.tunnels.get(id)!.connections = []
+    expect(
+      (await send("DELETE", base + "/tunnels/" + id, { confirm: "qa" })).status
+    ).toBe(200)
+    expect(cf.tunnels.has(id)).toBeFalse()
+    expect(cf.tunnels.has(foreign.id)).toBeTrue()
+    expect(
+      (await send("GET", base + "/tunnels?accountId=" + cf.accountId)).data
+        .tunnels
+    ).toHaveLength(0)
+
+    const [connection] = await db
+      .select()
+      .from(cloudflare_connections)
+      .where(eq(cloudflare_connections.org_id, org))
+    const missing = "missing-" + org
+    await db.insert(cloudflare_tunnels).values({
+      id: missing,
+      connection_id: connection!.id,
+      account_id: cf.accountId,
+      name: missing,
+    })
+    const stale = await send("GET", base + "/tunnels?accountId=" + cf.accountId)
+    expect(stale.data.tunnels).toEqual([
+      expect.objectContaining({
+        id: missing,
+        name: missing,
+        status: "unknown",
+        managed: true,
+      }),
+    ])
   })
 
   it("keeps a connection that renews DNS-01 certificates", async () => {
@@ -709,8 +773,7 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
       tls_mode: "dns01",
       dns01_provider: "cloudflare",
     })
-    const rotate = () =>
-      send("PUT", base + "/connection", { api_token: token })
+    const rotate = () => send("PUT", base + "/connection", { api_token: token })
     const blocked = await send("DELETE", base + "/connection")
     expect(blocked.status).toBe(409)
     expect(blocked.data.error.code).toBe("CF_IN_USE")
@@ -790,7 +853,11 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
       created_at: now,
       updated_at: now,
     })
-    const save = (app: string, previousOrigin?: string, requireAccess = false) => {
+    const save = (
+      app: string,
+      previousOrigin?: string,
+      requireAccess = false
+    ) => {
       routeHost = app === appId ? first : second
       return send("PUT", path, {
         zoneId: cf.zone.id,
@@ -890,8 +957,14 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
       created_at: new Date(),
       updated_at: new Date(),
     })
-    const proxied = { ...input(), hostname: domain.hostname, origin: "203.0.114.7" }
-    expect((await send("PUT", cdn + "/cloudflare", proxied)).data.ready).toBeTrue()
+    const proxied = {
+      ...input(),
+      hostname: domain.hostname,
+      origin: "203.0.114.7",
+    }
+    expect(
+      (await send("PUT", cdn + "/cloudflare", proxied)).data.ready
+    ).toBeTrue()
     expect(cf.records.size).toBe(2)
 
     cf.records.set("mine", {
@@ -980,10 +1053,18 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
     const now = new Date()
     const other = appId + "-2"
     await db.insert(apps).values({
-      id: other, project_id: org, name: other, slug: other, created_at: now, updated_at: now,
+      id: other,
+      project_id: org,
+      name: other,
+      slug: other,
+      created_at: now,
+      updated_at: now,
     })
     const id = (
-      await send("POST", base + "/tunnels", { name: "demo", accountId: cf.accountId })
+      await send("POST", base + "/tunnels", {
+        name: "demo",
+        accountId: cf.accountId,
+      })
     ).data.id as string
     for (const target of [appId, other]) {
       routeHost = target + ".localhost"
@@ -991,12 +1072,16 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
         .update(apps)
         .set({ status: "running", domain: routeHost })
         .where(eq(apps.id, target))
-      const { status } = await send("PUT", base + "/tunnels/" + id + "/routes", {
-        zoneId: cf.zone.id,
-        hostname: target + ".example.test",
-        appId: target,
-        requireAccess: false,
-      })
+      const { status } = await send(
+        "PUT",
+        base + "/tunnels/" + id + "/routes",
+        {
+          zoneId: cf.zone.id,
+          hostname: target + ".example.test",
+          appId: target,
+          requireAccess: false,
+        }
+      )
       expect(status).toBe(200)
     }
     expect(cf.configs.get(id)!.ingress).toHaveLength(3)
@@ -1007,9 +1092,13 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
         ? new Promise((resolve) => setTimeout(() => resolve(forward()), 200))
         : null
     expect(
-      await Promise.all([appId, other].map((app) => removeAppFromCloudflare(db, app, fetchFn)))
+      await Promise.all(
+        [appId, other].map((app) => removeAppFromCloudflare(db, app, fetchFn))
+      )
     ).toEqual([[], []])
-    expect(cf.configs.get(id)!.ingress).toEqual([{ service: "http_status:404" }])
+    expect(cf.configs.get(id)!.ingress).toEqual([
+      { service: "http_status:404" },
+    ])
   })
 
   it("publishes an app in one step and shares one tunnel", async () => {
@@ -1102,13 +1191,15 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
     await db.insert(domains).values(back)
     const publisher = tunnelPublisher(
       db,
-      { publish: async (id: string) => void (served[id] = []) } as TunnelRuntime,
+      {
+        publish: async (id: string) => void (served[id] = []),
+      } as TunnelRuntime,
       fetchFn
     )
     // Without a public address the tunnel is the only way in: keep it.
-    expect(
-      await publisher.serveDirectly(org, appId, back, "localhost")
-    ).toBe("skipped")
+    expect(await publisher.serveDirectly(org, appId, back, "localhost")).toBe(
+      "skipped"
+    )
     expect(types()).toEqual(["CNAME"])
     expect(await publisher.serveDirectly(org, appId, back, publicHost)).toBe(
       "created"

@@ -487,7 +487,17 @@ gitlabRouter.get("/callback", async (c) => {
 
   if (!tokenRes.ok) {
     const body = await tokenRes.text()
-    log.warn({ status: tokenRes.status, body }, "gitlab token exchange failed")
+    let reason: string | undefined
+    try {
+      const parsed = JSON.parse(body) as { error?: unknown }
+      if (typeof parsed.error === "string") reason = parsed.error
+    } catch {
+      // GitLab sometimes answers with a plain-text gateway page.
+    }
+    log.warn(
+      { status: tokenRes.status, reason },
+      "gitlab token exchange failed"
+    )
     return c.redirect(
       buildReturnUrl(
         returnTo,

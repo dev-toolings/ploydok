@@ -50,8 +50,18 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare OAuth", () => {
   let revoked: Array<string>
   let answer: { refresh?: boolean; scope?: string }
   let challenge: string
+  let rejectRedirect = false
   const fetchFn: CloudflareFetch = async (target, init) => {
     const url = new URL(target instanceof Request ? target.url : target)
+    if (
+      url.origin === "https://dash.cloudflare.com" &&
+      url.pathname === "/oauth2/auth"
+    ) {
+      const location = rejectRedirect
+        ? "https://dash.cloudflare.com/oauth/error?error=invalid_request&error_description=redirect_uri"
+        : "https://dash.cloudflare.com/login"
+      return new Response(null, { status: 302, headers: { location } })
+    }
     if (url.origin === "https://api.cloudflare.com") {
       const token = new Headers(init?.headers)
         .get("authorization")!
@@ -163,6 +173,7 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare OAuth", () => {
     grants = []
     revoked = []
     answer = {}
+    rejectRedirect = false
     states.clear()
     org = "cfo-" + crypto.randomUUID().slice(0, 10)
     base = "/orgs/" + org + "/cloudflare"
@@ -227,6 +238,18 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare OAuth", () => {
     await db.delete(cloudflare_oauth_client)
     await db.delete(users).where(inArray(users.id, [owner.id, member.id]))
     await db.$client.end()
+  })
+
+  it("refuses to leave Ploydok when Cloudflare rejects the instance redirect URL", async () => {
+    rejectRedirect = true
+    const refused = await send("POST", base + "/connection/oauth", {
+      features: ["cdn"],
+    })
+    expect(refused.status).toBe(409)
+    expect(refused.data.error).toMatchObject({
+      code: "CF_OAUTH_REDIRECT",
+      redirectUri: "http://localhost:5173/cloudflare/callback",
+    })
   })
 
   it("asks only for the chosen features and stores the tokens encrypted", async () => {
@@ -439,6 +462,7 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare OAuth", () => {
     expect((await status()).client).toEqual({
       configured: true,
       canManage: true,
+      redirectUri: "http://localhost:5173/cloudflare/callback",
     })
     await connect()
     // Tokens can only be renewed by the client that issued them.
