@@ -2,13 +2,23 @@
 import { afterAll, beforeEach, expect, mock, test } from "bun:test"
 import { Hono } from "hono"
 
+const lookupMock = mock(async (hostname: string) => {
+  if (hostname === "registry.example.test") {
+    return [{ address: "1.1.1.1", family: 4 }]
+  }
+  throw new Error(`unmocked hostname: ${hostname}`)
+})
+
+mock.module("node:dns/promises", () => ({
+  lookup: lookupMock,
+}))
+
 const seen: Array<string | null> = []
 let accepted = "alice:stored"
-const registry = Bun.serve({
-  port: 0,
-  hostname: "127.0.0.1",
-  fetch: (req) => {
-    const auth = req.headers.get("authorization")
+const originalFetch = globalThis.fetch
+globalThis.fetch = mock(
+  async (_input: string | URL | Request, init?: RequestInit) => {
+    const auth = new Headers(init?.headers).get("authorization")
     seen.push(auth)
     return auth === `Basic ${Buffer.from(accepted).toString("base64")}`
       ? new Response("{}")
@@ -16,10 +26,12 @@ const registry = Bun.serve({
           status: 401,
           headers: { "www-authenticate": 'Basic realm="registry"' },
         })
-  },
+  }
+) as never
+afterAll(() => {
+  globalThis.fetch = originalFetch
 })
-afterAll(() => registry.stop(true))
-const HOST = `http://127.0.0.1:${registry.port}`
+const HOST = "registry.example.test"
 
 let row: Record<string, unknown>
 const update = mock(
@@ -38,7 +50,8 @@ mock.module("../../src/github/app-credentials", () => ({
   decryptField: async () => "stored",
 }))
 
-const { registryCredentialsRouter } = await import("../../src/routes/registry-credentials")
+const { registryCredentialsRouter } =
+  await import("../../src/routes/registry-credentials")
 const app = new Hono<{ Variables: { user: { id: string } } }>()
 app.use("*", async (c, next) => {
   c.set("user", { id: c.req.header("x-user") ?? "user-1" })
@@ -63,7 +76,7 @@ beforeEach(() => {
 })
 
 test("a new host requires the password again and never receives the stored one", async () => {
-  row.registry_host = "registry.example.com"
+  row.registry_host = "other.example.test"
   const res = await patch({ registryHost: HOST })
   expect(res.status).toBe(400)
   expect(await code(res)).toBe("REGISTRY_PASSWORD_REQUIRED")

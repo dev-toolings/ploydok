@@ -6,6 +6,7 @@ import {
   exchangeCodeForToken,
   testOIDCConfig,
   getDecryptedSSOConfig,
+  validateSsoIssuer,
 } from "../../src/auth/sso"
 
 describe("auth.sso", () => {
@@ -19,6 +20,40 @@ describe("auth.sso", () => {
       )
       expect(result.ok).toBe(false)
       expect(result.error).toBeDefined()
+    })
+
+    it("refuses http issuers and private issuer hosts", async () => {
+      expect(await validateSsoIssuer("http://idp.example.com")).toBe(
+        "SSO issuer must use https"
+      )
+      expect(await validateSsoIssuer("https://127.0.0.1/realms/acme")).toBe(
+        "URL points to a blocked private address"
+      )
+      expect(await validateSsoIssuer("https://169.254.169.254/")).toBe(
+        "URL points to a blocked private address"
+      )
+      expect(await validateSsoIssuer("https://[::1]/")).toBe(
+        "URL points to a blocked private address"
+      )
+      expect(await validateSsoIssuer("https://10.0.0.8/")).toBe(
+        "URL points to a blocked private address"
+      )
+
+      const http = await testOIDCConfig(
+        "http://idp.example.com",
+        "client-id",
+        "client-secret",
+        "https://app.example.com/callback"
+      )
+      expect(http.ok).toBe(false)
+
+      const loopback = await initOIDCClient(
+        "https://127.0.0.1/realms/acme",
+        "client-id",
+        "client-secret",
+        "https://app.example.com/callback"
+      )
+      expect(loopback).toBeNull()
     })
   })
 

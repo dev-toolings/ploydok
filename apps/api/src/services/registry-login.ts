@@ -4,6 +4,8 @@
 // answer 401 to Basic auth on /v2/ even when the password is right: they
 // advertise a token endpoint, and only that endpoint validates the account.
 
+import { fetchSafeOutbound, resolveSafeOutboundUrl } from "../security/ssrf"
+
 export type RegistryLoginResult =
   /** The registry accepted the credentials. */
   | "accepted"
@@ -33,7 +35,9 @@ export function normalizeRegistryHost(input: string): string | null {
   const value = input.trim()
   let url: URL
   try {
-    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`)
+    url = new URL(
+      /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`
+    )
   } catch {
     return null
   }
@@ -80,13 +84,14 @@ export async function verifyRegistryLogin(input: {
     `${input.username}:${input.password}`
   ).toString("base64")}`
   const get = (url: string | URL, headers: Record<string, string> = {}) =>
-    fetch(url, {
+    fetchSafeOutbound(url, {
       headers,
       redirect: "error",
       signal: AbortSignal.timeout(TIMEOUT_MS),
     })
 
   try {
+    await resolveSafeOutboundUrl(base)
     const probe = await get(`${base}/v2/`)
     if (probe.ok) return "not_required"
     if (probe.status !== 401) return "unreachable"
@@ -95,6 +100,7 @@ export async function verifyRegistryLogin(input: {
     const bearer = /^\s*bearer\b/i.test(challenge)
     const target = bearer ? tokenUrl(challenge, base) : `${base}/v2/`
     if (!target) return "unreachable"
+    await resolveSafeOutboundUrl(target)
 
     const login = await get(target, { authorization })
     if (login.ok) return "accepted"
