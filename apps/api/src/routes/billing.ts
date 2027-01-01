@@ -3,7 +3,7 @@ import { Hono } from "hono"
 import { eq } from "drizzle-orm"
 import type { Db } from "@ploydok/db"
 import { projects, org_subscriptions } from "@ploydok/db"
-import { getOrgPlan, hasRole } from "@ploydok/db/queries"
+import { getOrgPlan, hasRole, setOrgSubscription } from "@ploydok/db/queries"
 import { CheckoutBodySchema, CurrentPlanResponseSchema } from "@ploydok/shared"
 import { env } from "../env"
 import { stripeClient } from "../billing/stripe"
@@ -137,7 +137,14 @@ export function createBillingRouter(db: Db) {
       return c.json({ error: "Forbidden" }, { status: 403 })
     }
 
-    const result = await getOrgPlan(db, org.id)
+    let result = await getOrgPlan(db, org.id)
+
+    // Older workspaces can predate free-plan seeding. Feature checks already
+    // fall back to free; the billing page needs the same row to render.
+    if (!result) {
+      await setOrgSubscription(db, org.id, "free", "active")
+      result = await getOrgPlan(db, org.id)
+    }
 
     if (!result) {
       return c.json(
@@ -146,22 +153,13 @@ export function createBillingRouter(db: Db) {
       )
     }
 
-    const response = {
-      plan: {
-        slug: result.plan.slug,
-        name: result.plan.name,
-        price_monthly_cents: result.plan.price_monthly_cents,
-        features: result.plan.features,
-        quotas: result.plan.quotas,
-      },
-      subscription: {
-        status: result.subscription.status,
-        current_period_end: result.subscription.current_period_end,
-        cancel_at_period_end: result.subscription.cancel_at_period_end,
-      },
-    }
-
-    return c.json(CurrentPlanResponseSchema.parse(response), { status: 200 })
+    return c.json(
+      CurrentPlanResponseSchema.parse({
+        plan: result.plan,
+        subscription: result.subscription,
+      }),
+      { status: 200 }
+    )
   })
 
   return router

@@ -22,6 +22,7 @@ mock.module("@ploydok/db/queries", () => ({
   getOrgPlan: async () => ({
     plan: { slug: "pro", features: { sso: true } },
   }),
+  setOrgSubscription: async () => undefined,
   getSSOConfigByOrgId: async () => null,
   createSSOConfig: async () => undefined,
   updateSSOConfig: async () => undefined,

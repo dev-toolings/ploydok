@@ -302,6 +302,16 @@ describe("event-webhooks routes", () => {
     expect(body.error.code).toBe("VALIDATION_ERROR")
   })
 
+  it("mounts the router on the public org path used by the web app", async () => {
+    const source = await Bun.file(
+      new URL("../../src/app.ts", import.meta.url)
+    ).text()
+    expect(source).toContain(
+      'app.route("/orgs", createEventWebhooksRouter(db))'
+    )
+    expect(source).not.toMatch(/route\(\s*"\/:orgSlug\/event-webhooks"/)
+  })
+
   it("rejects webhook test redirects before following them", async () => {
     const originalFetch = globalThis.fetch
     globalThis.fetch = mock(

@@ -611,14 +611,10 @@ app.route("/", createSSORouter(db))
 app.route("/", createBrandingRouter(db))
 
 // Event webhooks (outbound) — /orgs/:orgSlug/event-webhooks/*, requireAuth + owner.
+// The router already declares /:orgId/event-webhooks, so mount it at /orgs.
 app.use("/orgs/*/event-webhooks/*", requireAuth(db))
 app.use("/orgs/*/event-webhooks", requireAuth(db))
-const eventWebhooksOrgScoped = new Hono()
-eventWebhooksOrgScoped.route(
-  "/:orgSlug/event-webhooks",
-  createEventWebhooksRouter(db)
-)
-app.route("/orgs", eventWebhooksOrgScoped)
+app.route("/orgs", createEventWebhooksRouter(db))
 
 // Scheduled jobs (cron) — /orgs/:orgSlug/scheduled-jobs/*, requireAuth + owner.
 app.use("/orgs/*/scheduled-jobs/*", requireAuth(db))

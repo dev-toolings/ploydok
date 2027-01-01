@@ -24,10 +24,47 @@ const fakeUser = {
   session_id: "session-1",
 }
 
+const freePlan = {
+  slug: "free",
+  name: "Free",
+  display_order: 0,
+  price_monthly_cents: 0,
+  features: {
+    sso: false,
+    whitelabel: false,
+    caddy_override: false,
+    audit_logs: true,
+    s3_backups: true,
+  },
+  quotas: { apps_count: 3, services_count: 3, members_count: 3 },
+  is_public: true,
+  created_at: new Date("2026-08-21T09:49:04.760Z"),
+  updated_at: new Date("2026-08-21T09:49:04.760Z"),
+}
+
+const freeSubscription = {
+  id: "sub-1",
+  org_id: "org-1",
+  plan_slug: "free",
+  status: "active" as const,
+  stripe_customer_id: null,
+  stripe_subscription_id: null,
+  trial_ends_at: null,
+  current_period_end: null,
+  cancel_at_period_end: false,
+  created_at: new Date("2026-08-21T09:49:04.760Z"),
+  updated_at: new Date("2026-08-21T09:49:04.760Z"),
+}
+
 function fakeBillingDb(opts?: {
   org?: { id: string; slug: string } | null
-  subscription?: { stripe_customer_id: string | null } | null
+  subscription?: typeof freeSubscription | null
 }): Db {
+  let subscription =
+    opts && "subscription" in opts
+      ? opts.subscription
+      : { ...freeSubscription, stripe_customer_id: "cus_1" }
+
   return {
     query: {
       projects: {
@@ -35,10 +72,10 @@ function fakeBillingDb(opts?: {
           opts && "org" in opts ? opts.org : { id: "org-1", slug: "acme" },
       },
       org_subscriptions: {
-        findFirst: async () =>
-          opts && "subscription" in opts
-            ? opts.subscription
-            : { stripe_customer_id: "cus_1" },
+        findFirst: async () => subscription,
+      },
+      billing_plans: {
+        findFirst: async () => freePlan,
       },
     },
     select: () => ({
@@ -46,6 +83,18 @@ function fakeBillingDb(opts?: {
         where: () => ({
           limit: async () => [{ id: "mem-1" }],
         }),
+      }),
+    }),
+    insert: () => ({
+      values: (row: typeof freeSubscription) => ({
+        returning: async () => {
+          subscription = {
+            ...freeSubscription,
+            ...row,
+            id: row.id ?? "sub-seeded",
+          }
+          return [subscription]
+        },
       }),
     }),
   } as unknown as Db
@@ -69,6 +118,32 @@ describe("billing routes", () => {
     createPortalSession.mockClear()
     createCheckoutSession.mockResolvedValue("https://checkout.test/session")
     createPortalSession.mockResolvedValue("https://portal.test/session")
+  })
+
+  it("GET /current returns the full plan and subscription rows", async () => {
+    const app = buildApp(fakeBillingDb())
+    const res = await app.request("/acme/billing/current")
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      plan: { slug: string; display_order: number }
+      subscription: { id: string; plan_slug: string }
+    }
+    expect(body.plan.slug).toBe("free")
+    expect(body.plan.display_order).toBe(0)
+    expect(body.subscription.id).toBe("sub-1")
+    expect(body.subscription.plan_slug).toBe("free")
+  })
+
+  it("GET /current seeds a free subscription when the workspace has none", async () => {
+    const app = buildApp(fakeBillingDb({ subscription: null }))
+    const res = await app.request("/acme/billing/current")
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      plan: { slug: string }
+      subscription: { plan_slug: string }
+    }
+    expect(body.plan.slug).toBe("free")
+    expect(body.subscription.plan_slug).toBe("free")
   })
 
   it("POST /checkout returns 501 when Stripe is not configured", async () => {
