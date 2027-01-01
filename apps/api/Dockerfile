@@ -16,20 +16,38 @@ RUN apt-get update \
 
 # Swarm can override USER bun with a host UID. Ignore owner-only checkout modes.
 COPY --chmod=0644 package.json bun.lock ./
-# Read by the platform dependency scan.
-COPY --chmod=0644 agent/Cargo.lock ./agent/Cargo.lock
-COPY apps/api ./apps/api
-COPY apps/web/package.json ./apps/web/package.json
-COPY packages ./packages
+# Manifests only: a source edit must not reinstall the dependencies. A workspace
+# missing from this list fails the frozen install.
+COPY --chmod=0644 apps/api/package.json ./apps/api/package.json
+COPY --chmod=0644 apps/web/package.json ./apps/web/package.json
+COPY --chmod=0644 packages/agent-proto/package.json ./packages/agent-proto/package.json
+COPY --chmod=0644 packages/app-auditor/package.json ./packages/app-auditor/package.json
+COPY --chmod=0644 packages/db/package.json ./packages/db/package.json
+COPY --chmod=0644 packages/shared/package.json ./packages/shared/package.json
+COPY --chmod=0644 packages/ui/package.json ./packages/ui/package.json
 
-# chmod: COPY keeps the host file modes and the read bit is not versioned, so a
-# 0600 source file would be unreadable by the non-root runtime user.
 # Filter out web/UI runtime dependencies too: their production graph includes
 # bundlers. Boot migrations use drizzle-orm and the checked-in SQL files.
+# Type declarations and source maps are never loaded at run time: about half of
+# the installed size.
 RUN bun install --frozen-lockfile --production --filter '@ploydok/*' \
- && chmod -R a+rX /app/apps /app/packages \
  && rm -rf /root/.bun/install/cache /app/apps/web /app/packages/ui \
+ && find /app/node_modules -type f \
+      \( -name '*.d.ts' -o -name '*.d.cts' -o -name '*.d.mts' -o -name '*.map' \) -delete \
  && test -z "$(find /app/node_modules -type f -name esbuild -print -quit)"
+
+# Architecture-independent: run it once, never under emulation.
+FROM --platform=$BUILDPLATFORM oven/bun:1-debian AS sources
+WORKDIR /app
+# Read by the platform dependency scan.
+COPY agent/Cargo.lock ./agent/Cargo.lock
+COPY apps/api ./apps/api
+COPY packages ./packages
+# chmod: COPY keeps the host file modes and the read bit is not versioned, so a
+# 0600 source file would be unreadable by the non-root runtime user.
+RUN rm -rf packages/ui \
+ && find apps packages -type f -name '*.test.ts' -delete \
+ && chmod -R a+rX /app
 
 FROM moby/buildkit:v0.35.2-rootless AS buildkit
 
@@ -52,9 +70,10 @@ RUN apt-get update \
  && chmod 0755 /usr/local/bin/nixpacks
 
 FROM oven/bun:1-debian AS runtime
-ARG PLOYDOK_BUILD_VERSION=dev
 WORKDIR /app
 
+# CI passes the UTC date: the cached packages are upgraded again every day.
+ARG PLOYDOK_APT_REFRESH=
 RUN apt-get update \
  && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends \
@@ -65,13 +84,17 @@ RUN apt-get update \
       tini \
  && rm -rf /var/lib/apt/lists/*
 
+# Changes on every commit: keep it below the package installation.
+ARG PLOYDOK_BUILD_VERSION=dev
 ENV NODE_ENV=prod \
     PORT=3335 \
     PLOYDOK_BUILD_VERSION=${PLOYDOK_BUILD_VERSION}
 
 COPY --from=buildkit /usr/bin/buildctl /usr/local/bin/buildctl
 COPY --from=nixpacks /usr/local/bin/nixpacks /usr/local/bin/nixpacks
+# Two layers: a source edit leaves the dependency layer unchanged on the hosts.
 COPY --from=dependencies /app /app
+COPY --from=sources /app /app
 
 EXPOSE 3335
 
