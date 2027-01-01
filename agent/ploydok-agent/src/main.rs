@@ -15,6 +15,9 @@
 //                             (default: /var/lib/ploydok/pki)
 //   PLOYDOK_AGENT_INSECURE    Set to "1" to disable mTLS (dev/CI only)
 //   PLOYDOK_VALIDATOR_CONFIG  Path to a TOML/JSON validator config file
+//   PLOYDOK_INSTALL_MODE      Installation mode. "takeover" and "bootstrap-http"
+//                             let the Docker cleanup cover the whole host, as
+//                             when unset. Any other value limits it to Ploydok.
 //   DOCKER_HOST               Override Docker daemon endpoint
 
 use std::os::unix::fs::PermissionsExt;

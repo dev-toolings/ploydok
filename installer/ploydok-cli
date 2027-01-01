@@ -230,8 +230,15 @@ runtime_kind() {
 # ignores or that leave a stopped service down; the upgrade rewrites them
 # before deploying. Keep these patterns aligned with migrate-stack-descriptor.
 migrate_stack_descriptor() {
-  local descriptor="$1" helper
+  local descriptor="$1" helper mode=
   local legacy_services
+  if ! grep -q '^      PLOYDOK_INSTALL_MODE:' "$descriptor"; then
+    # The installer renders the mode in this file and upgrades never change it.
+    mode="$(sed -nE 's/^MODE="(takeover|coexist|bootstrap-http)"$/\1/p' \
+      "$(real_path /usr/local/lib/ploydok/port-isolation.sh)" 2>/dev/null || true)"
+    [[ -n "$mode" ]] ||
+      echo "[ploydok-cli] WARN: unknown installation mode: the Docker cleanup still covers the whole server. On a shared server, rerun the installer with --mode=coexist" >&2
+  fi
   legacy_services="$(awk '
   /^  [A-Za-z0-9_.-]+:$/ { svc = $1 }
   svc == "caddy:" && /^      replicas: [1-9][0-9]*$/ { print }
@@ -244,7 +251,7 @@ migrate_stack_descriptor() {
   /:\/var\/lib\/ploydok\/host-cgroup:ro$/ { mounted = 1 }
   END { if (https && !http3) print "http3"; if (data && !mounted) print "cgroup" }
 ' "$descriptor")"
-  if [[ -z "$legacy_services" ]] && ! grep -qE "^    tmpfs:[[:space:]]*$|^        condition: on-failure[[:space:]]*$|127\.0\.0\.1:3335/health/ready'" "$descriptor"; then return 0; fi
+  if [[ -z "$legacy_services$mode" ]] && ! grep -qE "^    tmpfs:[[:space:]]*$|^        condition: on-failure[[:space:]]*$|127\.0\.0\.1:3335/health/ready'" "$descriptor"; then return 0; fi
   if [[ "$DRY_RUN" == "1" ]]; then
     echo "[ploydok-cli] dry-run: migrate legacy stack descriptor constructs in $descriptor"
     return 0
@@ -257,7 +264,7 @@ migrate_stack_descriptor() {
   }
   local result
   # Callers test this function, which turns errexit off inside it.
-  result="$(bash "$helper" "$descriptor")" || {
+  result="$(bash "$helper" "$descriptor" "$mode")" || {
     echo "stack descriptor migration failed" >&2
     return 1
   }

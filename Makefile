@@ -99,7 +99,7 @@ dev-agent: ## Lance l'agent Rust en mode natif pour le debug
 	@printf '$(C_TARGET)[dev-agent]$(C_RESET) Starting ploydok-agent in native mode (insecure, /tmp/ploydok/agent.sock)...\n'
 	@printf '$(C_WARN)[dev-agent]$(C_RESET) Stop the compose agent service first: $(COMPOSE) stop agent\n'
 	mkdir -p /tmp/ploydok
-	cd agent && PLOYDOK_AGENT_INSECURE=1 PLOYDOK_AGENT_SOCKET=/tmp/ploydok/agent.sock PLOYDOK_VALIDATOR_CONFIG=$(CURDIR)/agent/config/dev-validator.toml cargo run --release -p ploydok-agent
+	cd agent && PLOYDOK_INSTALL_MODE=development PLOYDOK_AGENT_INSECURE=1 PLOYDOK_AGENT_SOCKET=/tmp/ploydok/agent.sock PLOYDOK_VALIDATOR_CONFIG=$(CURDIR)/agent/config/dev-validator.toml cargo run --release -p ploydok-agent
 
 agent-restart: ## Redemarre le container ploydok-agent
 	$(COMPOSE) restart agent
