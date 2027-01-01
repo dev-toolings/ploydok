@@ -29,12 +29,14 @@
 //   1011  erreur interne
 
 import { Hono } from "hono"
+import type { Context, Next } from "hono"
 import { createBunWebSocket } from "hono/bun"
 import { createHmac, timingSafeEqual } from "node:crypto"
 import { eq, and, isNotNull } from "drizzle-orm"
 import { createDb, apps, projects, memberships } from "@ploydok/db"
 import { insertAuditEntry } from "@ploydok/db/queries"
 import { verifyAccessToken, ACCESS_COOKIE } from "../auth/jwt"
+import { isActiveSession } from "../auth/session-guard"
 import { SECOND_FACTOR_COOKIE } from "../auth/second-factor"
 import { ExecCommandAuditor } from "../auth/exec-audit"
 import { env } from "../env"
@@ -191,8 +193,8 @@ export function getExecWriteProof(
 }
 
 /**
- * Verifies the access cookie and returns the user id.
- * Returns null if the token is missing or invalid.
+ * Verifies the access cookie, then rejects revoked or expired sessions.
+ * Returns null if the token is missing, invalid, or the session is inactive.
  */
 export async function getUserIdFromRequest(
   req: Request
@@ -203,10 +205,30 @@ export async function getUserIdFromRequest(
   if (!token) return null
   try {
     const payload = await verifyAccessToken(token)
-    return payload.sub ?? null
+    const userId = payload.sub
+    const sessionId = payload.session_id
+    if (!userId || !sessionId) return null
+    if (!(await isActiveSession(db, userId, sessionId))) return null
+    return userId
   } catch {
     return null
   }
+}
+
+async function rejectInactiveWsSession(c: Context, next: Next) {
+  const userId = await getUserIdFromRequest(c.req.raw)
+  if (!userId) {
+    return c.json(
+      {
+        error: {
+          code: "UNAUTHENTICATED",
+          message: "Authentication required",
+        },
+      },
+      401
+    )
+  }
+  await next()
 }
 
 // ---------------------------------------------------------------------------
@@ -286,6 +308,7 @@ export const wsExecRouter = new Hono()
 
 wsExecRouter.get(
   "/apps/:id/exec",
+  rejectInactiveWsSession,
   upgradeWebSocket((c) => {
     const appId = c.req.param("id") ?? ""
     const cols = Math.max(1, parseInt(c.req.query("cols") ?? "80", 10) || 80)

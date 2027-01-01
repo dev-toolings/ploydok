@@ -12,6 +12,7 @@ import {
 interface TelegramFormProps {
   botToken: string
   chatId: string
+  tokenConfigured?: boolean
   onBotTokenChange: (v: string) => void
   onChatIdChange: (v: string) => void
 }
@@ -19,6 +20,7 @@ interface TelegramFormProps {
 export function TelegramForm({
   botToken,
   chatId,
+  tokenConfigured = false,
   onBotTokenChange,
   onChatIdChange,
 }: TelegramFormProps): React.JSX.Element {
@@ -39,7 +41,9 @@ export function TelegramForm({
           />
         </FieldContent>
         <FieldDescription>
-          {t("notifications.telegramBotHint")}
+          {tokenConfigured
+            ? t("notifications.secretKept")
+            : t("notifications.telegramBotHint")}
         </FieldDescription>
       </Field>
 

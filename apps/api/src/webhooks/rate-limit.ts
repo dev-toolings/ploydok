@@ -2,6 +2,7 @@
 import type { Context, Next } from "hono"
 import type { createRedis } from "@ploydok/db"
 import { nanoid } from "nanoid"
+import { trustedClientIp } from "../security/client-ip"
 
 type Redis = ReturnType<typeof createRedis>
 
@@ -123,9 +124,7 @@ export function rateLimitKeyFromProviderHeaderOrIp(
     return `provider:${providerValue}`
   }
 
-  const forwardedFor = c.req.header("x-forwarded-for")?.split(",")[0]?.trim()
-  const realIp = c.req.header("x-real-ip")?.trim()
-  const ip = forwardedFor || realIp
+  const ip = trustedClientIp(c)
   if (ip) return `ip:${ip}`
 
   return { key: "ip:unknown", max: 10 }

@@ -16,13 +16,31 @@ const chain = {
   where: () => chain,
   limit: async () => (owner ? [{ id: "project-a" }] : []),
 }
+const sessionQuery = {
+  from: () => sessionQuery,
+  innerJoin: () => sessionQuery,
+  where: () => sessionQuery,
+  limit: async () => [
+    {
+      id: "session-1",
+      user_id: "caller",
+      revoked_at: null,
+      expires_at: new Date(Date.now() + 60_000),
+    },
+  ],
+}
 mock.module("@ploydok/db", () => ({
   ...database,
-  createDb: () => ({ select: () => chain }),
+  createDb: () => ({
+    select: () => ({
+      from: (table: unknown) =>
+        table === database.sessions ? sessionQuery : chain,
+    }),
+  }),
 }))
 mock.module("../../src/auth/jwt", () => ({
   ACCESS_COOKIE: "ploydok_access",
-  verifyAccessToken: async () => ({ sub: "caller" }),
+  verifyAccessToken: async () => ({ sub: "caller", session_id: "session-1" }),
 }))
 mock.module("hono/bun", () => ({
   createBunWebSocket: () => ({

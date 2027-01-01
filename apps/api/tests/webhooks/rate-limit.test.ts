@@ -263,18 +263,81 @@ describe("createRateLimiter middleware", () => {
     app.post("/webhook", (c) => c.json({ ok: true }))
 
     for (let index = 0; index < 2; index += 1) {
-      const res = await app.request("/webhook", {
-        method: "POST",
-        headers: { "x-forwarded-for": "203.0.113.10" },
-      })
+      const res = await app.request(
+        "/webhook",
+        {
+          method: "POST",
+          headers: { "x-forwarded-for": "203.0.113.10" },
+        },
+        { remoteAddress: "203.0.113.10" }
+      )
       expect(res.status).toBe(200)
     }
 
-    const blocked = await app.request("/webhook", {
-      method: "POST",
-      headers: { "x-forwarded-for": "203.0.113.10" },
-    })
+    const blocked = await app.request(
+      "/webhook",
+      {
+        method: "POST",
+        headers: { "x-forwarded-for": "198.51.100.9" },
+      },
+      { remoteAddress: "203.0.113.10" }
+    )
     expect(blocked.status).toBe(429)
+  })
+
+  it("ignores spoofed X-Forwarded-For when proxy headers are untrusted", async () => {
+    const app = new Hono()
+    const limiter = createRateLimiter({
+      redis: redis as never,
+      windowSec: 60,
+      max: 2,
+      keyPrefix: `${PREFIX}:mw-ip-spoof`,
+      keyFrom: (c) =>
+        rateLimitKeyFromProviderHeaderOrIp(
+          c,
+          "x-github-hook-installation-target-id",
+          (value) => /^\d+$/.test(value)
+        ),
+    })
+    app.use("*", limiter)
+    app.post("/webhook", (c) => c.json({ ok: true }))
+
+    expect(
+      (
+        await app.request(
+          "/webhook",
+          {
+            method: "POST",
+            headers: { "x-forwarded-for": "192.0.2.1" },
+          },
+          { remoteAddress: "203.0.113.50" }
+        )
+      ).status
+    ).toBe(200)
+    expect(
+      (
+        await app.request(
+          "/webhook",
+          {
+            method: "POST",
+            headers: { "x-forwarded-for": "192.0.2.2" },
+          },
+          { remoteAddress: "203.0.113.50" }
+        )
+      ).status
+    ).toBe(200)
+    expect(
+      (
+        await app.request(
+          "/webhook",
+          {
+            method: "POST",
+            headers: { "x-forwarded-for": "192.0.2.3" },
+          },
+          { remoteAddress: "203.0.113.50" }
+        )
+      ).status
+    ).toBe(429)
   })
 
   it("uses stricter limits when neither provider header nor IP is available", async () => {

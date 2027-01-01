@@ -458,6 +458,7 @@
     "whatsappNotActive": "Les notifications WhatsApp ne sont pas encore actives — la configuration peut tout de même être enregistrée pour plus tard.",
     "telegramBotToken": "Token du bot",
     "telegramBotHint": "Obtenu via @BotFather avec la commande /newbot.",
+    "secretKept": "Laissez vide pour conserver le token actuel.",
     "telegramChatId": "Chat ID",
     "telegramSteps": "Configuration pas à pas",
     "telegramStep1": "Ouvrez @BotFather sur Telegram, envoyez /newbot, suivez les instructions et copiez le token.",

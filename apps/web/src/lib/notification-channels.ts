@@ -41,6 +41,7 @@ export interface SlackConfig {
 
 export interface TelegramConfig {
   bot_token: string
+  bot_token_configured?: boolean
   chat_id: string
 }
 
@@ -50,6 +51,7 @@ export interface TwilioConfig {
   provider: "twilio"
   account_sid: string
   auth_token: string
+  auth_token_configured?: boolean
   phone_from: string
   phone_to: string
 }
