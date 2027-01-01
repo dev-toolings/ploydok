@@ -64,6 +64,8 @@
     "ORGANIZATION_BUSY": "Un déploiement ou une opération sur les données est en cours. Attendez la fin de l’opération, puis rechargez la liste.",
     "ORGANIZATION_CLEANUP_FAILED": "Certaines ressources ont pu être arrêtées. Rechargez la liste avant de réessayer.",
     "VALIDATION_ERROR": "Certaines valeurs sont invalides. Vérifiez le formulaire et réessayez.",
+    "QUOTA_EXCEEDED": "Cette organisation a atteint une limite de son offre actuelle.",
+    "FEATURE_NOT_AVAILABLE": "Cette fonction n’est pas disponible avec l’offre actuelle.",
     "rate_limited": "Trop de requêtes. Réessayez dans un instant.",
     "replay_limit_reached": "Cette livraison a atteint sa limite de rejeu.",
     "REPLAY_LIMIT_REACHED": "Cette livraison a atteint sa limite de rejeu."

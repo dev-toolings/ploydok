@@ -64,6 +64,8 @@
     "ORGANIZATION_BUSY": "A deployment or data operation is still in progress. Wait for it to finish, then reload the list.",
     "ORGANIZATION_CLEANUP_FAILED": "Some resources may already have stopped. Reload the list before trying again.",
     "VALIDATION_ERROR": "Some values are invalid. Review the form and try again.",
+    "QUOTA_EXCEEDED": "This organization has reached a limit of its current plan.",
+    "FEATURE_NOT_AVAILABLE": "This feature is not available on the current plan.",
     "rate_limited": "Too many requests. Try again shortly.",
     "replay_limit_reached": "This delivery has reached its replay limit.",
     "REPLAY_LIMIT_REACHED": "This delivery has reached its replay limit."

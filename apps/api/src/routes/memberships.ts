@@ -33,6 +33,10 @@ import {
 } from "@ploydok/db/queries"
 import { createHash } from "crypto"
 import { encryptSecret } from "../secrets/crypto"
+import {
+  assertOrgQuota,
+  QuotaExceededError,
+} from "../billing/feature-gate"
 
 class InvitationAlreadyPendingError extends Error {}
 class InvitationDeliveryDeadLetterError extends Error {}
@@ -184,6 +188,15 @@ export function createMembershipsRouter(db: Db): Hono {
             }
           }
 
+          const quota = await assertOrgQuota(
+            tx as unknown as Db,
+            orgId,
+            "members_count"
+          )
+          if (!quota.ok) {
+            throw new QuotaExceededError(quota.body)
+          }
+
           const created = await createInvitation(tx, {
             id: invitationId,
             org_id: orgId,
@@ -235,6 +248,9 @@ export function createMembershipsRouter(db: Db): Hono {
             },
             409
           )
+        }
+        if (error instanceof QuotaExceededError) {
+          return c.json(error.body, error.status)
         }
         throw error
       }

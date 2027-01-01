@@ -15,6 +15,10 @@ import { requireSecondFactor } from "../auth/middleware"
 import type { AuthUser } from "../auth/middleware"
 import { requireScope } from "../auth/require-scope"
 import { CaddyExtraHandlersSchema } from "@ploydok/shared"
+import {
+  featureUnavailableBody,
+  orgHasFeature,
+} from "../billing/feature-gate"
 
 const log = childLogger("protection")
 
@@ -371,6 +375,12 @@ export function createAppsProtectionRouter(db: Db): Hono {
         )
       }
       parsed = result.data
+    }
+
+    // Saving extra handlers requires caddy_override. Clearing them (null) stays
+    // allowed so a downgraded org can remove leftover config.
+    if (parsed && !(await orgHasFeature(db, app.project_id, "caddy_override"))) {
+      return c.json(featureUnavailableBody("caddy_override"), 403)
     }
 
     const patch: Partial<typeof apps.$inferInsert> = {

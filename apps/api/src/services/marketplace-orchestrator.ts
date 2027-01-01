@@ -32,6 +32,10 @@ import {
 } from "@ploydok/db/queries"
 import type { ServiceRow, Db } from "@ploydok/db"
 import { childLogger } from "../logger"
+import {
+  assertOrgQuota,
+  QuotaExceededError,
+} from "../billing/feature-gate"
 import { env } from "../env"
 import {
   buildPublicOrigin,
@@ -245,6 +249,11 @@ export async function installFromTemplate(
     ))
   ) {
     throw Object.assign(new Error("Application project not found"), { code: "NOT_FOUND" })
+  }
+
+  const quota = await assertOrgQuota(db, input.projectId, "services_count")
+  if (!quota.ok) {
+    throw new QuotaExceededError(quota.body)
   }
 
   const serviceId = nanoid()

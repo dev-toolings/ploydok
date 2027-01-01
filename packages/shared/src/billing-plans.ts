@@ -3,6 +3,11 @@ import { z } from "zod"
 
 /**
  * Feature keys available across billing plans.
+ *
+ * `sso`, `whitelabel` and `caddy_override` are enforced by the API when
+ * Stripe is configured. `audit_logs` and `s3_backups` are seeded true on
+ * every plan and are not gated anywhere: the billing UI does not list them
+ * as paid features. They stay in the enum so stored plan JSON remains valid.
  */
 export const FeatureKeySchema = z.enum([
   "sso",

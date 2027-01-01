@@ -3,5 +3,10 @@ export {
   requireFeature,
   checkQuota,
   resolveOrganizationId,
+  isBillingEnforced,
+  orgHasFeature,
+  assertOrgQuota,
+  QuotaExceededError,
+  featureUnavailableBody,
 } from "./feature-gate"
 export { StripeClient, stripeClient } from "./stripe"

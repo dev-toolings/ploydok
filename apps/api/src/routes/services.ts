@@ -190,6 +190,18 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
           403
         )
       }
+      if (code === "QUOTA_EXCEEDED") {
+        const quotaErr = err as { body?: unknown; message?: string }
+        return c.json(
+          quotaErr.body ?? {
+            error: {
+              code: "QUOTA_EXCEEDED",
+              message: quotaErr.message ?? "Plan quota exceeded",
+            },
+          },
+          402
+        )
+      }
       const message = err instanceof Error ? err.message : String(err)
       log.error({ err }, "installFromTemplate failed")
       return c.json({ error: { code: "INTERNAL", message } }, 500)
