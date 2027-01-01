@@ -58,6 +58,8 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
   let served: Record<string, string[]>
   let dropped: string[]
   let runConnector: boolean
+  let failConnectorDelete: boolean
+  let installHold: Promise<void> | null
   // Overrides one Cloudflare answer; null falls through to the fixture.
   let intercept: (
     path: string,
@@ -164,6 +166,8 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
     served = {}
     dropped = []
     runConnector = false
+    failConnectorDelete = false
+    installHold = null
     intercept = () => null
     router = new Hono<CloudflareEnv>()
     router.use("*", async (c, next) => {
@@ -198,6 +202,7 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
           },
           install: async (project, _user, name) => {
             installCalls++
+            if (installHold) await installHold
             if (!runConnector) throw new Error("offline")
             const id = "svc-" + crypto.randomUUID()
             await db.insert(services).values({
@@ -213,6 +218,7 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
           },
           action: async (_user, serviceId, op) => {
             if (op !== "delete") throw new Error("unexpected connector action")
+            if (failConnectorDelete) throw new Error("connector delete failed")
             await db.delete(services).where(eq(services.id, serviceId))
           },
         },
@@ -1228,5 +1234,205 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
     )
     expect(types()).toEqual(["A", "TXT"])
     expect(served[appId]).toEqual([])
+  })
+
+  it("retries a local tunnel delete after Cloudflare removal even if the creator is gone", async () => {
+    await connect()
+    runConnector = true
+    const created = await send("POST", base + "/tunnels", {
+      name: "retry-del",
+      accountId: cf.accountId,
+      install: true,
+    })
+    expect(created.status).toBe(202)
+    const id = created.data.id as string
+    const installedBy = Date.now() + 5_000
+    let listing = await send("GET", base + "/tunnels?accountId=" + cf.accountId)
+    while (!listing.data.tunnels[0]?.serviceId && Date.now() < installedBy) {
+      await Bun.sleep(50)
+      listing = await send("GET", base + "/tunnels?accountId=" + cf.accountId)
+    }
+    expect(listing.data.tunnels[0].serviceId).toBeString()
+    cf.tunnels.get(id)!.status = "inactive"
+    cf.tunnels.get(id)!.connections = []
+    failConnectorDelete = true
+    expect(
+      (await send("DELETE", base + "/tunnels/" + id, { confirm: "retry-del" }))
+        .status
+    ).toBe(202)
+    const remoteGoneBy = Date.now() + 5_000
+    while (cf.tunnels.has(id) && Date.now() < remoteGoneBy) await Bun.sleep(50)
+    expect(cf.tunnels.has(id)).toBeFalse()
+    listing = await send("GET", base + "/tunnels?accountId=" + cf.accountId)
+    expect(listing.data.tunnels[0]).toMatchObject({ id, deleting: true })
+    await db
+      .update(cloudflare_connections)
+      .set({ created_by_user_id: null })
+      .where(eq(cloudflare_connections.org_id, org))
+    const reused = await send("POST", base + "/tunnels", {
+      name: "retry-del",
+      accountId: cf.accountId,
+    })
+    expect(reused.status).toBe(201)
+    failConnectorDelete = false
+    const cleanedBy = Date.now() + 5_000
+    listing = await send("GET", base + "/tunnels?accountId=" + cf.accountId)
+    while (
+      listing.data.tunnels.some((tunnel: { id: string }) => tunnel.id === id) &&
+      Date.now() < cleanedBy
+    ) {
+      await Bun.sleep(50)
+      listing = await send("GET", base + "/tunnels?accountId=" + cf.accountId)
+    }
+    expect(
+      listing.data.tunnels.some((tunnel: { id: string }) => tunnel.id === id)
+    ).toBeFalse()
+    expect(
+      listing.data.tunnels.some(
+        (tunnel: { name: string }) => tunnel.name === "retry-del"
+      )
+    ).toBeTrue()
+  })
+
+  it("refuses publication and route deletion while a tunnel is deleting", async () => {
+    await connect()
+    await db
+      .update(apps)
+      .set({ status: "running", domain: "app.localhost" })
+      .where(eq(apps.id, appId))
+    const id = (
+      await send("POST", base + "/tunnels", {
+        name: "hold",
+        accountId: cf.accountId,
+      })
+    ).data.id as string
+    const hostname = "hold.example.test"
+    expect(
+      (
+        await send("PUT", base + "/tunnels/" + id + "/routes", {
+          zoneId: cf.zone.id,
+          hostname,
+          appId,
+        })
+      ).status
+    ).toBe(200)
+    await db
+      .update(cloudflare_tunnels)
+      .set({ deleting_at: new Date() })
+      .where(eq(cloudflare_tunnels.id, id))
+    expect(
+      (
+        await send("PUT", base + "/tunnels/" + id + "/routes", {
+          zoneId: cf.zone.id,
+          hostname: "other.example.test",
+          appId,
+        })
+      ).status
+    ).toBe(409)
+    expect(
+      (
+        await send("DELETE", base + "/tunnels/" + id + "/routes/" + hostname, {
+          confirm: hostname,
+        })
+      ).status
+    ).toBe(409)
+    const published = await send("POST", base + "/publications", {
+      hostname: org + ".example.test",
+      appId,
+    })
+    if (published.status === 200) {
+      const routes = await db
+        .select()
+        .from(cloudflare_tunnel_routes)
+        .where(eq(cloudflare_tunnel_routes.hostname, org + ".example.test"))
+      expect(routes[0]?.tunnel_id).not.toBe(id)
+    }
+    const publisher = tunnelPublisher(
+      db,
+      {
+        publish: async () => undefined,
+        tunnelHosts: async () => [],
+      } as unknown as TunnelRuntime,
+      fetchFn
+    )
+    await expect(publisher.unpublish(org, hostname)).rejects.toMatchObject({
+      status: 409,
+    })
+  })
+
+  it("refuses delete while connector install is in flight so the service cannot orphan", async () => {
+    await connect()
+    runConnector = true
+    let release: () => void = () => undefined
+    installHold = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const created = await send("POST", base + "/tunnels", {
+      name: "held",
+      accountId: cf.accountId,
+      install: true,
+    })
+    expect(created.status).toBe(202)
+    const id = created.data.id as string
+    const startedBy = Date.now() + 5_000
+    while (installCalls < 1 && Date.now() < startedBy) await Bun.sleep(20)
+    expect(installCalls).toBe(1)
+    expect(
+      (await send("DELETE", base + "/tunnels/" + id, { confirm: "held" }))
+        .status
+    ).toBe(409)
+    release()
+    installHold = null
+    const installedBy = Date.now() + 5_000
+    let listing = await send("GET", base + "/tunnels?accountId=" + cf.accountId)
+    while (!listing.data.tunnels[0]?.serviceId && Date.now() < installedBy) {
+      await Bun.sleep(50)
+      listing = await send("GET", base + "/tunnels?accountId=" + cf.accountId)
+    }
+    const serviceId = listing.data.tunnels[0].serviceId as string
+    expect(serviceId).toBeString()
+    expect(
+      (await db.select().from(services).where(eq(services.id, serviceId)))
+        .length
+    ).toBe(1)
+    cf.tunnels.get(id)!.status = "inactive"
+    cf.tunnels.get(id)!.connections = []
+    expect(
+      (await send("DELETE", base + "/tunnels/" + id, { confirm: "held" }))
+        .status
+    ).toBe(202)
+    const goneBy = Date.now() + 5_000
+    listing = await send("GET", base + "/tunnels?accountId=" + cf.accountId)
+    while (listing.data.tunnels.length && Date.now() < goneBy) {
+      await Bun.sleep(50)
+      listing = await send("GET", base + "/tunnels?accountId=" + cf.accountId)
+    }
+    expect(listing.data.tunnels).toHaveLength(0)
+    expect(
+      (await db.select().from(services).where(eq(services.id, serviceId)))
+        .length
+    ).toBe(0)
+  })
+
+  it("lists a failed asynchronous connector install on the tunnel", async () => {
+    await connect()
+    const created = await send("POST", base + "/tunnels", {
+      name: "broken",
+      accountId: cf.accountId,
+      install: true,
+    })
+    expect(created.status).toBe(202)
+    const failedBy = Date.now() + 5_000
+    let listing = await send("GET", base + "/tunnels?accountId=" + cf.accountId)
+    while (!listing.data.tunnels[0]?.installError && Date.now() < failedBy) {
+      await Bun.sleep(50)
+      listing = await send("GET", base + "/tunnels?accountId=" + cf.accountId)
+    }
+    expect(listing.data.tunnels[0]).toMatchObject({
+      name: "broken",
+      serviceId: null,
+      serviceStatus: "failed",
+      installError: "CF_UNAVAILABLE",
+    })
   })
 })

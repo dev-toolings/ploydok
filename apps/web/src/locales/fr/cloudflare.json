@@ -179,6 +179,8 @@
   "tunnelCreating": "Création du tunnel {{name}}…",
   "tunnelCreated": "Tunnel créé sans connecteur local.",
   "connectorQueued": "Installation du connecteur en attente.",
+  "connectorInstalled": "Connecteur installé.",
+  "installFailed": "L’installation du connecteur a échoué. Réessayez depuis ce tunnel.",
   "tunnelDeleting": "Suppression du tunnel {{name}}…",
   "tunnelDeleted": "Tunnel supprimé.",
   "dnsRetained": "Cet enregistrement DNS est géré séparément et sera conservé.",

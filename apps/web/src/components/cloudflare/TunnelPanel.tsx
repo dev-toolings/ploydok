@@ -486,10 +486,11 @@ function TunnelMenu({
         ) : (
           <DropdownMenuItem
             disabled={
-              !!tunnel.serviceId &&
-              !["running", "stopped", "failed"].includes(
-                tunnel.serviceStatus ?? ""
-              )
+              tunnel.serviceStatus === "pending" ||
+              (!!tunnel.serviceId &&
+                !["running", "stopped", "failed"].includes(
+                  tunnel.serviceStatus ?? ""
+                ))
             }
             onSelect={() => {
               selected.current = { kind: connector, tunnel }
@@ -610,6 +611,16 @@ function TunnelRow({
                 />
                 {t("common:deleteDialog.deleting")}
               </Badge>
+            ) : tunnel.installError ? (
+              <Badge variant="destructive">{t("service.failed")}</Badge>
+            ) : tunnel.serviceStatus === "pending" ? (
+              <Badge variant="warning" className="gap-1">
+                <RiLoader4Line
+                  aria-hidden="true"
+                  className="size-3 animate-spin"
+                />
+                {t("service.pending")}
+              </Badge>
             ) : (
               <span className="text-xs leading-5 font-normal text-muted-foreground tabular-nums">
                 {t("connections", { count: tunnel.connections })}
@@ -640,6 +651,11 @@ function TunnelRow({
                 {t("service." + (tunnel.serviceStatus ?? "unknown"))}
               </Link>
             )}
+            {!tunnel.serviceId && tunnel.serviceStatus === "pending" && (
+              <span className="text-muted-foreground">
+                {t("service.pending")}
+              </span>
+            )}
           </div>
           <div className="flex max-w-full items-center gap-1">
             <Button
@@ -655,6 +671,9 @@ function TunnelRow({
             <TunnelMenu tunnel={tunnel} open={open} />
           </div>
         </div>
+        {!pending && tunnel.installError && (
+          <p className="py-2 text-destructive">{t("installFailed")}</p>
+        )}
         {!pending && tunnel.remoteRouteCount === null && (
           <p className="py-2 text-destructive">{t("cannotReadRoutes")}</p>
         )}
