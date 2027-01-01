@@ -33,7 +33,7 @@ import {
   useUpdateAppVolume,
 } from "../../../../../../lib/app-volumes"
 import { useTargetBackupNow } from "../../../../../../lib/backups"
-import { useIsOrgOwner } from "../../../../../../lib/memberships"
+import { useCanManageRuntime } from "../../../../../../lib/memberships"
 import i18n from "../../../../../../lib/i18n"
 import { LocalDateTime } from "../../../../../../lib/time-zone"
 import type { AppVolume } from "../../../../../../lib/app-volumes"
@@ -57,7 +57,7 @@ function formatBytes(bytes: number | null): string {
 function AppStoragePage(): React.JSX.Element {
   const { t } = useTranslation(["apps", "common"])
   const { id: appId, orgSlug } = Route.useParams()
-  const { isOwner } = useIsOrgOwner(orgSlug)
+  const { canManageRuntime } = useCanManageRuntime(orgSlug)
   const { data: volumes = [], isLoading } = useAppVolumes(appId)
   const createVolume = useCreateAppVolume(appId)
   const [guideOpen, setGuideOpen] = React.useState(false)
@@ -175,7 +175,7 @@ function AppStoragePage(): React.JSX.Element {
               key={volume.id}
               appId={appId}
               volume={volume}
-              canManage={isOwner}
+              canManage={canManageRuntime}
             />
           ))}
         </div>

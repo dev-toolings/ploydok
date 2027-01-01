@@ -1285,7 +1285,7 @@
     "inactive": "Inactifs",
     "previewUrl": "URL preview",
     "teardown": "Détruire",
-    "ownerOnly": "Seuls les propriétaires de l'organisation peuvent modifier les réglages de preview ou détruire une preview.",
+    "ownerOnly": "Seuls les propriétaires et les admins de l'organisation peuvent modifier les réglages de preview ou détruire une preview.",
     "teardownFailed": "Impossible de détruire cette preview",
     "on": "Activées pour cette app",
     "settings": {

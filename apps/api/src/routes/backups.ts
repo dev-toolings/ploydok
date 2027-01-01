@@ -246,7 +246,7 @@ function ownerForbidden(c: {
     {
       error: {
         code: "FORBIDDEN",
-        message: "Only organization owners can perform this action",
+        message: "Only organization owners and admins can perform this action",
       },
     },
     403
@@ -258,7 +258,7 @@ async function requireOrgOwner(
   orgId: string,
   userId: string
 ): Promise<boolean> {
-  return hasRole(db, orgId, userId, ["owner"])
+  return hasRole(db, orgId, userId, ["owner", "admin"])
 }
 
 async function getDestinationForOrg(

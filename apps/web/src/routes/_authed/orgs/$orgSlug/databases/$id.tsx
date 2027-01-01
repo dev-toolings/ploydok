@@ -52,7 +52,7 @@ import {
   organizationPath,
   useCurrentOrganizationSlug,
 } from "../../../../../lib/organizations"
-import { useIsOrgOwner } from "../../../../../lib/memberships"
+import { useCanManageRuntime } from "../../../../../lib/memberships"
 import type { ContainerSnapshot } from "@ploydok/shared"
 import type { DbExposureMode } from "../../../../../lib/databases"
 
@@ -225,7 +225,7 @@ function DatabaseDetailPage(): React.JSX.Element {
   const dbId = routeDbId!
   const navigate = useNavigate()
   const currentOrgSlug = useCurrentOrganizationSlug()
-  const { isOwner } = useIsOrgOwner(currentOrgSlug)
+  const { canManageRuntime } = useCanManageRuntime(currentOrgSlug)
   const { data: db, isLoading, error, refetch } = useDatabase(dbId)
   const [revealOpen, setRevealOpen] = React.useState(false)
   const [adminerOpen, setAdminerOpen] = React.useState(false)
@@ -630,7 +630,7 @@ function DatabaseDetailPage(): React.JSX.Element {
                         {t("detail.backupsHint")}
                       </p>
                     </div>
-                    {isOwner && (
+                    {canManageRuntime && (
                       <Button
                         variant="outline"
                         onClick={() => backupNow()}
@@ -645,10 +645,10 @@ function DatabaseDetailPage(): React.JSX.Element {
                   <BackupsList
                     target={{ kind: "database", databaseId: dbId }}
                     restoreLabel={db.name}
-                    restore={isOwner ? restore : undefined}
-                    onBackupNow={isOwner ? () => backupNow() : undefined}
+                    restore={canManageRuntime ? restore : undefined}
+                    onBackupNow={canManageRuntime ? () => backupNow() : undefined}
                     backupNowLoading={isBackingUp}
-                    canManage={isOwner}
+                    canManage={canManageRuntime}
                   />
                 </div>
 
@@ -663,7 +663,7 @@ function DatabaseDetailPage(): React.JSX.Element {
                   </div>
                   <BackupConfigPanel
                     target={{ kind: "database", databaseId: dbId }}
-                    canManage={isOwner}
+                    canManage={canManageRuntime}
                   />
                 </div>
               </div>

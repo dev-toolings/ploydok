@@ -108,6 +108,16 @@ export function useIsOrgOwner(orgSlug: string | null | undefined) {
   return { isOwner, isLoading: members.isLoading }
 }
 
+export function useCanManageRuntime(orgSlug: string | null | undefined) {
+  const members = useMembers(orgSlug ?? "")
+  const canManageRuntime =
+    members.data?.members.some(
+      (member) =>
+        member.is_me && (member.role === "owner" || member.role === "admin")
+    ) ?? false
+  return { canManageRuntime, isLoading: members.isLoading }
+}
+
 export function useInviteMember() {
   const qc = useQueryClient()
   return useMutation({

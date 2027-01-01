@@ -151,7 +151,7 @@
     "loading": "Chargement de la configuration de sauvegarde",
     "loadingList": "Chargement des sauvegardes",
     "save": "Enregistrer la configuration",
-    "ownerOnly": "Seuls les propriétaires de l'organisation peuvent modifier la configuration des sauvegardes, lancer une sauvegarde, restaurer ou vérifier une sauvegarde."
+    "ownerOnly": "Seuls les propriétaires et les admins de l'organisation peuvent modifier la configuration des sauvegardes, lancer une sauvegarde, restaurer ou vérifier une sauvegarde."
   },
   "backupsList": {
     "date": "Date",

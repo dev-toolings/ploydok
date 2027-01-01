@@ -35,7 +35,7 @@ test("member teardown is forbidden and owner teardown is allowed", async () => {
   let res = await router.request("/fixture-app/previews/7/teardown", { method: "POST" })
   expect(res.status).toBe(403)
   expect(await res.json()).toEqual({
-    error: { code: "FORBIDDEN", message: "Only organization owners can perform this action" },
+    error: { code: "FORBIDDEN", message: "Only organization owners and admins can perform this action" },
   })
   expect(enqueue).not.toHaveBeenCalled()
   ownerApp.mockResolvedValue({ id: "fixture-app" })

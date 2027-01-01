@@ -151,7 +151,7 @@
     "loading": "Loading backup configuration",
     "loadingList": "Loading backups",
     "save": "Save configuration",
-    "ownerOnly": "Only organization owners can change backup settings, run a backup, restore, or verify a backup."
+    "ownerOnly": "Only organization owners and admins can change backup settings, run a backup, restore, or verify a backup."
   },
   "backupsList": {
     "date": "Date",

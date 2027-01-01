@@ -211,7 +211,6 @@ const integrationsNav: Array<NavItem> = [
     id: "cloudflare",
     icon: RiCloudLine,
     orgPathSuffix: "cloudflare",
-    ownerOnly: true,
   },
   {
     id: "gitProviders",

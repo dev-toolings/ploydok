@@ -200,7 +200,6 @@ const NAV_ITEMS: Array<NavEntry> = [
     icon: RiCloudLine,
     to: "/dashboard",
     orgPathSuffix: "cloudflare",
-    ownerOnly: true,
   },
   {
     id: "nav-integrations-git-providers",

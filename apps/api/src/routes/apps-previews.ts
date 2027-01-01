@@ -76,7 +76,7 @@ export function createPreviewsRoute(db: Db): Hono {
         {
           error: {
             code: "FORBIDDEN",
-            message: "Only organization owners can perform this action",
+            message: "Only organization owners and admins can perform this action",
           },
         },
         403

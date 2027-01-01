@@ -21,7 +21,7 @@ import { apiFetch } from "../../../../../../lib/api/client"
 import { useApp } from "../../../../../../lib/apps"
 import { ApiError } from "../../../../../../lib/api/errors"
 import { useDateFormat } from "../../../../../../lib/time-zone"
-import { useIsOrgOwner } from "../../../../../../lib/memberships"
+import { useCanManageRuntime } from "../../../../../../lib/memberships"
 
 export const Route = createFileRoute(
   "/_authed/orgs/$orgSlug/apps/$id/previews"
@@ -44,7 +44,7 @@ interface PreviewDeployment {
 function PreviewsPage() {
   const { t } = useTranslation("apps")
   const { id: appId, orgSlug } = Route.useParams()
-  const { isOwner } = useIsOrgOwner(orgSlug)
+  const { canManageRuntime } = useCanManageRuntime(orgSlug)
   const { data: app } = useApp(appId)
   const previewsOn = app?.previewEnabled === true
 
@@ -104,7 +104,7 @@ function PreviewsPage() {
           wildcard={app.previewWildcard ?? ""}
           ttlDays={app.previewTtlDays ?? 7}
           fallbackDomain={`preview.${app.slug}`}
-          canManage={isOwner}
+          canManage={canManageRuntime}
         />
       )}
 
@@ -174,7 +174,7 @@ function PreviewsPage() {
                 key={p.id}
                 preview={p}
                 appId={appId}
-                canManage={isOwner}
+                canManage={canManageRuntime}
               />
             ))}
           </div>
@@ -190,7 +190,7 @@ function PreviewsPage() {
                 key={p.id}
                 preview={p}
                 appId={appId}
-                canManage={isOwner}
+                canManage={canManageRuntime}
               />
             ))}
           </div>

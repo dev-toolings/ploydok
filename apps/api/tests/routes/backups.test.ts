@@ -1629,7 +1629,7 @@ describe("backup mutation RBAC", () => {
       expect(await res.json()).toEqual({
         error: {
           code: "FORBIDDEN",
-          message: "Only organization owners can perform this action",
+          message: "Only organization owners and admins can perform this action",
         },
       })
     }

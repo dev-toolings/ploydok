@@ -1285,7 +1285,7 @@
     "inactive": "Inactive",
     "previewUrl": "Preview URL",
     "teardown": "Teardown",
-    "ownerOnly": "Only organization owners can change preview settings or tear down a preview.",
+    "ownerOnly": "Only organization owners and admins can change preview settings or tear down a preview.",
     "teardownFailed": "Could not tear down this preview",
     "on": "On for this app",
     "settings": {
