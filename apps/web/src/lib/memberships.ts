@@ -166,7 +166,7 @@ export function useUpdateMemberRole() {
     }: {
       orgSlug: string
       userId: string
-      role: "owner" | "member"
+      role: "owner" | "admin" | "member"
     }) => {
       return apiFetch<{ ok: boolean }>(
         `/orgs/${orgSlug}/members/${userId}/role`,

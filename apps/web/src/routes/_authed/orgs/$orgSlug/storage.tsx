@@ -54,7 +54,8 @@ function StorageDestinationsPage(): React.JSX.Element {
   const { data: membership, isLoading: membershipLoading } =
     useMembers(orgSlug)
   const isOwner = membership?.members.some(
-    (member) => member.is_me && member.role === "owner"
+    (member) =>
+      member.is_me && (member.role === "owner" || member.role === "admin")
   )
   const {
     data: destinations = [],

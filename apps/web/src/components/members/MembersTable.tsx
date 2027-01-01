@@ -17,6 +17,15 @@ import { RemoveMemberDialog } from "./RemoveMemberDialog"
 import type { ColumnDef } from "@workspace/ui/components/data-table"
 import type { Member } from "../../lib/memberships"
 
+function roleLabel(
+  role: string,
+  t: (key: "members.owner" | "members.admin" | "members.member") => string
+): string {
+  if (role === "owner") return t("members.owner")
+  if (role === "admin") return t("members.admin")
+  return t("members.member")
+}
+
 interface MemberCellProps {
   member: Member
   orgSlug: string
@@ -131,18 +140,14 @@ function MemberRole({
   const updateRoleMutation = useUpdateMemberRole()
 
   if (!isOwner || member.is_me) {
-    return (
-      <Badge variant="outline">
-        {t(member.role === "owner" ? "members.owner" : "members.member")}
-      </Badge>
-    )
+    return <Badge variant="outline">{roleLabel(member.role, t)}</Badge>
   }
 
   return (
     <Select
       value={member.role}
       disabled={updateRoleMutation.isPending}
-      onValueChange={(role: "member" | "owner") =>
+      onValueChange={(role: "member" | "admin" | "owner") =>
         updateRoleMutation.mutate({ orgSlug, userId: member.user_id, role })
       }
     >
@@ -154,7 +159,7 @@ function MemberRole({
         {updateRoleMutation.isPending ? (
           <span className="flex items-center gap-2">
             <RiLoader4Line aria-hidden="true" className="size-4 animate-spin" />
-            {t(member.role === "owner" ? "members.owner" : "members.member")}
+            {roleLabel(member.role, t)}
           </span>
         ) : (
           <SelectValue />
@@ -162,6 +167,7 @@ function MemberRole({
       </SelectTrigger>
       <SelectContent>
         <SelectItem value="member">{t("members.member")}</SelectItem>
+        <SelectItem value="admin">{t("members.admin")}</SelectItem>
         <SelectItem value="owner">{t("members.owner")}</SelectItem>
       </SelectContent>
     </Select>

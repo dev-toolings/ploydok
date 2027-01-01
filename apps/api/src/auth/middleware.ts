@@ -63,9 +63,9 @@ export interface AppVariables {
   org_id: string
   /**
    * Membership role of the current user in `org_id`, as validated by
-   * `requireRole`. `"owner" | "member"` in v1.
+   * `requireRole`. `"owner" | "admin" | "member"`.
    */
-  membership_role: "owner" | "member"
+  membership_role: "owner" | "admin" | "member"
 }
 
 // ---------------------------------------------------------------------------

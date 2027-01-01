@@ -2,7 +2,7 @@
 //
 // App CRUD queries — thin wrappers over Drizzle to keep routes clean.
 //
-import { and, desc, eq, getTableColumns, isNotNull, sql } from "drizzle-orm"
+import { and, desc, eq, getTableColumns, inArray, isNotNull, sql } from "drizzle-orm"
 import {
   app_delete_jobs,
   apps,
@@ -13,6 +13,7 @@ import {
 } from "../schema"
 import type { Db } from "../client"
 import { insertAuditEntry } from "./audit-log"
+import { RUNTIME_MEMBERSHIP_ROLES } from "./memberships"
 
 // ---------------------------------------------------------------------------
 // Types
@@ -52,7 +53,7 @@ export async function getAppForUser(
 }
 
 /**
- * Returns the app row if the given user is an owner (role='owner') via membership.
+ * Returns the app row if the given user can manage runtime (owner or admin).
  */
 export async function getAppForOwner(
   db: Db,
@@ -68,7 +69,7 @@ export async function getAppForOwner(
       and(
         eq(memberships.org_id, projects.id),
         eq(memberships.user_id, userId),
-        eq(memberships.role, "owner"),
+        inArray(memberships.role, [...RUNTIME_MEMBERSHIP_ROLES]),
         isNotNull(memberships.accepted_at)
       )
     )

@@ -14,6 +14,8 @@ import {
   OrganizationDeploymentActivityResponseSchema,
   OrganizationDeploymentsQuerySchema,
   OrganizationDeploymentsResponseSchema,
+  canManageRuntime,
+  isOrgRole,
 } from "@ploydok/shared"
 import type { OrganizationDeploymentActivityBucket } from "@ploydok/shared"
 import type { AuthUser } from "../auth/middleware"
@@ -167,7 +169,7 @@ export function createOrganizationDeploymentsRouter(db: Db): Hono {
       applicationProjectId !== undefined &&
       (!applicationProjectId ||
         !membership?.accepted_at ||
-        !["member", "owner"].includes(membership.role) ||
+        !isOrgRole(membership.role) ||
         !(await belongsToOrganization(
           db,
           organization.id,
@@ -188,7 +190,8 @@ export function createOrganizationDeploymentsRouter(db: Db): Hono {
 
     const result = await listOrganizationDeployments(db, organization.id, {
       ...(applicationProjectId !== undefined && { applicationProjectId }),
-      ...(applicationProjectId && environmentId !== undefined && {environmentId}),
+      ...(applicationProjectId &&
+        environmentId !== undefined && { environmentId }),
       page: filters.page,
       pageSize: filters.pageSize,
       ...(filters.appId !== undefined && { appId: filters.appId }),
@@ -199,7 +202,7 @@ export function createOrganizationDeploymentsRouter(db: Db): Hono {
       ...(to !== undefined && { to }),
     })
     const totalPages = Math.ceil(result.total / filters.pageSize)
-    const canManage = membership?.role === "owner"
+    const canManage = canManageRuntime(membership?.role)
 
     const response = {
       deployments: result.deployments.map(serializeBuild),

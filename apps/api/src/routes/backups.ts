@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Hono } from "hono"
 import { z } from "zod"
-import { and, eq, desc, isNotNull, sql } from "drizzle-orm"
+import { and, eq, desc, inArray, isNotNull, sql } from "drizzle-orm"
 import {
   apps,
   app_volumes,
@@ -1412,7 +1412,7 @@ export function createBackupsRouter(db: Db): Hono<any, any, any> {
         and(
           eq(memberships.org_id, projects.id),
           eq(memberships.user_id, user.id),
-          eq(memberships.role, "owner"),
+          inArray(memberships.role, ["owner", "admin"]),
           isNotNull(memberships.accepted_at)
         )
       )
@@ -1485,7 +1485,7 @@ export function createBackupsRouter(db: Db): Hono<any, any, any> {
         and(
           eq(memberships.org_id, projects.id),
           eq(memberships.user_id, user.id),
-          eq(memberships.role, "owner"),
+          inArray(memberships.role, ["owner", "admin"]),
           isNotNull(memberships.accepted_at)
         )
       )

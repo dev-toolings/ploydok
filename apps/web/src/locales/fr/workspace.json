@@ -112,6 +112,7 @@
     "invalidEmail": "Saisissez une adresse e-mail valide",
     "role": "Rôle",
     "member": "Membre",
+    "admin": "Admin",
     "owner": "Propriétaire",
     "ownerLater": "Propriétaire (v2+)",
     "you": "(vous)",
@@ -316,7 +317,8 @@
     "openingStripe": "Ouverture de Stripe…",
     "manage": "Gérer l'abonnement",
     "upgrade": "Passer au niveau supérieur",
-    "current": "Plan actuel"
+    "current": "Plan actuel",
+    "ownerOnly": "Seuls les propriétaires de l'espace peuvent gérer la facturation."
   },
   "branding": {
     "title": "Identité visuelle",
@@ -367,7 +369,8 @@
     "danger": "Zone dangereuse",
     "dangerHint": "Vérifiez les ressources concernées avant de supprimer définitivement cet espace.",
     "delete": "Supprimer l’espace",
-    "github": "GitHub"
+    "github": "GitHub",
+    "ownerOnly": "Seuls les propriétaires de l'espace peuvent ouvrir cette page."
   },
   "github": {
     "title": "Dépôts GitHub",
@@ -430,7 +433,8 @@
     "testConnectionFailed": "Impossible de tester la connexion",
     "deleteConfirm": "Voulez-vous vraiment supprimer la configuration SSO ?",
     "deleted": "Configuration SSO supprimée",
-    "deleteFailed": "Impossible de supprimer la configuration SSO"
+    "deleteFailed": "Impossible de supprimer la configuration SSO",
+    "ownerOnly": "Seuls les propriétaires de l'espace peuvent gérer le SSO."
   },
   "deployments": {
     "title": "Déploiements",

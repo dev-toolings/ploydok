@@ -763,13 +763,13 @@
       "allAppsHint": "Désactivez pour choisir des apps. Un jeton limité à des apps ne lit ni les services ni les bases de données.",
       "noApps": "Cette organisation n'a pas encore d'app.",
       "allowDeploy": "Autoriser les déploiements",
-      "allowDeployHint": "Déployer, redémarrer, arrêter, revenir en arrière et mettre à l'échelle. Réservé aux propriétaires de l'organisation.",
+      "allowDeployHint": "Déployer, redémarrer, arrêter, revenir en arrière et mettre à l'échelle. Réservé aux propriétaires et aux admins de l'organisation.",
       "required": "Le nom et l'organisation sont obligatoires",
       "pickApps": "Choisissez au moins une app",
       "create": "Créer le jeton",
       "creating": "Création...",
       "allowConfig": "Autoriser la modification de configuration",
-      "allowConfigHint": "Changer l'image, le port et le healthcheck d'une app. Réservé aux propriétaires de l'organisation."
+      "allowConfigHint": "Changer l'image, le port et le healthcheck d'une app. Réservé aux propriétaires et aux admins de l'organisation."
     },
     "created": {
       "title": "Votre jeton MCP",

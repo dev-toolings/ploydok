@@ -57,7 +57,7 @@ export function createMembershipsRouter(db: Db): Hono {
   router.get(
     "/:orgId/members",
     requireScope("admin:*"),
-    requireRole(db, ["owner", "member"]),
+    requireRole(db, ["owner", "admin", "member"]),
     async (c) => {
       const user = getUser(c)
       const orgId = getOrgId(c)
@@ -310,7 +310,7 @@ export function createMembershipsRouter(db: Db): Hono {
       }
 
       // Prevent downgrading the sole owner (keeps the ">= 1 owner" invariant)
-      if (parsed.data.role === "member") {
+      if (parsed.data.role !== "owner") {
         const memberToChange = await getMembership(db, orgId, userId)
         if (memberToChange?.role === "owner") {
           const ownerCount = await countOwners(db, orgId)

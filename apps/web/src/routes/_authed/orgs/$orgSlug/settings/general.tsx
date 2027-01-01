@@ -14,6 +14,7 @@ import { useTranslation } from "react-i18next"
 import { DeleteWorkspaceDialog } from "../../../../../components/settings/DeleteWorkspaceDialog"
 import { createPageHead } from "../../../../../lib/page-metadata"
 import { useCurrentOrganization } from "../../../../../lib/organizations"
+import { useMembers } from "../../../../../lib/memberships"
 import type * as React from "react"
 
 export const Route = createFileRoute("/_authed/orgs/$orgSlug/settings/general")(
@@ -27,7 +28,12 @@ function GeneralSettingsPage(): React.JSX.Element {
   const { t } = useTranslation("workspace")
   const { orgSlug } = Route.useParams()
   const organization = useCurrentOrganization()
-  const canManage = organization?.slug === orgSlug
+  const membersQuery = useMembers(orgSlug)
+  const isOwner =
+    membersQuery.data?.members.some(
+      (member) => member.is_me && member.role === "owner"
+    ) ?? false
+  const canManage = organization?.slug === orgSlug && isOwner
 
   return (
     <div className="flex flex-col gap-6">

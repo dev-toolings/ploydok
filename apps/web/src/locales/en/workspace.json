@@ -112,6 +112,7 @@
     "invalidEmail": "Please enter a valid email address",
     "role": "Role",
     "member": "Member",
+    "admin": "Admin",
     "owner": "Owner",
     "ownerLater": "Owner (v2+)",
     "you": "(you)",
@@ -316,7 +317,8 @@
     "openingStripe": "Opening Stripe…",
     "manage": "Manage Subscription",
     "upgrade": "Upgrade",
-    "current": "Current plan"
+    "current": "Current plan",
+    "ownerOnly": "Only workspace owners can manage billing."
   },
   "branding": {
     "title": "Branding",
@@ -367,7 +369,8 @@
     "danger": "Danger zone",
     "dangerHint": "Review the affected resources before permanently deleting this workspace.",
     "delete": "Delete workspace",
-    "github": "GitHub"
+    "github": "GitHub",
+    "ownerOnly": "Only workspace owners can open this page."
   },
   "github": {
     "title": "GitHub repositories",
@@ -430,7 +433,8 @@
     "testConnectionFailed": "Failed to test connection",
     "deleteConfirm": "Are you sure you want to delete the SSO configuration?",
     "deleted": "SSO configuration deleted",
-    "deleteFailed": "Failed to delete SSO configuration"
+    "deleteFailed": "Failed to delete SSO configuration",
+    "ownerOnly": "Only workspace owners can manage SSO."
   },
   "deployments": {
     "title": "Deployments",

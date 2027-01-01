@@ -13,6 +13,7 @@ import {
   useCurrentPlan,
 } from "../../../../../lib/billing"
 import { LocalDateTime } from "../../../../../lib/time-zone"
+import { useMembers } from "../../../../../lib/memberships"
 
 export const Route = createFileRoute("/_authed/orgs/$orgSlug/settings/billing")(
   {
@@ -29,19 +30,32 @@ function BillingPage(): React.JSX.Element {
   const { t } = useTranslation("workspace")
   const { orgSlug } = Route.useParams()
   const { success, canceled } = useSearch({ from: Route.id })
+  const membersQuery = useMembers(orgSlug)
+  const isOwner =
+    membersQuery.data?.members.some(
+      (member) => member.is_me && member.role === "owner"
+    ) ?? false
 
   return (
     <ShellPage
       title={t("billing.title")}
       description={t("billing.description")}
     >
-      <Suspense fallback={<Skeleton className="h-48 w-full rounded-2xl" />}>
-        <BillingContent
-          orgSlug={orgSlug}
-          showSuccess={success}
-          showCanceled={canceled}
-        />
-      </Suspense>
+      {membersQuery.isLoading ? (
+        <Skeleton className="h-48 w-full rounded-2xl" />
+      ) : !isOwner ? (
+        <p className="text-sm text-muted-foreground" role="alert">
+          {t("billing.ownerOnly")}
+        </p>
+      ) : (
+        <Suspense fallback={<Skeleton className="h-48 w-full rounded-2xl" />}>
+          <BillingContent
+            orgSlug={orgSlug}
+            showSuccess={success}
+            showCanceled={canceled}
+          />
+        </Suspense>
+      )}
     </ShellPage>
   )
 }

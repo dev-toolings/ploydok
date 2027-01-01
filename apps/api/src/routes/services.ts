@@ -113,7 +113,7 @@ export function createServicesRouter(db: Db): Hono<any, any, any> {
     const projectId = c.req.query("projectId")
 
     if (projectId) {
-      if (!(await hasRole(db, projectId, user.id, ["owner"]))) {
+      if (!(await hasRole(db, projectId, user.id, ["owner", "admin"]))) {
         return c.json(
           { error: { code: "NOT_FOUND", message: "Project not found" } },
           404

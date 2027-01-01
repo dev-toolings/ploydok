@@ -48,7 +48,7 @@ export type CloudflareEnv = {
   Variables: {
     user: AuthUser
     org_id: string
-    membership_role: "owner" | "member"
+    membership_role: "owner" | "admin" | "member"
   }
 }
 
@@ -90,7 +90,7 @@ export function createCloudflareRouter(
 ) {
   const router = new Hono<CloudflareEnv>()
   const base = "/:orgSlug/cloudflare"
-  const write = requireRole(db, ["owner"])
+  const write = requireRole(db, ["owner", "admin"])
   const fetchFn = options.fetchFn
   router.use(base + "/*", requireScope("admin:*"), write, async (c, next) => {
     c.header("Cache-Control", "no-store")

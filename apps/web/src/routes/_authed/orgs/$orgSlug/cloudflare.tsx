@@ -238,7 +238,9 @@ function WorkspaceAccess({ orgSlug }: { orgSlug: string }) {
   const { t } = useTranslation(["cloudflare", "common"])
   const members = useMembers(orgSlug)
   const owner =
-    members.data?.members.some((m) => m.is_me && m.role === "owner") ?? false
+    members.data?.members.some(
+      (m) => m.is_me && (m.role === "owner" || m.role === "admin")
+    ) ?? false
   const connection = useCloudflareConnection(orgSlug, owner)
   const current = connection.data
   const expired = current?.oauth?.status === "expired"

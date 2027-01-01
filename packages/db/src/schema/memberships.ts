@@ -13,7 +13,7 @@ export const memberships = pgTable(
     user_id: text("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    role: text("role").notNull(), // 'owner' | 'member'
+    role: text("role").notNull(), // 'owner' | 'admin' | 'member'
     invited_by: text("invited_by").references(() => users.id, {
       onDelete: "set null",
     }),

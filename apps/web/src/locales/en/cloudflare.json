@@ -49,7 +49,7 @@
     "tunnels": "Connector",
     "access": "Cloudflare Access"
   },
-  "ownerOnly": "Only workspace owners can manage this connection.",
+  "ownerOnly": "Only workspace owners and admins can manage this connection.",
   "apiToken": "Cloudflare API token",
   "tokenHint": "Ploydok encrypts it and never displays it again.",
   "accountId": "Account ID (optional for user tokens)",

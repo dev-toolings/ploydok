@@ -41,7 +41,7 @@
   },
   "errors": {
     "load": "Impossible de charger les crons",
-    "ownerOnly": "Seuls les propriétaires de l’organisation peuvent gérer les crons.",
+    "ownerOnly": "Seuls les propriétaires et les admins de l’organisation peuvent gérer les crons.",
     "notFound": "Ce cron n’existe pas ou a été supprimé."
   },
   "actions": {

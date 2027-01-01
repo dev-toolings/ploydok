@@ -9,6 +9,7 @@ import {
   type Db,
 } from "@ploydok/db"
 import { getMembership, hasRole } from "@ploydok/db/queries"
+import { canManageRuntime, isOrgRole } from "@ploydok/shared"
 import { and, eq, inArray, isNotNull } from "drizzle-orm"
 import { Hono, type Context } from "hono"
 import { nanoid } from "nanoid"
@@ -91,8 +92,7 @@ export function createApplicationProjectsRouter(db: Db) {
 
   async function access(organizationId: string, userId: string) {
     const membership = await getMembership(db, organizationId, userId)
-    return membership?.accepted_at &&
-      ["owner", "member"].includes(membership.role)
+    return membership?.accepted_at && isOrgRole(membership.role)
       ? membership.role
       : null
   }
@@ -248,7 +248,7 @@ export function createApplicationProjectsRouter(db: Db) {
       .where(projectInOrg(orgId, c.req.param("id")!))
       .limit(1)
     if (!project) return missing(c)
-    const canManage = role === "owner"
+    const canManage = canManageRuntime(role)
     const environmentId = c.req.query("environmentId") ?? null
     const environments = await environmentsFor(orgId, project.id)
     if (
@@ -286,7 +286,7 @@ export function createApplicationProjectsRouter(db: Db) {
     if (!organizationId) return invalid(c)
     const role = await access(organizationId, c.get("user").id)
     if (!role) return forbidden(c)
-    const canManage = role === "owner"
+    const canManage = canManageRuntime(role)
     const [projects, environments, ...groups] = await Promise.all([
       db
         .select({
@@ -331,7 +331,9 @@ export function createApplicationProjectsRouter(db: Db) {
     const parsed = createBody.safeParse(await c.req.json().catch(() => null))
     if (!parsed.success) return invalid(c)
     const { organizationId, name } = parsed.data
-    if (!(await hasRole(db, organizationId, c.get("user").id, ["owner"])))
+    if (
+      !(await hasRole(db, organizationId, c.get("user").id, ["owner", "admin"]))
+    )
       return forbidden(c)
     const [project] = await db
       .insert(application_projects)
@@ -358,7 +360,9 @@ export function createApplicationProjectsRouter(db: Db) {
   router.delete("/:id", ...write, async (c) => {
     const organizationId = c.req.query("organizationId")
     if (!organizationId) return invalid(c)
-    if (!(await hasRole(db, organizationId, c.get("user").id, ["owner"])))
+    if (
+      !(await hasRole(db, organizationId, c.get("user").id, ["owner", "admin"]))
+    )
       return forbidden(c)
     const project = projectInOrg(organizationId, c.req.param("id")!)
     return db.transaction(async (tx) => {
@@ -394,7 +398,9 @@ export function createApplicationProjectsRouter(db: Db) {
     if (!parsed.success) return invalid(c)
     const { organizationId, projectId, environmentId, resources } = parsed.data
     if (environmentId && !projectId) return invalid(c)
-    if (!(await hasRole(db, organizationId, c.get("user").id, ["owner"])))
+    if (
+      !(await hasRole(db, organizationId, c.get("user").id, ["owner", "admin"]))
+    )
       return forbidden(c)
 
     const notFound = new Error("Missing project or resource")
