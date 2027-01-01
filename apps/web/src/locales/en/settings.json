@@ -764,13 +764,13 @@
       "allAppsHint": "Turn off to pick specific apps. A token limited to apps cannot read services or databases.",
       "noApps": "This organization has no apps yet.",
       "allowDeploy": "Allow deployments",
-      "allowDeployHint": "Deploy, restart, stop, roll back and scale. Organization owners only.",
+      "allowDeployHint": "Deploy, restart, stop, roll back and scale. Organization owners and admins only.",
       "required": "Name and organization are required",
       "pickApps": "Pick at least one app",
       "create": "Create token",
       "creating": "Creating...",
       "allowConfig": "Allow configuration changes",
-      "allowConfigHint": "Change an app's image, port and healthcheck. Organization owners only."
+      "allowConfigHint": "Change an app's image, port and healthcheck. Organization owners and admins only."
     },
     "created": {
       "title": "Your MCP token",

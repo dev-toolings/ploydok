@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { and, eq, isNotNull, notExists } from "drizzle-orm"
+import { and, eq, inArray, isNotNull, notExists } from "drizzle-orm"
 import {
   cloudflare_tunnels,
   memberships,
@@ -7,6 +7,7 @@ import {
   services,
 } from "../schema"
 import type { Db } from "../client"
+import { RUNTIME_MEMBERSHIP_ROLES } from "./memberships"
 
 export type ServiceRow = typeof services.$inferSelect
 export type ServiceInsert = typeof services.$inferInsert
@@ -81,7 +82,7 @@ export async function getServiceForOwner(
       and(
         eq(memberships.org_id, projects.id),
         eq(memberships.user_id, userId),
-        eq(memberships.role, "owner"),
+        inArray(memberships.role, [...RUNTIME_MEMBERSHIP_ROLES]),
         isNotNull(memberships.accepted_at)
       )
     )
@@ -103,7 +104,7 @@ export async function listServicesForOwner(
       and(
         eq(memberships.org_id, projects.id),
         eq(memberships.user_id, userId),
-        eq(memberships.role, "owner"),
+        inArray(memberships.role, [...RUNTIME_MEMBERSHIP_ROLES]),
         isNotNull(memberships.accepted_at)
       )
     )

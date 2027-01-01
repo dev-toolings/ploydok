@@ -176,8 +176,10 @@ export function createApiTokensRouter(db: Db): Hono<AppEnv> {
     const { name, orgId, appIds, allowDeploy, allowConfig, expiresInDays } =
       parsed.data
 
-    const roles: Array<"owner" | "member"> =
-      allowDeploy || allowConfig ? ["owner"] : ["owner", "member"]
+    const roles: Array<"owner" | "admin" | "member"> =
+      allowDeploy || allowConfig
+        ? ["owner", "admin"]
+        : ["owner", "admin", "member"]
     if (!(await hasRole(db, orgId, user.id, roles))) {
       return c.json(
         {

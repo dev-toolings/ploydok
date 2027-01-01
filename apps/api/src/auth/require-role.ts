@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm"
 import { getMembership } from "@ploydok/db/queries"
 import type { Db } from "@ploydok/db"
 import type { AuthUser } from "./middleware"
+import { isOrgRole, type Role } from "@ploydok/shared"
 
 /**
  * Must be called after requireAuth.
@@ -22,7 +23,7 @@ import type { AuthUser } from "./middleware"
  * Lives in its own module (not middleware.ts) so importing it into route files
  * does not pull in the heavier auth chain (backup-codes, webauthn, …).
  */
-export function requireRole(db: Db, roles: Array<"owner" | "member">) {
+export function requireRole(db: Db, roles: Array<Role>) {
   return async (c: Context, next: Next) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const user = (c as any).get("user") as AuthUser | undefined
@@ -83,7 +84,8 @@ export function requireRole(db: Db, roles: Array<"owner" | "member">) {
     const isActive = Boolean(membership?.accepted_at)
     const authorized =
       isActive &&
-      (role === "owner" || role === "member") &&
+      typeof role === "string" &&
+      isOrgRole(role) &&
       roles.includes(role)
 
     if (!authorized) {

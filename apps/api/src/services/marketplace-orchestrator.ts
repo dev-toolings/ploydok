@@ -236,7 +236,7 @@ export async function installFromTemplate(
   if (!projectRows[0]) {
     throw Object.assign(new Error("Project not found"), { code: "NOT_FOUND" })
   }
-  if (!(await hasRole(db, input.projectId, userId, ["owner"]))) {
+  if (!(await hasRole(db, input.projectId, userId, ["owner", "admin"]))) {
     throw Object.assign(new Error("Forbidden"), { code: "FORBIDDEN" })
   }
 

@@ -4,6 +4,10 @@ import { memberships, users } from "../schema"
 import type { Db } from "../client"
 import type { MembershipRow } from "../schema"
 
+export const ORG_MEMBERSHIP_ROLES = ["owner", "admin", "member"] as const
+export type OrgMembershipRole = (typeof ORG_MEMBERSHIP_ROLES)[number]
+export const RUNTIME_MEMBERSHIP_ROLES = ["owner", "admin"] as const
+
 export async function listMembershipsForOrg(
   db: Db,
   orgId: string
@@ -55,7 +59,7 @@ export async function hasRole(
   db: Db,
   orgId: string,
   userId: string,
-  roles: Array<"owner" | "member">
+  roles: Array<OrgMembershipRole>
 ): Promise<boolean> {
   const rows = await db
     .select({ id: memberships.id })
@@ -141,6 +145,14 @@ export async function isOrgOwner(
   userId: string
 ): Promise<boolean> {
   return hasRole(db, orgId, userId, ["owner"])
+}
+
+export async function isOrgRuntimeManager(
+  db: Db,
+  orgId: string,
+  userId: string
+): Promise<boolean> {
+  return hasRole(db, orgId, userId, [...RUNTIME_MEMBERSHIP_ROLES])
 }
 
 export async function countOwners(db: Db, orgId: string): Promise<number> {

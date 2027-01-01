@@ -1,15 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { z } from "zod"
 
-export type Role = "owner" | "member"
+export const ORG_ROLES = ["owner", "admin", "member"] as const
+export type Role = (typeof ORG_ROLES)[number]
 
-export const RoleSchema = z.enum(["owner", "member"])
+export const RoleSchema = z.enum(ORG_ROLES)
+
+export const RUNTIME_ROLES = ["owner", "admin"] as const
+export type RuntimeRole = (typeof RUNTIME_ROLES)[number]
+
+export function isOrgRole(value: string): value is Role {
+  return (ORG_ROLES as readonly string[]).includes(value)
+}
+
+export function canManageRuntime(
+  role: string | null | undefined
+): role is RuntimeRole {
+  return role === "owner" || role === "admin"
+}
 
 export const MembershipRowSchema = z.object({
   id: z.string(),
   org_id: z.string(),
   user_id: z.string(),
-  role: z.string(), // 'owner' | 'member'
+  role: z.string(), // 'owner' | 'admin' | 'member'
   invited_by: z.string().nullable(),
   invited_at: z.date(),
   accepted_at: z.date().nullable(),
@@ -43,12 +57,12 @@ export type InvitationRow = z.infer<typeof InvitationRowSchema>
 
 export const InviteBodySchema = z.object({
   email: z.string().email(),
-  role: z.enum(["member"]),
+  role: z.enum(["admin", "member"]),
 })
 export type InviteBody = z.infer<typeof InviteBodySchema>
 
 export const UpdateRoleBodySchema = z.object({
-  role: z.enum(["owner", "member"]),
+  role: z.enum(["owner", "admin", "member"]),
 })
 export type UpdateRoleBody = z.infer<typeof UpdateRoleBodySchema>
 

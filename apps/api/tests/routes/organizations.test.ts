@@ -83,7 +83,7 @@ let renameImpl: (
   slug_frozen_reason: reslug ? null : "not_requested",
 })
 
-let membershipRole: "owner" | "member" | null = "owner"
+let membershipRole: "owner" | "admin" | "member" | null = "owner"
 
 mock.module("../../src/auth/require-role", () => ({
   requireRole:
@@ -316,6 +316,15 @@ describe("workspace deletion contract", () => {
 
   it("limits both operations to the owner", async () => {
     membershipRole = "member"
+    try {
+      expect((await request("GET")).status).toBe(403)
+      expect((await request("DELETE", input)).status).toBe(403)
+    } finally {
+      membershipRole = "owner"
+    }
+  })
+  it("refuses workspace deletion for an admin", async () => {
+    membershipRole = "admin"
     try {
       expect((await request("GET")).status).toBe(403)
       expect((await request("DELETE", input)).status).toBe(403)

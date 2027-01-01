@@ -32,7 +32,7 @@ export function InviteDialog({
 }: InviteDialogProps): React.JSX.Element {
   const { t } = useTranslation("workspace")
   const [email, setEmail] = React.useState("")
-  const [role, setRole] = React.useState<"member">("member")
+  const [role, setRole] = React.useState<"admin" | "member">("member")
   const [error, setError] = React.useState<string | null>(null)
   const inviteMutation = useInviteMember()
 
@@ -101,13 +101,14 @@ export function InviteDialog({
             </label>
             <Select
               value={role}
-              onValueChange={(value) => setRole(value as "member")}
+              onValueChange={(value) => setRole(value as "admin" | "member")}
             >
               <SelectTrigger id="role">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="member">{t("members.member")}</SelectItem>
+                <SelectItem value="admin">{t("members.admin")}</SelectItem>
                 <SelectItem value="owner" disabled>
                   {t("members.ownerLater")}
                 </SelectItem>

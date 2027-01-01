@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Hono, type Context } from "hono"
 import { z } from "zod"
-import { and, eq, isNotNull } from "drizzle-orm"
+import { and, eq, inArray, isNotNull } from "drizzle-orm"
 import {
   ScheduledJobCreateSchema,
   ScheduledJobUpdateSchema,
@@ -57,7 +57,7 @@ async function verifyOrgOwnership(
       and(
         eq(memberships.org_id, orgId),
         eq(memberships.user_id, userId),
-        eq(memberships.role, "owner"),
+        inArray(memberships.role, ["owner", "admin"]),
         isNotNull(memberships.accepted_at)
       )
     )

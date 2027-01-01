@@ -41,7 +41,7 @@
   },
   "errors": {
     "load": "Could not load crons",
-    "ownerOnly": "Only organization owners can manage crons.",
+    "ownerOnly": "Only organization owners and admins can manage crons.",
     "notFound": "This cron does not exist or was deleted."
   },
   "actions": {

@@ -64,7 +64,7 @@ type AppEnv = {
   Variables: {
     user?: AuthUser
     org_id?: string
-    membership_role?: "owner" | "member"
+    membership_role?: "owner" | "admin" | "member"
   }
 }
 
@@ -251,8 +251,8 @@ export function createStorageDestinationsRouter(
 ): Hono<AppEnv> {
   const { fetchFn, waitForKey = waitForR2Key } = options
   const router = new Hono<AppEnv>()
-  const read = [requireScope("storage:read"), requireRole(db, ["owner", "member"])] as const
-  const write = [requireScope("storage:write"), requireRole(db, ["owner"])] as const
+  const read = [requireScope("storage:read"), requireRole(db, ["owner", "admin", "member"])] as const
+  const write = [requireScope("storage:write"), requireRole(db, ["owner", "admin"])] as const
 
   router.get("/:orgSlug/storage-destinations", ...read, async (c) => {
     const orgId = getOrgId(c)
@@ -342,7 +342,7 @@ export function createStorageDestinationsRouter(
   router.post(
     "/:orgSlug/storage-destinations/cloudflare-r2",
     requireScope("admin:*"),
-    requireRole(db, ["owner"]),
+    requireRole(db, ["owner", "admin"]),
     async (c) => {
       const orgId = getOrgId(c)
       try {

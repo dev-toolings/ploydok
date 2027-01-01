@@ -495,7 +495,7 @@ export function CreateAppModal({
     (member) => member.is_me
   )
   const isOrganizationOwner = currentMember
-    ? currentMember.role === "owner"
+    ? currentMember.role === "owner" || currentMember.role === "admin"
     : undefined
   const [stepIdx, setStepIdx] = React.useState(0)
   const [form, setForm] = React.useState<FormState>(() =>

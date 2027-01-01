@@ -2,7 +2,7 @@
 import { Hono } from "hono"
 import { eq } from "drizzle-orm"
 import { projects, type Db } from "@ploydok/db"
-import { insertAuditEntry, isOrgOwner } from "@ploydok/db/queries"
+import { insertAuditEntry, isOrgRuntimeManager } from "@ploydok/db/queries"
 import {
   CloudflareOAuthClientSchema,
   CloudflareOAuthCompleteSchema,
@@ -104,7 +104,7 @@ export function createCloudflareOAuthRouter(
       !pending ||
       pending.userId !== user.id ||
       pending.sessionId !== user.session_id ||
-      !(await isOrgOwner(db, pending.orgId, user.id))
+      !(await isOrgRuntimeManager(db, pending.orgId, user.id))
     )
       throw new CloudflareError("CF_OAUTH_STATE")
     const [org] = await db

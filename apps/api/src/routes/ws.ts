@@ -26,7 +26,7 @@
 import { Hono } from "hono"
 import type { Context, Next } from "hono"
 import { createBunWebSocket } from "hono/bun"
-import { eq, and, isNotNull } from "drizzle-orm"
+import { eq, and, inArray, isNotNull } from "drizzle-orm"
 import { createDb, apps, projects, memberships, databases } from "@ploydok/db"
 import { getBuildForApp, getServiceForUser } from "@ploydok/db/queries"
 import { verifyAccessToken, ACCESS_COOKIE } from "../auth/jwt"
@@ -115,7 +115,7 @@ async function rejectInactiveWsSession(c: Context, next: Next) {
 // ---------------------------------------------------------------------------
 
 /**
- * Returns true if `userId` is an owner (role='owner') of the project that contains `appId`.
+ * Returns true if `userId` can manage runtime (owner or admin) of the project that contains `appId`.
  */
 async function userOwnsApp(appId: string, userId: string): Promise<boolean> {
   const rows = await db
@@ -127,7 +127,7 @@ async function userOwnsApp(appId: string, userId: string): Promise<boolean> {
       and(
         eq(memberships.org_id, projects.id),
         eq(memberships.user_id, userId),
-        eq(memberships.role, "owner"),
+        inArray(memberships.role, ["owner", "admin"]),
         isNotNull(memberships.accepted_at)
       )
     )

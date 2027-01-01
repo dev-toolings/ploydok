@@ -764,6 +764,13 @@
       "when": 1798666800000,
       "tag": "0109_env_vars_encrypt",
       "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1798666900000,
+      "tag": "0110_membership_admin_role",
+      "breakpoints": true
     }
   ]
 }

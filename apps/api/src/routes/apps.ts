@@ -10,7 +10,7 @@ import { streamSSE } from "hono/streaming"
 import { runtimeEntry, streamRuntimeLogs } from "./runtime-log-stream"
 import type { Queue } from "bullmq"
 import { z } from "zod"
-import { and, desc, eq, gt, isNotNull, ne, or, sql } from "drizzle-orm"
+import { and, desc, eq, gt, inArray, isNotNull, ne, or, sql } from "drizzle-orm"
 import { nanoid } from "nanoid"
 import { createDb } from "@ploydok/db"
 import {
@@ -1679,7 +1679,7 @@ export function createAppsRouter(db: Db): Hono {
           and(
             eq(memberships.org_id, projects.id),
             eq(memberships.user_id, user.id),
-            eq(memberships.role, "owner"),
+            inArray(memberships.role, ["owner", "admin"]),
             isNotNull(memberships.accepted_at)
           )
         )
