@@ -8,6 +8,7 @@ pub mod boot_guard;
 pub mod buildkit_profile;
 pub mod healthcheck;
 pub mod host_stats;
+pub mod ingest;
 pub mod pki;
 // tonic::Status is the gRPC error type of every service helper; boxing it
 // would only add noise at each call site.

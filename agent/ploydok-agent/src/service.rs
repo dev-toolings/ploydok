@@ -46,9 +46,10 @@ use bollard::models::{
     TaskSpecContainerSpec, TaskSpecLogDriver, TaskSpecResources,
 };
 use bollard::query_parameters::{
-    BuildImageOptions, CreateContainerOptions, CreateImageOptions, InspectServiceOptions,
-    ListImagesOptions, LogsOptions, PruneImagesOptions, PushImageOptions, RemoveContainerOptions,
-    RemoveImageOptions, StatsOptions, StopContainerOptions, UpdateServiceOptions,
+    BuildImageOptions, CreateContainerOptions, CreateImageOptions, DownloadFromContainerOptions,
+    InspectServiceOptions, ListImagesOptions, LogsOptions, PruneImagesOptions, PushImageOptions,
+    RemoveContainerOptions, RemoveImageOptions, StatsOptions, StopContainerOptions,
+    UpdateServiceOptions,
 };
 use futures::StreamExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -80,9 +81,9 @@ use ploydok_proto::agent::{
     ServiceCreateResponse, ServicePurgeRequest, ServicePurgeResponse, ServiceRemoveRequest,
     ServiceRemoveResponse, ServiceRollbackRequest, ServiceRollbackResponse, ServiceScaleRequest,
     ServiceScaleResponse, ServiceUpdateImageRequest, ServiceUpdateImageResponse,
-    SignAuditEntryRequest, SignAuditEntryResponse, StatsFrame, StorageUsage, SwarmEnsureSingleNodeRequest,
-    SwarmEnsureSingleNodeResponse, SwarmInfoRequest, SwarmInfoResponse, SwarmServiceSpec,
-    SwarmTaskSnapshot,
+    SignAuditEntryRequest, SignAuditEntryResponse, StatsFrame, StorageUsage,
+    SwarmEnsureSingleNodeRequest, SwarmEnsureSingleNodeResponse, SwarmInfoRequest,
+    SwarmInfoResponse, SwarmServiceSpec, SwarmTaskSnapshot,
 };
 
 use crate::audit::{audit, audit_with_client, client_identity_from_request};
@@ -930,25 +931,53 @@ impl AgentService {
     }
 
     async fn ensure_managed_container(&self, container_id: &str) -> Result<(), Status> {
-        let inspect = self
-            .docker
-            .inspect_container(container_id, None)
-            .await
-            .map_err(|e| bollard_err("inspect_container", e))?;
+        self.ensure_container_kind(container_id, true).await
+    }
+
+    /// Workload RPCs refuse `ploydok.kind=infra` (control-plane Postgres, Redis,
+    /// Caddy, …). Logs and health inspect stay open so the API can follow Caddy.
+    async fn ensure_workload_container(&self, container_id: &str) -> Result<(), Status> {
+        self.ensure_container_kind(container_id, false).await
+    }
+
+    async fn ensure_container_kind(
+        &self,
+        container_id: &str,
+        allow_infra: bool,
+    ) -> Result<(), Status> {
+        let inspect = match self.docker.inspect_container(container_id, None).await {
+            Ok(inspect) => inspect,
+            // Missing containers keep the RPC's own 404 / container_missing path.
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => return Ok(()),
+            Err(e) => return Err(bollard_err("inspect_container", e)),
+        };
         let labels = inspect
             .config
             .and_then(|config| config.labels)
             .unwrap_or_default();
-        if labels
-            .get("ploydok.kind")
-            .is_some_and(|kind| !kind.trim().is_empty())
-        {
+        let kind = labels.get("ploydok.kind").map(String::as_str);
+        if managed_kind_allows_rpc(kind, allow_infra) {
             return Ok(());
+        }
+        if kind.is_some_and(|kind| kind.trim() == "infra") {
+            return Err(Status::permission_denied(
+                "container is control-plane infrastructure (ploydok.kind=infra)",
+            ));
         }
         Err(Status::permission_denied(
             "container is not managed by Ploydok (missing ploydok.kind label)",
         ))
     }
+}
+
+/// Pure label gate used by [`AgentService::ensure_container_kind`].
+pub fn managed_kind_allows_rpc(kind: Option<&str>, allow_infra: bool) -> bool {
+    let Some(kind) = kind.map(str::trim).filter(|kind| !kind.is_empty()) else {
+        return false;
+    };
+    allow_infra || kind != "infra"
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -976,6 +1005,7 @@ impl Agent for AgentService {
                 audit_with_client("container_create", &req.name, Err(s.message()), &client);
             })
             .map_err(|s| *s)?;
+        crate::ingest::check_compose_runtime(req.compose.as_ref())?;
 
         if let Some(hc) = &req.healthcheck {
             http_probe::validate(&hc.test)?;
@@ -1301,6 +1331,7 @@ impl Agent for AgentService {
     ) -> Result<Response<Self::ContainerLogsStream>, Status> {
         let req = request.into_inner();
         audit("container_logs", &req.container_id, Ok(()));
+        self.ensure_managed_container(&req.container_id).await?;
 
         let tail_str = if req.tail > 0 {
             req.tail.to_string()
@@ -1387,6 +1418,7 @@ impl Agent for AgentService {
     ) -> Result<Response<Self::ContainerStatsStream>, Status> {
         let req = request.into_inner();
         audit("container_stats", &req.container_id, Ok(()));
+        self.ensure_workload_container(&req.container_id).await?;
 
         let options = StatsOptions {
             stream: req.stream,
@@ -1539,6 +1571,7 @@ impl Agent for AgentService {
         let req = request.into_inner();
         audit("image_build", &req.tag, Ok(()));
         self.validator.validate_image_build(&req).map_err(|e| *e)?;
+        crate::ingest::check_image_build(&req)?;
 
         // Build an in-memory tar containing the Dockerfile + context files.
         let tar_bytes = build_tar_context(&req)
@@ -2222,6 +2255,7 @@ impl Agent for AgentService {
     ) -> Result<Response<PingContainerResponse>, Status> {
         let req = request.into_inner();
         audit("ping_container", &req.container_id, Ok(()));
+        self.ensure_workload_container(&req.container_id).await?;
         let resp = self.monitor.ping(req).await;
         Ok(Response::new(resp))
     }
@@ -2243,6 +2277,7 @@ impl Agent for AgentService {
             .validate_inspect_container_health(&req)
             .map_err(|e| *e)?;
         audit("inspect_container_health", &req.container_id, Ok(()));
+        self.ensure_managed_container(&req.container_id).await?;
         let resp = self.monitor.inspect_health(&req.container_id).await;
         Ok(Response::new(resp))
     }
@@ -2273,6 +2308,7 @@ impl Agent for AgentService {
         self.validator
             .validate_container_exec(&start)
             .map_err(|e| *e)?;
+        self.ensure_workload_container(&start.container_id).await?;
 
         tracing::info!(container_id = %start.container_id, "exec start");
         audit_with_client("container_exec", &start.container_id, Ok(()), &client);
@@ -2493,6 +2529,7 @@ impl Agent for AgentService {
             .validate_list_container_files(&req)
             .map_err(|e| *e)?;
         audit("list_container_files", &req.container_id, Ok(()));
+        self.ensure_workload_container(&req.container_id).await?;
 
         let path = if req.path.is_empty() {
             "/".to_string()
@@ -2564,70 +2601,86 @@ impl Agent for AgentService {
             .validate_read_container_file(&req)
             .map_err(|e| *e)?;
         audit("read_container_file", &req.container_id, Ok(()));
+        self.ensure_workload_container(&req.container_id).await?;
 
         const DEFAULT_MAX_BYTES: u64 = 256 * 1024;
         const HARD_CAP_BYTES: u64 = 1024 * 1024;
+        // Tar header (512) + payload cap + padding. Stops a huge file from
+        // filling the agent heap while still covering HARD_CAP_BYTES.
+        const ARCHIVE_CAP: usize = (HARD_CAP_BYTES as usize) + 64 * 1024;
         let max_bytes = if req.max_bytes == 0 {
             DEFAULT_MAX_BYTES
         } else {
             req.max_bytes.min(HARD_CAP_BYTES)
         };
 
-        // 1. stat -c %F\t%s — get file type AND total size on disk. We refuse
-        // to read symlinks: their target may live outside the expected tree
-        // (e.g. /etc/shadow), and `head` would happily follow it.
-        let stat_cmd = vec!["stat", "-c", "%F\t%s", req.path.as_str()];
-        let (stat_stdout, stat_exit) =
-            exec_capture(&self.docker, &req.container_id, stat_cmd, None).await?;
-        if stat_exit != 0 {
-            return Ok(Response::new(ReadContainerFileResponse {
-                content: Vec::new(),
-                total_size: 0,
-                truncated: false,
-                is_binary: false,
-                error: "not_found_or_unreadable".to_string(),
-            }));
+        // Docker's archive API lstat()s the final path element, so a symlink
+        // is returned as a symlink entry rather than the target. That closes
+        // the previous stat-then-head TOCTOU.
+        let mut stream = self.docker.download_from_container(
+            &req.container_id,
+            Some(DownloadFromContainerOptions {
+                path: req.path.clone(),
+            }),
+        );
+        let mut tar_bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            match chunk {
+                Ok(chunk) => {
+                    if tar_bytes.len().saturating_add(chunk.len()) > ARCHIVE_CAP {
+                        let remaining = ARCHIVE_CAP.saturating_sub(tar_bytes.len());
+                        tar_bytes.extend_from_slice(&chunk[..remaining]);
+                        break;
+                    }
+                    tar_bytes.extend_from_slice(&chunk);
+                }
+                Err(bollard::errors::Error::DockerResponseServerError {
+                    status_code: 404, ..
+                }) => {
+                    return Ok(Response::new(ReadContainerFileResponse {
+                        content: Vec::new(),
+                        total_size: 0,
+                        truncated: false,
+                        is_binary: false,
+                        error: "not_found_or_unreadable".to_string(),
+                    }));
+                }
+                Err(e) => return Err(bollard_err("download_from_container", e)),
+            }
         }
-        let stat_text = String::from_utf8_lossy(&stat_stdout);
-        let mut stat_parts = stat_text.trim().splitn(2, '\t');
-        let file_type = stat_parts.next().unwrap_or("");
-        let size_str = stat_parts.next().unwrap_or("0");
-        if file_type.contains("symbolic link") {
-            return Ok(Response::new(ReadContainerFileResponse {
+
+        match container_files::read_regular_file_from_archive(&tar_bytes, max_bytes) {
+            container_files::ArchiveRead::Symlink => Ok(Response::new(ReadContainerFileResponse {
                 content: Vec::new(),
                 total_size: 0,
                 truncated: false,
                 is_binary: false,
                 error: "path_is_symlink".to_string(),
-            }));
-        }
-        let total_size: u64 = size_str.parse().unwrap_or(0);
-
-        // 2. head -c $max_bytes — read up to max_bytes bytes.
-        let max_bytes_str = max_bytes.to_string();
-        let head_cmd = vec!["head", "-c", max_bytes_str.as_str(), req.path.as_str()];
-        let (content, head_exit) =
-            exec_capture(&self.docker, &req.container_id, head_cmd, None).await?;
-        if head_exit != 0 {
-            return Ok(Response::new(ReadContainerFileResponse {
-                content: Vec::new(),
+            })),
+            container_files::ArchiveRead::NotRegular | container_files::ArchiveRead::Empty => {
+                Ok(Response::new(ReadContainerFileResponse {
+                    content: Vec::new(),
+                    total_size: 0,
+                    truncated: false,
+                    is_binary: false,
+                    error: "not_found_or_unreadable".to_string(),
+                }))
+            }
+            container_files::ArchiveRead::File {
+                content,
                 total_size,
-                truncated: false,
-                is_binary: false,
-                error: format!("head exited {head_exit}"),
-            }));
+            } => {
+                let truncated = total_size > content.len() as u64;
+                let is_binary = looks_like_binary(&content);
+                Ok(Response::new(ReadContainerFileResponse {
+                    content,
+                    total_size,
+                    truncated,
+                    is_binary,
+                    error: String::new(),
+                }))
+            }
         }
-
-        let truncated = total_size > content.len() as u64;
-        let is_binary = looks_like_binary(&content);
-
-        Ok(Response::new(ReadContainerFileResponse {
-            content,
-            total_size,
-            truncated,
-            is_binary,
-            error: String::new(),
-        }))
     }
 
     // ── DumpDatabase (server-side streaming) ─────────────────────────────────
@@ -2674,6 +2727,7 @@ impl Agent for AgentService {
             }
         }
 
+        self.ensure_workload_container(&container_id).await?;
         audit_with_client("dump_database", &container_id, Ok(()), &client);
 
         let docker = self.docker.clone();
@@ -2776,6 +2830,7 @@ impl Agent for AgentService {
         self.validator
             .validate_service_create(spec)
             .map_err(|e| *e)?;
+        crate::ingest::check_compose_runtime(spec.compose.as_ref())?;
         if let Some(hc) = &spec.healthcheck {
             http_probe::validate(&hc.test)?;
             http_probe::validate_mounts(
@@ -2818,6 +2873,9 @@ impl Agent for AgentService {
         self.validator
             .validate_service_update_image(&req)
             .map_err(|e| *e)?;
+        if let Some(spec) = req.spec.as_ref() {
+            crate::ingest::check_compose_runtime(spec.compose.as_ref())?;
+        }
 
         let current = self
             .docker
@@ -3256,6 +3314,8 @@ impl Agent for AgentService {
                 "unsupported db kind: {kind}"
             )));
         }
+
+        self.ensure_workload_container(&container_id).await?;
 
         match db_transfer::restore(self.docker.clone(), &container_id, &kind, &identity, stream)
             .await

@@ -26,6 +26,39 @@ use ploydok_proto::agent::{
     ListContainersRequest, ListContainersResponse, PingContainerRequest, PingContainerResponse,
 };
 
+/// Ports the API already treats as local infrastructure. Repeated here so a
+/// compromised API cannot turn PingContainer into an SSRF against them.
+pub const RESERVED_PING_PORTS: &[u32] = &[22, 5000, 2020, 8180, 8181, 8543];
+
+/// Validate PingContainer path and port before any network request.
+pub fn validate_ping_request(port: u32, path: &str) -> Result<(), String> {
+    if path.is_empty() {
+        return Err("path is mandatory".to_string());
+    }
+    if path.len() > 256 {
+        return Err("path exceeds 256 characters".to_string());
+    }
+    if !path.starts_with('/') {
+        return Err("path must start with '/'".to_string());
+    }
+    if path.contains('@') {
+        return Err("path must not contain '@'".to_string());
+    }
+    if path
+        .bytes()
+        .any(|b| b.is_ascii_whitespace() || b < 0x20 || b == 0x7f)
+    {
+        return Err("path must not contain whitespace or control characters".to_string());
+    }
+    if port == 0 || port > 65535 {
+        return Err("port out of range".to_string());
+    }
+    if RESERVED_PING_PORTS.contains(&port) {
+        return Err("port is reserved for internal infrastructure".to_string());
+    }
+    Ok(())
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Internal snapshot (richer than proto — carries ping state)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -270,21 +303,12 @@ impl Monitor {
 
     /// Perform an HTTP GET ping against the container's first network IP.
     pub async fn ping(&self, req: PingContainerRequest) -> PingContainerResponse {
-        // Validate path length.
-        if req.path.len() > 256 {
+        if let Err(error) = validate_ping_request(req.port, &req.path) {
             return PingContainerResponse {
                 ok: false,
                 status_code: 0,
                 latency_ms: 0,
-                error: "path exceeds 256 characters".to_string(),
-            };
-        }
-        if req.path.is_empty() {
-            return PingContainerResponse {
-                ok: false,
-                status_code: 0,
-                latency_ms: 0,
-                error: "path is mandatory".to_string(),
+                error,
             };
         }
 
@@ -306,6 +330,7 @@ impl Monitor {
 
         let client = match reqwest::Client::builder()
             .timeout(Duration::from_millis(timeout_ms.max(100)))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
         {
             Ok(c) => c,
@@ -768,5 +793,25 @@ mod tests {
         assert_eq!(map_status(running, "Up 2 minutes (unhealthy)"), "unhealthy");
         assert_eq!(map_status(running, "Up 1 minute (healthy)"), "running");
         assert_eq!(map_status(None, "Exited (0) 3 seconds ago"), "stopped");
+    }
+
+    #[test]
+    fn ping_requires_absolute_path_without_at_or_whitespace() {
+        assert!(validate_ping_request(8080, "/health").is_ok());
+        assert!(validate_ping_request(8080, "health").is_err());
+        assert!(validate_ping_request(8080, "/foo@bar").is_err());
+        assert!(validate_ping_request(8080, "/foo bar").is_err());
+        assert!(validate_ping_request(8080, "").is_err());
+    }
+
+    #[test]
+    fn ping_blocks_reserved_infrastructure_ports() {
+        for port in RESERVED_PING_PORTS {
+            assert!(
+                validate_ping_request(*port, "/").is_err(),
+                "reserved port {port} must be refused"
+            );
+        }
+        assert!(validate_ping_request(8080, "/").is_ok());
     }
 }
