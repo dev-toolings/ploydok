@@ -252,6 +252,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Compute the daily key of the system package layer
+        id: apt
+        run: echo "refresh=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
       - name: Build and push
         id: build
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7
@@ -261,7 +265,9 @@ jobs:
           push: true
           platforms: linux/amd64,linux/arm64
           tags: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.image }}:candidate-${{ github.sha }}
-          build-args: PLOYDOK_BUILD_VERSION=candidate-${{ github.sha }}
+          build-args: |
+            PLOYDOK_BUILD_VERSION=candidate-${{ github.sha }}
+            PLOYDOK_APT_REFRESH=${{ steps.apt.outputs.refresh }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,scope=${{ matrix.image }},mode=max
           provenance: mode=max

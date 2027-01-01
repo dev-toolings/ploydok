@@ -23,6 +23,8 @@ RUN set -eux; \
 FROM oven/bun:1-debian AS runtime
 WORKDIR /app
 
+# CI passes the UTC date: the cached packages are upgraded again every day.
+ARG PLOYDOK_APT_REFRESH=
 RUN apt-get update \
  && apt-get upgrade -y \
  && rm -rf /var/lib/apt/lists/*
