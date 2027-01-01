@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// TODO(lead): add seed to migration SQL - INSERT INTO org_subscriptions (id, org_id, plan_slug, status, created_at, updated_at)
-// SELECT nanoid(), id, 'free', 'active', created_at, created_at
-// FROM projects
-// ON CONFLICT (org_id) DO NOTHING;
+// New workspaces get a free row in ensureFreeOrgSubscription.
+// 0111_org_subscriptions_backfill.sql inserts the same row for older orgs.
 import {
   pgTable,
   text,
