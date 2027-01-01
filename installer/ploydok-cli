@@ -180,18 +180,22 @@ require_rootless_buildkit() {
 require_local_backup_mount() {
   local descriptor="$1"
   [[ -d "$(real_path "$DATA_DIR/storage")" ]] &&
-    grep -Fq '/storage:/var/lib/ploydok/storage' "$descriptor" || {
+    awk '
+      /^  [A-Za-z0-9_.-]+:$/ { svc = $1 }
+      svc == "api:" && /\/storage:\/var\/lib\/ploydok\/storage$/ { found = 1 }
+      END { exit !found }
+    ' "$descriptor" || {
       echo "local storage migration required; rerun the signed installer for this release before upgrade" >&2
       exit 2
     }
 }
 
 # Swarm refuses a task whose bind source is missing, and hosts installed before
-# the audit mount have no such folder.
+# the audit mount have no such folder. The owner is set on every upgrade, so a
+# retry completes an interrupted one.
 ensure_audit_directory() {
   local dir
   dir="$(real_path "$DATA_DIR/audit")"
-  if [[ -d "$dir" ]]; then return 0; fi
   run install -d -m 0750 "$dir"
   run chown "$PLOYDOK_RUNTIME_UID:$PLOYDOK_RUNTIME_GID" "$dir"
 }
@@ -861,6 +865,8 @@ EOF
     fi
 
     install -d -m 0750 "$(real_path "$DATA_DIR/backups")"
+    # Before the descriptor changes: a failure here leaves it untouched.
+    if [[ "$runtime" == "swarm" ]]; then ensure_audit_directory; fi
     if [[ "$STAGED_UPGRADE" == 0 ]]; then
       backup_descriptor="$(real_path "$DATA_DIR/backups/$(basename "$descriptor").pre-upgrade-$VERSION.yml")"
       run cp "$descriptor" "$backup_descriptor"
@@ -894,7 +900,6 @@ EOF
         sed -E -i "${patches[@]}" "$descriptor"
       fi
     fi
-    if [[ "$runtime" == "swarm" ]]; then ensure_audit_directory; fi
     if [[ "$runtime" == "swarm" ]] && ! migrate_stack_descriptor "$descriptor"; then
       [[ "$STAGED_UPGRADE" == 1 ]] || run cp "$backup_descriptor" "$descriptor"
       exit 1

@@ -223,7 +223,7 @@ snapshot_files() {
   local payload="$1" source entry
   mkdir -p "$payload/host-state" "$payload/bind-volumes" "$payload/volumes"
   source="$(real_path "$DATA_DIR")"
-  for entry in .env master.key keys pki config secrets static certs caddy-ip-cert; do
+  for entry in .env master.key keys pki config secrets static certs audit caddy-ip-cert; do
     if [[ -e "$source/$entry" ]]; then
       tar -C "$source" -cpf - "$entry" | tar -C "$payload/host-state" -xpf -
     fi
@@ -580,11 +580,13 @@ EOF
     quiesce
     recovery="$(real_path "/var/backups/ploydok-pre-restore-$(date -u +%Y%m%dT%H%M%SZ)")"
     mkdir -p -m 0700 "$recovery"
-    for entry in .env master.key keys pki config secrets static certs caddy-ip-cert; do
+    for entry in .env master.key keys pki config secrets static certs audit caddy-ip-cert; do
       target="$(real_path "$DATA_DIR")/$entry"
       [[ -e "$target" ]] && mv -- "$target" "$recovery/"
       [[ -e "$payload/host-state/$entry" ]] && cp -a -- "$payload/host-state/$entry" "$(real_path "$DATA_DIR")/"
     done
+    # An older archive has no audit folder, and Swarm refuses a missing bind.
+    install -d -m 0750 "$(real_path "$DATA_DIR/audit")"
     for entry in app-volumes volumes; do
       target="$(real_path "$DATA_DIR")/$entry"
       mkdir -p "$target"
@@ -620,7 +622,7 @@ EOF
     fi
     sed -E -i "s/^PLOYDOK_RUNTIME_UID=.*/PLOYDOK_RUNTIME_UID=$target_runtime_uid/" "$(real_path "$DATA_DIR/.env")"
     sed -E -i "s/^PLOYDOK_RUNTIME_GID=.*/PLOYDOK_RUNTIME_GID=$target_runtime_gid/" "$(real_path "$DATA_DIR/.env")"
-    for entry in .env master.key keys pki config static certs caddy-ip-cert; do
+    for entry in .env master.key keys pki config static certs audit caddy-ip-cert; do
       [[ -e "$(real_path "$DATA_DIR")/$entry" ]] && chown -R "$target_runtime_uid:$target_runtime_gid" "$(real_path "$DATA_DIR")/$entry"
     done
     secrets_dir="$(real_path "$DATA_DIR/secrets")"
