@@ -94,9 +94,9 @@ export async function bootstrapSetupToken(db: Db): Promise<void> {
 
 export const SETUP_SESSION_COOKIE = "ploydok_setup"
 
-// Le wizard s'ouvre sur /setup nu. Sans jeton (défaut), le formulaire crée le
-// premier admin. Si PLOYDOK_SETUP_TOKEN_REQUIRED=1, hors prod l'API dépose le
-// token actif dans un cookie HttpOnly ; en prod il reste à présenter.
+// Hors prod, sans jeton le formulaire crée le premier admin. Dès que le
+// verrou est actif, hors prod l'API dépose le token dans un cookie HttpOnly ;
+// en prod il reste à présenter.
 export function setupSessionGrantAllowed(): boolean {
   return env.NODE_ENV !== "prod"
 }

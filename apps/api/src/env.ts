@@ -26,6 +26,15 @@ export function resolveRegistryApiUrl(config: {
   )
 }
 
+// Production locks /setup behind the one-time token unless the operator
+// explicitly turns the lock off. Dev and test keep the open first-boot form.
+export function resolveSetupTokenRequired(
+  nodeEnv: "dev" | "prod" | "test",
+  explicit: boolean | undefined
+): boolean {
+  return explicit ?? nodeEnv === "prod"
+}
+
 const schema = z.object({
   NODE_ENV: z.enum(["dev", "prod", "test"]).default("dev"),
   PORT: z.coerce.number().default(3335),
@@ -246,9 +255,10 @@ export const env = {
   PLOYDOK_PUBLIC_PORT: raw.PLOYDOK_PUBLIC_PORT ?? (isProd ? undefined : 8181),
   PLOYDOK_PUBLIC_HOST: raw.PLOYDOK_PUBLIC_HOST ?? "localhost",
   PLOYDOK_DOMAIN_BASE: raw.PLOYDOK_DOMAIN_BASE,
-  // Absent means the Coolify/Dokploy/OpenShip path: /setup is open until the
-  // first admin exists. PLOYDOK_SETUP_TOKEN_REQUIRED=1 restores the token lock.
-  PLOYDOK_SETUP_TOKEN_REQUIRED: raw.PLOYDOK_SETUP_TOKEN_REQUIRED ?? false,
+  PLOYDOK_SETUP_TOKEN_REQUIRED: resolveSetupTokenRequired(
+    raw.NODE_ENV,
+    raw.PLOYDOK_SETUP_TOKEN_REQUIRED
+  ),
   PLOYDOK_COOKIE_SECURE: raw.PLOYDOK_COOKIE_SECURE,
   STRIPE_SECRET_KEY: raw.STRIPE_SECRET_KEY,
   STRIPE_WEBHOOK_SECRET: raw.STRIPE_WEBHOOK_SECRET,

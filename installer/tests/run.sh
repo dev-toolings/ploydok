@@ -104,7 +104,11 @@ assert_contains "$TMP/root/var/lib/ploydok/.env" "WEB_ORIGIN=https://ploydok.tes
 assert_contains "$TMP/root/var/lib/ploydok/.env" "GITHUB_APP_CALLBACK_URL=https://ploydok.test/github/app/callback"
 assert_contains "$TMP/root/var/lib/ploydok/.env" "GITLAB_OAUTH_CALLBACK_URL=https://ploydok.test/gitlab/callback"
 assert_contains "$TMP/root/var/lib/ploydok/.env" "PLOYDOK_DOMAIN_BASE=apps.ploydok.test"
-assert_contains "$TMP/root/var/lib/ploydok/.env" "PLOYDOK_SETUP_TOKEN_REQUIRED=0"
+assert_contains "$TMP/root/var/lib/ploydok/.env" "PLOYDOK_SETUP_TOKEN_REQUIRED=1"
+setup_code="$TMP/root/var/lib/ploydok/secrets/setup-token"
+assert_file "$setup_code"
+[[ "$(stat -c '%a' "$setup_code")" == 600 && "$(<"$setup_code")" =~ ^[a-f0-9]{64}$ ]]
+[[ "$(sed -n 's/^PLOYDOK_SETUP_TOKEN=//p' "$TMP/root/var/lib/ploydok/.env")" == "$(<"$setup_code")" ]]
 assert_contains "$TMP/root/var/lib/ploydok/.env" "PLOYDOK_COOKIE_SECURE=auto"
 assert_contains "$TMP/root/var/lib/ploydok/.env" "PLOYDOK_TRUST_PROXY_HEADERS=true"
 assert_contains "$TMP/root/var/lib/ploydok/.env" "PLOYDOK_REGISTRY_URL=127.0.0.1:5000"
@@ -339,7 +343,10 @@ assert_contains "$TMP/bootstrap-root/var/lib/ploydok/.env" "WEB_ORIGIN=http://21
 assert_contains "$TMP/bootstrap-root/var/lib/ploydok/.env" "PLOYDOK_PUBLIC_SCHEME=http"
 assert_contains "$TMP/bootstrap-root/var/lib/ploydok/.env" "PLOYDOK_PUBLIC_PORT=18080"
 assert_contains "$TMP/bootstrap-root/var/lib/ploydok/.env" "PLOYDOK_DOMAIN_BASE=212-47-249-36.sslip.io"
-assert_contains "$TMP/bootstrap-root/var/lib/ploydok/.env" "PLOYDOK_SETUP_TOKEN_REQUIRED=0"
+assert_contains "$TMP/bootstrap-root/var/lib/ploydok/.env" "PLOYDOK_SETUP_TOKEN_REQUIRED=1"
+bootstrap_setup_code="$TMP/bootstrap-root/var/lib/ploydok/secrets/setup-token"
+assert_file "$bootstrap_setup_code"
+[[ "$(stat -c '%a' "$bootstrap_setup_code")" == 600 ]]
 assert_contains "$TMP/bootstrap-root/var/lib/ploydok/.env" "PLOYDOK_COOKIE_SECURE=auto"
 assert_contains "$TMP/bootstrap-root/var/lib/ploydok/.env" "PLOYDOK_TRUST_PROXY_HEADERS=true"
 
@@ -354,6 +361,9 @@ bash "$ROOT/installer/install.sh" \
   --version=test 2>&1)"
 
 grep -Eq 'docker swarm (init|update) --task-history-limit 2' <<< "$swarm_install_output"
+assert_text_contains "$swarm_install_output" "sudo cat /var/lib/ploydok/secrets/setup-token"
+assert_contains "$TMP/swarm-root/var/lib/ploydok/.env" "PLOYDOK_SETUP_TOKEN_REQUIRED=1"
+[[ "$(stat -c '%a' "$TMP/swarm-root/var/lib/ploydok/secrets/setup-token")" == 600 ]]
 assert_file "$TMP/swarm-root/opt/ploydok/docker-stack.yml"
 assert_file "$TMP/swarm-root/opt/ploydok/CaddyAdminProxyfile"
 assert_file "$TMP/swarm-root/usr/local/lib/ploydok/port-isolation.sh"
@@ -598,7 +608,8 @@ assert_contains "$TMP/swarm-root/usr/local/lib/ploydok/update-stack.sh" 'PLOYDOK
   cmp "$ROOT/installer/templates/ploydok-stop-stack.sh" "$stop_tool"
 ) >"$TMP/server.log" 2>&1
 setup_code="$TMP/server-root/var/lib/ploydok/secrets/setup-token"
-[[ "$(stat -c '%a' "$setup_code")" == 400 && "$(<"$setup_code")" =~ ^[a-f0-9]{64}$ ]]
+[[ "$(stat -c '%a' "$setup_code")" == 600 && "$(<"$setup_code")" =~ ^[a-f0-9]{64}$ ]]
+assert_contains "$TMP/server.log" "sudo cat /var/lib/ploydok/secrets/setup-token"
 assert_contains "$TMP/server-root/var/lib/ploydok/.env" PLOYDOK_SETUP_TOKEN_REQUIRED=1
 [[ "$(sed -n 's/^PLOYDOK_SETUP_TOKEN=//p' "$TMP/server-root/var/lib/ploydok/.env")" == "$(<"$setup_code")" ]]
 assert_contains "$TMP/server.log" "https://dashboard.test/setup"
