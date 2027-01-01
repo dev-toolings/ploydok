@@ -22,6 +22,9 @@
 # platform. A descriptor that still declares one of them also had two web tasks
 # by default: it moves to one. A count set later by an operator is kept.
 #
+# The API appends the signed anchors of the audit log outside the database. Its
+# root file system is read-only, so older descriptors need the mount.
+#
 # The agent reads the installation mode: on a shared server (coexist) its Docker
 # cleanup only removes what belongs to Ploydok. The caller passes the mode kept
 # on the host.
@@ -60,9 +63,15 @@ cgroup="$(awk '
   /:\/var\/lib\/ploydok\/host-cgroup:ro$/ { mounted = 1 }
   END { if (data && !mounted) print 1 }
 ' "$descriptor")"
+audit="$(awk '
+  /^  [A-Za-z0-9_.-]+:$/ { svc = $1 }
+  svc == "api:" && /:\/var\/lib\/ploydok\/storage$/ { storage = 1 }
+  svc == "api:" && /:\/var\/lib\/ploydok\/audit$/ { mounted = 1 }
+  END { if (storage && !mounted) print 1 }
+' "$descriptor")"
 if grep -q '^      PLOYDOK_INSTALL_MODE:' "$descriptor"; then mode=; fi
 retired="$(grep -E '^  (prometheus|alertmanager|adminer):$' "$descriptor" || true)"
-if [[ -z "$legacy_services$http3$cgroup$retired$mode" ]] && ! grep -qE "$legacy_tmpfs|$legacy_restart|$legacy_probe" "$descriptor"; then exit 0; fi
+if [[ -z "$legacy_services$http3$cgroup$audit$retired$mode" ]] && ! grep -qE "$legacy_tmpfs|$legacy_restart|$legacy_probe" "$descriptor"; then exit 0; fi
 
 tmp="$(mktemp "$(dirname -- "$descriptor")/.migrate-stack.XXXXXX")"
 trap 'rm -f -- "$tmp" "$tmp.awk"' EXIT
@@ -86,7 +95,7 @@ if [[ -n "$retired" ]]; then
   mv -f -- "$tmp.awk" "$tmp"
 fi
 
-awk -v http3="$http3" -v cgroup="$cgroup" -v mode="$mode" '
+awk -v http3="$http3" -v cgroup="$cgroup" -v audit="$audit" -v mode="$mode" '
   function bytes(value,    n, unit) {
     if (!match(value, /^[0-9]+[kKmMgG]?$/)) return ""
     n = value + 0
@@ -173,6 +182,7 @@ awk -v http3="$http3" -v cgroup="$cgroup" -v mode="$mode" '
     if (cgroup && inServices && svc == "agent" && $0 ~ /^      - .*:\/var\/lib\/ploydok\/host-data:ro$/) {
       print "      - /sys/fs/cgroup:/var/lib/ploydok/host-cgroup:ro"
     }
+    if (audit && inServices && svc == "api" && sub(/\/storage:\/var\/lib\/ploydok\/storage$/, "/audit:/var/lib/ploydok/audit")) print
     if (inServices && $0 ~ /^    volumes:[[:space:]]*$/ && count[svc] > 0) printf "%s", mounts(svc)
   }
 ' "$tmp" "$tmp" >"$tmp.awk"

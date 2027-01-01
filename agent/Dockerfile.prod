@@ -66,6 +66,8 @@ RUN set -eux; \
     file /out/ploydok-agent /out/ploydok-healthcheck
 
 FROM debian:bookworm-slim AS runtime
+# CI passes the UTC date: the cached packages are upgraded again every day.
+ARG PLOYDOK_APT_REFRESH=
 RUN apt-get update \
  && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends \

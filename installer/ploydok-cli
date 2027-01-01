@@ -186,6 +186,16 @@ require_local_backup_mount() {
     }
 }
 
+# Swarm refuses a task whose bind source is missing, and hosts installed before
+# the audit mount have no such folder.
+ensure_audit_directory() {
+  local dir
+  dir="$(real_path "$DATA_DIR/audit")"
+  if [[ -d "$dir" ]]; then return 0; fi
+  run install -d -m 0750 "$dir"
+  run chown "$PLOYDOK_RUNTIME_UID:$PLOYDOK_RUNTIME_GID" "$dir"
+}
+
 usage() {
   cat <<'USAGE'
 Usage: ploydok-cli <command> [options]
@@ -249,7 +259,13 @@ migrate_stack_descriptor() {
   svc == "caddy:" && /^        protocol: udp$/ { http3 = 1 }
   /:\/var\/lib\/ploydok\/host-data:ro$/ { data = 1 }
   /:\/var\/lib\/ploydok\/host-cgroup:ro$/ { mounted = 1 }
-  END { if (https && !http3) print "http3"; if (data && !mounted) print "cgroup" }
+  svc == "api:" && /:\/var\/lib\/ploydok\/storage$/ { storage = 1 }
+  svc == "api:" && /:\/var\/lib\/ploydok\/audit$/ { audit = 1 }
+  END {
+    if (https && !http3) print "http3"
+    if (data && !mounted) print "cgroup"
+    if (storage && !audit) print "audit"
+  }
 ' "$descriptor")"
   if [[ -z "$legacy_services$mode" ]] && ! grep -qE "^    tmpfs:[[:space:]]*$|^        condition: on-failure[[:space:]]*$|127\.0\.0\.1:3335/health/ready'" "$descriptor"; then return 0; fi
   if [[ "$DRY_RUN" == "1" ]]; then
@@ -878,6 +894,7 @@ EOF
         sed -E -i "${patches[@]}" "$descriptor"
       fi
     fi
+    if [[ "$runtime" == "swarm" ]]; then ensure_audit_directory; fi
     if [[ "$runtime" == "swarm" ]] && ! migrate_stack_descriptor "$descriptor"; then
       [[ "$STAGED_UPGRADE" == 1 ]] || run cp "$backup_descriptor" "$descriptor"
       exit 1

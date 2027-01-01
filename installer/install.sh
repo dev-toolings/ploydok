@@ -478,7 +478,7 @@ create_system_user() {
 create_directories() {
   local dir stamp stamp_path
   install -d -m 0750 "$(real_path "$INSTALL_DIR")"
-  for dir in data builds backups storage volumes app-volumes certs pki keys logs agent config secrets static caddy-ip-cert; do
+  for dir in data builds backups storage audit volumes app-volumes certs pki keys logs agent config secrets static caddy-ip-cert; do
     install -d -m 0750 "$(real_path "$DATA_DIR/$dir")"
   done
   for stamp in control-plane.configured control-plane.last-success control-plane.last-failure; do

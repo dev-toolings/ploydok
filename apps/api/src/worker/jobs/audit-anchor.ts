@@ -9,8 +9,15 @@ import { insertAuditAnchor } from "@ploydok/db/queries"
 import type { Agent } from "../../agent"
 import { childLogger } from "../../logger"
 import { env } from "../../env"
+import { counter } from "../../observability/metrics"
 
 const log = childLogger("audit.anchor")
+
+const anchorRuns = counter(
+  "ploydok_audit_anchor_runs_total",
+  "Audit anchor runs classified by outcome."
+)
+for (const outcome of ["succeeded", "failed"]) anchorRuns.inc({ outcome }, 0)
 
 /**
  * Resolve the anchor file path from environment or defaults.
@@ -50,33 +57,15 @@ function buildCanonicalAnchorPayload(
 }
 
 /**
- * Write anchor to file with mode 0o400.
- * Creates parent directory if needed.
+ * Append an anchor line. The owner keeps the write bit: the job runs every hour
+ * as a non-root user, which cannot append to a read-only file.
  */
 async function writeAnchorFile(
   filePath: string,
   jsonLine: string
 ): Promise<void> {
-  const dir = path.dirname(filePath)
-  const exists = await fs.promises
-    .stat(dir)
-    .then(() => true)
-    .catch(() => false)
-
-  if (!exists) {
-    await fs.promises.mkdir(dir, { recursive: true })
-  }
-
-  const fileExists = await fs.promises
-    .stat(filePath)
-    .then(() => true)
-    .catch(() => false)
-
-  await fs.promises.appendFile(filePath, jsonLine + "\n")
-
-  if (!fileExists) {
-    await fs.promises.chmod(filePath, 0o400)
-  }
+  await fs.promises.mkdir(path.dirname(filePath), { recursive: true })
+  await fs.promises.appendFile(filePath, jsonLine + "\n", { mode: 0o600 })
 }
 
 /**
@@ -154,9 +143,11 @@ export async function runAuditAnchor(deps: {
       { headAuditId, keyId, anchorId: anchor.id },
       "audit anchor created"
     )
+    anchorRuns.inc({ outcome: "succeeded" })
 
     return { anchored: headAuditId }
   } catch (err) {
+    anchorRuns.inc({ outcome: "failed" })
     log.error({ err }, "audit anchor job failed")
     throw err
   }

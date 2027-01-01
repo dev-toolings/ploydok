@@ -320,6 +320,8 @@ FAIL=unchanged upgrade
 [[ "$(ls "$data/backups" | wc -l)" == 5 && ! -e "$data/backups/pre-upgrade-old2.sql" && -e "$data/backups/pre-upgrade-old3.sql" ]]
 [[ "$(stat -c %a "$data"/backups/pre-upgrade-0.1.0-rc.1-*.sql)" == 600 ]]
 grep -q 'CREATE TABLE' "$data"/backups/pre-upgrade-0.1.0-rc.1-*.sql
+# A host installed before the audit mount gets its folder before the rollout.
+[[ "$(stat -c %a "$data/audit")" == 750 ]]
 rm -f "$data"/backups/*.sql
 PLOYDOK_SKIP_DB_SNAPSHOT=1 FAIL=unchanged bash -c 'sed -i "s/@$digest/:old/" "$TEST_ACTIVE_STACK"; : > "$events"; bash "$1"' _ "$root/server-release"
 ! grep -qx dump "$events" && [[ -z "$(ls -A "$data/backups")" ]] || exit 1
