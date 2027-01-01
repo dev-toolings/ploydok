@@ -59,6 +59,11 @@ grep -v 'host-cgroup' "$template" >"$TMP/cgroup.yml"
 diff "$template" "$TMP/cgroup.yml" | grep -vE '^([0-9]|< +# Memory of the Docker engine)' && fail "unexpected change besides the cgroup mount"
 [[ "$(grep -c ':/var/lib/ploydok/host-cgroup:ro$' "$TMP/cgroup.yml")" == 1 ]] || fail "expected one cgroup mount"
 [[ -z "$(bash "$MIGRATE" "$TMP/cgroup.yml")" ]] || fail "second cgroup run must be a no-op"
+# Without the audit mount, only the API gets it, next to its storage folder.
+grep -v ':/var/lib/ploydok/audit$' "$template" >"$TMP/audit.yml"
+[[ "$(bash "$MIGRATE" "$TMP/audit.yml")" == "migrated" ]] || fail "audit mount not added"
+diff "$template" "$TMP/audit.yml" || fail "unexpected change besides the audit mount"
+[[ -z "$(bash "$MIGRATE" "$TMP/audit.yml")" ]] || fail "second audit run must be a no-op"
 
 # A descriptor rendered before the restart fix: readiness probe on the API,
 # `on-failure` restarts, and no tmpfs to migrate.

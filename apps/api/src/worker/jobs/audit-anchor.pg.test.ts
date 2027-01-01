@@ -43,6 +43,12 @@ describe.skipIf(!TEST_PG_URL)("runAuditAnchor", () => {
         id: head.id,
         hash: head.hash,
       })
+
+      // The job runs every hour: the next run appends to the same file.
+      await runAuditAnchor({ db, agent, anchorPath })
+      expect(
+        (await readFile(anchorPath, "utf8")).trim().split("\n")
+      ).toHaveLength(2)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

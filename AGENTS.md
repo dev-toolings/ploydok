@@ -281,8 +281,8 @@ The perceived wait ends when the next page paints, not when the request resolves
   - Work without an issue: `<type>/<short-slug>`, e.g. `docs/git-workflow`.
   - `<type>` is the Conventional Commit type: `feat`, `fix`, `chore`,
     `docs`, `refactor`, `test`, `perf`, `ci`.
-  - A problem found along the way gets its own `fix/<slug>` branch from
-    `main`, never folded into the current branch.
+  - Fix a problem found along the way on the current branch and include it
+    in the commit of the current change.
 - A merge into `main` publishes images, so local validation comes first.
   Before merging a branch into `main`, run the checks for what it touches
   (see Validation Commands). Run API tests one

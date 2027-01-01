@@ -166,11 +166,12 @@ if PLOYDOK_INSTALL_DRY_RUN=1 PLOYDOK_DR_HELPER="$ROOT/installer/ploydok-dr" \
 fi
 
 mkdir -p "$TMP/root/var/lib/ploydok" "$TMP/root/opt/ploydok" "$TMP/off-host" "$TMP/fake-volumes"
-mkdir -p "$TMP/root/var/lib/ploydok"/{app-volumes,volumes,keys,pki,config,secrets,static,certs,caddy-ip-cert,backups}
+mkdir -p "$TMP/root/var/lib/ploydok"/{app-volumes,volumes,keys,pki,config,secrets,static,certs,audit,caddy-ip-cert,backups}
 printf 'PLOYDOK_RUNTIME_UID=1000\nPLOYDOK_RUNTIME_GID=1000\nPLOYDOK_PG_PASSWORD=%064d\n' 0 >"$TMP/root/var/lib/ploydok/.env"
 printf 'master\n' >"$TMP/root/var/lib/ploydok/master.key"
 printf 'app-volume-sentinel\n' >"$TMP/root/var/lib/ploydok/app-volumes/state"
 printf 'managed-db-sentinel\n' >"$TMP/root/var/lib/ploydok/volumes/state"
+printf 'anchor-sentinel\n' >"$TMP/root/var/lib/ploydok/audit/anchors.log"
 cat >"$TMP/root/opt/ploydok/docker-compose.yml" <<'EOF'
 services:
   api:
@@ -238,6 +239,7 @@ rm -f "$TMP/root/var/lib/ploydok/app-volumes/state" "$TMP/root/var/lib/ploydok/v
 for volume in redis-data registry-data caddy-data caddy-config; do
   printf 'blank-target\n' >"$TMP/fake-volumes/ploydok_$volume/state"
 done
+printf 'blank-target\n' >"$TMP/root/var/lib/ploydok/audit/anchors.log"
 cat >"$TMP/verify-restored" <<'EOF'
 #!/usr/bin/env bash
 exit 0
@@ -259,6 +261,7 @@ chmod 0755 "$TMP/verify-restored"
 
 grep -Fq 'app-volume-sentinel' "$TMP/root/var/lib/ploydok/app-volumes/state"
 grep -Fq 'managed-db-sentinel' "$TMP/root/var/lib/ploydok/volumes/state"
+"${backup_runner[@]}" grep -Fxq 'anchor-sentinel' "$TMP/root/var/lib/ploydok/audit/anchors.log"
 grep -Fq 'registry-data' "$TMP/fake-volumes/ploydok_registry-data/state"
 grep -Fq ' up -d --force-recreate api web agent caddy postgres redis registry' \
   "$TMP/docker.log"

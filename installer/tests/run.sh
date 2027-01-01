@@ -73,6 +73,8 @@ assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "buildkit-cache:/home
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "/var/run/docker.sock:/var/run/docker.sock"
 assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "/storage:/var/lib/ploydok/storage"
 [[ -d "$TMP/root/var/lib/ploydok/storage" ]] || { echo "missing storage dir" >&2; exit 1; }
+assert_contains "$TMP/root/opt/ploydok/docker-compose.yml" "/audit:/var/lib/ploydok/audit"
+[[ -d "$TMP/root/var/lib/ploydok/audit" ]] || { echo "missing audit dir" >&2; exit 1; }
 compose_api_block="$(sed -n '/^  api:/,/^  web:/p' "$TMP/root/opt/ploydok/docker-compose.yml")"
 compose_agent_block="$(sed -n '/^  agent:/,/^  caddy:/p' "$TMP/root/opt/ploydok/docker-compose.yml")"
 assert_text_not_contains "$compose_api_block" "/var/run/docker.sock"

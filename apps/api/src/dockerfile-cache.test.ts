@@ -3,8 +3,14 @@ import { describe, expect, it } from "bun:test"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 
 const repoRoot = new URL("../../../", import.meta.url)
-function stage(app: "api" | "web", name: string): string {
-  const path = `apps/${app}/Dockerfile`
+const dockerfiles = {
+  api: "apps/api/Dockerfile",
+  web: "apps/web/Dockerfile",
+  agent: "agent/Dockerfile.prod",
+}
+
+function stage(app: keyof typeof dockerfiles, name: string): string {
+  const path = dockerfiles[app]
   const found = readFileSync(new URL(path, repoRoot), "utf8")
     .split(/^(?=FROM )/m)
     .find((part) => part.split("\n", 1)[0]?.endsWith(` AS ${name}`))
@@ -37,7 +43,22 @@ describe("image layer cache", () => {
     )
   })
 
-  it.each(["api", "web"] as const)(
+  it("keeps the commit version out of the API dependency stage", () => {
+    expect(stage("api", "dependencies")).not.toContain("PLOYDOK_BUILD_VERSION")
+  })
+
+  it("leaves declarations, source maps and tests out of the API image", () => {
+    const install = stage("api", "dependencies")
+    for (const pattern of ["*.d.ts", "*.d.cts", "*.d.mts", "*.map"]) {
+      expect(install).toContain(`-name '${pattern}'`)
+    }
+    expect(install).toMatch(/find \/app\/node_modules [^&]*-delete/)
+    expect(stage("api", "sources")).toContain(
+      "find apps packages -type f -name '*.test.ts' -delete"
+    )
+  })
+
+  it.each(["api", "web", "agent"] as const)(
     "upgrades the %s system packages once a day, not on every commit",
     (app) => {
       const runtime = stage(app, "runtime")
@@ -46,9 +67,11 @@ describe("image layer cache", () => {
 
       expect(refresh).toBeGreaterThan(-1)
       expect(upgrade).toBeGreaterThan(refresh)
-      expect(runtime.indexOf("ARG PLOYDOK_BUILD_VERSION")).toBeGreaterThan(
-        upgrade
-      )
+      // An ARG above the upgrade is part of its cache key.
+      expect(runtime.slice(0, upgrade)).not.toContain("PLOYDOK_BUILD_VERSION")
+      if (app !== "agent") {
+        expect(runtime.slice(upgrade)).toMatch(/^ARG PLOYDOK_BUILD_VERSION/m)
+      }
     }
   )
 
@@ -73,9 +96,11 @@ describe("image layer cache", () => {
     const key = steps.findIndex((step) => step.id === "apt")
     const build = steps.findIndex((step) => step.id === "build")
 
-    expect(steps[key]?.run).toContain("refresh=$(date -u +%F)")
+    expect(steps[key]?.run).toBe(
+      'echo "refresh=$(date -u +%F)" >> "$GITHUB_OUTPUT"'
+    )
     expect(build).toBeGreaterThan(key)
-    expect(steps[build]?.with?.["build-args"]).toContain(
+    expect(String(steps[build]?.with?.["build-args"]).split("\n")).toContain(
       "PLOYDOK_APT_REFRESH=${{ steps.apt.outputs.refresh }}"
     )
   })
