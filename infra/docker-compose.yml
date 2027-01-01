@@ -147,6 +147,8 @@ services:
       PLOYDOK_AGENT_SOCKET: /run/ploydok/agent.sock
       PLOYDOK_AGENT_INSECURE: "1"
       PLOYDOK_VALIDATOR_CONFIG: /workspace/config/dev-validator.toml
+      # A workstation holds other projects: the cleanup only removes Ploydok's.
+      PLOYDOK_INSTALL_MODE: development
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - ../agent:/workspace

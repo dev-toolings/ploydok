@@ -542,7 +542,8 @@ fn validate_workload_mounts<'a>(
     Ok(())
 }
 
-const MANAGED_IMAGE_REGISTRIES: &[&str] = &["registry:5000", "127.0.0.1:5000", "localhost:5000"];
+pub(crate) const MANAGED_IMAGE_REGISTRIES: &[&str] =
+    &["registry:5000", "127.0.0.1:5000", "localhost:5000"];
 const MIN_BUILD_CACHE_KEEP_BYTES: i64 = 1024 * 1024 * 1024;
 const MAX_BUILD_CACHE_KEEP_BYTES: i64 = 1024 * 1024 * 1024 * 1024;
 const MIN_BUILD_CACHE_AGE_SECONDS: i64 = 60 * 60;
