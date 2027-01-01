@@ -2,8 +2,28 @@
 import { createHmac, randomBytes } from "node:crypto"
 import { writeFile } from "node:fs/promises"
 
+async function readInstalledSetupToken(): Promise<string> {
+  const proc = Bun.spawn(
+    ["sudo", "-n", "cat", "/var/lib/ploydok/secrets/setup-token"],
+    { stdout: "pipe", stderr: "pipe" }
+  )
+  const [stdout, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    proc.exited,
+  ])
+  if (exitCode !== 0) {
+    throw new Error("Could not read the installed setup token")
+  }
+  const token = stdout.trim()
+  if (token.length < 16) {
+    throw new Error("Installed setup token is missing or too short")
+  }
+  return token
+}
+
 // Each hosted run gets a new owner and the full set of single-use codes
 // issued by the normal setup API. No previous session or code is replayed.
+// Production installs lock /setup, so the fixture presents the installer token.
 async function bootstrap() {
   const {
     RUNNER_TEMP,
@@ -29,11 +49,13 @@ async function bootstrap() {
   const password = createHmac("sha256", E2E_TEST_BACKUP_CODE)
     .update(randomBytes(32))
     .digest("hex")
+  const token = await readInstalledSetupToken()
   const response = await fetch(E2E_API_URL + "/auth/setup/password", {
     method: "POST",
     headers: { "content-type": "application/json", origin: E2E_WEB_URL },
     redirect: "error",
     body: JSON.stringify({
+      token,
       email: E2E_TEST_EMAIL,
       display_name: "Release probe",
       password,
