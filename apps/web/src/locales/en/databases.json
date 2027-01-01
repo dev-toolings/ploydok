@@ -150,7 +150,8 @@
     "encryptHint": "When set, each backup is encrypted with age before upload. The private key is only needed at restore time and is never stored by Ploydok.",
     "loading": "Loading backup configuration",
     "loadingList": "Loading backups",
-    "save": "Save configuration"
+    "save": "Save configuration",
+    "ownerOnly": "Only organization owners can change backup settings, run a backup, restore, or verify a backup."
   },
   "backupsList": {
     "date": "Date",

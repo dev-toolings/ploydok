@@ -2,6 +2,7 @@
 import { Hono } from "hono"
 import type { Db } from "@ploydok/db"
 import {
+  getAppForOwner,
   getAppForUser,
   listPreviewDeploymentsForApp,
   getPreviewDeploymentByAppAndPr,
@@ -69,6 +70,17 @@ export function createPreviewsRoute(db: Db): Hono {
     const app = await getAppForUser(db, appId, user.id)
     if (!app) {
       return c.json({ error: "not found" }, 404)
+    }
+    if (!(await getAppForOwner(db, appId, user.id))) {
+      return c.json(
+        {
+          error: {
+            code: "FORBIDDEN",
+            message: "Only organization owners can perform this action",
+          },
+        },
+        403
+      )
     }
 
     log.info({ appId, prNumber, userId: user.id }, "enqueuing preview teardown")

@@ -6,7 +6,7 @@ import { Hono } from "hono"
 import { eq } from "drizzle-orm"
 import { projects } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
-import { getMembership, isOrgOwner } from "@ploydok/db/queries"
+import { hasRole, isOrgOwner } from "@ploydok/db/queries"
 import {
   listEventWebhooks,
   getEventWebhook,
@@ -197,8 +197,7 @@ export function createEventWebhooksRouter(db: Db): Hono {
       )
     }
 
-    const membership = await getMembership(db, orgId, user.id)
-    if (!membership) {
+    if (!(await hasRole(db, orgId, user.id, ["owner", "member"]))) {
       return c.json(
         { error: { code: "FORBIDDEN", message: "Access denied" } },
         403
@@ -465,8 +464,7 @@ export function createEventWebhooksRouter(db: Db): Hono {
     }
     const webhookId = c.req.param("id")!
 
-    const membership = await getMembership(db, orgId, user.id)
-    if (!membership) {
+    if (!(await hasRole(db, orgId, user.id, ["owner", "member"]))) {
       return c.json(
         { error: { code: "FORBIDDEN", message: "Access denied" } },
         403

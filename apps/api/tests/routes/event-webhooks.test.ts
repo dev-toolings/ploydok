@@ -20,12 +20,14 @@ type WebhookUpdatePayload = {
 }
 
 let ownerAllowed = true
+let membershipAccepted = true
 
 const getMembershipMock = mock(async () => ({
   org_id: "org-1",
   user_id: "user-1",
   role: "owner",
 }))
+const hasRoleMock = mock(async () => membershipAccepted)
 const isOrgOwnerMock = mock(async () => ownerAllowed)
 const createEventWebhookMock = mock(async (_db: Db, payload: WebhookCreatePayload) => ({
   ...payload,
@@ -68,6 +70,7 @@ const getEventWebhookMock = mock(async () => ({
 mock.module("@ploydok/db/queries", () => ({
   getAppForUser: mock(async () => null),
   getMembership: getMembershipMock,
+  hasRole: hasRoleMock,
   isOrgOwner: isOrgOwnerMock,
   listEventWebhooks: mock(async () => []),
   getEventWebhook: getEventWebhookMock,
@@ -132,7 +135,9 @@ const sessionUser: AuthUser = {
 describe("event-webhooks routes", () => {
   beforeEach(() => {
     ownerAllowed = true
+    membershipAccepted = true
     getMembershipMock.mockClear()
+    hasRoleMock.mockClear()
     isOrgOwnerMock.mockClear()
     createEventWebhookMock.mockClear()
     updateEventWebhookMock.mockClear()
@@ -210,6 +215,32 @@ describe("event-webhooks routes", () => {
     expect(createEventWebhookMock).not.toHaveBeenCalled()
     expect(updateEventWebhookMock).not.toHaveBeenCalled()
     expect(deleteEventWebhookMock).not.toHaveBeenCalled()
+  })
+
+  it("rejects list and test when membership is not accepted", async () => {
+    membershipAccepted = false
+    const app = buildApp(sessionUser)
+
+    const listRes = await app.request("/orgs/org-1/event-webhooks")
+    const testRes = await app.request("/orgs/org-1/event-webhooks/wh-1/test", {
+      method: "POST",
+    })
+
+    expect(listRes.status).toBe(403)
+    expect(testRes.status).toBe(403)
+    expect(await listRes.json()).toEqual({
+      error: { code: "FORBIDDEN", message: "Access denied" },
+    })
+    expect(getEventWebhookMock).not.toHaveBeenCalled()
+  })
+
+  it("lists webhooks for an accepted member", async () => {
+    ownerAllowed = false
+    const app = buildApp(sessionUser)
+    const res = await app.request("/orgs/org-1/event-webhooks")
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ webhooks: [] })
+    expect(hasRoleMock).toHaveBeenCalled()
   })
 
   it("rejects testing a stored webhook that points to a private address", async () => {

@@ -1283,6 +1283,7 @@
     "inactive": "Inactifs",
     "previewUrl": "URL preview",
     "teardown": "Détruire",
+    "ownerOnly": "Seuls les propriétaires de l'organisation peuvent modifier les réglages de preview ou détruire une preview.",
     "on": "Activées pour cette app",
     "settings": {
       "title": "Previews de pull requests",
