@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { lookup } from "node:dns/promises"
 import { isIP } from "node:net"
 import { nanoid } from "nanoid"
 import { Hono } from "hono"
@@ -24,6 +23,15 @@ import type { UpdateEventWebhookInput } from "@ploydok/shared"
 import type { WebhookPayload } from "@ploydok/shared"
 import type { AuthUser } from "../auth/middleware"
 import { requireScope } from "../auth/require-scope"
+import {
+  isBlockedHostname,
+  isBlockedIpAddress,
+  pinUrlToAddress,
+  resolveSafeOutboundUrl,
+  SsrfError,
+} from "../security/ssrf"
+
+export { isBlockedIpAddress }
 
 export const WEBHOOK_REDIRECT_ERROR = "Webhook redirects are not allowed"
 
@@ -31,10 +39,7 @@ function getUser(c: { get: (key: string) => unknown }): AuthUser {
   return c.get("user") as AuthUser
 }
 
-async function resolveOrgId(
-  db: Db,
-  slugOrId: string
-): Promise<string | null> {
+async function resolveOrgId(db: Db, slugOrId: string): Promise<string | null> {
   const rows = await db
     .select({ id: projects.id })
     .from(projects)
@@ -58,46 +63,6 @@ async function generateSecret(): Promise<string> {
     .join("")
 }
 
-function normalizeHostname(hostname: string): string {
-  return hostname.toLowerCase().replace(/\.$/, "")
-}
-
-function isBlockedIpv4(hostname: string): boolean {
-  const parts = hostname.split(".").map((part) => Number(part))
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part))) {
-    return false
-  }
-
-  const [a = -1, b = -1] = parts
-  if (a === 127) return true
-  if (a === 10) return true
-  if (a === 169 && b === 254) return true
-  if (a === 192 && b === 168) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  return false
-}
-
-function isBlockedIpv6(hostname: string): boolean {
-  const lower = hostname.toLowerCase()
-  if (lower === "::1" || lower === "::") return true
-
-  if (lower.startsWith("::ffff:")) {
-    const mapped = lower.slice("::ffff:".length)
-    return isBlockedIpv4(mapped)
-  }
-
-  if (lower.startsWith("fc") || lower.startsWith("fd")) return true
-  if (lower.startsWith("fe80:")) return true
-  return false
-}
-
-export function isBlockedIpAddress(hostname: string): boolean {
-  const version = isIP(hostname)
-  if (version === 4) return isBlockedIpv4(hostname)
-  if (version === 6) return isBlockedIpv6(hostname)
-  return false
-}
-
 export async function validateEventWebhookUrl(
   rawUrl: string
 ): Promise<string | null> {
@@ -116,8 +81,8 @@ export async function validateEventWebhookUrl(
     return "Webhook URL must not include credentials"
   }
 
-  const hostname = normalizeHostname(parsed.hostname)
-  if (hostname === "localhost" || hostname.endsWith(".localhost")) {
+  const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "")
+  if (isBlockedHostname(hostname)) {
     return "Webhook URL points to a blocked local address"
   }
 
@@ -125,18 +90,23 @@ export async function validateEventWebhookUrl(
     return "Webhook URL points to a blocked private address"
   }
 
-  if (isIP(hostname) === 0) {
-    try {
-      const addresses = await lookup(hostname, { all: true, verbatim: true })
-      if (
-        addresses.length === 0 ||
-        addresses.some((address) => isBlockedIpAddress(address.address))
-      ) {
+  try {
+    await resolveSafeOutboundUrl(parsed)
+  } catch (error) {
+    if (error instanceof SsrfError) {
+      if (error.message === "URL host could not be resolved safely") {
+        return "Webhook URL host could not be resolved safely"
+      }
+      if (error.message === "URL resolves to a blocked private address") {
         return "Webhook URL resolves to a blocked private address"
       }
-    } catch {
-      return "Webhook URL host could not be resolved safely"
+      if (error.message === "URL points to a blocked private address") {
+        return isBlockedHostname(hostname)
+          ? "Webhook URL points to a blocked local address"
+          : "Webhook URL points to a blocked private address"
+      }
     }
+    return "Webhook URL host could not be resolved safely"
   }
 
   return null
@@ -148,33 +118,36 @@ export async function fetchEventWebhook(
 ): Promise<Response> {
   const parsed = new URL(url)
   const originalHost = parsed.host
-  const hostname = normalizeHostname(parsed.hostname)
-
-  if (isIP(hostname) === 0) {
-    const addresses = await lookup(hostname, { all: true, verbatim: true })
-    if (
-      addresses.length === 0 ||
-      addresses.some((address) => isBlockedIpAddress(address.address))
-    ) {
-      throw new Error("Webhook URL resolves to a blocked private address")
+  let target
+  try {
+    target = await resolveSafeOutboundUrl(parsed)
+  } catch (error) {
+    if (error instanceof SsrfError) {
+      if (error.message === "URL resolves to a blocked private address") {
+        throw new Error("Webhook URL resolves to a blocked private address")
+      }
+      throw new Error("Webhook URL points to a blocked private address")
     }
-
-    // WHY: resolve immediately before dispatch and send the request to the
-    // chosen IP so a DNS rebinding change between validation and fetch cannot
-    // redirect the connection to a private address. The original Host header is
-    // preserved for virtual hosts.
-    parsed.hostname = addresses[0]!.address
-  } else if (isBlockedIpAddress(hostname)) {
-    throw new Error("Webhook URL points to a blocked private address")
+    throw error
   }
 
+  // WHY: resolve immediately before dispatch and send the request to the
+  // chosen IP so a DNS rebinding change between validation and fetch cannot
+  // redirect the connection to a private address. The original Host header is
+  // preserved for virtual hosts.
+  const pinned = pinUrlToAddress(parsed, target.pinnedAddress)
   const headers = new Headers(init.headers)
   headers.set("Host", originalHost)
-  const response = await fetch(parsed.toString(), {
+  const tls =
+    parsed.protocol === "https:" && isIP(target.hostname) === 0
+      ? { serverName: target.hostname, rejectUnauthorized: true }
+      : undefined
+  const response = await fetch(pinned.toString(), {
     ...init,
     headers,
     redirect: "manual",
-  })
+    ...(tls ? { tls } : {}),
+  } as RequestInit)
   if (response.status >= 300 && response.status < 400) {
     throw new Error(WEBHOOK_REDIRECT_ERROR)
   }
