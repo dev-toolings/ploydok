@@ -65,6 +65,7 @@ import {
   listBuildsForApp,
   uniqueSlug,
   updateApp,
+  refreshLivePreviewExpiries,
   type AppRow,
   completeClaimedCreationSaga,
   createCreationSaga,
@@ -2607,6 +2608,10 @@ export function createAppsRouter(db: Db): Hono {
     // enqueue failed halfway must be able to finish it.
     if (body.preview_enabled === false) {
       await teardownAppPreviews(db, appId, user.id)
+    }
+
+    if (body.preview_ttl_days !== undefined) {
+      await refreshLivePreviewExpiries(db, appId, body.preview_ttl_days)
     }
 
     // The restart policy belongs to the service definition, so a running app

@@ -396,7 +396,9 @@ function PreviewCard({
       })
     },
     onError: (err) => {
-      console.error("Failed to teardown preview:", err)
+      toast.error(
+        err instanceof ApiError ? err.message : t("previews.teardownFailed")
+      )
     },
   })
 

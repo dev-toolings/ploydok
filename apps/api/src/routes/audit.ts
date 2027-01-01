@@ -132,6 +132,46 @@ function resolveTarget(
         exists: Boolean(installation),
       }
     }
+    case "github_app": {
+      const app = entities.githubApps.get(id)
+      return {
+        type,
+        id,
+        name: app?.name ?? null,
+        slug: app?.slug ?? null,
+        exists: Boolean(app),
+      }
+    }
+    case "api_token": {
+      const token = entities.apiTokens.get(id)
+      return {
+        type,
+        id,
+        name: token?.name ?? null,
+        slug: null,
+        exists: Boolean(token),
+      }
+    }
+    case "user": {
+      const user = entities.users.get(id)
+      return {
+        type,
+        id,
+        name: user?.name ?? user?.email ?? null,
+        slug: null,
+        exists: Boolean(user),
+      }
+    }
+    case "cloudflare_oauth_client": {
+      const client = entities.oauthClients.get(id)
+      return {
+        type,
+        id,
+        name: client?.client_id ?? (id === "instance" ? "instance" : null),
+        slug: null,
+        exists: Boolean(client) || id === "instance",
+      }
+    }
     default:
       return {
         type,

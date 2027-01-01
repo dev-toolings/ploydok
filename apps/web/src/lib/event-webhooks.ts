@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { apiFetch } from "./api"
-import type { WebhookSummary } from "@ploydok/shared"
+import type { WebhookEvent, WebhookSummary } from "@ploydok/shared"
+
+export type EventWebhookSummary = Omit<
+  WebhookSummary,
+  "last_triggered_at" | "created_at"
+> & {
+  last_triggered_at: string | null
+  created_at: string
+}
 
 export async function listEventWebhooks(
   orgSlug: string
-): Promise<Array<WebhookSummary>> {
-  const data = await apiFetch<{ webhooks: Array<WebhookSummary> }>(
+): Promise<Array<EventWebhookSummary>> {
+  const data = await apiFetch<{ webhooks: Array<EventWebhookSummary> }>(
     `/orgs/${orgSlug}/event-webhooks`
   )
   return data.webhooks || []
@@ -13,9 +21,14 @@ export async function listEventWebhooks(
 
 export async function createEventWebhook(
   orgSlug: string,
-  payload: { name: string; url: string; events: Array<string>; secret?: string }
-): Promise<WebhookSummary & { secret?: string }> {
-  return apiFetch<WebhookSummary & { secret?: string }>(
+  payload: {
+    name: string
+    url: string
+    events: Array<WebhookEvent>
+    secret?: string
+  }
+): Promise<EventWebhookSummary & { secret?: string }> {
+  return apiFetch<EventWebhookSummary & { secret?: string }>(
     `/orgs/${orgSlug}/event-webhooks`,
     {
       method: "POST",
@@ -30,12 +43,12 @@ export async function updateEventWebhook(
   payload: Partial<{
     name: string
     url: string
-    events: Array<string>
+    events: Array<WebhookEvent>
     enabled: boolean
     secret: string
   }>
-): Promise<WebhookSummary> {
-  return apiFetch<WebhookSummary>(
+): Promise<EventWebhookSummary> {
+  return apiFetch<EventWebhookSummary>(
     `/orgs/${orgSlug}/event-webhooks/${webhookId}`,
     {
       method: "PATCH",

@@ -86,6 +86,7 @@ export async function authenticatePat(
       action: "api_token.used",
       target_type: "api_token",
       target_id: activeToken.id,
+      ...(activeToken.org_id ? { org_id: activeToken.org_id } : {}),
       metadata: JSON.stringify({
         method: c.req.method,
         path: new URL(c.req.url).pathname,

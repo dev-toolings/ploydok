@@ -167,6 +167,24 @@ describe("getAuditTargetUrl", () => {
     expect(
       getAuditTargetUrl(
         "acme",
+        { type: "github_app", id: "singleton", name: "Ploydok", slug: "ploydok", exists: true },
+        "github_app",
+        "singleton"
+      )
+    ).toBe("/settings/git-providers")
+
+    expect(
+      getAuditTargetUrl(
+        "acme",
+        { type: "api_token", id: "tok-1", name: "CI", slug: null, exists: true },
+        "api_token",
+        "tok-1"
+      )
+    ).toBe("/settings/access-tokens")
+
+    expect(
+      getAuditTargetUrl(
+        "acme",
         { type: "organization", id: "org-1", name: "Acme", slug: "acme", exists: true },
         "organization",
         "org-1"
