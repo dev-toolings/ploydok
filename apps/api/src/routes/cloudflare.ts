@@ -67,6 +67,15 @@ export function cloudflareErrorResponse(error: Error, c: Context) {
       error.status
     )
   }
+  if ((error as { code?: string }).code === "QUOTA_EXCEEDED") {
+    const quotaErr = error as Error & { body?: unknown }
+    return c.json(
+      quotaErr.body ?? {
+        error: { code: "QUOTA_EXCEEDED", message: error.message },
+      },
+      402
+    )
+  }
   // The message of a database or network error can quote its parameters.
   log.error({ path: c.req.path, errorType: error.name }, "Unexpected error")
   return c.json(

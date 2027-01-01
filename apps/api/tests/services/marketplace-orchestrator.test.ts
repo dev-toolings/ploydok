@@ -56,11 +56,18 @@ mock.module("@ploydok/db/queries", () => ({
   hasRole: mockHasRole,
   // re-export everything else as no-ops to satisfy wide imports
   listServicesForProject: mock(async () => []),
+  hasFeature: mock(async () => true),
+  hasQuota: mock(async () => true),
+  getOrgPlan: mock(async () => null),
 }))
 
 mock.module("@ploydok/db", () => ({
   services: {},
   projects: {},
+  apps: {},
+  memberships: {},
+  membership_invitations: {},
+  billing_plans: { slug: "slug" },
   createDb: mock(() => ({})),
 }))
 

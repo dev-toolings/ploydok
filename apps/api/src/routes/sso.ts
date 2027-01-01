@@ -17,7 +17,7 @@ import {
   SSOConfigUpdateBodySchema,
 } from "@ploydok/shared"
 import { env } from "../env"
-import { requireFeature } from "../billing/feature-gate"
+import { orgHasFeature, requireFeature } from "../billing/feature-gate"
 import {
   initOIDCClient,
   generateAuthorizationUrl,
@@ -402,6 +402,15 @@ export function createSSORouter(db: Db): Hono<any, any, any> {
         return c.json({ error: "Organization not found" }, 404)
       }
 
+      if (!(await orgHasFeature(db, project.id, "sso"))) {
+        return c.json(
+          {
+            error: "SSO is not available on this organization's plan",
+          },
+          403
+        )
+      }
+
       const ssoConfig = await getDecryptedSSOConfig(db, project.id)
       if (!ssoConfig) {
         return c.json(
@@ -472,6 +481,15 @@ export function createSSORouter(db: Db): Hono<any, any, any> {
       const project = projectRows[0]
       if (!project) {
         return c.json({ error: "Organization not found" }, 404)
+      }
+
+      if (!(await orgHasFeature(db, project.id, "sso"))) {
+        return c.json(
+          {
+            error: "SSO is not available on this organization's plan",
+          },
+          403
+        )
       }
 
       const cookieHeader = c.req.raw.headers.get("cookie") ?? ""

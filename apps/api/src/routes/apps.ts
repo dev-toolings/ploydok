@@ -158,6 +158,7 @@ import {
   syncAppDomainAliases,
 } from "../domains/routing"
 import { appRouteMiddlewares } from "../caddy/app-middlewares"
+import { assertOrgQuota } from "../billing/feature-gate"
 import { CaddyClient } from "../caddy/client"
 import { ContainerHealthStatus } from "@ploydok/agent-proto"
 import {
@@ -1863,6 +1864,13 @@ export function createAppsRouter(db: Db): Hono {
       : null
     if (existingCreationApp && !creationSaga) {
       return c.json({ app: serializeApp(existingCreationApp) }, 200)
+    }
+
+    if (!existingCreationApp) {
+      const quota = await assertOrgQuota(db, projectId, "apps_count")
+      if (!quota.ok) {
+        return c.json(quota.body, quota.status)
+      }
     }
 
     // 5. INSERT

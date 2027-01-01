@@ -40,6 +40,10 @@ mock.module("@ploydok/db", () => ({
     id: "id",
     slug: "slug",
   },
+  apps: {},
+  services: {},
+  memberships: {},
+  billing_plans: { slug: "slug" },
 }))
 
 mock.module("@ploydok/db/queries", () => ({
@@ -122,6 +126,9 @@ mock.module("@ploydok/db/queries", () => ({
   listPendingInvitationsForOrg: async () => [],
   removeMembership: async () => undefined,
   updateMembershipRole: async () => undefined,
+  hasFeature: async () => true,
+  hasQuota: async () => true,
+  getOrgPlan: async () => null,
 }))
 
 mock.module("../../src/mailer", () => ({
