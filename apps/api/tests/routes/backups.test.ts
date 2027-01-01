@@ -1593,7 +1593,7 @@ describe("database backup routes", () => {
 
 describe("backup mutation RBAC", () => {
   const dbRow = {
-    db: { id: "db-a", name: "primary", project_id: "project-a" },
+    db: { id: "db-a", name: "primary", kind: "postgres", project_id: "project-a" },
   }
   const volumeRow = {
     id: "vol-1",

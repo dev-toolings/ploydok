@@ -23,6 +23,7 @@ mock.module("../../src/auth/sso", () => ({
     redirectUri: "https://app.example/callback",
     scopes: "openid email",
   }),
+  validateSsoIssuer: async () => null,
 }))
 
 mock.module("../../src/auth/sessions", () => ({
