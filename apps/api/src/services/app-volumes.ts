@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { mkdir } from "node:fs/promises"
 import path from "node:path"
 import { status as GrpcStatus } from "@grpc/grpc-js"
 import type { AppVolumeRow, Db } from "@ploydok/db"
@@ -43,11 +42,11 @@ export function serializeAppVolume(row: AppVolumeRow) {
 
 export async function listRuntimeAppVolumeMounts(
   db: Db,
-  appId: string,
-  opts: { ensureDirectories?: boolean } = {}
+  appId: string
 ): Promise<RuntimeAppVolumeMount[]> {
   const rows = await listAppVolumes(db, appId)
-  const mounts = rows.map((row) => ({
+  // The agent creates the missing directories when it starts the service.
+  return rows.map((row) => ({
     id: row.id,
     name: row.name,
     mountPath: row.mount_path,
@@ -55,16 +54,6 @@ export async function listRuntimeAppVolumeMounts(
     sizeLimitBytes: row.size_limit_bytes ?? null,
     readOnly: false,
   }))
-
-  if (opts.ensureDirectories && mounts.length > 0) {
-    await Promise.all(
-      mounts.map((mount) =>
-        mkdir(mount.hostPath, { recursive: true })
-      )
-    )
-  }
-
-  return mounts
 }
 
 export const VOLUME_AGENT_TOO_OLD =

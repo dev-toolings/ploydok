@@ -299,14 +299,17 @@ async fn prepare_service_storage(
     docker: &bollard::Docker,
     spec: &SwarmServiceSpec,
 ) -> Result<(), Status> {
-    let Some(runtime) = &spec.compose else {
-        return Ok(());
-    };
     let binds: Vec<compose_runtime::Bind> = spec
         .mounts
         .iter()
         .map(|m| (m.host_path.as_str(), m.container_path.as_str()))
         .collect();
+    let Some(runtime) = &spec.compose else {
+        if app_init(&spec.labels).is_none() {
+            return Ok(());
+        }
+        return compose_runtime::prepare_app_volumes(docker, &spec.image, &binds).await;
+    };
     compose_runtime::prepare_storage(docker, &spec.image, &spec.labels, &binds, runtime).await
 }
 

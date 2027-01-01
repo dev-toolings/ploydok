@@ -133,6 +133,36 @@ pub(super) async fn prepare_storage(
         .get(MARKETPLACE_VOLUME_ROOT_LABEL)
         .map(|root| root.trim_end_matches('/'))
         .ok_or_else(|| Status::invalid_argument("Compose storage requires a volume root"))?;
+    prepare_under(docker, image, root, binds, runtime).await
+}
+
+/// Create the missing volume directories of an app that has no Compose file.
+/// The API cannot: in production it does not see them. Swarm refuses a bind
+/// mount whose source is missing. A new directory gets the content and the owner
+/// the image has at that path, as a Docker volume would.
+pub(super) async fn prepare_app_volumes(
+    docker: &Docker,
+    image: &str,
+    binds: &[Bind<'_>],
+) -> Result<(), Status> {
+    // Every volume is `<app volumes>/<app id>/<volume id>`, checked before.
+    let Some((root, _)) = binds.first().and_then(|(host, _)| host.rsplit_once('/')) else {
+        return Ok(());
+    };
+    let runtime = ComposeRuntime {
+        named_volume_paths: binds.iter().map(|(_, path)| path.to_string()).collect(),
+        ..Default::default()
+    };
+    prepare_under(docker, image, root, binds, &runtime).await
+}
+
+async fn prepare_under(
+    docker: &Docker,
+    image: &str,
+    root: &str,
+    binds: &[Bind<'_>],
+    runtime: &ComposeRuntime,
+) -> Result<(), Status> {
     let relative = |path: &str| -> Result<String, Status> {
         path.strip_prefix(root)
             .and_then(|path| path.strip_prefix('/'))
@@ -382,6 +412,37 @@ mod tests {
             (options.size_bytes, options.mode),
             (Some(1024), Some(0o1777))
         );
+    }
+
+    /// Needs Docker and `redis:7-alpine`, whose `/data` belongs to uid 999.
+    #[tokio::test]
+    #[ignore]
+    async fn an_app_volume_is_created_once_with_the_image_owner() {
+        let docker = Docker::connect_with_local_defaults().unwrap();
+        let image = "redis:7-alpine";
+        let base = format!("/tmp/ploydok-app-volumes-{}", std::process::id());
+        // The directory of the app is missing too, as before its first start.
+        let (data, other) = (format!("{base}/app/one"), format!("{base}/app/two"));
+        let binds = [(data.as_str(), "/data"), (other.as_str(), "/other")];
+        let shell = |script: &str| {
+            let output = std::process::Command::new("docker")
+                .args(["run", "--rm", "--entrypoint", "sh", "-v"])
+                .args([&format!("{base}:/s"), image, "-c", script])
+                .output()
+                .unwrap();
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let state = "stat -c '%n %u' /s/app/one /s/app/two; cat /s/app/one/k 2>/dev/null";
+        prepare_app_volumes(&docker, image, &binds).await.unwrap();
+        let first = shell(state);
+        shell("echo kept >/s/app/one/k; chown 1234 /s/app/one");
+        prepare_app_volumes(&docker, image, &binds).await.unwrap();
+        let second = shell(state);
+        shell("rm -rf /s/app");
+        let _ = std::fs::remove_dir(&base);
+        assert_eq!(first, "/s/app/one 999\n/s/app/two 0\n");
+        assert_eq!(second, "/s/app/one 1234\n/s/app/two 0\nkept\n");
+        assert!(prepare_app_volumes(&docker, image, &[]).await.is_ok());
     }
 
     /// Needs Docker and `redis:7-alpine`, whose `/data` belongs to uid 999.
