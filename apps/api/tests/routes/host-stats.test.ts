@@ -25,7 +25,7 @@ mock.module("../../src/debug/singletons", () => ({
 }))
 const { createHostStatsRouter } = await import("../../src/routes/host-stats")
 
-function fixture(owner = true, authenticated = true) {
+function fixture(admin = true, authenticated = true) {
   let now = 1000
   let starts = 0
   let stops = 0
@@ -48,7 +48,7 @@ function fixture(owner = true, authenticated = true) {
         where: () => ({
           limit: async () => {
             checks++
-            return owner ? [{ id: "membership-1" }] : []
+            return [{ is_instance_admin: admin }]
           },
         }),
       }),
@@ -83,12 +83,12 @@ function fixture(owner = true, authenticated = true) {
   }
 }
 
-test("watch and GET require authentication and owner membership", async () => {
-  for (const [owner, authenticated, expected] of [
+test("watch and GET require authentication and instance admin", async () => {
+  for (const [admin, authenticated, expected] of [
     [true, false, 401],
     [false, true, 403],
   ] as const) {
-    const f = fixture(owner, authenticated)
+    const f = fixture(admin, authenticated)
     for (const method of ["POST", "DELETE"]) {
       const response = await f.watch(method)
       expect(response.status).toBe(expected)
@@ -101,7 +101,16 @@ test("watch and GET require authentication and owner membership", async () => {
   }
 })
 
-test("owner watch validates both methods and renews/releases the lease", async () => {
+test("org owner who is not instance admin cannot read host stats", async () => {
+  const f = fixture(false, true)
+  expect((await f.app.request("/host-stats")).status).toBe(403)
+  expect(await (await f.app.request("/host-stats")).json()).toEqual({
+    error: "admin_required",
+  })
+  expect((await f.watch("POST")).status).toBe(403)
+})
+
+test("instance admin watch validates both methods and renews/releases the lease", async () => {
   const f = fixture()
   for (const method of ["POST", "DELETE"]) {
     for (const body of [

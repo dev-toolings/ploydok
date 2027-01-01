@@ -24,11 +24,13 @@
 //   to `Bun.serve({ ..., websocket })`.
 
 import { Hono } from "hono"
+import type { Context, Next } from "hono"
 import { createBunWebSocket } from "hono/bun"
 import { eq, and, isNotNull } from "drizzle-orm"
 import { createDb, apps, projects, memberships, databases } from "@ploydok/db"
 import { getBuildForApp, getServiceForUser } from "@ploydok/db/queries"
 import { verifyAccessToken, ACCESS_COOKIE } from "../auth/jwt"
+import { isActiveSession } from "../auth/session-guard"
 import { logBus } from "../worker/log-bus"
 import { getRequestLogs, runtimeLogSource } from "../services/request-logs"
 import { env } from "../env"
@@ -68,27 +70,49 @@ function parseCookies(header: string): Record<string, string> {
 }
 
 /**
- * Verifies the access cookie and returns the user id.
- * Returns null if the token is missing or invalid.
+ * Verifies the access cookie, then rejects revoked or expired sessions.
+ * Returns null if the token is missing, invalid, or the session is inactive.
  */
-async function getUserIdFromRequest(req: Request): Promise<string | null> {
+export async function getUserIdFromRequest(
+  req: Request
+): Promise<string | null> {
   const cookieHeader = req.headers.get("cookie") ?? ""
   const cookies = parseCookies(cookieHeader)
   const token = cookies[ACCESS_COOKIE]
   if (!token) return null
   try {
     const payload = await verifyAccessToken(token)
-    return payload.sub ?? null
+    const userId = payload.sub
+    const sessionId = payload.session_id
+    if (!userId || !sessionId) return null
+    if (!(await isActiveSession(db, userId, sessionId))) return null
+    return userId
   } catch {
     return null
   }
 }
 
+const db = createDb(env.DATABASE_URL)
+
+async function rejectInactiveWsSession(c: Context, next: Next) {
+  const userId = await getUserIdFromRequest(c.req.raw)
+  if (!userId) {
+    return c.json(
+      {
+        error: {
+          code: "UNAUTHENTICATED",
+          message: "Authentication required",
+        },
+      },
+      401
+    )
+  }
+  await next()
+}
+
 // ---------------------------------------------------------------------------
 // Ownership check
 // ---------------------------------------------------------------------------
-
-const db = createDb(env.DATABASE_URL)
 
 /**
  * Returns true if `userId` is an owner (role='owner') of the project that contains `appId`.
@@ -454,6 +478,7 @@ export const wsRouter = new Hono()
 // GET /ws/apps/:id/build/:buildId — build log stream
 wsRouter.get(
   "/apps/:id/build/:buildId",
+  rejectInactiveWsSession,
   createLogStreamHandler(async (c) => {
     const appId = c.req.param("id") ?? ""
     const buildId = c.req.param("buildId") ?? ""
@@ -476,17 +501,20 @@ wsRouter.get(
 // GET /ws/apps/:id/logs — runtime log stream
 wsRouter.get(
   "/apps/:id/logs",
+  rejectInactiveWsSession,
   createContainerLogStreamHandler(resolveAppRuntimeContainer, true)
 )
 
 // GET /ws/databases/:id/logs — database container log stream
 wsRouter.get(
   "/databases/:id/logs",
+  rejectInactiveWsSession,
   createContainerLogStreamHandler(resolveDatabaseContainer)
 )
 
 // GET /ws/services/:id/logs — service container log stream
 wsRouter.get(
   "/services/:id/logs",
+  rejectInactiveWsSession,
   createContainerLogStreamHandler(resolveServiceContainer)
 )

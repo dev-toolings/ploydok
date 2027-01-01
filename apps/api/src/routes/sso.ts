@@ -27,7 +27,15 @@ import {
 } from "../auth/sso"
 import { encryptField, decryptField } from "../github/app-credentials"
 import { createSession } from "../auth/sessions"
-import { signAccessToken } from "../auth/jwt"
+import {
+  signAccessToken,
+  buildCookieStr,
+  shouldUseSecureCookies,
+  ACCESS_COOKIE,
+  REFRESH_COOKIE,
+  ACCESS_MAX_AGE,
+  REFRESH_MAX_AGE,
+} from "../auth/jwt"
 import { requireScope } from "../auth/require-scope"
 import { childLogger } from "../logger"
 
@@ -385,7 +393,12 @@ export function createSSORouter(db: Db): Hono<any, any, any> {
       const cookieValue = JSON.stringify({ codeVerifier, state })
       c.header(
         "Set-Cookie",
-        `ploydok_sso_state=${encodeURIComponent(cookieValue)}; Path=/; Max-Age=300; HttpOnly; SameSite=Lax`
+        buildCookieStr(
+          "ploydok_sso_state",
+          cookieValue,
+          300,
+          shouldUseSecureCookies()
+        )
       )
 
       return c.redirect(authUrl)
@@ -514,13 +527,26 @@ export function createSSORouter(db: Db): Hono<any, any, any> {
         sessionId: sessionResult.sessionId,
       })
 
+      const secureCookies = shouldUseSecureCookies()
       c.header(
         "Set-Cookie",
-        `ploydok_access=${encodeURIComponent(accessToken)}; Path=/; Max-Age=600; HttpOnly; SameSite=Lax`
+        buildCookieStr(
+          ACCESS_COOKIE,
+          accessToken,
+          ACCESS_MAX_AGE,
+          secureCookies
+        ),
+        { append: true }
       )
       c.header(
         "Set-Cookie",
-        `ploydok_refresh=${encodeURIComponent(sessionResult.refreshToken)}; Path=/; Max-Age=604800; HttpOnly; SameSite=Lax`
+        buildCookieStr(
+          REFRESH_COOKIE,
+          `${sessionResult.sessionId}:${sessionResult.refreshToken}`,
+          REFRESH_MAX_AGE,
+          secureCookies
+        ),
+        { append: true }
       )
 
       return c.redirect(`${env.WEB_ORIGIN}/orgs/${orgSlug}/dashboard`)

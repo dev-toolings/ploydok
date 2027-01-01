@@ -195,6 +195,45 @@ describe("notifications routes", () => {
     expect(body.message).toContain("not allowed")
   })
 
+  it("does not return telegram or whatsapp secrets on GET /channels", async () => {
+    const telegram = {
+      ...existingChannel,
+      id: "tg1",
+      kind: "telegram" as const,
+      name: "Telegram",
+      config: {
+        kind: "telegram" as const,
+        bot_token: "enc:bm9uY2U=:ZW5jOnRva2Vu",
+        chat_id: "-100123",
+      },
+    }
+    const whatsapp = {
+      ...existingChannel,
+      id: "wa1",
+      kind: "whatsapp" as const,
+      name: "WhatsApp",
+      config: {
+        kind: "whatsapp" as const,
+        provider: "twilio",
+        auth_token: "enc:bm9uY2U=:ZW5jOndh",
+        account_sid: "ACxxx",
+      },
+    }
+    const app = buildApp(makeDb([telegram, whatsapp] as never), fakeUser)
+    const res = await app.request("/notifications/channels")
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      channels: Array<{ config: Record<string, unknown> }>
+    }
+    const serialized = JSON.stringify(body)
+    expect(serialized).not.toContain("enc:")
+    expect(serialized).not.toContain("bot_token\":\"enc")
+    expect(body.channels[0]?.config.bot_token).toBe("")
+    expect(body.channels[0]?.config.bot_token_configured).toBe(true)
+    expect(body.channels[1]?.config.auth_token).toBe("")
+    expect(body.channels[1]?.config.auth_token_configured).toBe(true)
+  })
+
   it("rejects testing a stored channel with an unsafe webhook URL", async () => {
     const db = makeDb([
       {
