@@ -249,7 +249,10 @@ export function ApplicationsPanel({
       </div>
     )
   return (
-    <div className="@container">
+    <div className="@container space-y-3">
+      <p className="max-w-2xl text-[13px] leading-5 text-pretty text-muted-foreground">
+        {t("apps.intro")}
+      </p>
       <TableFrame>
         <table
           aria-label={t("tabs.applications")}

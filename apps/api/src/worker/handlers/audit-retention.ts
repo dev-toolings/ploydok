@@ -26,29 +26,30 @@ export interface PurgeResult {
   skipped?: boolean
 }
 
+export function getAuditRetentionDays(): number {
+  const envValue = Bun.env["PLOYDOK_AUDIT_RETENTION_DAYS"]
+  let days = DEFAULT_RETENTION_DAYS
+  if (envValue !== undefined) {
+    const parsed = Number(envValue)
+    if (Number.isFinite(parsed) && parsed >= 1) {
+      days = parsed
+    } else {
+      log.warn({ value: envValue }, "audit_retention.invalid_env_value")
+    }
+  }
+  return Math.max(1, Math.min(MAX_RETENTION_DAYS, Math.floor(days)))
+}
+
 export async function purgeOldAuditEntries(
   db: Db,
   retentionDays?: number
 ): Promise<PurgeResult> {
   let days: number
   if (retentionDays !== undefined) {
-    days = retentionDays
+    days = Math.max(1, Math.min(MAX_RETENTION_DAYS, retentionDays))
   } else {
-    const envValue = Bun.env["PLOYDOK_AUDIT_RETENTION_DAYS"]
-    if (envValue !== undefined) {
-      const parsed = Number(envValue)
-      if (Number.isFinite(parsed) && parsed >= 1) {
-        days = parsed
-      } else {
-        log.warn({ value: envValue }, "audit_retention.invalid_env_value")
-        days = DEFAULT_RETENTION_DAYS
-      }
-    } else {
-      days = DEFAULT_RETENTION_DAYS
-    }
+    days = getAuditRetentionDays()
   }
-
-  days = Math.max(1, Math.min(MAX_RETENTION_DAYS, days))
 
   if (days < 1) {
     return { deleted: 0, cutoff: new Date(0), retentionDays: 0, skipped: true }

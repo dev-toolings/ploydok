@@ -23,7 +23,10 @@ import { createDomainRecords } from "../../src/cloudflare/domain-records"
 import { tunnelPublisher } from "../../src/cloudflare/publications"
 import type { TunnelRuntime } from "../../src/cloudflare/runtime"
 import { publishTunnelHosts } from "../../src/cloudflare/tunnel-hosts"
-import { createCloudflareRouter, type CloudflareEnv } from "../../src/routes/cloudflare"
+import {
+  createCloudflareRouter,
+  type CloudflareEnv,
+} from "../../src/routes/cloudflare"
 import { createCdnRouter } from "../../src/routes/apps-cdn"
 import { createAppsDomainsRouter } from "../../src/routes/apps-domains"
 import { purgeCloudflareForApp } from "../../src/cloudflare/purge"
@@ -669,7 +672,9 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
     expect((await send("DELETE", path, { confirm: "different" })).status).toBe(
       409
     )
-    expect((await send("DELETE", path, { confirm: "demo" })).status).toBe(200)
+    expect((await send("DELETE", path, { confirm: "demo" })).status).toBe(202)
+    const goneBy = Date.now() + 5_000
+    while (cf.tunnels.size && Date.now() < goneBy) await Bun.sleep(50)
     expect(cf.tunnels.size).toBe(0)
   })
 
@@ -687,7 +692,9 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
       install: true,
     })
     expect(result.status).toBe(202)
-    expect(result.data.warning).toBe("CF_INSTALL")
+    expect(result.data.serviceId).toBeNull()
+    const installBy = Date.now() + 5_000
+    while (installCalls < 1 && Date.now() < installBy) await Bun.sleep(50)
     expect(installCalls).toBe(1)
     const listing = await send(
       "GET",
@@ -704,6 +711,9 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
         (tunnel: { id: string }) => tunnel.id === foreign.id
       )
     ).toBeFalse()
+    expect(listing.data.foreign).toEqual([
+      { id: foreign.id, name: foreign.name, status: foreign.status },
+    ])
     expect(
       (
         await send("DELETE", base + "/tunnels/" + foreign.id, {
@@ -733,13 +743,25 @@ describe.skipIf(!TEST_PG_URL)("Cloudflare workspace integration", () => {
     cf.tunnels.get(id)!.connections = []
     expect(
       (await send("DELETE", base + "/tunnels/" + id, { confirm: "qa" })).status
-    ).toBe(200)
+    ).toBe(202)
+    const deadline = Date.now() + 5_000
+    let afterDelete = await send(
+      "GET",
+      base + "/tunnels?accountId=" + cf.accountId
+    )
+    while (afterDelete.data.tunnels.length && Date.now() < deadline) {
+      await Bun.sleep(50)
+      afterDelete = await send(
+        "GET",
+        base + "/tunnels?accountId=" + cf.accountId
+      )
+    }
     expect(cf.tunnels.has(id)).toBeFalse()
     expect(cf.tunnels.has(foreign.id)).toBeTrue()
-    expect(
-      (await send("GET", base + "/tunnels?accountId=" + cf.accountId)).data
-        .tunnels
-    ).toHaveLength(0)
+    expect(afterDelete.data.tunnels).toHaveLength(0)
+    expect(afterDelete.data.foreign).toEqual([
+      { id: foreign.id, name: foreign.name, status: foreign.status },
+    ])
 
     const [connection] = await db
       .select()

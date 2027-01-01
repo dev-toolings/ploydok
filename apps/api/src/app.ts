@@ -210,6 +210,11 @@ app.use(
       "x-totp-code",
       "upgrade-insecure-requests",
     ],
+    exposeHeaders: [
+      "X-Audit-Truncated",
+      "X-Audit-Row-Cap",
+      "Content-Disposition",
+    ],
   })
 )
 

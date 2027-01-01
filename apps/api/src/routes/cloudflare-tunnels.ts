@@ -5,6 +5,7 @@ import { z } from "zod"
 import {
   apps,
   services,
+  cloudflare_connections,
   cloudflare_tunnels,
   cloudflare_tunnel_routes,
   app_cloudflare_cdn,
@@ -22,7 +23,9 @@ import {
 import { CloudflareError, type CloudflareFetch } from "../cloudflare/client"
 import {
   accountClient,
+  clearTunnelsCache,
   cloudflareInput,
+  listCachedTunnels,
   workspaceClient,
 } from "../cloudflare/connection"
 import { hostnameCdn, removeHostnameCdn } from "../cloudflare/hostname-cdn"
@@ -43,6 +46,7 @@ import { childLogger } from "../logger"
 export type { TunnelRuntime }
 const log = childLogger("cloudflare.tunnels")
 const confirmName = z.object({ confirm: z.string().min(1) })
+const deletingNow = new Set<string>()
 const manualConnector = z
   .object({
     name: CloudflareTunnelCreateSchema.shape.name,
@@ -92,17 +96,34 @@ export function createTunnelRouter(
     return { row, client, remote: new TunnelClient(client, row.account_id) }
   }
 
+  async function listRemoteTunnels(
+    org: string,
+    connectionId: string,
+    accountId: string,
+    remote: TunnelClient,
+    refresh: boolean
+  ) {
+    if (options.fetchFn) return remote.list()
+    return listCachedTunnels(
+      `${org}:${connectionId}:${accountId}`,
+      refresh,
+      () => remote.list()
+    )
+  }
+
   router.post("/connectors", async (c) => {
     const data = cloudflareInput(
       manualConnector,
       await c.req.json().catch(() => null)
     )
+    const org = c.get("org_id")
     const serviceId = await runtime.install(
-      c.get("org_id"),
+      org,
       c.get("user").id,
       data.name,
       data.token
     )
+    clearTunnelsCache(org)
     return c.json({ serviceId }, 201)
   })
 
@@ -111,10 +132,10 @@ export function createTunnelRouter(
       CloudflareIdSchema,
       c.req.query("accountId")
     )
+    const refresh = c.req.query("refresh") === "1"
     const org = c.get("org_id")
     const { connection, remote } = await forAccount(org, accountId)
-    const [cloud, local, targets] = await Promise.all([
-      remote.list(),
+    const [local, targets, sites] = await Promise.all([
       db
         .select({ tunnel: cloudflare_tunnels, serviceStatus: services.status })
         .from(cloudflare_tunnels)
@@ -140,41 +161,50 @@ export function createTunnelRouter(
         })
         .from(apps)
         .where(and(eq(apps.project_id, org), isNotNull(apps.domain))),
-    ])
-    const routes = local.length
-      ? await db
-          .select()
-          .from(cloudflare_tunnel_routes)
-          .where(
-            inArray(
-              cloudflare_tunnel_routes.tunnel_id,
-              local.map((t) => t.tunnel.id)
-            )
+      db
+        .select({ hostname: app_cloudflare_cdn.hostname })
+        .from(app_cloudflare_cdn)
+        .innerJoin(apps, eq(apps.id, app_cloudflare_cdn.app_id))
+        .where(
+          and(
+            eq(apps.project_id, org),
+            ne(app_cloudflare_cdn.status, "disabled")
           )
-      : []
-    const sites = await db
-      .select({ hostname: app_cloudflare_cdn.hostname })
-      .from(app_cloudflare_cdn)
-      .innerJoin(apps, eq(apps.id, app_cloudflare_cdn.app_id))
-      .where(
-        and(eq(apps.project_id, org), ne(app_cloudflare_cdn.status, "disabled"))
-      )
+        ),
+    ])
+    const bypassCache = refresh || local.some((t) => !!t.tunnel.deleting_at)
+    const [cloud, routes] = await Promise.all([
+      listRemoteTunnels(org, connection.id, accountId, remote, bypassCache),
+      local.length
+        ? db
+            .select()
+            .from(cloudflare_tunnel_routes)
+            .where(
+              inArray(
+                cloudflare_tunnel_routes.tunnel_id,
+                local.map((t) => t.tunnel.id)
+              )
+            )
+        : Promise.resolve([]),
+    ])
     const cached = new Set(sites.map((site) => site.hostname))
     const byId = new Map(cloud.map((row) => [row.id, row]))
     // Account tunnels this workspace did not create stay off the list.
     const tunnels = await Promise.all(
       local.map(
         async ({ tunnel, serviceStatus }): Promise<CloudflareTunnel> => {
+          if (tunnel.deleting_at) void finishTunnelDelete(tunnel.id)
           const cf = byId.get(tunnel.id)
-          const config = cf
-            ? await remote.config(tunnel.id).catch((err) => {
-                log.warn(
-                  { err, tunnelId: tunnel.id },
-                  "tunnel config unavailable"
-                )
-                return null
-              })
-            : null
+          const config =
+            cf && !tunnel.deleting_at
+              ? await remote.config(tunnel.id).catch((err) => {
+                  log.warn(
+                    { err, tunnelId: tunnel.id },
+                    "tunnel config unavailable"
+                  )
+                  return null
+                })
+              : null
           const linked = await Promise.all(
             routes
               .filter((r) => r.tunnel_id === tunnel.id)
@@ -223,7 +253,10 @@ export function createTunnelRouter(
             ...(cf ? connectionCounts(cf) : { replicas: 0, connections: 0 }),
             managed: true,
             serviceId: tunnel.service_id,
-            serviceStatus: serviceStatus ?? null,
+            serviceStatus: tunnel.deleting_at
+              ? "deleting"
+              : (serviceStatus ?? null),
+            deleting: !!tunnel.deleting_at,
             routes: linked,
             remoteRouteCount:
               config?.ingress.filter((r) => r.hostname || r.path).length ??
@@ -232,8 +265,16 @@ export function createTunnelRouter(
         }
       )
     )
+    const owned = new Set(local.map((row) => row.tunnel.id))
     return c.json({
       tunnels,
+      foreign: cloud
+        .filter((row) => !owned.has(row.id))
+        .map((row) => ({
+          id: row.id,
+          name: row.name,
+          status: row.status,
+        })),
       applications: targets.filter((app) => !!app.domain),
     })
   })
@@ -253,21 +294,17 @@ export function createTunnelRouter(
       input.accountId,
       input.name
     )
+    clearTunnelsCache(org, input.accountId)
     if (!input.install) return c.json({ id, serviceId: null }, 201)
-    // A failed local installation leaves the tunnel visible and retryable.
-    try {
-      const serviceId = await publisher.install(
-        id,
-        c.get("user").id,
-        org,
-        input.name,
-        remote
-      )
-      return c.json({ id, serviceId }, 201)
-    } catch (err) {
-      log.warn({ err, tunnelId: id }, "tunnel connector install failed")
-      return c.json({ id, serviceId: null, warning: "CF_INSTALL" }, 202)
-    }
+    // The tunnel is already listed. Connector install continues after the reply.
+    const userId = c.get("user").id
+    void publisher
+      .install(id, userId, org, input.name, remote)
+      .catch((err) => {
+        log.warn({ err, tunnelId: id }, "tunnel connector install failed")
+      })
+      .finally(() => clearTunnelsCache(org, input.accountId))
+    return c.json({ id, serviceId: null }, 202)
   })
 
   router.post("/tunnels/:id/connector", async (c) => {
@@ -277,6 +314,7 @@ export function createTunnelRouter(
     )
     const org = c.get("org_id")
     const { row, remote } = await owned(org, c.req.param("id"))
+    if (row.deleting_at) throw new CloudflareError("CF_CONFLICT", 409)
     const user = c.get("user").id
     if (action === "install") {
       if (row.service_id) throw new CloudflareError("CF_CONFLICT", 409)
@@ -285,8 +323,67 @@ export function createTunnelRouter(
       if (!row.service_id) throw new CloudflareError("CF_NOT_FOUND", 404)
       await runtime.action(user, row.service_id, action)
     }
+    clearTunnelsCache(org, row.account_id)
     return c.json({ ok: true })
   })
+
+  async function finishTunnelDelete(tunnelId: string, userId?: string) {
+    if (deletingNow.has(tunnelId)) return
+    deletingNow.add(tunnelId)
+    let remoteGone = false
+    try {
+      const [row] = await db
+        .select({
+          tunnel: cloudflare_tunnels,
+          orgId: cloudflare_connections.org_id,
+          ownerId: cloudflare_connections.created_by_user_id,
+        })
+        .from(cloudflare_tunnels)
+        .innerJoin(
+          cloudflare_connections,
+          eq(cloudflare_connections.id, cloudflare_tunnels.connection_id)
+        )
+        .where(eq(cloudflare_tunnels.id, tunnelId))
+        .limit(1)
+      if (!row?.tunnel.deleting_at) return
+      const actor = userId ?? row.ownerId
+      if (!actor) throw new CloudflareError("CF_NOT_FOUND", 404)
+      const { remote } = await forAccount(row.orgId, row.tunnel.account_id)
+      const live = await remote.read(row.tunnel.id).catch((err) => {
+        if (err instanceof CloudflareError && err.status === 404) return null
+        throw err
+      })
+      if (!live || live.deleted_at) remoteGone = true
+      else {
+        await remote.remove(row.tunnel.id)
+        remoteGone = true
+      }
+      let serviceId = row.tunnel.service_id
+      if (!serviceId) {
+        const [fresh] = await db
+          .select({ service_id: cloudflare_tunnels.service_id })
+          .from(cloudflare_tunnels)
+          .where(eq(cloudflare_tunnels.id, row.tunnel.id))
+          .limit(1)
+        serviceId = fresh?.service_id ?? null
+      }
+      if (serviceId) await runtime.action(actor, serviceId, "delete")
+      await db
+        .delete(cloudflare_tunnels)
+        .where(eq(cloudflare_tunnels.id, row.tunnel.id))
+      clearTunnelsCache(row.orgId, row.tunnel.account_id)
+    } catch (err) {
+      log.warn({ err, tunnelId }, "tunnel delete failed")
+      if (!remoteGone) {
+        await db
+          .update(cloudflare_tunnels)
+          .set({ deleting_at: null })
+          .where(eq(cloudflare_tunnels.id, tunnelId))
+      }
+    } finally {
+      deletingNow.delete(tunnelId)
+    }
+  }
 
   router.delete("/tunnels/:id", async (c) => {
     const { row, remote } = await owned(c.get("org_id"), c.req.param("id"))
@@ -295,6 +392,7 @@ export function createTunnelRouter(
       await c.req.json().catch(() => null)
     )
     if (body.confirm !== row.name) throw new CloudflareError("CF_CHANGED", 409)
+    if (row.deleting_at) return c.json({ ok: true, deleting: true }, 202)
     const routes = await db
       .select()
       .from(cloudflare_tunnel_routes)
@@ -315,12 +413,14 @@ export function createTunnelRouter(
       ) {
         throw new CloudflareError("CF_IN_USE", 409)
       }
-      await remote.remove(row.id)
     }
-    if (row.service_id)
-      await runtime.action(c.get("user").id, row.service_id, "delete")
-    await db.delete(cloudflare_tunnels).where(eq(cloudflare_tunnels.id, row.id))
-    return c.json({ ok: true })
+    await db
+      .update(cloudflare_tunnels)
+      .set({ deleting_at: new Date() })
+      .where(eq(cloudflare_tunnels.id, row.id))
+    clearTunnelsCache(c.get("org_id"), row.account_id)
+    void finishTunnelDelete(row.id, c.get("user").id)
+    return c.json({ ok: true, deleting: true }, 202)
   })
 
   router.put("/tunnels/:id/routes", async (c) => {
@@ -330,8 +430,10 @@ export function createTunnelRouter(
     )
     const org = c.get("org_id")
     const { row, client, remote } = await owned(org, c.req.param("id"))
+    if (row.deleting_at) throw new CloudflareError("CF_CONFLICT", 409)
     const zone = await client.getZone(input.zoneId, row.account_id)
     await publisher.publishRoute(org, row.id, { client, remote, zone }, input)
+    clearTunnelsCache(org, row.account_id)
     return c.json({ ok: true })
   })
 
@@ -342,9 +444,13 @@ export function createTunnelRouter(
       CloudflarePublicationSchema,
       await c.req.json().catch(() => null)
     )
-    return c.json(
-      await publisher.publish(c.get("org_id"), c.get("user").id, input)
+    const result = await publisher.publish(
+      c.get("org_id"),
+      c.get("user").id,
+      input
     )
+    clearTunnelsCache(c.get("org_id"))
+    return c.json(result)
   })
 
   router.delete("/publications/:hostname", async (c) => {

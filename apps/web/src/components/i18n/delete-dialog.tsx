@@ -54,6 +54,8 @@ interface DeleteDialogProps {
   children?: React.ReactNode
   /** The deletion cannot start: hides the confirmation. */
   blocked?: boolean
+  /** Close immediately without the minimum pending floor. */
+  immediate?: boolean
   /**
    * The dialog waits for it, then closes. A rejection is shown in the dialog,
    * and `false` keeps it open for another try.
@@ -67,16 +69,19 @@ interface DeleteDialogProps {
 
 /** The one dialog that deletes something: the user types its name first. */
 export function DeleteDialog(props: DeleteDialogProps): React.JSX.Element {
-  const { open, onOpenChange, onConfirm, returnFocus } = props
+  const { open, onOpenChange, onConfirm, returnFocus, immediate } = props
   // Callers clear their target on close: keep the texts while it animates out.
   const shown = React.useRef(props)
   if (open) shown.current = props
   const input = React.useRef<HTMLInputElement>(null)
-  const removal = usePendingAction(async () => {
-    if ((await onConfirm()) === false) return false
-    onOpenChange(false)
-    return true
-  })
+  const removal = usePendingAction(
+    async () => {
+      if ((await onConfirm()) === false) return false
+      onOpenChange(false)
+      return true
+    },
+    immediate ? { minVisibleMs: 0 } : undefined
+  )
   return (
     <AlertDialog
       open={open}

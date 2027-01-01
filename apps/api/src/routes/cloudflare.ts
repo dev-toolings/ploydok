@@ -28,6 +28,7 @@ import {
   checkConnection,
   cloudflareInput,
   describeConnection,
+  listConnectionZones,
   removeCredentials,
   saveConnection,
   workspaceClient,
@@ -186,12 +187,14 @@ export function createCloudflareRouter(
   router.delete(base + "/connection/token", remove("token"))
 
   router.get(base + "/zones", async (c) => {
-    const { client, connection } = await workspaceClient(
-      db,
-      c.get("org_id"),
-      fetchFn
-    )
-    return c.json({ zones: await client.listZones(connection.account_id) })
+    const org = c.get("org_id")
+    const { client, connection } = await workspaceClient(db, org, fetchFn)
+    return c.json({
+      zones: await listConnectionZones(org, connection, client, {
+        fetchFn,
+        refresh: c.req.query("refresh") === "1",
+      }),
+    })
   })
 
   router.get(base + "/r2/buckets", async (c) => {

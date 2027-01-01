@@ -89,6 +89,129 @@ export async function workspaceClient(
   return { client: new CloudflareClient(token, fetchFn), connection }
 }
 
+const ZONES_CACHE_TTL_MS = 60_000
+const zonesCache = new Map<
+  string,
+  { expires: number; zones: CloudflareZone[] }
+>()
+const zonesInFlight = new Map<string, Promise<CloudflareZone[]>>()
+const zonesCacheGeneration = new Map<string, number>()
+
+const TUNNELS_CACHE_TTL_MS = 30_000
+const tunnelsCache = new Map<string, { expires: number; tunnels: unknown }>()
+const tunnelsInFlight = new Map<string, Promise<unknown>>()
+const tunnelsCacheGeneration = new Map<string, number>()
+
+function bumpCacheGeneration(
+  generation: Map<string, number>,
+  cache: Map<string, unknown>,
+  inFlight: Map<string, unknown>,
+  match: (key: string) => boolean
+) {
+  const keys = new Set([
+    ...cache.keys(),
+    ...inFlight.keys(),
+    ...generation.keys(),
+  ])
+  for (const key of keys) {
+    if (!match(key)) continue
+    generation.set(key, (generation.get(key) ?? 0) + 1)
+    cache.delete(key)
+    inFlight.delete(key)
+  }
+}
+
+export function clearZonesCache(orgId: string) {
+  bumpCacheGeneration(zonesCacheGeneration, zonesCache, zonesInFlight, (key) =>
+    key.startsWith(orgId + ":")
+  )
+}
+
+export function clearTunnelsCache(org: string, accountId?: string) {
+  bumpCacheGeneration(
+    tunnelsCacheGeneration,
+    tunnelsCache,
+    tunnelsInFlight,
+    (key) =>
+      key.startsWith(org + ":") && (!accountId || key.endsWith(":" + accountId))
+  )
+}
+
+export async function listCachedTunnels<T>(
+  cacheKey: string,
+  refresh: boolean,
+  load: () => Promise<T>
+): Promise<T> {
+  const now = Date.now()
+  if (!refresh) {
+    const hit = tunnelsCache.get(cacheKey)
+    if (hit) {
+      if (hit.expires > now) return hit.tunnels as T
+      tunnelsCache.delete(cacheKey)
+    }
+    const pending = tunnelsInFlight.get(cacheKey)
+    if (pending) return pending as Promise<T>
+  }
+  if (!tunnelsCacheGeneration.has(cacheKey))
+    tunnelsCacheGeneration.set(cacheKey, 0)
+  const generation = tunnelsCacheGeneration.get(cacheKey) ?? 0
+  const request = load()
+    .then((tunnels) => {
+      if ((tunnelsCacheGeneration.get(cacheKey) ?? 0) === generation) {
+        tunnelsCache.set(cacheKey, {
+          expires: Date.now() + TUNNELS_CACHE_TTL_MS,
+          tunnels,
+        })
+      }
+      return tunnels
+    })
+    .finally(() => {
+      if (tunnelsInFlight.get(cacheKey) === request)
+        tunnelsInFlight.delete(cacheKey)
+    })
+  tunnelsInFlight.set(cacheKey, request)
+  return request
+}
+
+export async function listConnectionZones(
+  orgId: string,
+  connection: CloudflareConnectionRow,
+  client: CloudflareClient,
+  options: { fetchFn?: CloudflareFetch | undefined; refresh?: boolean } = {}
+): Promise<CloudflareZone[]> {
+  if (options.fetchFn) return client.listZones(connection.account_id)
+  const cacheKey = `${orgId}:${connection.id}:${connection.account_id ?? ""}`
+  const now = Date.now()
+  if (!options.refresh) {
+    const hit = zonesCache.get(cacheKey)
+    if (hit) {
+      if (hit.expires > now) return hit.zones
+      zonesCache.delete(cacheKey)
+    }
+    const pending = zonesInFlight.get(cacheKey)
+    if (pending) return pending
+  }
+  if (!zonesCacheGeneration.has(cacheKey)) zonesCacheGeneration.set(cacheKey, 0)
+  const generation = zonesCacheGeneration.get(cacheKey) ?? 0
+  const request = client
+    .listZones(connection.account_id)
+    .then((zones) => {
+      if ((zonesCacheGeneration.get(cacheKey) ?? 0) === generation) {
+        zonesCache.set(cacheKey, {
+          expires: Date.now() + ZONES_CACHE_TTL_MS,
+          zones,
+        })
+      }
+      return zones
+    })
+    .finally(() => {
+      if (zonesInFlight.get(cacheKey) === request)
+        zonesInFlight.delete(cacheKey)
+    })
+  zonesInFlight.set(cacheKey, request)
+  return request
+}
+
 /** The workspace client, once the connection is known to reach the account. */
 export async function accountClient(
   db: Db,
@@ -97,12 +220,16 @@ export async function accountClient(
   fetchFn?: CloudflareFetch
 ) {
   const { client, connection } = await workspaceClient(db, orgId, fetchFn)
-  if (
-    connection.account_id
-      ? connection.account_id !== accountId
-      : !(await client.listZones(accountId)).length
-  )
-    throw new CloudflareError("CF_ZONE", 403)
+  if (connection.account_id) {
+    if (connection.account_id !== accountId)
+      throw new CloudflareError("CF_ZONE", 403)
+  } else {
+    const zones = await listConnectionZones(orgId, connection, client, {
+      fetchFn,
+    })
+    if (!zones.some((z) => z.accountId === accountId))
+      throw new CloudflareError("CF_ZONE", 403)
+  }
   return { client, connection }
 }
 
@@ -315,6 +442,8 @@ export async function saveConnection(
       )
   }
   const encrypted = await encryptField(token)
+  clearZonesCache(orgId)
+  clearTunnelsCache(orgId)
   return upsertConnection(db, orgId, userId, {
     ...(grant ? {} : { account_id: checked.accountId }),
     api_token_enc: encrypted.enc,
@@ -410,6 +539,8 @@ async function saveGrant(
         set: values,
       })
   })
+  clearZonesCache(orgId)
+  clearTunnelsCache(orgId)
   if (replaced) await revokeGrant(db, replaced, fetchFn)
 }
 
@@ -470,6 +601,8 @@ export async function removeCredentials(
       })
       .where(where)
   }
+  clearZonesCache(orgId)
+  clearTunnelsCache(orgId)
   return {
     revoked: !grant || keepsGrant || (await revokeGrant(db, grant, fetchFn)),
   }

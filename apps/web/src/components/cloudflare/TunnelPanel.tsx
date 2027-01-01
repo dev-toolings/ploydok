@@ -5,12 +5,16 @@ import {
   RiAddLine,
   RiArrowDownSLine,
   RiArrowRightUpLine,
+  RiBookOpenLine,
+  RiLoader4Line,
   RiMoreLine,
   RiRefreshLine,
 } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
+import { toast } from "sonner"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
+import { cn } from "@workspace/ui/lib/utils"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -35,12 +39,15 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from "../i18n/dialog"
 import { DeleteDialog } from "../i18n/delete-dialog"
 import { CdnRemovalAlert } from "../domains/CdnRemovalAlert"
 import { Choice, Confirmation, Problem, TextField } from "./Controls"
+import { TunnelGuide } from "./TunnelGuide"
 import type { useTunnels } from "../../lib/cloudflare"
 import type {
+  CloudflareForeignTunnel,
   CloudflareTunnel,
   CloudflareTunnelList,
   CloudflareTunnelRoute,
@@ -146,18 +153,20 @@ export function TunnelDialog({
         kind="tunnel"
         name={action.tunnel.name}
         open
+        immediate
         onOpenChange={(open) => {
           if (!open) close()
         }}
         errorMessage={cloudflareMessage}
-        onConfirm={() =>
-          mutate.mutateAsync({
+        onConfirm={() => {
+          mutate.mutate({
             method: "DELETE",
             path,
+            accountId,
             body: { confirm: action.tunnel.name },
-            success: "tunnelDeleted",
           })
-        }
+          return true
+        }}
       />
     )
   }
@@ -234,15 +243,13 @@ export function TunnelDialog({
         }
       )
     } else if (kind === "new") {
-      mutate.mutate(
-        {
-          method: "POST",
-          path: "/tunnels",
-          body: { accountId, name, install },
-          success: install ? "connectorQueued" : "tunnelCreated",
-        },
-        config
-      )
+      mutate.mutate({
+        method: "POST",
+        path: "/tunnels",
+        body: { accountId, name, install },
+        success: install ? "connectorQueued" : "tunnelCreated",
+      })
+      close()
     }
   }
 
@@ -448,6 +455,7 @@ function TunnelMenu({
           variant="ghost"
           size="icon"
           className="size-11 sm:size-8"
+          disabled={tunnel.deleting}
           aria-label={t("tunnelPanel.actions", {
             name: route?.hostname ?? tunnel.name,
           })}
@@ -495,11 +503,13 @@ function TunnelMenu({
           variant="destructive"
           disabled={
             !route &&
-            (!!tunnel.routes.length ||
+            (tunnel.deleting ||
+              !!tunnel.routes.length ||
               !!tunnel.remoteRouteCount ||
               tunnel.connections > 0 ||
               !["down", "inactive", "unknown"].includes(tunnel.status) ||
-              tunnel.serviceStatus === "pending")
+              tunnel.serviceStatus === "pending" ||
+              tunnel.serviceStatus === "deleting")
           }
           onSelect={() => {
             selected.current = route
@@ -523,54 +533,96 @@ function TunnelRow({
   tunnel: CloudflareTunnel
   open: OpenAction
 }) {
-  const { t } = useTranslation("cloudflare")
+  const { t } = useTranslation(["cloudflare", "common"])
   const [expanded, setExpanded] = React.useState(false)
   const details = React.useId()
+  const creating = !!tunnel.creating
+  const deleting = tunnel.deleting
+  const pending = creating || deleting
+  const isExpanded = expanded && !pending
   return (
-    <article className="rounded-xl bg-panel-inset p-2 sm:px-3">
+    <article
+      className={cn(
+        "rounded-xl bg-panel-inset p-2 transition-colors sm:px-3",
+        pending && "bg-panel-inset/60"
+      )}
+      aria-busy={pending || undefined}
+    >
       <h3>
         <Button
           type="button"
           variant="ghost"
-          className="h-auto min-h-11 w-full justify-start gap-2 px-1 py-2 text-left whitespace-normal text-foreground sm:px-2"
+          disabled={pending}
+          className={cn(
+            "h-auto min-h-11 w-full justify-start gap-2 px-1 py-2 text-left whitespace-normal text-foreground sm:px-2",
+            pending && "disabled:opacity-100"
+          )}
           aria-controls={details}
-          aria-expanded={expanded}
+          aria-expanded={isExpanded}
           onClick={() => setExpanded(!expanded)}
         >
           <RiArrowDownSLine
             aria-hidden="true"
-            className={expanded ? "" : "-rotate-90"}
+            className={cn(
+              isExpanded ? "" : "-rotate-90",
+              pending && "opacity-45"
+            )}
           />
           <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4 gap-y-1">
-            <span className="flex min-w-0 flex-wrap items-center gap-2">
+            <span
+              className={cn(
+                "flex min-w-0 flex-wrap items-center gap-2",
+                pending && "opacity-45"
+              )}
+            >
               <span className="text-sm [overflow-wrap:anywhere]">
                 {tunnel.name}
               </span>
-              <Badge
-                variant={
-                  tunnel.status === "healthy"
-                    ? "success"
-                    : tunnel.status === "down"
-                      ? "destructive"
-                      : tunnel.status === "degraded"
-                        ? "warning"
-                        : "outline"
-                }
-              >
-                {t("health." + tunnel.status)}
+              {!creating && (
+                <Badge
+                  variant={
+                    tunnel.status === "healthy"
+                      ? "success"
+                      : tunnel.status === "down"
+                        ? "destructive"
+                        : tunnel.status === "degraded"
+                          ? "warning"
+                          : "outline"
+                  }
+                >
+                  {t("health." + tunnel.status)}
+                </Badge>
+              )}
+            </span>
+            {creating ? (
+              <Badge variant="warning" className="gap-1">
+                <RiLoader4Line
+                  aria-hidden="true"
+                  className="size-3 animate-spin"
+                />
+                {t("common:creating")}
               </Badge>
-            </span>
-            <span className="text-xs leading-5 font-normal text-muted-foreground tabular-nums">
-              {t("connections", { count: tunnel.connections })}
-              {tunnel.remoteRouteCount !== null &&
-                " · " + t("routeCount", { count: tunnel.remoteRouteCount })}
-            </span>
+            ) : deleting ? (
+              <Badge variant="destructive" className="gap-1">
+                <RiLoader4Line
+                  aria-hidden="true"
+                  className="size-3 animate-spin"
+                />
+                {t("common:deleteDialog.deleting")}
+              </Badge>
+            ) : (
+              <span className="text-xs leading-5 font-normal text-muted-foreground tabular-nums">
+                {t("connections", { count: tunnel.connections })}
+                {tunnel.remoteRouteCount !== null &&
+                  " · " + t("routeCount", { count: tunnel.remoteRouteCount })}
+              </span>
+            )}
           </span>
         </Button>
       </h3>
       <div
         id={details}
-        hidden={!expanded}
+        hidden={!isExpanded}
         className="divide-y divide-border px-1 text-[13px] sm:px-2"
       >
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border py-2">
@@ -592,6 +644,7 @@ function TunnelRow({
           <div className="flex max-w-full items-center gap-1">
             <Button
               variant="outline"
+              disabled={pending}
               className="h-auto min-h-11 shrink py-1 whitespace-normal sm:min-h-8"
               onClick={(event) =>
                 open({ kind: "route", tunnel }, event.currentTarget)
@@ -602,7 +655,7 @@ function TunnelRow({
             <TunnelMenu tunnel={tunnel} open={open} />
           </div>
         </div>
-        {tunnel.remoteRouteCount === null && (
+        {!pending && tunnel.remoteRouteCount === null && (
           <p className="py-2 text-destructive">{t("cannotReadRoutes")}</p>
         )}
         {tunnel.routes.map((route) => (
@@ -625,6 +678,61 @@ function TunnelRow({
         ))}
       </div>
     </article>
+  )
+}
+
+function ForeignTunnels({
+  tunnels,
+  dashboardUrl,
+}: {
+  tunnels: Array<CloudflareForeignTunnel>
+  dashboardUrl: string
+}) {
+  const { t } = useTranslation("cloudflare")
+  return (
+    <section className="space-y-2 rounded-xl border border-panel-border bg-panel-inset p-3">
+      <h3 className="text-sm font-medium">{t("tunnelPanel.foreignTitle")}</h3>
+      <p className="text-[13px] leading-5 text-pretty text-muted-foreground">
+        {t("tunnelPanel.foreignHint")}
+      </p>
+      <ul className="space-y-1">
+        {tunnels.map((tunnel) => (
+          <li
+            key={tunnel.id}
+            className="flex flex-wrap items-center gap-2 text-sm"
+          >
+            <span className="min-w-0 [overflow-wrap:anywhere]">
+              {tunnel.name}
+            </span>
+            <Badge
+              variant={
+                tunnel.status === "healthy"
+                  ? "success"
+                  : tunnel.status === "down"
+                    ? "destructive"
+                    : tunnel.status === "degraded"
+                      ? "warning"
+                      : "outline"
+              }
+            >
+              {t("health." + tunnel.status)}
+            </Badge>
+            <a
+              href={dashboardUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[13px] font-medium underline underline-offset-2"
+              aria-label={t("tunnelPanel.foreignNamed", {
+                name: tunnel.name,
+                status: t("health." + tunnel.status),
+              })}
+            >
+              {t("tunnelPanel.open")}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 
@@ -653,7 +761,9 @@ function AccountTunnels({ org, accountId, zones, data }: TunnelPanelProps) {
   const refresh = async () => {
     setRefreshing(true)
     try {
-      await data.refetch()
+      await data.refresh()
+    } catch (error) {
+      toast.error(cloudflareMessage(error))
     } finally {
       setRefreshing(false)
     }
@@ -693,7 +803,28 @@ function AccountTunnels({ org, accountId, zones, data }: TunnelPanelProps) {
               <RiArrowRightUpLine aria-hidden="true" />
             </a>
           </Button>
-          {accountId && (
+          <Dialog>
+            <DialogTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                className="max-sm:min-h-11"
+              >
+                <RiBookOpenLine aria-hidden="true" />
+                {t("tunnelGuide.open")}
+              </Button>
+            </DialogTrigger>
+            <DialogContent className="max-h-[90dvh] grid-cols-1 grid-rows-[auto_minmax(0,1fr)] sm:max-w-xl">
+              <DialogHeader className="pr-10">
+                <DialogTitle>{t("tunnelGuide.title")}</DialogTitle>
+                <DialogDescription>{t("tunnelGuide.intro")}</DialogDescription>
+              </DialogHeader>
+              <div className="min-h-0 overflow-y-auto overscroll-contain pr-1">
+                <TunnelGuide />
+              </div>
+            </DialogContent>
+          </Dialog>
+          {accountId && !!data.data?.tunnels.length && (
             <Button
               ref={create}
               type="button"
@@ -716,9 +847,28 @@ function AccountTunnels({ org, accountId, zones, data }: TunnelPanelProps) {
             busy={refreshing}
           />
         ) : !data.data?.tunnels.length ? (
-          <p className="rounded-xl bg-panel-inset p-6 text-center text-sm text-muted-foreground">
-            {t("noTunnels")}
-          </p>
+          <div className="flex flex-col items-center rounded-xl bg-panel-inset px-5 py-8 text-center">
+            <h3 className="font-medium">{t("noTunnels")}</h3>
+            <p className="mt-1 max-w-md text-sm text-pretty text-muted-foreground">
+              {t("noTunnelsHint")}
+            </p>
+            <div className="mt-4 flex max-w-full flex-wrap justify-center gap-2">
+              <Button asChild variant="outline" className="max-sm:min-h-11">
+                <Link to="/orgs/$orgSlug/apps" params={{ orgSlug: org }}>
+                  {t("openApps")}
+                </Link>
+              </Button>
+              <Button
+                ref={create}
+                type="button"
+                className="h-auto min-h-11 max-w-full py-1 whitespace-normal sm:min-h-8"
+                onClick={(event) => open({ kind: "new" }, event.currentTarget)}
+              >
+                <RiAddLine aria-hidden="true" />
+                {t("tunnelAction.new")}
+              </Button>
+            </div>
+          </div>
         ) : (
           <div className="space-y-2">
             {data.data.tunnels.map((tunnel) => (
@@ -731,6 +881,12 @@ function AccountTunnels({ org, accountId, zones, data }: TunnelPanelProps) {
             ))}
           </div>
         ))}
+      {accountId && !!data.data?.foreign.length && (
+        <ForeignTunnels
+          tunnels={data.data.foreign}
+          dashboardUrl={dashboardUrl}
+        />
+      )}
       <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
         <p className="min-w-0 flex-1 basis-64 text-[13px] leading-5 text-pretty text-muted-foreground">
           {t("tunnelPanel.tokenHint")}

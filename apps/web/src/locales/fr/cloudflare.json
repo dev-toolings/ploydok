@@ -44,9 +44,9 @@
   },
   "title": "Cloudflare",
   "tabs": {
-    "applications": "Applications",
+    "applications": "Noms d’hôte",
     "dns": "DNS",
-    "tunnels": "Tunnels",
+    "tunnels": "Connecteur",
     "access": "Cloudflare Access"
   },
   "ownerOnly": "Seuls les propriétaires de cet espace peuvent gérer cette connexion.",
@@ -119,7 +119,9 @@
   "connections_other": "{{count}} connexions",
   "routeCount_one": "{{count}} route",
   "routeCount_other": "{{count}} routes",
-  "noTunnels": "Aucun tunnel dans cet espace.",
+  "noTunnels": "Aucun connecteur dans cet espace.",
+  "noTunnelsHint": "Publiez un domaine en mode tunnel depuis une application. Ploydok crée le connecteur de l’espace.",
+  "openApps": "Ouvrir les applications",
   "viewService": "Journaux du connecteur",
   "service": {
     "created": "Créé",
@@ -174,8 +176,10 @@
     "route": "Publier la route"
   },
   "connectorChanged": "Action demandée sur le connecteur.",
+  "tunnelCreating": "Création du tunnel {{name}}…",
   "tunnelCreated": "Tunnel créé sans connecteur local.",
   "connectorQueued": "Installation du connecteur en attente.",
+  "tunnelDeleting": "Suppression du tunnel {{name}}…",
   "tunnelDeleted": "Tunnel supprimé.",
   "dnsRetained": "Cet enregistrement DNS est géré séparément et sera conservé.",
   "alsoDelete": "Supprimer aussi l’enregistrement DNS créé pour cette route",
@@ -305,7 +309,8 @@
     "replaceHint": "Ploydok vérifie que le nouveau jeton atteint toutes les zones déjà utilisées."
   },
   "apps": {
-    "empty": "Déployez une application pour retrouver ici ses domaines, son accès et son cache.",
+    "empty": "Déployez une application, puis ajoutez un domaine. Cette liste montre comment chaque nom d’hôte est atteint.",
+    "intro": "Chaque nom d’hôte de cet espace, avec son mode d’accès et son cache. Les domaines se règlent depuis l’application.",
     "noHost": "Aucun domaine",
     "outside": "Hors des zones accessibles",
     "tunnel": "Tunnel {{name}}",
@@ -318,7 +323,7 @@
     "fixNamed": "Corriger le cache de {{name}}",
     "unknown": "Non détecté",
     "open": "Voir les applications",
-    "emptyTitle": "Aucune application dans cet espace",
+    "emptyTitle": "Aucun nom d’hôte dans cet espace",
     "domainsAccess": "Domaines et accès",
     "unverified": "Accès non vérifié"
   },
@@ -406,6 +411,7 @@
   },
   "dnsPanel": {
     "title": "Enregistrements DNS",
+    "advanced": "Éditeur avancé pour les enregistrements que Ploydok ne gère pas, comme MX et TXT. Publiez le nom d’hôte d’une application depuis l’application.",
     "before": "Avant",
     "after": "Après",
     "proxy": "Proxy",
@@ -417,11 +423,65 @@
     "seconds": "{{ttl}} s"
   },
   "tunnelPanel": {
-    "description": "Cette liste montre les tunnels créés dans cet espace. Les autres tunnels du compte Cloudflare restent dans le tableau de bord Cloudflare. Ajoutez une route pour publier une application sur votre domaine.",
+    "description": "Santé du connecteur de cet espace. Publiez un nom d’hôte depuis l’application. Le DNS reste dans l’onglet DNS.",
     "open": "Voir sur Cloudflare",
     "tokenHint": "Vous avez déjà un tunnel ? Son jeton permet d’installer le connecteur sur ce serveur.",
+    "foreignTitle": "Autres tunnels de ce compte Cloudflare",
+    "foreignHint": "Ploydok ne gère pas ces tunnels. Leurs routes restent dans le tableau de bord Cloudflare.",
+    "foreignNamed": "{{name}}, {{status}}",
     "actions": "Actions pour {{name}}",
     "follow": "Suivre l’installation du connecteur"
+  },
+  "tunnelGuide": {
+    "open": "Guide",
+    "title": "Guide Cloudflare Tunnel",
+    "intro": "Un tunnel relie ce serveur à Cloudflare sans IP publique ni port entrant ouvert. D’après la documentation Cloudflare Tunnel.",
+    "howTitle": "Fonctionnement",
+    "how": {
+      "install": "Installez cloudflared sur le serveur. Ploydok l’exécute comme service de l’espace.",
+      "connect": "cloudflared ouvre des connexions sortantes chiffrées vers Cloudflare. Chaque connecteur garde quatre connexions longues vers deux datacenters.",
+      "route": "Associez un nom d’hôte public à un service local, par exemple app.example.com vers l’origine de l’application.",
+      "protect": "Les visiteurs arrivent d’abord chez Cloudflare. Le CDN, le WAF et la protection DDoS s’appliquent avant l’entrée dans le tunnel."
+    },
+    "partsTitle": "Tunnel, connecteur, réplique, route",
+    "parts": {
+      "tunnel": {
+        "title": "Tunnel",
+        "body": "Objet persistant du compte Cloudflare, identifié par un UUID. Les routes et le DNS pointent vers cet identifiant."
+      },
+      "connector": {
+        "title": "Connecteur",
+        "body": "Un processus cloudflared en cours d’exécution. Il démarre dans le réseau et maintient le tunnel connecté."
+      },
+      "replica": {
+        "title": "Réplique",
+        "body": "Un autre connecteur sur le même identifiant de tunnel. Si une réplique s’arrête, Cloudflare peut envoyer le nouveau trafic vers une autre."
+      },
+      "route": {
+        "title": "Application publiée",
+        "body": "Un nom d’hôte public associé à un service local. Un tunnel connecté sans route ne rend aucun site joignable."
+      }
+    },
+    "routeTitle": "DNS et noms d’hôte publics",
+    "routeBody": "Cloudflare attribue au tunnel le nom UUID.cfargotunnel.com. Un CNAME proxifié depuis votre domaine vers ce nom envoie les visiteurs dans le tunnel. L’enregistrement DNS reste si le connecteur s’arrête: les visiteurs voient alors une erreur Cloudflare jusqu’à ce que le tunnel redevienne sain.",
+    "managedTitle": "Tunnels gérés à distance",
+    "managedBody": "Un tunnel créé dans le tableau de bord ou par API stocke sa configuration chez Cloudflare. Pour l’exécuter, le jeton du tunnel suffit. Toute personne qui a ce jeton peut démarrer un connecteur. Dans le tableau de bord, ouvrez Networking, puis Tunnels.",
+    "statusTitle": "État du tunnel",
+    "status": {
+      "healthy": "Au moins un connecteur est connecté et sert le trafic.",
+      "degraded": "Le tunnel est actif, mais toutes les connexions attendues ne sont pas saines.",
+      "down": "Aucun connecteur utilisable n’est connecté.",
+      "inactive": "Le tunnel existe et aucun connecteur ne tourne."
+    },
+    "ploydokTitle": "Ce que Ploydok gère",
+    "ploydokBody": "Publiez un nom d’hôte depuis l’application. Ploydok crée ou réutilise le tunnel de cet espace, installe le connecteur, écrit le CNAME et la route. Les autres tunnels du même compte Cloudflare, comme un tunnel du lab, restent dans le tableau de bord Cloudflare. Ploydok les liste pour information et ne modifie pas leurs routes.",
+    "docsTitle": "Documentation Cloudflare",
+    "docs": {
+      "overview": "Vue d’ensemble Cloudflare Tunnel",
+      "concepts": "Fondamentaux du tunnel",
+      "routing": "Routage et DNS",
+      "dashboard": "Créer un tunnel dans le tableau de bord"
+    }
   },
   "onboarding": {
     "alternatives": "Autres options",
@@ -467,11 +527,11 @@
     },
     "domains": {
       "title": "Gérer les domaines et le cache",
-      "body": "Dans Applications, ouvrez le nom de l’application pour régler ses domaines et son CDN. Le menu de la ligne permet de vider le cache. Dans DNS, choisissez une zone et vérifiez les changements avant leur publication."
+      "body": "Dans Noms d’hôte, ouvrez le nom de l’application pour régler ses domaines et son CDN. Le menu de la ligne permet de vider le cache. Dans DNS, choisissez une zone et vérifiez les changements avant leur publication."
     },
     "tunnels": {
       "title": "Publier avec un tunnel",
-      "body": "Créez un tunnel dans cet espace et installez un connecteur. Dépliez le tunnel pour ajouter une route vers une application. Les tunnels d’un autre espace ou du lab restent dans le tableau de bord Cloudflare. Pour un tunnel déjà utilisé ailleurs, son jeton suffit pour installer un connecteur ici."
+      "body": "Ajoutez un domaine sur l’application et choisissez l’accès tunnel. Ploydok crée le connecteur de l’espace. L’onglet Connecteur montre sa santé. Les autres tunnels du compte Cloudflare sont listés pour information et restent gérés dans le tableau de bord Cloudflare. Pour un tunnel déjà utilisé ailleurs, son jeton suffit pour installer un connecteur ici."
     },
     "tokens": {
       "title": "Quel jeton utiliser ?",
