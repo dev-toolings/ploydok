@@ -168,6 +168,10 @@ services:
     environment:
       PLOYDOK_AGENT_SOCKET: /run/ploydok/agent.sock
       PLOYDOK_AGENT_INSECURE: "1"
+      # Host API connects to the bind-mounted socket. The agent runs as root
+      # in the container, so it chowns the 0660 socket to this identity.
+      PLOYDOK_AGENT_PEER_UID: "${UID:-1000}"
+      PLOYDOK_AGENT_PEER_GID: "${GID:-1000}"
       PLOYDOK_VALIDATOR_CONFIG: /workspace/config/dev-validator.toml
       # A workstation holds other projects: the cleanup only removes Ploydok's.
       PLOYDOK_INSTALL_MODE: development

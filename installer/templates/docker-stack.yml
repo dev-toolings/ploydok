@@ -139,6 +139,7 @@ services:
   agent:
     image: ${PLOYDOK_AGENT_IMAGE}
     environment:
+      PLOYDOK_ENV: production
       PLOYDOK_AGENT_ADDR: 0.0.0.0:50051
       PLOYDOK_AGENT_PKI_DIR: /var/lib/ploydok/pki
       PLOYDOK_VALIDATOR_CONFIG: /etc/ploydok/validator.toml
