@@ -50,7 +50,12 @@ mock.module("../../src/debug/singletons", () => ({
       if (!request.databaseId) return events.push("erase:" + request.serviceId)
       if (failDatabasePurge) throw new Error("offline")
       return events.push(
-        ["erase-db", request.databaseId, request.volumeRoot, ...request.images].join(" ")
+        [
+          "erase-db",
+          request.databaseId,
+          request.volumeRoot,
+          ...request.images,
+        ].join(" ")
       )
     },
   }),
@@ -139,7 +144,9 @@ describe.skipIf(!TEST_PG_URL)("workspace removal on PostgreSQL", () => {
       id,
       app_id: id,
       key: "INTERNAL_NAME",
-      value: "private value",
+      value: null,
+      value_enc: Buffer.from("enc"),
+      value_nonce: Buffer.from("nonce"),
       secret: true,
     })
     await db.insert(preview_deployments).values({

@@ -10,6 +10,8 @@ import type { AuthUser } from "../auth/middleware"
 import { requireSecondFactor } from "../auth/middleware"
 import { requireScope } from "../auth/require-scope"
 import type { EnvVarRow } from "@ploydok/db/queries"
+import { encryptSecret } from "../secrets/crypto"
+import { decryptEnvVarValue } from "../secrets/env-var-value"
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -17,15 +19,7 @@ import type { EnvVarRow } from "@ploydok/db/queries"
 
 /**
  * Mask value used in API responses for secret variables.
- *
- * MVP trade-off: env var values are stored **in plain text** in SQLite.
- * This is intentional for the MVP — implementing encrypt-at-rest via MASTER_KEY
- * (keyring.ts) is planned for a future sprint. The `secret` flag only controls
- * UI masking; it does NOT provide cryptographic protection at rest today.
- *
- * Roadmap: before GA, values with `secret = 1` should be encrypted at rest
- * using AES-GCM with the MASTER_KEY from apps/api/src/keyring.ts, matching
- * the pattern used for the `secrets` table in packages/db/src/schema/secrets.ts.
+ * Values are encrypted at rest; `secret` only controls UI masking.
  */
 const SECRET_MASK = "********"
 
@@ -40,7 +34,9 @@ const ENV_KEY_REGEX = /^[A-Z][A-Z0-9_]*$/
 // ---------------------------------------------------------------------------
 
 const EnvVarItemSchema = z.object({
-  key: z.string().regex(ENV_KEY_REGEX, "Key must be UPPER_SNAKE_CASE (e.g. MY_VAR)"),
+  key: z
+    .string()
+    .regex(ENV_KEY_REGEX, "Key must be UPPER_SNAKE_CASE (e.g. MY_VAR)"),
   value: z.string(),
   secret: z.boolean().optional().default(false),
 })
@@ -62,10 +58,11 @@ function getUser(c: { get: (key: string) => unknown }): AuthUser {
  * Secret values are replaced with the mask string — the client must use the
  * "Reveal" toggle, which is a local-only UI action (no extra request).
  */
-function serializeEnvVar(row: EnvVarRow, reveal = false) {
+async function serializeEnvVar(row: EnvVarRow, reveal = false) {
+  const masked = row.secret && !reveal
   return {
     key: row.key,
-    value: row.secret && !reveal ? SECRET_MASK : row.value,
+    value: masked ? SECRET_MASK : await decryptEnvVarValue(row),
     secret: Boolean(row.secret),
   }
 }
@@ -89,13 +86,16 @@ export function createAppsEnvRouter(db: Db): Hono {
 
     const app = await getAppForUser(db, appId, user.id)
     if (!app) {
-      return c.json({ error: { code: "NOT_FOUND", message: "App not found" } }, 404)
+      return c.json(
+        { error: { code: "NOT_FOUND", message: "App not found" } },
+        404
+      )
     }
 
     const rows = await listEnvForApp(db, appId)
 
     return c.json({
-      vars: rows.map((r) => serializeEnvVar(r)),
+      vars: await Promise.all(rows.map((r) => serializeEnvVar(r))),
     })
   })
 
@@ -109,14 +109,20 @@ export function createAppsEnvRouter(db: Db): Hono {
 
     const app = await getAppForUser(db, appId, user.id)
     if (!app) {
-      return c.json({ error: { code: "NOT_FOUND", message: "App not found" } }, 404)
+      return c.json(
+        { error: { code: "NOT_FOUND", message: "App not found" } },
+        404
+      )
     }
 
     let body: z.infer<typeof PatchEnvBody>
     try {
       body = PatchEnvBody.parse(await c.req.json())
     } catch (err) {
-      return c.json({ error: { code: "VALIDATION_ERROR", message: String(err) } }, 400)
+      return c.json(
+        { error: { code: "VALIDATION_ERROR", message: String(err) } },
+        400
+      )
     }
 
     // Additional check: no duplicate keys in the submitted list.
@@ -130,16 +136,16 @@ export function createAppsEnvRouter(db: Db): Hono {
               message: `Duplicate key: ${v.key}`,
             },
           },
-          400,
+          400
         )
       }
       seenKeys.add(v.key)
     }
 
-    const rows = await upsertEnvVars(db, appId, body.vars)
+    const rows = await upsertEnvVars(db, appId, body.vars, encryptSecret)
 
     return c.json({
-      vars: rows.map((r) => serializeEnvVar(r)),
+      vars: await Promise.all(rows.map((r) => serializeEnvVar(r))),
     })
   })
 

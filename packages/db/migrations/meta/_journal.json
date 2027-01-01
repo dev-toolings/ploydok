@@ -750,6 +750,13 @@
       "when": 1798666600000,
       "tag": "0107_cloudflare_tunnel_deleting",
       "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1798666800000,
+      "tag": "0109_env_vars_encrypt",
+      "breakpoints": true
     }
   ]
 }
