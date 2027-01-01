@@ -341,6 +341,7 @@ export interface CloudflareTunnel {
   serviceStatus: string | null
   creating?: boolean
   deleting: boolean
+  installError: string | null
   routes: CloudflareTunnelRoute[]
   remoteRouteCount: number | null
 }

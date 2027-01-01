@@ -19,6 +19,7 @@ import {
 import {
   CloudflareError,
   DOMAIN_RECORD_MARK,
+  cloudflareFailure,
   type CloudflareClient,
   type CloudflareFetch,
 } from "./client"
@@ -99,30 +100,96 @@ export function tunnelPublisher(
     return { id, name }
   }
 
-  async function install(
-    id: string,
-    user: string,
-    org: string,
-    name: string,
-    remote: TunnelClient
-  ) {
-    const token = await remote.token(id)
-    const serviceId = await runtime.install(org, user, name, token)
-    const saved = await db
+  async function claimInstall(id: string, resume = false) {
+    const claimed = await db
       .update(cloudflare_tunnels)
-      .set({ service_id: serviceId })
+      .set({ installing_at: new Date(), last_install_error: null })
+      .where(
+        and(
+          eq(cloudflare_tunnels.id, id),
+          isNull(cloudflare_tunnels.service_id),
+          isNull(cloudflare_tunnels.deleting_at),
+          resume
+            ? sql`${cloudflare_tunnels.installing_at} is not null`
+            : isNull(cloudflare_tunnels.installing_at)
+        )
+      )
+      .returning({ id: cloudflare_tunnels.id })
+    return claimed.length > 0
+  }
+
+  async function failInstall(id: string, error: unknown) {
+    await db
+      .update(cloudflare_tunnels)
+      .set({
+        installing_at: null,
+        last_install_error: cloudflareFailure(error),
+      })
       .where(
         and(
           eq(cloudflare_tunnels.id, id),
           isNull(cloudflare_tunnels.service_id)
         )
       )
-      .returning({ id: cloudflare_tunnels.id })
-    if (!saved.length) {
-      await runtime.action(user, serviceId, "delete")
-      throw new CloudflareError("CF_CHANGED", 409)
+  }
+
+  async function install(
+    id: string,
+    user: string,
+    org: string,
+    name: string,
+    remote: TunnelClient,
+    resume = false
+  ) {
+    if (!(await claimInstall(id, resume))) {
+      const [row] = await db
+        .select({
+          service_id: cloudflare_tunnels.service_id,
+          deleting_at: cloudflare_tunnels.deleting_at,
+        })
+        .from(cloudflare_tunnels)
+        .where(eq(cloudflare_tunnels.id, id))
+        .limit(1)
+      if (row?.service_id) return row.service_id
+      throw new CloudflareError("CF_CONFLICT", 409)
     }
-    return serviceId
+    let serviceId: string | undefined
+    try {
+      const token = await remote.token(id)
+      serviceId = await runtime.install(org, user, name, token)
+      const saved = await db
+        .update(cloudflare_tunnels)
+        .set({
+          service_id: serviceId,
+          installing_at: null,
+          last_install_error: null,
+        })
+        .where(
+          and(
+            eq(cloudflare_tunnels.id, id),
+            isNull(cloudflare_tunnels.service_id),
+            isNull(cloudflare_tunnels.deleting_at)
+          )
+        )
+        .returning({ id: cloudflare_tunnels.id })
+      if (!saved.length) {
+        await runtime.action(user, serviceId, "delete")
+        throw new CloudflareError("CF_CHANGED", 409)
+      }
+      return serviceId
+    } catch (error) {
+      if (serviceId) {
+        const [row] = await db
+          .select({ service_id: cloudflare_tunnels.service_id })
+          .from(cloudflare_tunnels)
+          .where(eq(cloudflare_tunnels.id, id))
+          .limit(1)
+        if (row?.service_id !== serviceId)
+          await runtime.action(user, serviceId, "delete").catch(() => undefined)
+      }
+      await failInstall(id, error)
+      throw error
+    }
   }
 
   async function publishRoute(
@@ -136,6 +203,13 @@ export function tunnelPublisher(
     input: Omit<CloudflareTunnelRouteInput, "zoneId">
   ): Promise<void> {
     const { client, remote, zone } = at
+    const [tunnel] = await db
+      .select({ deleting_at: cloudflare_tunnels.deleting_at })
+      .from(cloudflare_tunnels)
+      .where(eq(cloudflare_tunnels.id, tunnelId))
+      .limit(1)
+    if (!tunnel || tunnel.deleting_at)
+      throw new CloudflareError("CF_CONFLICT", 409)
     const domain = await servedDomain(org, input.appId)
     assertZoneHost(zone, input.hostname)
     const existing = await savedRoute(input.hostname)
@@ -245,7 +319,8 @@ export function tunnelPublisher(
           .where(
             and(
               eq(cloudflare_tunnels.connection_id, connectionId),
-              eq(cloudflare_tunnels.account_id, accountId)
+              eq(cloudflare_tunnels.account_id, accountId),
+              isNull(cloudflare_tunnels.deleting_at)
             )
           )
           .orderBy(cloudflare_tunnels.created_at),
@@ -276,9 +351,11 @@ export function tunnelPublisher(
         tunnel = await createTunnel(remote, connectionId, accountId, name)
       }
       try {
-        if (!found?.tunnel.service_id)
+        if (!found?.tunnel.service_id) {
+          if (found?.tunnel.installing_at)
+            throw new CloudflareError("CF_CONFLICT", 409)
           await install(tunnel.id, user, org, tunnel.name, remote)
-        else if (found.status === "stopped" || found.status === "failed")
+        } else if (found.status === "stopped" || found.status === "failed")
           await runtime.action(user, found.tunnel.service_id, "start")
       } catch {
         // The tunnel stays, so the next attempt starts from here.
@@ -410,6 +487,7 @@ export function tunnelPublisher(
       )
       .limit(1)
     if (!tunnel) return false
+    if (tunnel.deleting_at) throw new CloudflareError("CF_CONFLICT", 409)
     await removeHostnameCdn(
       db,
       client,

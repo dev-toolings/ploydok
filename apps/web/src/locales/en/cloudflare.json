@@ -179,6 +179,8 @@
   "tunnelCreating": "Creating tunnel {{name}}…",
   "tunnelCreated": "Tunnel created without a local connector.",
   "connectorQueued": "Connector installation queued.",
+  "connectorInstalled": "Connector installed.",
+  "installFailed": "Connector installation failed. Retry from this tunnel.",
   "tunnelDeleting": "Deleting tunnel {{name}}…",
   "tunnelDeleted": "Tunnel deleted.",
   "dnsRetained": "This DNS record is not managed by the tunnel and will be kept.",
