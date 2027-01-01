@@ -62,6 +62,8 @@ const FATAL_PATTERNS: RegExp[] = [
   /syntax error.*dockerfile/i,
   /nixpacks.*failed/i,
   /nixpacks.*error/i,
+  /railpack.*failed/i,
+  /railpack.*error/i,
   /manifest.*unknown/i,    // image manifest not found (404)
   /manifest.*not found/i,
   /image.*not found/i,

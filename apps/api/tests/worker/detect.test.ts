@@ -48,6 +48,15 @@ describe("detectBuildMethod", () => {
     expect(result.dockerfilePath).toBeUndefined()
   })
 
+  it("override=railpack → returns railpack without inspecting filesystem", async () => {
+    const result = await detectBuildMethod({
+      workspacePath: tmpDir,
+      override: "railpack",
+    })
+    expect(result.method).toBe("railpack")
+    expect(result.dockerfilePath).toBeUndefined()
+  })
+
   // ---------------------------------------------------------------------------
   // Auto-detection with Dockerfile present
   // ---------------------------------------------------------------------------

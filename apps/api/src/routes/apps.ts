@@ -328,10 +328,7 @@ const IdempotencyKeySchema = z
   .max(160)
   .regex(/^[A-Za-z0-9._:-]+$/, "Invalid idempotency key")
 
-const DeployableBuildMethodSchema = BuildMethodSchema.refine(
-  (method) => method !== "railpack",
-  { message: "Railpack is planned but not available in agent-only production" }
-)
+const DeployableBuildMethodSchema = BuildMethodSchema
 
 // Base object schema (no .refine so it stays composable with .omit/.extend).
 const CreateAppBodyBase = z.object({
@@ -2288,15 +2285,16 @@ export function createAppsRouter(db: Db): Hono {
     if (refusal) return c.json({ error: refusal }, 409)
     if (
       body.preview_enabled &&
-      (body.gitProvider ?? existing.git_provider) !== "github"
+      (body.gitProvider ?? existing.git_provider) !== "github" &&
+      (body.gitProvider ?? existing.git_provider) !== "gitlab"
     ) {
-      // The preview worker only builds GitHub sources: refusing here beats a
-      // setting that silently never produces a preview.
+      // The preview worker builds GitHub and GitLab sources: refusing here
+      // beats a setting that silently never produces a preview.
       return c.json(
         {
           error: {
             code: "PREVIEWS_REQUIRE_GITHUB",
-            message: "Pull request previews need a GitHub source",
+            message: "Pull request previews need a GitHub or GitLab source",
           },
         },
         400

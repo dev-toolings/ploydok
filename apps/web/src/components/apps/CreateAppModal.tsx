@@ -995,7 +995,7 @@ export function CreateAppModal({
       if (
         classification?.requiresStartCommand &&
         !form.presetExplicit &&
-        form.buildMethod === "nixpacks" &&
+        (form.buildMethod === "nixpacks" || form.buildMethod === "railpack") &&
         !form.startCommand.trim()
       )
         return false
@@ -1628,7 +1628,9 @@ function SummaryCard({
         ? t("create.dockerfile")
         : form.buildMethod === "static"
           ? t("create.staticSite")
-          : t("create.nixpacks")
+          : form.buildMethod === "railpack"
+            ? t("create.railpack")
+            : t("create.nixpacks")
 
   return (
     <div className="space-y-2.5">
@@ -2894,6 +2896,13 @@ function BuildStep({
             onSelect={() => selectMethod("nixpacks")}
           />
           <BuildMethodCard
+            label={t("create.railpack")}
+            hint={t("create.railpackHint")}
+            active={form.buildMethod === "railpack"}
+            detected={false}
+            onSelect={() => selectMethod("railpack")}
+          />
+          <BuildMethodCard
             label={t("create.staticSite")}
             hint={t("create.staticSiteHint")}
             active={form.buildMethod === "static"}
@@ -2948,7 +2957,7 @@ function BuildStep({
       )}
       {classification?.requiresStartCommand &&
         !form.presetExplicit &&
-        form.buildMethod === "nixpacks" &&
+        (form.buildMethod === "nixpacks" || form.buildMethod === "railpack") &&
         !form.startCommand.trim() && (
           <p role="alert" className="text-sm text-destructive">
             {t("create.productionStartRequired")}
@@ -3145,7 +3154,9 @@ function ResourcesStep({
         ? t("create.dockerfile")
         : form.buildMethod === "static"
           ? t("create.staticSite")
-          : form.buildMethod
+          : form.buildMethod === "railpack"
+            ? t("create.railpack")
+            : form.buildMethod
   const databaseValue =
     form.database.mode === "none"
       ? embeddedSqlite

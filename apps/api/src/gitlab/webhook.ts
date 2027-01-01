@@ -4,6 +4,10 @@ import type { Db } from "@ploydok/db";
 import type { ParsedPushEvent } from "@ploydok/shared";
 import { childLogger } from "../logger";
 import { handlePushGeneric } from "../webhook-handlers/push";
+import {
+  handleGitLabMergeRequest,
+  type GitLabMergeRequestPayload,
+} from "../webhook-handlers/gitlab-merge-request";
 
 const log = childLogger("gitlab.webhook");
 
@@ -64,6 +68,15 @@ export async function handleGitLabWebhook(
   extras?: GitLabWebhookExtras,
 ): Promise<void> {
   log.debug({ event, deliveryId }, "dispatching gitlab webhook");
+
+  if (event === "Merge Request Hook") {
+    await handleGitLabMergeRequest(
+      db,
+      payload as GitLabMergeRequestPayload,
+      deliveryId,
+    );
+    return;
+  }
 
   if (event !== "Push Hook") {
     log.debug({ event, deliveryId }, "unhandled gitlab event");

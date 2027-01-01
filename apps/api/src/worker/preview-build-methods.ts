@@ -5,8 +5,6 @@
 // previews that could only ever fail.
 const UNSUPPORTED_PREVIEW_BUILD_METHODS: Record<string, string> = {
   compose: "Preview deployments do not support compose apps yet",
-  railpack:
-    "Railpack previews are planned but not available in agent-only production",
 }
 
 export function previewBuildMethodRefusal(
