@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import { RiAddLine } from "@remixicon/react"
 import { toast } from "sonner"
-import { WEBHOOK_EVENTS, type WebhookEvent } from "@ploydok/shared"
+import { WEBHOOK_EVENTS } from "@ploydok/shared"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import { Checkbox } from "@workspace/ui/components/checkbox"
@@ -33,8 +33,9 @@ import {
   listEventWebhooks,
   testEventWebhook,
   updateEventWebhook,
-  type EventWebhookSummary,
 } from "../../../../lib/event-webhooks"
+import type { EventWebhookSummary } from "../../../../lib/event-webhooks"
+import type { WebhookEvent } from "@ploydok/shared"
 
 export const Route = createFileRoute("/_authed/orgs/$orgSlug/event-webhooks")({
   head: createPageHead("webhooks"),
