@@ -150,7 +150,8 @@
     "encryptHint": "Lorsque cette clé est définie, chaque sauvegarde est chiffrée avec age avant l'envoi. La clé privée n'est nécessaire qu'à la restauration et n'est jamais stockée par Ploydok.",
     "loading": "Chargement de la configuration de sauvegarde",
     "loadingList": "Chargement des sauvegardes",
-    "save": "Enregistrer la configuration"
+    "save": "Enregistrer la configuration",
+    "ownerOnly": "Seuls les propriétaires de l'organisation peuvent modifier la configuration des sauvegardes, lancer une sauvegarde, restaurer ou vérifier une sauvegarde."
   },
   "backupsList": {
     "date": "Date",

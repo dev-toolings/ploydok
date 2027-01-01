@@ -17,7 +17,7 @@ import {
 } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { nanoid } from "nanoid"
-import { getAppForUser, insertAuditEntry } from "@ploydok/db/queries"
+import { getAppForUser, hasRole, insertAuditEntry } from "@ploydok/db/queries"
 import { S3EndpointSchema, tokenHasScope } from "@ploydok/shared"
 import { requireTotpVerified } from "../auth/second-factor"
 import { runBackupOnce } from "../databases/backup"
@@ -234,6 +234,28 @@ async function getDbForUser(db: Db, dbId: string, userId: string) {
     .where(eq(databases.id, dbId))
     .limit(1)
   return rows[0]?.db ?? null
+}
+
+function ownerForbidden(c: {
+  json: (body: unknown, status: 403) => Response
+}): Response {
+  return c.json(
+    {
+      error: {
+        code: "FORBIDDEN",
+        message: "Only organization owners can perform this action",
+      },
+    },
+    403
+  )
+}
+
+async function requireOrgOwner(
+  db: Db,
+  orgId: string,
+  userId: string
+): Promise<boolean> {
+  return hasRole(db, orgId, userId, ["owner"])
 }
 
 async function getDestinationForOrg(
@@ -634,6 +656,9 @@ export function createBackupsRouter(db: Db): Hono<any, any, any> {
         { error: { code: "NOT_FOUND", message: "Database not found" } },
         404
       )
+    if (!(await requireOrgOwner(db, dbRow.project_id, user.id))) {
+      return ownerForbidden(c)
+    }
 
     const body = await c.req.json().catch(() => null)
     const parsed = BackupConfigBody.safeParse(body)
@@ -860,16 +885,6 @@ export function createBackupsRouter(db: Db): Hono<any, any, any> {
         )
       }
 
-      const body = await c.req.json().catch(() => null)
-      const parsed = BackupConfigBody.safeParse(body)
-      if (!parsed.success) {
-        return c.json(
-          { error: { code: "VALIDATION_ERROR", message: parsed.error.message } },
-          400
-        )
-      }
-
-      const data = parsed.data
       const appProjectRows = await db
         .select({ projectId: apps.project_id })
         .from(apps)
@@ -882,6 +897,20 @@ export function createBackupsRouter(db: Db): Hono<any, any, any> {
           404
         )
       }
+      if (!(await requireOrgOwner(db, appProjectId, user.id))) {
+        return ownerForbidden(c)
+      }
+
+      const body = await c.req.json().catch(() => null)
+      const parsed = BackupConfigBody.safeParse(body)
+      if (!parsed.success) {
+        return c.json(
+          { error: { code: "VALIDATION_ERROR", message: parsed.error.message } },
+          400
+        )
+      }
+
+      const data = parsed.data
       const destination = data.destinationId
         ? await getDestinationForOrg(db, data.destinationId, appProjectId)
         : null
@@ -1097,6 +1126,9 @@ export function createBackupsRouter(db: Db): Hono<any, any, any> {
         { error: { code: "NOT_FOUND", message: "Database not found" } },
         404
       )
+    if (!(await requireOrgOwner(db, dbRow.project_id, user.id))) {
+      return ownerForbidden(c)
+    }
 
     const enabledConfig = await db
       .select({ id: backup_configs.id })
@@ -1143,6 +1175,16 @@ export function createBackupsRouter(db: Db): Hono<any, any, any> {
           404
         )
       }
+      const app = await getAppForUser(db, appId, user.id)
+      if (!app) {
+        return c.json(
+          { error: { code: "NOT_FOUND", message: "App not found" } },
+          404
+        )
+      }
+      if (!(await requireOrgOwner(db, app.project_id, user.id))) {
+        return ownerForbidden(c)
+      }
 
       log.info(
         { appId, volumeId, volumeName: volume.name, userId: user.id },
@@ -1188,7 +1230,14 @@ export function createBackupsRouter(db: Db): Hono<any, any, any> {
     databaseBackupsWrite,
     async (c) => {
       const id = param(c, "id")
-      const resource = await getDbForUser(db, id, getUser(c).id)
+      const user = getUser(c)
+      const resource = await getDbForUser(db, id, user.id)
+      if (
+        resource &&
+        !(await requireOrgOwner(db, resource.project_id, user.id))
+      ) {
+        return ownerForbidden(c)
+      }
       const [backup] = resource
         ? await db
             .select()
@@ -1234,16 +1283,21 @@ export function createBackupsRouter(db: Db): Hono<any, any, any> {
     "/apps/:appId/volumes/:volumeId/backups/:backupId/verify",
     appBackupsWrite,
     async (c) => {
-      const app = param(c, "appId")
+      const appId = param(c, "appId")
       const volumeId = param(c, "volumeId")
-      const volume = await getAppVolumeForUser(db, app, volumeId, getUser(c).id)
+      const user = getUser(c)
+      const volume = await getAppVolumeForUser(db, appId, volumeId, user.id)
+      const app = volume ? await getAppForUser(db, appId, user.id) : null
+      if (app && !(await requireOrgOwner(db, app.project_id, user.id))) {
+        return ownerForbidden(c)
+      }
       const [backup] = volume
         ? await db
             .select()
             .from(volume_backups)
             .where(
               and(
-                eq(volume_backups.app_id, app),
+                eq(volume_backups.app_id, appId),
                 eq(volume_backups.volume_id, volumeId),
                 eq(volume_backups.id, param(c, "backupId"))
               )
@@ -1267,7 +1321,7 @@ export function createBackupsRouter(db: Db): Hono<any, any, any> {
             .from(volume_backup_configs)
             .where(
               and(
-                eq(volume_backup_configs.app_id, app),
+                eq(volume_backup_configs.app_id, appId),
                 eq(volume_backup_configs.volume_id, volumeId),
                 eq(volume_backup_configs.id, backup.config_id)
               )
@@ -1298,6 +1352,9 @@ export function createBackupsRouter(db: Db): Hono<any, any, any> {
           { error: { code: "NOT_FOUND", message: "Database not found" } },
           404
         )
+      if (!(await requireOrgOwner(db, dbRow.project_id, user.id))) {
+        return ownerForbidden(c)
+      }
 
       const body = await c.req.json().catch(() => null)
       const parsed = RestoreBody.safeParse(body)

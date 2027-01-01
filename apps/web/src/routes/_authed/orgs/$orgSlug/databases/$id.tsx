@@ -51,6 +51,7 @@ import {
   organizationPath,
   useCurrentOrganizationSlug,
 } from "../../../../../lib/organizations"
+import { useIsOrgOwner } from "../../../../../lib/memberships"
 import type { ContainerSnapshot } from "@ploydok/shared"
 import type { DbExposureMode } from "../../../../../lib/databases"
 
@@ -223,6 +224,7 @@ function DatabaseDetailPage(): React.JSX.Element {
   const dbId = routeDbId!
   const navigate = useNavigate()
   const currentOrgSlug = useCurrentOrganizationSlug()
+  const { isOwner } = useIsOrgOwner(currentOrgSlug)
   const { data: db, isLoading, error, refetch } = useDatabase(dbId)
   const [revealOpen, setRevealOpen] = React.useState(false)
   const [adminerOpen, setAdminerOpen] = React.useState(false)
@@ -619,22 +621,25 @@ function DatabaseDetailPage(): React.JSX.Element {
                         {t("detail.backupsHint")}
                       </p>
                     </div>
-                    <Button
-                      variant="outline"
-                      onClick={() => backupNow()}
-                      loading={isBackingUp}
-                    >
-                      {isBackingUp
-                        ? t("detail.backupStarting")
-                        : t("detail.backupNow")}
-                    </Button>
+                    {isOwner && (
+                      <Button
+                        variant="outline"
+                        onClick={() => backupNow()}
+                        loading={isBackingUp}
+                      >
+                        {isBackingUp
+                          ? t("detail.backupStarting")
+                          : t("detail.backupNow")}
+                      </Button>
+                    )}
                   </div>
                   <BackupsList
                     target={{ kind: "database", databaseId: dbId }}
                     restoreLabel={db.name}
-                    restore={restore}
-                    onBackupNow={() => backupNow()}
+                    restore={isOwner ? restore : undefined}
+                    onBackupNow={isOwner ? () => backupNow() : undefined}
                     backupNowLoading={isBackingUp}
+                    canManage={isOwner}
                   />
                 </div>
 
@@ -649,6 +654,7 @@ function DatabaseDetailPage(): React.JSX.Element {
                   </div>
                   <BackupConfigPanel
                     target={{ kind: "database", databaseId: dbId }}
+                    canManage={isOwner}
                   />
                 </div>
               </div>

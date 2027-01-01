@@ -24,10 +24,12 @@ import type { BackupTarget, UpdateBackupConfigInput } from "../../lib/backups"
 
 interface BackupConfigPanelProps {
   target: BackupTarget
+  canManage?: boolean
 }
 
 export function BackupConfigPanel({
   target,
+  canManage = true,
 }: BackupConfigPanelProps): React.JSX.Element {
   const { t } = useTranslation("databases")
   const { data: config, isLoading } = useTargetBackupConfig(target)
@@ -55,6 +57,7 @@ export function BackupConfigPanel({
 
   function handleSave(e: React.FormEvent) {
     e.preventDefault()
+    if (!canManage) return
     const input: UpdateBackupConfigInput = {
       destinationId: destinationId || null,
       scheduleCron,
@@ -76,10 +79,14 @@ export function BackupConfigPanel({
 
   return (
     <form onSubmit={handleSave} className="max-w-xl space-y-5">
+      {!canManage && (
+        <p className="text-xs text-muted-foreground">{t("backup.ownerOnly")}</p>
+      )}
       <div className="flex items-center gap-3">
         <Switch
           checked={enabled}
           onCheckedChange={setEnabled}
+          disabled={!canManage}
           id="backup-enabled"
         />
         <Label htmlFor="backup-enabled">{t("backup.enable")}</Label>
@@ -90,7 +97,9 @@ export function BackupConfigPanel({
         <Select
           value={destinationId}
           onValueChange={setDestinationId}
-          disabled={destinationsLoading || destinations.length === 0}
+          disabled={
+            !canManage || destinationsLoading || destinations.length === 0
+          }
         >
           <SelectTrigger>
             <SelectValue placeholder={t("backup.chooseDestination")} />
@@ -117,6 +126,7 @@ export function BackupConfigPanel({
           placeholder={t("backup.prefixPlaceholder")}
           value={s3Prefix}
           onChange={(e) => setS3Prefix(e.target.value)}
+          disabled={!canManage}
         />
         <p className="text-xs text-muted-foreground">
           {t("backup.prefixHint")}
@@ -129,6 +139,7 @@ export function BackupConfigPanel({
           placeholder="0 3 * * *"
           value={scheduleCron}
           onChange={(e) => setScheduleCron(e.target.value)}
+          disabled={!canManage}
         />
         <p className="text-xs text-muted-foreground">
           {t("backup.scheduleHint")}
@@ -143,6 +154,7 @@ export function BackupConfigPanel({
           max={365}
           value={retentionDays}
           onChange={(e) => setRetentionDays(Number(e.target.value))}
+          disabled={!canManage}
         />
       </div>
 
@@ -152,6 +164,7 @@ export function BackupConfigPanel({
           placeholder="age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"
           value={agePublicKey}
           onChange={(e) => setAgePublicKey(e.target.value)}
+          disabled={!canManage}
           rows={2}
           className="font-mono text-xs"
         />
@@ -160,13 +173,15 @@ export function BackupConfigPanel({
         </p>
       </div>
 
-      <Button
-        type="submit"
-        loading={update.isPending}
-        disabled={!destinationId || destinationsLoading}
-      >
-        {update.isPending ? t("common:saving") : t("backup.save")}
-      </Button>
+      {canManage && (
+        <Button
+          type="submit"
+          loading={update.isPending}
+          disabled={!destinationId || destinationsLoading}
+        >
+          {update.isPending ? t("common:saving") : t("backup.save")}
+        </Button>
+      )}
     </form>
   )
 }

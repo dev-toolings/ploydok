@@ -2,9 +2,10 @@
 import { expect, test, mock } from "bun:test"
 import { Hono } from "hono"
 const app = mock(async (): Promise<unknown> => ({ id: "fixture-app" }))
+const ownerApp = mock(async (): Promise<unknown> => ({ id: "fixture-app" }))
 const enqueue = mock(async (..._args: any[]) => ({}))
 mock.module("@ploydok/db/queries", () => ({
-  getAppForUser: app, listPreviewDeploymentsForApp: async () => [],
+  getAppForUser: app, getAppForOwner: ownerApp, listPreviewDeploymentsForApp: async () => [],
   getPreviewDeploymentByAppAndPr: async () => undefined,
 }))
 mock.module("../../src/worker/queues", () => ({ previewTeardown: { name: "preview.teardown" } }))
@@ -22,5 +23,23 @@ test("manual teardown checks ownership and accepts a durable audited actor refer
   app.mockResolvedValue(null)
   res = await router.request("/fixture-app/previews/7/teardown", { method: "POST" })
   expect(res.status).toBe(404)
+  expect(enqueue).toHaveBeenCalledTimes(1)
+})
+test("member teardown is forbidden and owner teardown is allowed", async () => {
+  const router = new Hono()
+  router.use("*", async (c, next) => { c.set("user" as never, { id: "fixture-user" } as never); await next() })
+  router.route("/", createPreviewsRoute({} as never))
+  app.mockResolvedValue({ id: "fixture-app" })
+  ownerApp.mockResolvedValue(null)
+  enqueue.mockClear()
+  let res = await router.request("/fixture-app/previews/7/teardown", { method: "POST" })
+  expect(res.status).toBe(403)
+  expect(await res.json()).toEqual({
+    error: { code: "FORBIDDEN", message: "Only organization owners can perform this action" },
+  })
+  expect(enqueue).not.toHaveBeenCalled()
+  ownerApp.mockResolvedValue({ id: "fixture-app" })
+  res = await router.request("/fixture-app/previews/7/teardown", { method: "POST" })
+  expect(res.status).toBe(200)
   expect(enqueue).toHaveBeenCalledTimes(1)
 })

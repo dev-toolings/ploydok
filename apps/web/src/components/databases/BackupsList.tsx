@@ -30,6 +30,7 @@ interface BackupsListProps {
   restore?: ReturnType<typeof useRestoreBackup>
   onBackupNow?: () => void
   backupNowLoading?: boolean
+  canManage?: boolean
 }
 
 function formatSize(bytes: number | null, unavailable: string): string {
@@ -90,6 +91,7 @@ export function BackupsList({
   restore,
   onBackupNow,
   backupNowLoading,
+  canManage = true,
 }: BackupsListProps): React.JSX.Element {
   const { t, i18n } = useTranslation("databases")
   const {
@@ -156,7 +158,7 @@ export function BackupsList({
         <div className="mb-2 flex justify-end">{refreshButton}</div>
         {inventoryErrorMessage}
         {t("backupsList.empty")}{" "}
-        {onBackupNow && (
+        {canManage && onBackupNow && (
           <Button
             variant="link"
             className="h-auto px-0"
@@ -288,7 +290,9 @@ export function BackupsList({
                       : t("backupsList.notEncrypted")}
                   </td>
                   <td className="flex items-center gap-2 px-3 py-2">
-                    {backup.canVerify && backup.status === "succeeded" && (
+                    {canManage &&
+                      backup.canVerify &&
+                      backup.status === "succeeded" && (
                       <Button
                         type="button"
                         variant="outline"
@@ -302,7 +306,7 @@ export function BackupsList({
                         {t("verification.title")}
                       </Button>
                     )}
-                    {restore && backup.status === "succeeded" && (
+                    {canManage && restore && backup.status === "succeeded" && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -313,14 +317,16 @@ export function BackupsList({
                         {t("backupsList.restore")}
                       </Button>
                     )}
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="text-destructive hover:text-destructive"
-                      onClick={() => setToDelete(backup)}
-                    >
-                      {t("common:delete")}
-                    </Button>
+                    {canManage && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="text-destructive hover:text-destructive"
+                        onClick={() => setToDelete(backup)}
+                      >
+                        {t("common:delete")}
+                      </Button>
+                    )}
                   </td>
                 </tr>
               )

@@ -1283,6 +1283,7 @@
     "inactive": "Inactive",
     "previewUrl": "Preview URL",
     "teardown": "Teardown",
+    "ownerOnly": "Only organization owners can change preview settings or tear down a preview.",
     "on": "On for this app",
     "settings": {
       "title": "Pull request previews",
