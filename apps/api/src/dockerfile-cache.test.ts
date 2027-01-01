@@ -70,7 +70,7 @@ describe("image layer cache", () => {
       // An ARG above the upgrade is part of its cache key.
       expect(runtime.slice(0, upgrade)).not.toContain("PLOYDOK_BUILD_VERSION")
       if (app !== "agent") {
-        expect(runtime.slice(upgrade)).toContain("ARG PLOYDOK_BUILD_VERSION")
+        expect(runtime.slice(upgrade)).toMatch(/^ARG PLOYDOK_BUILD_VERSION/m)
       }
     }
   )

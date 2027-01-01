@@ -65,8 +65,8 @@ cgroup="$(awk '
 ' "$descriptor")"
 audit="$(awk '
   /^  [A-Za-z0-9_.-]+:$/ { svc = $1 }
-  svc == "api:" && /:\/var\/lib\/ploydok\/storage$/ { storage = 1 }
-  svc == "api:" && /:\/var\/lib\/ploydok\/audit$/ { mounted = 1 }
+  svc == "api:" && /^      - [^#]*\/storage:\/var\/lib\/ploydok\/storage$/ { storage = 1 }
+  svc == "api:" && /^      - [^#]*:\/var\/lib\/ploydok\/audit$/ { mounted = 1 }
   END { if (storage && !mounted) print 1 }
 ' "$descriptor")"
 if grep -q '^      PLOYDOK_INSTALL_MODE:' "$descriptor"; then mode=; fi
@@ -182,7 +182,7 @@ awk -v http3="$http3" -v cgroup="$cgroup" -v audit="$audit" -v mode="$mode" '
     if (cgroup && inServices && svc == "agent" && $0 ~ /^      - .*:\/var\/lib\/ploydok\/host-data:ro$/) {
       print "      - /sys/fs/cgroup:/var/lib/ploydok/host-cgroup:ro"
     }
-    if (audit && inServices && svc == "api" && sub(/\/storage:\/var\/lib\/ploydok\/storage$/, "/audit:/var/lib/ploydok/audit")) print
+    if (audit && inServices && svc == "api" && /^      - [^#]*$/ && sub(/\/storage:\/var\/lib\/ploydok\/storage$/, "/audit:/var/lib/ploydok/audit")) print
     if (inServices && $0 ~ /^    volumes:[[:space:]]*$/ && count[svc] > 0) printf "%s", mounts(svc)
   }
 ' "$tmp" "$tmp" >"$tmp.awk"

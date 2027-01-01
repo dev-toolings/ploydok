@@ -182,7 +182,7 @@ require_local_backup_mount() {
   [[ -d "$(real_path "$DATA_DIR/storage")" ]] &&
     awk '
       /^  [A-Za-z0-9_.-]+:$/ { svc = $1 }
-      svc == "api:" && /\/storage:\/var\/lib\/ploydok\/storage$/ { found = 1 }
+      svc == "api:" && /^      - [^#]*\/storage:\/var\/lib\/ploydok\/storage$/ { found = 1 }
       END { exit !found }
     ' "$descriptor" || {
       echo "local storage migration required; rerun the signed installer for this release before upgrade" >&2
@@ -263,8 +263,8 @@ migrate_stack_descriptor() {
   svc == "caddy:" && /^        protocol: udp$/ { http3 = 1 }
   /:\/var\/lib\/ploydok\/host-data:ro$/ { data = 1 }
   /:\/var\/lib\/ploydok\/host-cgroup:ro$/ { mounted = 1 }
-  svc == "api:" && /:\/var\/lib\/ploydok\/storage$/ { storage = 1 }
-  svc == "api:" && /:\/var\/lib\/ploydok\/audit$/ { audit = 1 }
+  svc == "api:" && /^      - [^#]*\/storage:\/var\/lib\/ploydok\/storage$/ { storage = 1 }
+  svc == "api:" && /^      - [^#]*:\/var\/lib\/ploydok\/audit$/ { audit = 1 }
   END {
     if (https && !http3) print "http3"
     if (data && !mounted) print "cgroup"

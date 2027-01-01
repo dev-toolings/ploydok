@@ -261,7 +261,7 @@ chmod 0755 "$TMP/verify-restored"
 
 grep -Fq 'app-volume-sentinel' "$TMP/root/var/lib/ploydok/app-volumes/state"
 grep -Fq 'managed-db-sentinel' "$TMP/root/var/lib/ploydok/volumes/state"
-grep -Fxq 'anchor-sentinel' "$TMP/root/var/lib/ploydok/audit/anchors.log"
+"${backup_runner[@]}" grep -Fxq 'anchor-sentinel' "$TMP/root/var/lib/ploydok/audit/anchors.log"
 grep -Fq 'registry-data' "$TMP/fake-volumes/ploydok_registry-data/state"
 grep -Fq ' up -d --force-recreate api web agent caddy postgres redis registry' \
   "$TMP/docker.log"
