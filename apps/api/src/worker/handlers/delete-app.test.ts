@@ -147,6 +147,7 @@ function sharedAgent(overrides: Record<string, unknown> = {}) {
   spyOn(singletonsMod, "getSharedAgent").mockReturnValue({
     listContainers: async () => ({ containers: [] }),
     imageRemove: async () => ({}),
+    appPurge: async () => ({}),
     ...overrides,
   } as any)
 }
@@ -378,6 +379,7 @@ describe("handleDeleteApp", () => {
     spyOn(singletonsMod, "getSharedAgent").mockReturnValue({
       imageRemove: remove,
       listContainers: async () => ({ containers: [] }),
+      appPurge: async () => ({}),
     } as any)
     const registry = spyOn(registryMod, "deleteRepository").mockResolvedValue({
       tagsDeleted: 2,
@@ -432,6 +434,7 @@ describe("handleDeleteApp", () => {
     spyOn(singletonsMod, "getSharedAgent").mockReturnValue({
       imageRemove: remove,
       listContainers: async () => ({ containers: [] }),
+      appPurge: async () => ({}),
     } as any)
     spyOn(queueClaimMod, "claimQueuedRow").mockResolvedValue({
       app_id: "demo",
@@ -476,6 +479,7 @@ describe("handleDeleteApp", () => {
     spyOn(singletonsMod, "getSharedAgent").mockReturnValue({
       imageRemove: remove,
       listContainers: async () => ({ containers: [] }),
+      appPurge: async () => ({}),
     } as any)
     spyOn(queueClaimMod, "claimQueuedRow").mockResolvedValue({
       app_id: "demo",
@@ -622,6 +626,7 @@ describe("handleDeleteApp", () => {
     spyOn(singletonsMod, "getSharedAgent").mockReturnValue({
       ingressStatus: async () => ({ overlayInventoryComplete: true, projectOverlays: [{ name: "ploydok-swarm-proj-abc", hasWorkloads: false }] }),
       listContainers: async () => ({ containers: [{ id: "caddy", name: "ploydok-caddy" }] }),
+      appPurge: async () => ({}),
       inspectContainerHealth: async () => ({ running: true }),
       networkDisconnect: async ({ networkId }: any) => { events.push(`detach:${networkId}`) },
       networkRemove: async ({ networkId }: any) => { events.push(`remove:${networkId}`) },
@@ -675,7 +680,7 @@ describe("handleDeleteApp", () => {
     ).toBeTrue()
   })
 
-  it("purges the app volume root during the delete cascade", async () => {
+  it("asks the agent to erase the Ploydok and Compose volumes of the app", async () => {
     const { handleDeleteApp } = await import("./delete-app")
     const { db, updateCalls } = createMockDb()
     const claimed = {
@@ -690,10 +695,8 @@ describe("handleDeleteApp", () => {
       },
     }
 
-    const purgeSpy = spyOn(
-      appVolumesMod,
-      "purgeAppVolumeRoot"
-    ).mockResolvedValue()
+    const appPurge = mock(async (_req: unknown) => ({}))
+    sharedAgent({ appPurge })
     spyOn(queueClaimMod, "claimQueuedRow").mockResolvedValue(claimed)
 
     await handleDeleteApp(db, {
@@ -701,7 +704,9 @@ describe("handleDeleteApp", () => {
       payload: { jobId: "app-delete-row" },
     })
 
-    expect(purgeSpy).toHaveBeenCalledWith("app-with-volumes")
+    expect(appPurge.mock.calls).toEqual([[{
+      appId: "app-with-volumes", volumeId: "", composeDirectory: "tmp-shop-app-with-volumes",
+    }]])
     expect(
       updateCalls.some(
         (call) =>
@@ -749,7 +754,10 @@ describe("handleDeleteApp", () => {
     })
   })
 
-  it("records a failed app volume purge as a warning on the succeeded job", async () => {
+  it.each([
+    [new Error("purge failed"), "[appVolumes] purge failed"],
+    [Object.assign(new Error("12 UNIMPLEMENTED"), { code: 12, details: "" }), "agent is too old to erase volumes"],
+  ])("keeps the app when its volumes could not be erased (%s)", async (failure, message) => {
     const { handleDeleteApp } = await import("./delete-app")
     const { db, updateCalls } = createMockDb()
     const claimed = {
@@ -765,11 +773,9 @@ describe("handleDeleteApp", () => {
     }
 
     spyOn(queueClaimMod, "claimQueuedRow").mockResolvedValue(claimed)
-    spyOn(appVolumesMod, "purgeAppVolumeRoot").mockRejectedValue(
-      new Error("purge failed")
-    )
+    sharedAgent({ appPurge: async () => { throw failure } })
 
-    await handleDeleteApp(db, {
+    const result = await handleDeleteApp(db, {
       id: "job-volume-fail",
       payload: JSON.stringify({ jobId: "job-volume-fail" }),
     })
@@ -778,8 +784,11 @@ describe("handleDeleteApp", () => {
       (call) =>
         call.table === app_delete_jobs && "status" in (call.values as any)
     )
-    expect((finalUpdate?.values as any).status).toBe("succeeded")
-    expect((finalUpdate?.values as any).error_message).toContain("[appVolumes] purge failed")
+    expect((finalUpdate?.values as any).status).toBe("failed")
+    expect((finalUpdate?.values as any).error_message).toContain(message)
+    expect(result?.steps.dbCascade.ok).toBe(false)
+    expect(db.delete).not.toHaveBeenCalled()
+    expect(updateCalls.filter((call) => call.table === apps).at(-1)?.values).toMatchObject({ status: "failed" })
   })
 
   it("stops the Swarm service before leftover docker containers", async () => {

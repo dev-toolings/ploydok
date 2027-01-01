@@ -127,12 +127,16 @@ export async function lockAppLeases(tx: Db, appId: string): Promise<void> {
 }
 
 /**
- * Shut every operation out of an app before its data is erased. Returns false
- * while one still holds the lease. Every new lease reads the app row, so locking
- * that row is enough. The lease lock is not taken here: workspace deletion
- * already holds the rows of its apps, and waiting for it would deadlock.
+ * Run `task` while no operation can start on the app. Returns null when one
+ * already holds the lease. Every new lease reads the app row, so locking that
+ * row is enough. The lease lock is not taken here: workspace deletion already
+ * holds the rows of its apps, and waiting for it would deadlock.
  */
-export async function claimAppForDeletion(db: Db, appId: string): Promise<boolean> {
+export async function withIdleApp<T>(
+  db: Db,
+  appId: string,
+  task: (tx: Db) => Promise<T>
+): Promise<T | null> {
   return db.transaction(async (tx) => {
     await tx.select({ id: apps.id }).from(apps).where(eq(apps.id, appId)).for("update")
     const [lease] = await tx
@@ -146,7 +150,15 @@ export async function claimAppForDeletion(db: Db, appId: string): Promise<boolea
         )
       )
       .limit(1)
-    if (lease) return false
+    if (lease) return null
+    return task(tx as unknown as Db)
+  })
+}
+
+/** Shut every operation out of an app before its data is erased. Returns false
+ * while one still holds the lease. */
+export async function claimAppForDeletion(db: Db, appId: string): Promise<boolean> {
+  const claimed = await withIdleApp(db, appId, async (tx) => {
     // A deployment that was running may have replaced the status.
     await tx
       .update(apps)
@@ -154,6 +166,7 @@ export async function claimAppForDeletion(db: Db, appId: string): Promise<boolea
       .where(eq(apps.id, appId))
     return true
   })
+  return claimed ?? false
 }
 
 /** SQL ownership predicate for app/build writes that must be stale-safe. */

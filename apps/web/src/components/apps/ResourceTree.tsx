@@ -18,6 +18,7 @@ import {
   TreeViewBranch,
   TreeViewItem,
 } from "@workspace/ui/components/tree-view"
+import { cn } from "@workspace/ui/lib/utils"
 import { DatabaseStatusBadge } from "../databases/DatabaseStatusBadge"
 import { ServiceStatusBadge } from "../services/ServiceStatusBadge"
 import { resolveDisplayedAppState } from "../../lib/app-runtime"
@@ -77,6 +78,7 @@ function rowsFor({
 }: Props): Array<Row> {
   const rows: Array<Row> = []
   for (const app of apps) {
+    const deleting = app.status === "deleting"
     const { status, health } = resolveDisplayedAppState(app, containers)
     rows.push({
       type: "app",
@@ -91,11 +93,12 @@ function rowsFor({
           status={status ?? app.status}
           health={health}
           healthLoading={healthLoading}
+          deletionQueued={app.deletionQueued}
         />
       ),
       icon: <AppIcon name={app.name} src={app.iconUrl} className="size-8" />,
-      incident: status === "failed" || health === "unhealthy",
-      deleting: app.status === "deleting",
+      incident: !deleting && (status === "failed" || health === "unhealthy"),
+      deleting,
       links: app.quickLinks?.slice(0, 3),
     })
   }
@@ -371,7 +374,15 @@ export function ResourceTree(props: Props) {
                 {visible.map((row) => {
                   const key = keyOf(row)
                   return (
-                    <TreeViewItem key={key}>
+                    <TreeViewItem
+                      key={key}
+                      aria-busy={row.deleting}
+                      className={
+                        row.deleting
+                          ? "cursor-not-allowed hover:bg-transparent"
+                          : undefined
+                      }
+                    >
                       {inventory.canManage && (
                         <Checkbox
                           aria-label={t("projects.select", { name: row.name })}
@@ -389,13 +400,23 @@ export function ResourceTree(props: Props) {
                         <Link
                           to={organizationPath(orgSlug, row.path) as never}
                           disabled={row.deleting}
-                          className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg p-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset sm:gap-3"
+                          className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg p-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-disabled:cursor-not-allowed sm:gap-3"
                         >
-                          <span className="hidden size-8 shrink-0 items-center justify-center text-muted-foreground sm:flex">
+                          <span
+                            className={cn(
+                              "hidden size-8 shrink-0 items-center justify-center text-muted-foreground sm:flex",
+                              row.deleting && "opacity-50 grayscale"
+                            )}
+                          >
                             {row.icon}
                           </span>
                           <span className="min-w-0 flex-1 basis-36">
-                            <span className="block truncate text-sm font-medium">
+                            <span
+                              className={cn(
+                                "block truncate text-sm font-medium",
+                                row.deleting && "text-muted-foreground"
+                              )}
+                            >
                               {row.name}
                             </span>
                             <span className="block truncate text-xs text-muted-foreground">
@@ -406,7 +427,7 @@ export function ResourceTree(props: Props) {
                           </span>
                           {row.badge}
                         </Link>
-                        {!!row.links?.length && (
+                        {!row.deleting && !!row.links?.length && (
                           <div className="flex flex-wrap gap-2 px-2 sm:pl-12">
                             {row.links.map((link) => (
                               <a

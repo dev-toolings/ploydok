@@ -324,6 +324,127 @@ export function startWorker(
     { connection, ...DEPLOY_WORKER_OPTIONS }
   )
 
+  const deleteWorker = new Worker(
+    "app.delete",
+    async (job) => {
+      logger.info({ jobId: job.id }, "app.delete job started")
+
+      // Parse job payload to extract appId for notification purposes.
+      let appIdForNotification: string | null = null
+      let requestedByUserId: string | null = null
+      let deleteJobId: string | null = null
+      try {
+        const payload =
+          typeof job.data === "string" ? JSON.parse(job.data) : job.data
+        if (payload.jobId) {
+          deleteJobId = payload.jobId
+          const jobRow = await db
+            .select({
+              app_id: app_delete_jobs.app_id,
+              requested_by_user_id: app_delete_jobs.requested_by_user_id,
+            })
+            .from(app_delete_jobs)
+            .where(eq(app_delete_jobs.id, payload.jobId))
+            .limit(1)
+          appIdForNotification = jobRow[0]?.app_id ?? null
+          requestedByUserId = jobRow[0]?.requested_by_user_id ?? null
+        }
+      } catch {
+        // best-effort to extract appId for notification
+      }
+
+      const recipientId =
+        requestedByUserId ??
+        (appIdForNotification
+          ? await resolveAppOwner(db, appIdForNotification)
+          : null)
+      const [appRow] = appIdForNotification
+        ? await db
+            .select({ name: apps.name })
+            .from(apps)
+            .where(eq(apps.id, appIdForNotification))
+            .limit(1)
+        : [null]
+      const appName = appRow?.name ?? "App"
+
+      try {
+        const result = await handleDeleteApp(db, {
+          id: job.id ?? "",
+          payload: job.data,
+        })
+        if (!result) {
+          logger.warn({ jobId: job.id }, "app.delete job not claimed")
+          return
+        }
+        // Step names are safe to show; raw Docker errors stay in the job
+        // row and the logs.
+        const failedSteps = failedDeleteSteps(result)
+        if (!result.steps.dbCascade.ok) {
+          logger.warn(
+            { jobId: job.id, failedSteps },
+            "app.delete did not remove the app"
+          )
+          if (recipientId && appIdForNotification) {
+            eventBus.publish(`user:${recipientId}`, {
+              type: "app.delete.failed",
+              appId: appIdForNotification,
+              message: `${appName} deletion failed: ${failedSteps.join(", ")}`,
+              data: { appName, failedSteps },
+            })
+          }
+          return
+        }
+        if (failedSteps.length > 0) {
+          logger.warn(
+            { jobId: job.id, failedSteps },
+            "app.delete done with leftover cleanup"
+          )
+        } else {
+          logger.info({ jobId: job.id }, "app.delete done")
+        }
+        if (recipientId && appIdForNotification) {
+          try {
+            eventBus.publish(`user:${recipientId}`, {
+              type: "app.deleted",
+              appId: appIdForNotification,
+              message:
+                failedSteps.length > 0
+                  ? `${appName} deleted, cleanup to check: ${failedSteps.join(", ")}`
+                  : `${appName} deleted`,
+              data: { appName, warnings: failedSteps },
+            })
+          } catch (pubErr) {
+            logger.warn(
+              { pubErr, appId: appIdForNotification },
+              "eventBus publish app.deleted failed (non-fatal)"
+            )
+          }
+        }
+      } catch (err) {
+        if (recipientId && appIdForNotification) {
+          try {
+            eventBus.publish(`user:${recipientId}`, {
+              type: "app.delete.failed",
+              appId: appIdForNotification,
+              message:
+                env.NODE_ENV === "prod"
+                  ? `${appName} deletion failed`
+                  : err instanceof Error
+                    ? err.message
+                    : `${appName} deletion failed`,
+              data: { appName, failedSteps: ["dbCascade"] },
+            })
+          } catch {
+            // best-effort
+          }
+        }
+        throw err
+      }
+    },
+    // Raised by DeployCapacity as soon as the host is measured.
+    { connection, concurrency: 1 }
+  )
+
   const workers: Worker[] = [
     deployWorker,
     new Worker(
@@ -385,125 +506,7 @@ export function startWorker(
       { connection, concurrency: 1 }
     ),
 
-    new Worker(
-      "app.delete",
-      async (job) => {
-        logger.info({ jobId: job.id }, "app.delete job started")
-
-        // Parse job payload to extract appId for notification purposes.
-        let appIdForNotification: string | null = null
-        let requestedByUserId: string | null = null
-        let deleteJobId: string | null = null
-        try {
-          const payload =
-            typeof job.data === "string" ? JSON.parse(job.data) : job.data
-          if (payload.jobId) {
-            deleteJobId = payload.jobId
-            const jobRow = await db
-              .select({
-                app_id: app_delete_jobs.app_id,
-                requested_by_user_id: app_delete_jobs.requested_by_user_id,
-              })
-              .from(app_delete_jobs)
-              .where(eq(app_delete_jobs.id, payload.jobId))
-              .limit(1)
-            appIdForNotification = jobRow[0]?.app_id ?? null
-            requestedByUserId = jobRow[0]?.requested_by_user_id ?? null
-          }
-        } catch {
-          // best-effort to extract appId for notification
-        }
-
-        const recipientId =
-          requestedByUserId ??
-          (appIdForNotification
-            ? await resolveAppOwner(db, appIdForNotification)
-            : null)
-        const [appRow] = appIdForNotification
-          ? await db
-              .select({ name: apps.name })
-              .from(apps)
-              .where(eq(apps.id, appIdForNotification))
-              .limit(1)
-          : [null]
-        const appName = appRow?.name ?? "App"
-
-        try {
-          const result = await handleDeleteApp(db, {
-            id: job.id ?? "",
-            payload: job.data,
-          })
-          if (!result) {
-            logger.warn({ jobId: job.id }, "app.delete job not claimed")
-            return
-          }
-          // Step names are safe to show; raw Docker errors stay in the job
-          // row and the logs.
-          const failedSteps = failedDeleteSteps(result)
-          if (!result.steps.dbCascade.ok) {
-            logger.warn(
-              { jobId: job.id, failedSteps },
-              "app.delete did not remove the app"
-            )
-            if (recipientId && appIdForNotification) {
-              eventBus.publish(`user:${recipientId}`, {
-                type: "app.delete.failed",
-                appId: appIdForNotification,
-                message: `${appName} deletion failed: ${failedSteps.join(", ")}`,
-                data: { appName, failedSteps },
-              })
-            }
-            return
-          }
-          if (failedSteps.length > 0) {
-            logger.warn(
-              { jobId: job.id, failedSteps },
-              "app.delete done with leftover cleanup"
-            )
-          } else {
-            logger.info({ jobId: job.id }, "app.delete done")
-          }
-          if (recipientId && appIdForNotification) {
-            try {
-              eventBus.publish(`user:${recipientId}`, {
-                type: "app.deleted",
-                appId: appIdForNotification,
-                message:
-                  failedSteps.length > 0
-                    ? `${appName} deleted, cleanup to check: ${failedSteps.join(", ")}`
-                    : `${appName} deleted`,
-                data: { appName, warnings: failedSteps },
-              })
-            } catch (pubErr) {
-              logger.warn(
-                { pubErr, appId: appIdForNotification },
-                "eventBus publish app.deleted failed (non-fatal)"
-              )
-            }
-          }
-        } catch (err) {
-          if (recipientId && appIdForNotification) {
-            try {
-              eventBus.publish(`user:${recipientId}`, {
-                type: "app.delete.failed",
-                appId: appIdForNotification,
-                message:
-                  env.NODE_ENV === "prod"
-                    ? `${appName} deletion failed`
-                    : err instanceof Error
-                      ? err.message
-                      : `${appName} deletion failed`,
-                data: { appName, failedSteps: ["dbCascade"] },
-              })
-            } catch {
-              // best-effort
-            }
-          }
-          throw err
-        }
-      },
-      { connection, concurrency: 1 }
-    ),
+    deleteWorker,
 
     new Worker(
       "domain.verify",
@@ -616,7 +619,7 @@ export function startWorker(
     })
   }
 
-  const stopCapacity = capacity.start(deployWorker)
+  const stopCapacity = capacity.start(deployWorker, deleteWorker)
   startRegistryGcCron({ db, queue: gcQueue })
   startCertExpiryCheckCron(db)
   startRotateDatabasesCron(db)

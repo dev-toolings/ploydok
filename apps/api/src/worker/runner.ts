@@ -3,7 +3,7 @@
 // Standalone blue/green containers. Apps run as Swarm services: these helpers
 // only remove containers created by older versions.
 
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import type * as grpc from "@grpc/grpc-js"
 import type {
   AgentClient,
@@ -18,6 +18,10 @@ import { CaddyClient } from "../caddy/client.js"
 import { removeAppRoutes } from "../domains/routing.js"
 import { runtimeContainerNameCandidates } from "../services/runtime-containers.js"
 import { workerLog } from "./logger.js"
+
+/** Deleting an app stops it first. It must not look stopped, or running again
+ * while its containers drain, before its row is gone. */
+export const stoppedUnlessDeleting = sql<"stopped" | "deleting">`CASE WHEN ${apps.status} = 'deleting' THEN 'deleting' ELSE 'stopped' END`
 
 const STOP_TIMEOUT_S = 10 // SIGKILL after N seconds when stopping
 
@@ -151,7 +155,7 @@ export async function stopApp(
 
     await db
       .update(apps)
-      .set({ status: "stopped", container_id: null, updated_at: new Date() })
+      .set({ status: stoppedUnlessDeleting, container_id: null, updated_at: new Date() })
       .where(eq(apps.id, appId))
   } finally {
     agent.close()

@@ -604,7 +604,12 @@ restart or stop removes it when its name and app label match.
 
 Deleting an app first stops its workloads. When Docker does not confirm that
 they are gone, nothing is erased, the app returns to `failed` and the deletion
-can be requested again.
+can be requested again. The agent then erases the volumes of the app, those of
+its Compose file included, unless `dockerCleanup=false` left its workloads
+running. When it cannot, the app also stays in `failed` so that
+the deletion can be requested again. Several apps are deleted at once: two per free CPU, up
+to eight, measured every 15 seconds. A busy or unmeasured host deletes one at a
+time and the others wait.
 
 New custom primary hosts require matching DNS or the application's verified TXT
 ownership proof before route registration and certificate provisioning. A host

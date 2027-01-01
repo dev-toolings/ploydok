@@ -120,6 +120,7 @@ mock.module("./app-deploy-lock.js", () => ({
 }))
 
 const { listSwarmTasks, runSwarmDeploy, runtimeServiceName, scaleSwarmApp, stopSwarmApp } = await import("./swarm-runner")
+const { stoppedUnlessDeleting } = await import("./runner")
 const db = {
   select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({
     limit: async () => [{
@@ -178,7 +179,7 @@ const stopDb = {
   ) }) }),
   update: () => ({ set: (values: object) => ({ where: async () => {
     expect(values).toMatchObject({
-      status: "stopped",
+      status: stoppedUnlessDeleting,
       swarm_service_name: null,
       swarm_service_names: null,
       container_id: null,

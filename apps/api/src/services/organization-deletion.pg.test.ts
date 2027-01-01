@@ -23,6 +23,7 @@ import { makeTestDb, TEST_PG_URL } from "../test/db-helpers"
 const events: string[] = []
 let failRemove = false
 let failPurge = false
+const purgedSlugs: string[] = []
 
 // Exercise the real transaction, role check, inventory and cleanup sequence.
 // Never contact a real agent, registry, queue or cloud provider from this test.
@@ -49,8 +50,9 @@ mock.module("../debug/singletons", () => ({
 mock.module("../worker/handlers/delete-app", () => ({
   removeAppRuntime: async (_db: Db, { appId }: { appId: string }) =>
     events.push("app:" + appId),
-  purgeAppStorage: async (appId: string) => {
-    events.push("purge:" + appId)
+  purgeAppStorage: async (app: { id: string; slug: string }) => {
+    events.push("purge:" + app.id)
+    purgedSlugs.push(app.slug)
     return { staticArtifacts: { ok: true }, appVolumes: { ok: !failPurge } }
   },
   failedDeleteSteps: () => [],
@@ -71,6 +73,7 @@ describe.skipIf(!TEST_PG_URL)("workspace removal on PostgreSQL", () => {
     events.length = 0
     failRemove = false
     failPurge = false
+    purgedSlugs.length = 0
     id = "delete-" + crypto.randomUUID().slice(0, 10)
     other = id + "-other"
     owner = id + "-owner"
@@ -111,7 +114,7 @@ describe.skipIf(!TEST_PG_URL)("workspace removal on PostgreSQL", () => {
         id: org,
         name: org,
         project_id: org,
-        slug: org,
+        slug: org + "-slug",
         created_at: now,
         updated_at: now,
         status: "running" as const,
@@ -273,6 +276,8 @@ describe.skipIf(!TEST_PG_URL)("workspace removal on PostgreSQL", () => {
       "erase:" + id,
       "purge:" + id,
     ])
+    // Read before the rows went: it names the Compose volume directory.
+    expect(purgedSlugs).toEqual([id + "-slug"])
     expect(
       await db.select().from(projects).where(eq(projects.id, id))
     ).toHaveLength(0)

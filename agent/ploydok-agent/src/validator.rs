@@ -21,13 +21,13 @@ use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 
 use ploydok_proto::agent::{
-    BuildCachePruneRequest, ContainerCreateRequest, ContainerRemoveRequest, ContainerStartRequest,
-    ContainerStopRequest, ExecStart, ImageBuildRequest, ImagePruneRequest, ImagePullRequest,
-    ImagePushRequest, ImageRemoveRequest, InspectContainerHealthRequest, ListContainerFilesRequest,
-    ListServiceTasksRequest, NetworkConnectRequest, NetworkCreateRequest, NetworkDisconnectRequest,
-    NetworkRemoveRequest, ReadContainerFileRequest, RegistryGarbageCollectRequest,
-    ServicePurgeRequest, ServiceRemoveRequest, ServiceRollbackRequest, ServiceScaleRequest,
-    ServiceUpdateImageRequest, SwarmServiceSpec,
+    AppPurgeRequest, BuildCachePruneRequest, ContainerCreateRequest, ContainerRemoveRequest,
+    ContainerStartRequest, ContainerStopRequest, ExecStart, ImageBuildRequest, ImagePruneRequest,
+    ImagePullRequest, ImagePushRequest, ImageRemoveRequest, InspectContainerHealthRequest,
+    ListContainerFilesRequest, ListServiceTasksRequest, NetworkConnectRequest,
+    NetworkCreateRequest, NetworkDisconnectRequest, NetworkRemoveRequest, ReadContainerFileRequest,
+    RegistryGarbageCollectRequest, ServicePurgeRequest, ServiceRemoveRequest,
+    ServiceRollbackRequest, ServiceScaleRequest, ServiceUpdateImageRequest, SwarmServiceSpec,
 };
 use serde::{Deserialize, Serialize};
 use tonic::Status;
@@ -35,6 +35,13 @@ use tonic::Status;
 /// Validation error type — `Box<Status>` keeps the trait method return type
 /// small enough for clippy's `result_large_err` lint (tonic::Status is 176 bytes).
 pub type ValidatorResult = Result<(), Box<Status>>;
+
+/// A directory to erase: `name`, relative to a volume root of this host.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PurgeTarget {
+    pub root: String,
+    pub name: String,
+}
 
 /// Validation hook called before every RPC.
 ///
@@ -73,6 +80,7 @@ pub trait Validator: Send + Sync + 'static {
     fn validate_service_rollback(&self, req: &ServiceRollbackRequest) -> ValidatorResult;
     fn validate_service_remove(&self, req: &ServiceRemoveRequest) -> ValidatorResult;
     fn validate_service_purge(&self, req: &ServicePurgeRequest) -> ValidatorResult;
+    fn resolve_app_purge(&self, req: &AppPurgeRequest) -> Result<Vec<PurgeTarget>, Box<Status>>;
     fn validate_list_service_tasks(&self, req: &ListServiceTasksRequest) -> ValidatorResult;
 }
 
@@ -169,6 +177,9 @@ impl Validator for PermissiveValidator {
     // It erases files: the scope holds for the permissive validator too.
     fn validate_service_purge(&self, req: &ServicePurgeRequest) -> ValidatorResult {
         validate_purge_scope(req, &default_volume_prefix(), &default_app_volume_prefix())
+    }
+    fn resolve_app_purge(&self, req: &AppPurgeRequest) -> Result<Vec<PurgeTarget>, Box<Status>> {
+        app_purge_targets(req, &default_volume_prefix(), &default_app_volume_prefix())
     }
     fn validate_list_service_tasks(&self, _req: &ListServiceTasksRequest) -> ValidatorResult {
         Ok(())
@@ -1333,9 +1344,84 @@ impl Validator for StrictValidator {
         validate_purge_scope(req, &self.cfg.volume_prefix, &self.cfg.app_volume_prefix)
     }
 
+    fn resolve_app_purge(&self, req: &AppPurgeRequest) -> Result<Vec<PurgeTarget>, Box<Status>> {
+        app_purge_targets(req, &self.cfg.volume_prefix, &self.cfg.app_volume_prefix)
+    }
+
     fn validate_list_service_tasks(&self, req: &ListServiceTasksRequest) -> ValidatorResult {
         validate_service_name(&req.service_name)
     }
+}
+
+fn is_plain_name(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+}
+
+/// An app id as it appears in the name of its Compose volume directory: the API
+/// replaces each run of other characters with one dash.
+fn compose_directory_token(app_id: &str) -> String {
+    let mut token = String::new();
+    let mut replaced = false;
+    for c in app_id.chars() {
+        let kept = c.is_ascii_alphanumeric() || c == '-';
+        if kept {
+            token.push(c);
+        } else if !replaced {
+            token.push('-');
+        }
+        replaced = !kept;
+    }
+    token
+}
+
+/// The directories an app purge may erase: `<app volumes>/<app id>`, one volume
+/// below it, or `<volumes>/tmp-<slug>-<app id>` for a Compose app.
+fn app_purge_targets(
+    req: &AppPurgeRequest,
+    volume_prefix: &str,
+    app_volume_prefix: &str,
+) -> Result<Vec<PurgeTarget>, Box<Status>> {
+    let compose_suffix = format!("-{}", compose_directory_token(&req.app_id));
+    let owns_compose = is_plain_name(&req.compose_directory)
+        && req
+            .compose_directory
+            .strip_prefix("tmp-")
+            .and_then(|name| name.strip_suffix(&compose_suffix))
+            .is_some_and(|slug| !slug.is_empty());
+    let (whole_app, no_compose) = (req.volume_id.is_empty(), req.compose_directory.is_empty());
+    let allowed = is_plain_name(&req.app_id)
+        && if whole_app {
+            no_compose || owns_compose
+        } else {
+            no_compose && is_plain_name(&req.volume_id)
+        };
+    if !allowed {
+        return Err(deny(
+            tonic::Code::PermissionDenied,
+            "app_purge_scope",
+            serde_json::json!({
+                "app_id": req.app_id,
+                "volume_id": req.volume_id,
+                "compose_directory": req.compose_directory,
+            }),
+        ));
+    }
+    let target = |root: &str, name: String| PurgeTarget {
+        root: root.trim_end_matches('/').to_string(),
+        name,
+    };
+    if !whole_app {
+        let name = format!("{}/{}", req.app_id, req.volume_id);
+        return Ok(vec![target(app_volume_prefix, name)]);
+    }
+    let mut targets = vec![target(app_volume_prefix, req.app_id.clone())];
+    if !no_compose {
+        targets.push(target(volume_prefix, req.compose_directory.clone()));
+    }
+    Ok(targets)
 }
 
 /// The directory must be the one the mount rules reserve for this service.
@@ -1344,12 +1430,6 @@ fn validate_purge_scope(
     volume_prefix: &str,
     app_volume_prefix: &str,
 ) -> ValidatorResult {
-    let plain = |value: &str| {
-        !value.is_empty()
-            && value
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
-    };
     let labels = HashMap::from([
         ("ploydok.kind".to_string(), "service".to_string()),
         ("ploydok.service_id".to_string(), req.service_id.clone()),
@@ -1360,8 +1440,8 @@ fn validate_purge_scope(
     ]);
     let name = req.volume_root.rsplit('/').next().unwrap_or_default();
     let probe = format!("{}/data", req.volume_root);
-    if plain(&req.service_id)
-        && plain(name)
+    if is_plain_name(&req.service_id)
+        && is_plain_name(name)
         && validate_workload_mounts(
             &labels,
             "",

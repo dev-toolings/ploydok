@@ -152,6 +152,82 @@ fn a_service_purge_is_limited_to_its_own_directory() {
     assert!(validators[0].validate_service_purge(&request).is_err());
 }
 
+#[test]
+fn an_app_purge_is_limited_to_the_directories_of_that_app() {
+    use ploydok_agent::validator::PurgeTarget;
+    use ploydok_proto::agent::AppPurgeRequest;
+    // The installer writes these roots when the data directory is not the default.
+    let custom = StrictValidator::new(ValidatorConfig {
+        volume_prefix: "/srv/ploydok/volumes/".into(),
+        app_volume_prefix: "/srv/ploydok/app-volumes".into(),
+        ..Default::default()
+    });
+    let validators: [(Box<dyn Validator>, &str); 3] = [
+        (Box::new(make_validator()), "/var/lib/ploydok"),
+        (
+            Box::new(ploydok_agent::validator::PermissiveValidator),
+            "/var/lib/ploydok",
+        ),
+        (Box::new(custom), "/srv/ploydok"),
+    ];
+    let id = "V1_-x__9";
+    // The API turns each run of other characters into one dash.
+    let compose = "tmp-shop-V1--x-9";
+    for (app_id, volume_id, compose_directory, expected) in [
+        (id, "", "", Some(vec![("app-volumes", id.to_string())])),
+        (
+            id,
+            "",
+            compose,
+            Some(vec![
+                ("app-volumes", id.to_string()),
+                ("volumes", compose.to_string()),
+            ]),
+        ),
+        (
+            id,
+            "vol_1",
+            "",
+            Some(vec![("app-volumes", format!("{id}/vol_1"))]),
+        ),
+        (id, "vol_1", compose, None),
+        (id, "..", "", None),
+        (id, "vol_1/data", "", None),
+        (id, "", "tmp-shop-V1_-x__9", None),
+        (id, "", "tmp-V1--x-9", None),
+        (id, "", "tmp--V1--x-9", None),
+        (id, "", "tmp-shop-other", None),
+        (id, "", "tmp-svc-service-123", None),
+        (id, "", "tmp-shop-V1--x-9/data", None),
+        (id, "", "../tmp-shop-V1--x-9", None),
+        ("", "", "", None),
+        ("..", "", "", None),
+        ("a/b", "", "", None),
+    ] {
+        for (validator, base) in &validators {
+            let request = AppPurgeRequest {
+                app_id: app_id.into(),
+                volume_id: volume_id.into(),
+                compose_directory: compose_directory.into(),
+            };
+            let expected = expected.as_ref().map(|targets| {
+                targets
+                    .iter()
+                    .map(|(root, name)| PurgeTarget {
+                        root: format!("{base}/{root}"),
+                        name: name.clone(),
+                    })
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(
+                validator.resolve_app_purge(&request).ok(),
+                expected,
+                "{app_id} {volume_id} {compose_directory}"
+            );
+        }
+    }
+}
+
 fn valid_swarm_service() -> SwarmServiceSpec {
     SwarmServiceSpec {
         name: "ploydok-app-test".to_string(),

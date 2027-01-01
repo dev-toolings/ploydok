@@ -120,7 +120,7 @@
     "open": "Open the running build"
   },
   "appActivity": {
-    "deleting": "Deletion queued…",
+    "deleting": "Deletion in progress…",
     "stopping": "Stopping…",
     "many": "{{count}} operations in progress"
   },

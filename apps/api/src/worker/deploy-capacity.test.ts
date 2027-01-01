@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { expect, test } from "bun:test"
-import { recommendDeployCapacity } from "./deploy-capacity"
+import { recommendDeleteConcurrency, recommendDeployCapacity } from "./deploy-capacity"
 
 const MiB = 1024 ** 2
 const host = {
@@ -33,6 +33,20 @@ test("reserves CPU and RAM on small, medium and large servers", () => {
       mem_available_bytes: 32768 * MiB,
     }).recommended
   ).toBe(16)
+})
+
+test("deletes more apps at once on a free server, one at a time on a busy one", () => {
+  const free = { cpus: 4, load: 0.5, totalMiB: 8192, availableMiB: 4096 }
+  for (const [change, expected] of [
+    [{}, 6],
+    [{ cpus: 2 }, 2],
+    [{ cpus: 1 }, 1],
+    [{ cpus: 64 }, 8],
+    [{ load: 4 }, 1],
+    [{ availableMiB: 511 }, 1],
+  ] as const)
+    expect(recommendDeleteConcurrency({ ...free, ...change })).toBe(expected)
+  expect(recommendDeleteConcurrency(null)).toBe(1)
 })
 
 test("available memory and CPU load independently limit new starts", () => {

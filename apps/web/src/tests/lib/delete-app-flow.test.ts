@@ -96,7 +96,7 @@ describe("useDeleteApp", () => {
     })
 
     expect(qc.getQueryData<Array<AppListItem>>(["apps", "org-1"])).toEqual([
-      { ...apps[0], status: "deleting" },
+      { ...apps[0], status: "deleting", deletionQueued: true },
       apps[1],
     ])
     expect(qc.getQueryData(["apps", "app-1"])).toBeUndefined()

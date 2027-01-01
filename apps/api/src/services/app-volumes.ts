@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { mkdir, rm } from "node:fs/promises"
+import { mkdir } from "node:fs/promises"
 import path from "node:path"
+import { status as GrpcStatus } from "@grpc/grpc-js"
 import type { AppVolumeRow, Db } from "@ploydok/db"
 import { listAppVolumes } from "@ploydok/db/queries"
+import { toAgentError } from "../agent/errors"
+import { getSharedAgent } from "../debug/singletons"
+import { composeAppKindToken, composeSwarmPrefix } from "../worker/compose-swarm"
 
 export const APP_VOLUMES_ROOT = "/var/lib/ploydok/app-volumes"
 
@@ -63,19 +67,42 @@ export async function listRuntimeAppVolumeMounts(
   return mounts
 }
 
+export const VOLUME_AGENT_TOO_OLD =
+  "The Ploydok agent is too old to erase volumes. Update the agent, then try again."
+
+/** The volumes live on the Docker host. In production the API container does not
+ * mount them, so erasing them from here would find nothing and look done. */
+async function purgeOnHost(
+  appId: string,
+  target: { volumeId?: string; composeDirectory?: string }
+): Promise<void> {
+  try {
+    await getSharedAgent().appPurge({
+      appId,
+      volumeId: target.volumeId ?? "",
+      composeDirectory: target.composeDirectory ?? "",
+    })
+  } catch (err) {
+    if (toAgentError(err).code === GrpcStatus.UNIMPLEMENTED)
+      throw new Error(VOLUME_AGENT_TOO_OLD, { cause: err })
+    throw err
+  }
+}
+
 export async function purgeAppVolumeHostPath(
   appId: string,
   volumeId: string
 ): Promise<void> {
-  await rm(appVolumeHostPath(appId, volumeId), {
-    recursive: true,
-    force: true,
-  })
+  await purgeOnHost(appId, { volumeId })
 }
 
-export async function purgeAppVolumeRoot(appId: string): Promise<void> {
-  await rm(appVolumesRootForApp(appId), {
-    recursive: true,
-    force: true,
+/** Volumes added in Ploydok and those declared in a Compose file. An app may
+ * have used both, whatever its current build method. */
+export async function purgeAppVolumeRoot(app: {
+  id: string
+  slug: string
+}): Promise<void> {
+  await purgeOnHost(app.id, {
+    composeDirectory: composeSwarmPrefix(composeAppKindToken(app)),
   })
 }

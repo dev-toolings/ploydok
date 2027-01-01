@@ -105,7 +105,11 @@ function AppMiniCard({
             ) : null}
           </div>
         </div>
-        <AppStatusBadge status={app.runtimeStatus} health={app.runtimeHealth} />
+        <AppStatusBadge
+          status={app.runtimeStatus}
+          health={app.runtimeHealth}
+          deletionQueued={app.deletionQueued}
+        />
       </div>
       {app.branch && (
         <div className="flex items-center gap-1 text-xs text-muted-foreground">
@@ -113,7 +117,7 @@ function AppMiniCard({
           <span className="truncate">{app.branch}</span>
         </div>
       )}
-      {isDeleting ? (
+      {isDeleting && !app.deletionQueued ? (
         <p className="text-xs text-muted-foreground">
           {t("dashboard.deletionInProgress")}
         </p>
@@ -124,7 +128,7 @@ function AppMiniCard({
   if (isDeleting) {
     return (
       <div
-        className="block cursor-not-allowed space-y-2 rounded-lg border border-border bg-muted/30 p-4 opacity-60"
+        className="block cursor-not-allowed space-y-2 rounded-2xl bg-panel p-4 text-muted-foreground"
         aria-disabled="true"
       >
         {content}

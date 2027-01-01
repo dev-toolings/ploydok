@@ -19,6 +19,7 @@ import { env } from "../env"
 import type { AuthUser } from "../auth/middleware"
 import { requireSecondFactor } from "../auth/middleware"
 import { requireScope } from "../auth/require-scope"
+import { withIdleApp } from "../worker/app-deploy-lock"
 import {
   purgeAppVolumeHostPath,
   serializeAppVolume,
@@ -204,21 +205,36 @@ export function createAppsVolumesRouter(db: Db): Hono {
       )
     }
 
-    if (appHasLiveRuntime(app)) {
+    // The app row stays locked until the volume is gone, so no deployment can
+    // mount it meanwhile. The files go first: a volume that could not be erased
+    // stays listed.
+    let outcome: "deleted" | "live" | null
+    try {
+      outcome = await withIdleApp(db, appId, async (tx) => {
+        const current = await getAppForUser(tx, appId, user.id)
+        if (!current || appHasLiveRuntime(current)) return "live"
+        await purgeAppVolumeHostPath(appId, volumeId)
+        await deleteAppVolume(tx, appId, volumeId)
+        return "deleted"
+      })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      return c.json({ error: { code: "VOLUME_PURGE_FAILED", message } }, 502)
+    }
+    if (outcome !== "deleted") {
       return c.json(
         {
           error: {
             code: "INVALID_STATE",
             message:
-              "Stop the app before deleting a persistent volume from disk",
+              outcome === "live"
+                ? "Stop the app before deleting a persistent volume from disk"
+                : "Another operation is running on this app. Try again once it has finished",
           },
         },
         409
       )
     }
-
-    await deleteAppVolume(db, appId, volumeId)
-    await purgeAppVolumeHostPath(appId, volumeId)
 
     return c.json({ ok: true })
   })

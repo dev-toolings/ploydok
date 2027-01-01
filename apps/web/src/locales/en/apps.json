@@ -293,6 +293,7 @@
     "failed": "Failed",
     "pending": "Pending",
     "deleting": "Deleting",
+    "deletionQueued": "Awaiting deletion",
     "restarting": "Restarting",
     "serving": "Serving",
     "created": "Created",

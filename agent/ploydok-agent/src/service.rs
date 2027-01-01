@@ -60,29 +60,30 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
 use ploydok_proto::agent::{
-    agent_server::Agent, exec_frame, restore_chunk, BuildCachePruneRequest,
-    BuildCachePruneResponse, BuildProgress, CleanupInventory, ContainerCreateRequest,
-    ContainerCreateResponse, ContainerLogsRequest, ContainerRemoveRequest, ContainerRemoveResponse,
-    ContainerStartRequest, ContainerStartResponse, ContainerStatsRequest, ContainerStopRequest,
-    ContainerStopResponse, DiskUsageCategory, DiskUsageConsumer, DockerCleanupRequest,
-    DockerCleanupResponse, DockerCleanupSelectedRequest, DockerCleanupSelectedResponse, DumpChunk,
-    DumpRequest, ExecFrame, GetAuditPubkeyRequest, GetAuditPubkeyResponse, HostStatsRequest,
-    HostStatsResponse, ImageBuildRequest, ImageDfRequest, ImageDfResponse, ImagePruneRequest,
-    ImagePruneResponse, ImagePullRequest, ImagePushRequest, ImagePushResponse, ImageRemoveRequest,
-    ImageRemoveResponse, InspectContainerHealthRequest, InspectContainerHealthResponse,
-    ListContainerFilesRequest, ListContainerFilesResponse, ListContainersRequest,
-    ListContainersResponse, ListServiceTasksRequest, ListServiceTasksResponse, LogLine,
-    NetworkConnectRequest, NetworkConnectResponse, NetworkCreateRequest, NetworkCreateResponse,
-    NetworkDisconnectRequest, NetworkDisconnectResponse, NetworkRemoveRequest,
-    NetworkRemoveResponse, PingContainerRequest, PingContainerResponse, PullProgress,
-    ReadContainerFileRequest, ReadContainerFileResponse, RegistryGarbageCollectRequest,
-    RegistryGarbageCollectResponse, RegistryImageDigestRequest, RegistryImageDigestResponse,
-    RestoreChunk, RestoreResult, ServiceCreateRequest, ServiceCreateResponse, ServicePurgeRequest,
-    ServicePurgeResponse, ServiceRemoveRequest, ServiceRemoveResponse, ServiceRollbackRequest,
-    ServiceRollbackResponse, ServiceScaleRequest, ServiceScaleResponse, ServiceUpdateImageRequest,
-    ServiceUpdateImageResponse, SignAuditEntryRequest, SignAuditEntryResponse, StatsFrame,
-    SwarmEnsureSingleNodeRequest, SwarmEnsureSingleNodeResponse, SwarmInfoRequest,
-    SwarmInfoResponse, SwarmServiceSpec, SwarmTaskSnapshot,
+    agent_server::Agent, exec_frame, restore_chunk, AppPurgeRequest, AppPurgeResponse,
+    BuildCachePruneRequest, BuildCachePruneResponse, BuildProgress, CleanupInventory,
+    ContainerCreateRequest, ContainerCreateResponse, ContainerLogsRequest, ContainerRemoveRequest,
+    ContainerRemoveResponse, ContainerStartRequest, ContainerStartResponse, ContainerStatsRequest,
+    ContainerStopRequest, ContainerStopResponse, DiskUsageCategory, DiskUsageConsumer,
+    DockerCleanupRequest, DockerCleanupResponse, DockerCleanupSelectedRequest,
+    DockerCleanupSelectedResponse, DumpChunk, DumpRequest, ExecFrame, GetAuditPubkeyRequest,
+    GetAuditPubkeyResponse, HostStatsRequest, HostStatsResponse, ImageBuildRequest, ImageDfRequest,
+    ImageDfResponse, ImagePruneRequest, ImagePruneResponse, ImagePullRequest, ImagePushRequest,
+    ImagePushResponse, ImageRemoveRequest, ImageRemoveResponse, InspectContainerHealthRequest,
+    InspectContainerHealthResponse, ListContainerFilesRequest, ListContainerFilesResponse,
+    ListContainersRequest, ListContainersResponse, ListServiceTasksRequest,
+    ListServiceTasksResponse, LogLine, NetworkConnectRequest, NetworkConnectResponse,
+    NetworkCreateRequest, NetworkCreateResponse, NetworkDisconnectRequest,
+    NetworkDisconnectResponse, NetworkRemoveRequest, NetworkRemoveResponse, PingContainerRequest,
+    PingContainerResponse, PullProgress, ReadContainerFileRequest, ReadContainerFileResponse,
+    RegistryGarbageCollectRequest, RegistryGarbageCollectResponse, RegistryImageDigestRequest,
+    RegistryImageDigestResponse, RestoreChunk, RestoreResult, ServiceCreateRequest,
+    ServiceCreateResponse, ServicePurgeRequest, ServicePurgeResponse, ServiceRemoveRequest,
+    ServiceRemoveResponse, ServiceRollbackRequest, ServiceRollbackResponse, ServiceScaleRequest,
+    ServiceScaleResponse, ServiceUpdateImageRequest, ServiceUpdateImageResponse,
+    SignAuditEntryRequest, SignAuditEntryResponse, StatsFrame, SwarmEnsureSingleNodeRequest,
+    SwarmEnsureSingleNodeResponse, SwarmInfoRequest, SwarmInfoResponse, SwarmServiceSpec,
+    SwarmTaskSnapshot,
 };
 
 use crate::audit::{audit, audit_with_client, client_identity_from_request};
@@ -3000,6 +3001,22 @@ impl Agent for AgentService {
         Ok(Response::new(ServicePurgeResponse {
             removed_images: result?,
         }))
+    }
+
+    async fn app_purge(
+        &self,
+        request: Request<AppPurgeRequest>,
+    ) -> Result<Response<AppPurgeResponse>, Status> {
+        let req = request.into_inner();
+        let targets = self.validator.resolve_app_purge(&req).map_err(|e| *e)?;
+        let result = purge::run_app(&self.docker, &targets).await;
+        audit(
+            "app_purge",
+            &req.app_id,
+            result.as_ref().map(|_| ()).map_err(|e| e.message()),
+        );
+        result?;
+        Ok(Response::new(AppPurgeResponse {}))
     }
 
     async fn list_service_tasks(

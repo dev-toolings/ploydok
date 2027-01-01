@@ -11,8 +11,10 @@
  *  2. Delete app registry manifests and local images. Scheduled GC reclaims blobs.
  *  3. Remove the Caddy routes of the app, aliases included.
  *  4. Delete on-disk build workspaces (~/.ploydok-dev/builds/<appId>/), then
- *     volumes and static files, unless the workloads were left running.
+ *     volumes and static files, unless the workloads were left running. The
+ *     app stays when its volumes could not be erased, so a retry finishes.
  *  5. Delete the `apps` row: `builds`, `domains`, `env_vars` cascade via FK.
+ *  6. Remove the project networks when this was their last consumer.
  *
  * Triggered by job `app.delete.requested`. Each option flag mirrors the
  * Coolify API (`delete_volumes`, `docker_cleanup`, `delete_configurations`,
@@ -22,7 +24,7 @@ import path from "node:path"
 import { rm } from "node:fs/promises"
 import { and, eq, inArray, ne } from "drizzle-orm"
 import { z } from "zod"
-import { app_delete_jobs, apps, builds, preview_deployments } from "@ploydok/db"
+import { app_delete_jobs, apps, builds, preview_deployments, projects } from "@ploydok/db"
 import type { Db } from "@ploydok/db"
 import { claimAppForDeletion } from "../app-deploy-lock"
 import { claimQueuedRow } from "../queue-claim"
@@ -114,29 +116,39 @@ export function failedDeleteSteps(result: DeleteAppResult): string[] {
     .map(([name]) => name)
 }
 
+function stepNotes(result: DeleteAppResult): string {
+  return Object.entries(result.steps)
+    .flatMap(([name, step]) => {
+      if (step.error) return [`[${name}] ${step.error}`]
+      return "kept" in step ? [`[${name}] kept: the workloads were left running`] : []
+    })
+    .join("; ")
+}
+
 /** Erase the app's persistent files. Irreversible, so it runs last. */
-export async function purgeAppStorage(
-  appId: string
-): Promise<Pick<DeleteAppResult["steps"], "staticArtifacts" | "appVolumes">> {
+export async function purgeAppStorage(app: {
+  id: string
+  slug: string
+}): Promise<Pick<DeleteAppResult["steps"], "staticArtifacts" | "appVolumes">> {
   const steps: Pick<
     DeleteAppResult["steps"],
     "staticArtifacts" | "appVolumes"
   > = { staticArtifacts: { ok: true }, appVolumes: { ok: true } }
   try {
-    await rm(path.dirname(staticRootForApp(appId)), {
+    await rm(path.dirname(staticRootForApp(app.id)), {
       recursive: true,
       force: true,
     })
   } catch (err) {
     steps.staticArtifacts = { ok: false, error: errToString(err) }
-    log.warn({ appId, err }, "static artifacts cleanup failed (continuing)")
+    log.warn({ appId: app.id, err }, "static artifacts cleanup failed (continuing)")
   }
 
   try {
-    await purgeAppVolumeRoot(appId)
+    await purgeAppVolumeRoot(app)
   } catch (err) {
     steps.appVolumes = { ok: false, error: errToString(err) }
-    log.warn({ appId, err }, "app-volumes cleanup failed (continuing)")
+    log.error({ appId: app.id, err }, "app volumes could not be erased")
   }
   return steps
 }
@@ -270,7 +282,7 @@ export async function removeAppRuntime(
       await stopSwarmApp(appId, db)
       const { stopApp } = await import("../runner.js")
       await stopApp(appId, db, { strict: true })
-      // Stopping replaced the status that keeps deployments out.
+      // An operation may have taken the lease while the workloads stopped.
       await claim()
       await assertWorkloadsGone(db, appId)
     } catch (err) {
@@ -351,9 +363,40 @@ export async function removeAppRuntime(
     result.steps.staticArtifacts = { ok: true, kept: true }
     result.steps.appVolumes = { ok: true, kept: true }
   } else if (!keepStorage) {
-    Object.assign(result.steps, await purgeAppStorage(appId))
+    const [app] = await db
+      .select({ slug: apps.slug })
+      .from(apps)
+      .where(eq(apps.id, appId))
+      .limit(1)
+    if (app) Object.assign(result.steps, await purgeAppStorage({ id: appId, slug: app.slug }))
   }
   return result
+}
+
+/**
+ * Delete the app row. Returns its project when nothing uses the project networks
+ * anymore. Apps are deleted in parallel: without the lock on the project, the
+ * last two would each see the other one and leave the networks behind.
+ */
+export async function deleteAppRow(db: Db, appId: string): Promise<string | null> {
+  return db.transaction(async (tx) => {
+    const [app] = await tx
+      .select({ project_id: apps.project_id })
+      .from(apps)
+      .where(eq(apps.id, appId))
+      .limit(1)
+    if (app)
+      await tx
+        .select({ id: projects.id })
+        .from(projects)
+        .where(eq(projects.id, app.project_id))
+        .for("update")
+    await tx.delete(apps).where(eq(apps.id, appId))
+    if (!app) return null
+    return (await projectHasRemainingNetworkConsumers(tx, app.project_id, appId))
+      ? null
+      : app.project_id
+  })
 }
 
 /**
@@ -452,34 +495,14 @@ export async function handleDeleteApp(
     }
     const result = await removeAppRuntime(db, { ...opts, appId })
 
-    // 4b. Remove both project networks after the last consumer leaves.
-    //
-    // Before deleting the `apps` row we check whether this is the last runtime
-    // consumer of its project. Runtime endpoints also guard overlay removal.
-    // Overlay failures are retried by periodic ingress reconciliation.
-    try {
-      const [appRow] = await db
-        .select({ project_id: apps.project_id })
-        .from(apps)
-        .where(eq(apps.id, appId))
-        .limit(1)
-
-      if (appRow) {
-        const hasRemainingConsumers = await projectHasRemainingNetworkConsumers(
-          db,
-          appRow.project_id,
-          appId
-        )
-
-        if (!hasRemainingConsumers) {
-          await removeProjectNetworks(getSharedAgent(), db, appRow.project_id)
-        }
-      }
-    } catch (err) {
-      log.warn({ appId, err }, "project-network cleanup check failed (non-fatal)")
+    // Without the app row, nothing would lead back to the remaining data.
+    if (!result.steps.appVolumes.ok) {
+      result.steps.dbCascade = { ok: false, error: "app kept: its volumes were not erased" }
+      await finalize("failed", stepNotes(result))
+      return result
     }
 
-    // 4c. While the app row still says what was published at Cloudflare.
+    // 4b. While the app row still says what was published at Cloudflare.
     try {
       const leftovers = await removeAppFromCloudflare(db, appId)
       if (leftovers.length)
@@ -495,11 +518,23 @@ export async function handleDeleteApp(
 
     // 5. DB cascade: deleting the apps row removes builds/env_vars/domains
     //    via the existing FK constraints (onDelete: 'cascade').
+    let unusedProjectId: string | null = null
     try {
-      await db.delete(apps).where(eq(apps.id, appId))
+      unusedProjectId = await deleteAppRow(db, appId)
     } catch (err) {
       result.steps.dbCascade = { ok: false, error: errToString(err) }
       log.error({ appId, err }, "db cascade delete failed")
+    }
+
+    // 6. Both project networks, once their last consumer is gone. Runtime
+    //    endpoints also guard overlay removal, and periodic ingress
+    //    reconciliation retries overlay failures.
+    if (unusedProjectId) {
+      try {
+        await removeProjectNetworks(getSharedAgent(), db, unusedProjectId)
+      } catch (err) {
+        log.warn({ appId, err }, "project-network cleanup failed (non-fatal)")
+      }
     }
 
     log.info({ appId, result }, "delete-app cascade finished")
@@ -507,12 +542,7 @@ export async function handleDeleteApp(
     // The app is deleted once its row is gone: leftover cleanup steps are
     // warnings recorded on the job, not a failed deletion.
     const finalStatus = result.steps.dbCascade.ok ? "succeeded" : "failed"
-    const notes = Object.entries(result.steps).flatMap(([name, step]) => {
-      if (step.error) return [`[${name}] ${step.error}`]
-      return "kept" in step ? [`[${name}] kept: the workloads were left running`] : []
-    })
-
-    await finalize(finalStatus, notes.join("; "))
+    await finalize(finalStatus, stepNotes(result))
     return result
   } catch (err) {
     await finalize("failed", errToString(err))

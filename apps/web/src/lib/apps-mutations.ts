@@ -434,7 +434,9 @@ export function markAppDeletingInListCaches(
   qc.setQueriesData<unknown>({ queryKey: ["apps"] }, (current: unknown) => {
     if (!isAppListCache(current)) return current
     return current.map((app) =>
-      app.id === appId ? { ...app, status: "deleting" } : app
+      app.id === appId
+        ? { ...app, status: "deleting", deletionQueued: true }
+        : app
     )
   })
 }
