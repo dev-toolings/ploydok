@@ -12,10 +12,10 @@ import postgres from "postgres"
 
 const ROOT = process.cwd()
 const ENV_FILE = join(ROOT, "apps/api/.env.local")
-const API_SRC = join(ROOT, "apps/api/src")
+const API_TESTS = join(ROOT, "apps/api/tests")
 const TEST_DB_NAME = "ploydok_test"
 const TEST_REDIS_DB = "15"
-// Also matches suites that import TEST_PG_URL from test/db-helpers.
+// Also matches suites that import TEST_PG_URL from tests/helpers/db-helpers.
 const MARKER = "TEST_PG_URL"
 
 function fail(message: string): never {
@@ -102,13 +102,13 @@ async function main(): Promise<void> {
   await ensureTestDatabase(withDatabase(databaseUrl, "postgres"))
 
   const suites: string[] = []
-  await collectSuites(API_SRC, suites)
+  await collectSuites(API_TESTS, suites)
   suites.sort()
-  if (suites.length === 0) fail(`no suite reads ${MARKER} under apps/api/src`)
+  if (suites.length === 0) fail(`no suite reads ${MARKER} under apps/api/tests`)
 
   const failed: string[] = []
   for (const suite of suites) {
-    const name = relative(API_SRC, suite)
+    const name = relative(API_TESTS, suite)
     console.log(`\n[test-pg] ${name}`)
     const proc = Bun.spawn(["bun", "test", suite], {
       cwd: join(ROOT, "apps/api"),

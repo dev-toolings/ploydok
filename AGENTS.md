@@ -48,6 +48,7 @@ git clone --depth 1 https://github.com/coollabsio/coolify.git /tmp/coolify
   - unit/light integration tests live in `apps/web/src/tests`
   - Playwright e2e tests live in `apps/web/e2e`
   - Follow the [browser use case guide](.usecase-e2e/README.md) when writing or running scenarios in `.usecase-e2e/`.
+- API tests live in `apps/api/tests`, mirroring `apps/api/src`. Helpers live in `apps/api/tests/helpers`.
 
 ## Search And Read Workflow
 
@@ -199,6 +200,9 @@ The perceived wait ends when the next page paints, not when the request resolves
 - Common web commands:
   - `bun test apps/web/src/tests/`
   - `bunx tsc -p apps/web/tsconfig.json --noEmit`
+- Common API commands:
+  - `bun run test` from `apps/api` (runs `apps/api/tests`, one file per process)
+  - `bunx tsc -p apps/api/tsconfig.json --noEmit`
 - Monorepo/root commands may exist, but do not run broad expensive suites unless the task warrants it.
 - Before any push or PR-style completion, the relevant Definition of Done must be satisfied with real validation, not just inspection.
 

@@ -47,6 +47,7 @@ COPY packages ./packages
 # 0600 source file would be unreadable by the non-root runtime user.
 RUN rm -rf packages/ui \
  && find apps packages -type f -name '*.test.ts' -delete \
+ && rm -rf apps/api/tests \
  && chmod -R a+rX /app
 
 FROM moby/buildkit:v0.35.2-rootless AS buildkit
