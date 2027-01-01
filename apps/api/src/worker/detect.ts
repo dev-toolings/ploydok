@@ -16,7 +16,7 @@ import { FatalDeployError } from "./errors"
 // ---------------------------------------------------------------------------
 
 export type DetectedMethod = {
-  method: "docker" | "nixpacks" | "static" | "compose"
+  method: "docker" | "nixpacks" | "railpack" | "static" | "compose"
   dockerfilePath?: string
 }
 
@@ -34,7 +34,7 @@ export interface DetectOptions {
   /** Sub-directory within the workspace to look in. Default: '.'. */
   rootDir?: string
   /** Force a build method (skip auto-detection). */
-  override?: "docker" | "nixpacks" | "static" | "compose" | "auto"
+  override?: "docker" | "nixpacks" | "railpack" | "static" | "compose" | "auto"
   /** Dockerfile path relative to rootDir. Default: 'Dockerfile'. */
   dockerfilePath?: string
   /** A saved framework selection is an explicit ambiguity decision. */
@@ -53,15 +53,16 @@ export interface DetectOptions {
  * Detect whether the project should be built with Docker or Nixpacks.
  *
  * Priority:
- *  1. Explicit `override` (docker | nixpacks | static).
+ *  1. Explicit `override` (docker | nixpacks | railpack | static).
  *  2. Dockerfile present at `<rootDir>/<dockerfilePath>` → docker (most explicit
  *     dev signal: "I took control, build exactly this").
  *  3. Shared framework classification (Compose, static, or Nixpacks). A saved
  *     preset resolves an ambiguous classification; legacy deployments may
  *     retain the old Nixpacks recommendation with an explicit warning.
  *
- * Railpack is deliberately not auto-detected: its current CLI needs a local
- * Docker daemon, which is absent from the production API container.
+ * Railpack is deliberately not auto-detected: it stays an explicit choice.
+ * The prepare step writes a plan; BuildKit then builds it with the Railpack
+ * frontend, so the production API container does not need a Docker daemon.
  */
 export async function detectBuildMethod(
   opts: DetectOptions
@@ -79,6 +80,9 @@ export async function detectBuildMethod(
   }
   if (opts.override === "nixpacks") {
     return { method: "nixpacks" }
+  }
+  if (opts.override === "railpack") {
+    return { method: "railpack" }
   }
   if (opts.override === "static") {
     return { method: "static" }

@@ -47,6 +47,7 @@ import {
 } from "./build-static"
 import { getSharedAgent, getSharedCaddy } from "../../debug/singletons"
 import { githubCloneUrl } from "../../github/urls"
+import { assertGitLabProjectSelection } from "../../gitlab/connection"
 import { reportPreviewOnPullRequest } from "../preview-comment"
 import { env } from "../../env"
 import { resolveFrameworkPresetConfig } from "../../services/framework-preset"
@@ -57,6 +58,7 @@ import { buildImage } from "../buildkit"
 import { cloneRepo, cleanupWorkspace } from "../git"
 import { workerLog } from "../logger"
 import { nixpacksBuild } from "../nixpacks"
+import { railpackPrepare } from "../railpack"
 import { ensureProjectNetwork, networksForApp } from "../../services/projects"
 import { isNotFound, toAgentError } from "../../agent"
 import { isSymfonyFlexWorkspace } from "./symfony-detect"
@@ -85,6 +87,9 @@ interface AppForPreview {
   repo_full_name: string | null
   branch: string | null
   github_installation_id: string | null
+  gitlab_project_id: number | null
+  git_provider_installation_id: string | null
+  gitlab_credential_user_id: string | null
   root_dir: string | null
   dockerfile_path: string | null
   nixpacks_config_path: string | null
@@ -159,6 +164,9 @@ async function getAppForPreview(db: Db, appId: string): Promise<AppForPreview> {
       repo_full_name: apps.repo_full_name,
       branch: apps.branch,
       github_installation_id: apps.github_installation_id,
+      gitlab_project_id: apps.gitlab_project_id,
+      git_provider_installation_id: apps.git_provider_installation_id,
+      gitlab_credential_user_id: apps.gitlab_credential_user_id,
       root_dir: apps.root_dir,
       dockerfile_path: apps.dockerfile_path,
       nixpacks_config_path: apps.nixpacks_config_path,
@@ -219,12 +227,57 @@ async function resolveInstallationAccessForPreview(
   return getInstallationAccess(String(match.id))
 }
 
+async function resolvePreviewCloneUrl(
+  db: Db,
+  app: AppForPreview
+): Promise<string> {
+  if (!app.repo_full_name) {
+    throw new Error(`App ${app.id} has no repo_full_name`)
+  }
+  if (app.git_provider === "github") {
+    const { token, urls } = await resolveInstallationAccessForPreview(app)
+    return githubCloneUrl(urls, app.repo_full_name, token)
+  }
+  if (app.git_provider === "gitlab") {
+    if (
+      !app.gitlab_credential_user_id ||
+      !app.gitlab_project_id ||
+      !app.branch ||
+      app.git_provider_installation_id !==
+        `gitlab:user:${app.gitlab_credential_user_id}`
+    ) {
+      throw new FatalDeployError(
+        `App ${app.id} has no exact GitLab credential/project binding; reselect the repository`
+      )
+    }
+    const connection = await assertGitLabProjectSelection(db, {
+      credentialUserId: app.gitlab_credential_user_id,
+      projectId: app.gitlab_project_id,
+      fullName: app.repo_full_name,
+      branch: app.branch,
+    })
+    return connection.provider.cloneUrlWithToken(
+      app.repo_full_name,
+      connection.accessToken,
+      connection.project.cloneUrl
+    )
+  }
+  throw new FatalDeployError(
+    `Preview deployments support GitHub and GitLab app sources only`
+  )
+}
+
 async function checkoutPreviewHead(
   workspacePath: string,
-  headSha: string
+  headSha: string,
+  gitlabMrIid?: number
 ): Promise<string> {
+  const fetchTarget =
+    gitlabMrIid != null
+      ? `refs/merge-requests/${gitlabMrIid}/head`
+      : headSha
   const fetchProc = Bun.spawn(
-    ["git", "-C", workspacePath, "fetch", "--depth", "1", "origin", headSha],
+    ["git", "-C", workspacePath, "fetch", "--depth", "1", "origin", fetchTarget],
     { stdout: "pipe", stderr: "pipe" }
   )
   const fetchCode = await fetchProc.exited
@@ -300,10 +353,10 @@ async function classifyWorkspaceStack(params: {
 }
 
 function defaultRuntimePortForStack(
-  method: "docker" | "nixpacks" | "static",
+  method: "docker" | "nixpacks" | "railpack" | "static" | "compose",
   classification: StackClassification
 ): number | null {
-  if (method !== "nixpacks") return null
+  if (method !== "nixpacks" && method !== "railpack") return null
   return frameworkGuardrailDefaults(classification).defaults.runtimePort ?? null
 }
 
@@ -553,17 +606,16 @@ export async function handlePreviewDeploy(
     throw new Error(`Preview deployment ${previewId} has no domain`)
   }
   const previewDomain = preview.domain
-  if (app.git_provider !== "github") {
+  if (app.git_provider !== "github" && app.git_provider !== "gitlab") {
     throw new Error(
-      "Preview deployments currently support GitHub app sources only"
+      "Preview deployments support GitHub and GitLab app sources only"
     )
   }
   if (!app.repo_full_name || !app.branch) {
     throw new Error(`App ${appId} is missing repo_full_name or branch`)
   }
-  // Railpack is refused inside the try below so the preview ends `failed`.
   const buildMethodRefusal = previewBuildMethodRefusal(app.build_method)
-  if (buildMethodRefusal && app.build_method !== "railpack") {
+  if (buildMethodRefusal) {
     throw new Error(buildMethodRefusal)
   }
 
@@ -616,7 +668,6 @@ export async function handlePreviewDeploy(
   }
 
   try {
-    if (buildMethodRefusal) throw new Error(buildMethodRefusal)
     log.info({ appId, prNumber, headSha }, "starting preview deploy")
     await updatePreviewDeployment(db, previewId, {
       head_sha: headSha,
@@ -624,9 +675,8 @@ export async function handlePreviewDeploy(
     })
 
     await reportPreviewOnPullRequest(db, { appId, prNumber, state: "building" })
-    const { token, urls } = await resolveInstallationAccessForPreview(app)
     const cloneResult = await cloneRepo({
-      repoCloneUrl: githubCloneUrl(urls, app.repo_full_name, token),
+      repoCloneUrl: await resolvePreviewCloneUrl(db, app),
       buildDir: env.PLOYDOK_BUILD_DIR,
       appId,
       buildId: workspaceBuildId,
@@ -634,7 +684,11 @@ export async function handlePreviewDeploy(
     })
     workspacePath = cloneResult.workspacePath
 
-    const resolvedHeadSha = await checkoutPreviewHead(workspacePath, headSha)
+    const resolvedHeadSha = await checkoutPreviewHead(
+      workspacePath,
+      headSha,
+      app.git_provider === "gitlab" ? prNumber : undefined
+    )
     const selectedPreset = getFrameworkPreset(app.framework_preset)
     if (app.framework_preset != null && !selectedPreset) {
       throw new FatalDeployError(
@@ -696,11 +750,13 @@ export async function handlePreviewDeploy(
         ? "docker"
         : buildMethod === "nixpacks"
           ? "nixpacks"
-          : buildMethod === "static"
-            ? "static"
-            : buildMethod === "compose"
-              ? "compose"
-              : "auto"
+          : buildMethod === "railpack"
+            ? "railpack"
+            : buildMethod === "static"
+              ? "static"
+              : buildMethod === "compose"
+                ? "compose"
+                : "auto"
 
     const detected = await detectBuildMethod({
       workspacePath,
@@ -847,6 +903,38 @@ export async function handlePreviewDeploy(
         signal: publicationSignal(),
         onLog,
       })
+    } else if (detected.method === "railpack") {
+      const railpackCache = path.join(
+        env.PLOYDOK_BUILD_DIR,
+        app.id,
+        ".railpack-cache"
+      )
+      const prepared = await railpackPrepare({
+        workspacePath,
+        cacheDir: railpackCache,
+        ...(app.root_dir ? { rootDir: app.root_dir } : {}),
+        ...(installCommand ? { installCmd: installCommand } : {}),
+        ...(buildCommand ? { buildCmd: buildCommand } : {}),
+        ...(inferredStartCommand ? { startCmd: inferredStartCommand } : {}),
+        ...(Object.keys(buildEnv).length > 0 ? { buildEnv } : {}),
+        onLog,
+      })
+      try {
+        await fence(PUBLICATION_LEASE_MS)
+        await buildImage({
+          contextDir: prepared.contextDir,
+          dockerfile: prepared.planFile,
+          imageRef: pushRef,
+          railpackFrontend: prepared.frontend,
+          cacheKey: resourceId,
+          secretsHash: prepared.secretsHash,
+          buildSecrets: buildEnv,
+          signal: publicationSignal(),
+          onLog,
+        })
+      } finally {
+        await rm(prepared.planDir, { recursive: true, force: true })
+      }
     } else {
       const nixpacksCache = path.join(
         env.PLOYDOK_BUILD_DIR,

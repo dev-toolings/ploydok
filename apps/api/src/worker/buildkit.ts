@@ -42,6 +42,15 @@ export interface BuildImageOptions {
   onLog?: (line: string) => void;
   /** Cancels the active buildctl process on deploy cancellation/lease loss. */
   signal?: AbortSignal;
+  /**
+   * When set, BuildKit uses this Railpack frontend image instead of
+   * dockerfile.v0. `dockerfile` is then the railpack-plan.json path.
+   */
+  railpackFrontend?: string;
+  /** Railpack cache-key forwarded to the frontend. */
+  cacheKey?: string;
+  /** Hash of build secrets, used by the Railpack frontend to bust layers. */
+  secretsHash?: string;
 }
 
 export interface BuildImageResult {
@@ -155,13 +164,19 @@ export async function buildImage(
   const builder = buildxBuilderName(addr);
   if (addr.startsWith("tcp://")) await waitForBuildKitWorker(addr, opts);
 
-  const declaredArgs = await readDockerfileArgs(opts.dockerfile);
+  const declaredArgs = opts.railpackFrontend
+    ? []
+    : await readDockerfileArgs(opts.dockerfile);
   const buildArgs: Record<string, string> = {};
   for (const { name } of declaredArgs) {
     const value = opts.buildSecrets?.[name];
     if (value !== undefined) buildArgs[name] = value;
   }
   Object.assign(buildArgs, opts.buildArgs);
+  if (opts.railpackFrontend) {
+    if (opts.cacheKey) buildArgs["cache-key"] = opts.cacheKey;
+    if (opts.secretsHash) buildArgs["secrets-hash"] = opts.secretsHash;
+  }
   const missingArgs = requiredDockerfileArgs(declaredArgs).filter(
     (name) => !buildArgs[name]
   );
@@ -199,6 +214,9 @@ export async function buildImage(
         "build",
         "--builder",
         builder,
+        ...(opts.railpackFrontend
+          ? ["--build-arg", `BUILDKIT_SYNTAX=${opts.railpackFrontend}`]
+          : []),
         "--file",
         opts.dockerfile,
         "--tag",
@@ -214,7 +232,10 @@ export async function buildImage(
         addr,
         "build",
         "--frontend",
-        "dockerfile.v0",
+        opts.railpackFrontend ? "gateway.v0" : "dockerfile.v0",
+        ...(opts.railpackFrontend
+          ? ["--opt", `source=${opts.railpackFrontend}`]
+          : []),
         "--opt",
         `filename=${dockerfileName}`,
         "--local",

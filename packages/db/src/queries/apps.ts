@@ -2,7 +2,7 @@
 //
 // App CRUD queries — thin wrappers over Drizzle to keep routes clean.
 //
-import { and, desc, eq, getTableColumns, isNotNull, sql } from "drizzle-orm"
+import { and, desc, eq, getTableColumns, isNotNull, or, sql } from "drizzle-orm"
 import {
   app_delete_jobs,
   apps,
@@ -90,6 +90,28 @@ export async function listGitHubAppsByRepo(
       and(
         eq(apps.git_provider, "github"),
         eq(apps.repo_full_name, repoFullName)
+      )
+    )
+}
+
+/** Every GitLab app deployed from this repository. */
+export async function listGitLabAppsByRepo(
+  db: Db,
+  repoFullName: string,
+  projectId?: number
+): Promise<AppRow[]> {
+  return db
+    .select()
+    .from(apps)
+    .where(
+      and(
+        eq(apps.git_provider, "gitlab"),
+        projectId != null
+          ? or(
+              eq(apps.repo_full_name, repoFullName),
+              eq(apps.gitlab_project_id, projectId)
+            )
+          : eq(apps.repo_full_name, repoFullName)
       )
     )
 }

@@ -405,4 +405,35 @@ describe("buildImage", () => {
     expect(dockerConfig).toStartWith(path.join(os.tmpdir(), "ploydok-docker-config-"));
     expect(existsSync(dockerConfig!)).toBe(false);
   });
+
+  it("builds a Railpack plan with the gateway frontend instead of dockerfile.v0", async () => {
+    spawnSpy = spyOn(Bun, "spawn").mockImplementation(((cmd: string[]) => {
+      const index = cmd.indexOf("--metadata-file");
+      if (index >= 0) {
+        writeFileSync(cmd[index + 1]!, JSON.stringify({
+          "containerimage.digest": "sha256:" + "b".repeat(64),
+        }));
+      }
+      return fakeBunProcess({});
+    }) as unknown as typeof Bun.spawn);
+
+    const { buildImage } = await import("../../src/worker/buildkit");
+    await buildImage({
+      contextDir: tmpDir,
+      dockerfile: path.join(tmpDir, "railpack-plan.json"),
+      imageRef: "127.0.0.1:5000/app-railpack:sha",
+      railpackFrontend: "ghcr.io/railwayapp/railpack-frontend:v0.46.2",
+      cacheKey: "app-1",
+      secretsHash: "abc",
+    });
+
+    const spawnMock = spawnSpy as unknown as { mock: { calls: Array<[string[]]> } };
+    const cmd = spawnMock.mock.calls[0]![0];
+    expect(cmd).toContain("gateway.v0");
+    expect(cmd).toContain("source=ghcr.io/railwayapp/railpack-frontend:v0.46.2");
+    expect(cmd).toContain("filename=railpack-plan.json");
+    expect(cmd).toContain("build-arg:cache-key=app-1");
+    expect(cmd).toContain("build-arg:secrets-hash=abc");
+    expect(cmd).not.toContain("dockerfile.v0");
+  });
 });

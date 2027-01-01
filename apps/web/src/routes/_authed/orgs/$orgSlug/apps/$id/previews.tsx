@@ -94,7 +94,9 @@ function PreviewsPage() {
         <PreviewSettings
           key={`${app.previewEnabled}-${app.previewWildcard ?? ""}-${app.previewTtlDays}`}
           appId={appId}
-          isGitHub={app.gitProvider === "github"}
+          gitPreviews={
+            app.gitProvider === "github" || app.gitProvider === "gitlab"
+          }
           buildUnsupported={PREVIEW_UNSUPPORTED_BUILD_METHODS.has(
             app.buildMethod ?? ""
           )}
@@ -203,7 +205,7 @@ const PREVIEW_DOMAIN_PATTERN =
 
 // Mirror of apps/api/src/worker/preview-build-methods.ts. The API stays the
 // authority: it answers PREVIEWS_UNSUPPORTED_BUILD_METHOD for anything else.
-const PREVIEW_UNSUPPORTED_BUILD_METHODS = new Set(["compose", "railpack"])
+const PREVIEW_UNSUPPORTED_BUILD_METHODS = new Set(["compose"])
 
 const PREVIEW_ERROR_KEYS = {
   PREVIEW_DOMAIN_CONFLICT: "previews.settings.domainTaken",
@@ -212,7 +214,7 @@ const PREVIEW_ERROR_KEYS = {
 
 function PreviewSettings({
   appId,
-  isGitHub,
+  gitPreviews,
   buildUnsupported,
   enabled,
   wildcard,
@@ -221,7 +223,7 @@ function PreviewSettings({
   canManage,
 }: {
   appId: string
-  isGitHub: boolean
+  gitPreviews: boolean
   buildUnsupported: boolean
   enabled: boolean
   wildcard: string
@@ -305,7 +307,7 @@ function PreviewSettings({
                 id={`${ids}-on-hint`}
                 className="text-xs text-muted-foreground"
               >
-                {!isGitHub
+                {!gitPreviews
                   ? t("previews.settings.githubOnly")
                   : buildUnsupported
                     ? t("previews.settings.buildUnsupported")
@@ -319,7 +321,7 @@ function PreviewSettings({
               // Still lets an app that became unsupported switch previews off.
               disabled={
                 !canManage ||
-                !isGitHub ||
+                !gitPreviews ||
                 (buildUnsupported && !on) ||
                 save.isPending
               }
@@ -339,7 +341,7 @@ function PreviewSettings({
                 placeholder={fallbackDomain}
                 value={domain}
                 onChange={(event) => setDomain(event.target.value)}
-                disabled={!canManage || !isGitHub || save.isPending}
+                disabled={!canManage || !gitPreviews || save.isPending}
                 aria-invalid={domainInvalid}
                 aria-describedby={`${ids}-domain-hint`}
               />
@@ -369,7 +371,7 @@ function PreviewSettings({
                 max={30}
                 value={days}
                 onChange={(event) => setDays(event.target.value)}
-                disabled={!canManage || !isGitHub || save.isPending}
+                disabled={!canManage || !gitPreviews || save.isPending}
                 aria-invalid={daysInvalid}
                 aria-describedby={`${ids}-days-hint`}
               />
@@ -391,7 +393,7 @@ function PreviewSettings({
               type="submit"
               size="sm"
               loading={save.isPending}
-              disabled={!isGitHub || !dirty || domainInvalid || daysInvalid}
+              disabled={!gitPreviews || !dirty || domainInvalid || daysInvalid}
             >
               {t("previews.settings.save")}
             </Button>

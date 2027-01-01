@@ -271,7 +271,7 @@
     "applicationId": "Application ID (client_id)",
     "secret": "Secret (client_secret)",
     "webhookSecret": "Webhook secret (X-Gitlab-Token)",
-    "webhookHint": "Shared secret you will paste into each project GitLab webhook.",
+    "webhookHint": "Shared secret you will paste into each project GitLab webhook. Enable Push events, and Merge request events if you want previews.",
     "howTo": "How do I create the OAuth app on GitLab?",
     "openPrefs": "GitLab → Preferences → Applications",
     "orInstance": "(or",

@@ -1788,7 +1788,7 @@ describe.skipIf(skip)("PATCH /apps/:id", () => {
     expect(body.app.branch).toBe("main") // unchanged
   })
 
-  it("rejects Railpack while agent-only production support is planned", async () => {
+  it("accepts Railpack now that the prepare and BuildKit path is wired", async () => {
     const { id: appId } = await createTestApp(db, {
       userId,
       projectId,
@@ -1802,7 +1802,9 @@ describe.skipIf(skip)("PATCH /apps/:id", () => {
       body: JSON.stringify({ buildMethod: "railpack" }),
     })
 
-    expect(res.status).toBe(400)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { app: { buildMethod: string } }
+    expect(body.app.buildMethod).toBe("railpack")
   })
 
   it("rejects dockerfilePath traversal on patch", async () => {

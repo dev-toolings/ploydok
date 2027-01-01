@@ -183,6 +183,7 @@ function buildFields(
     { value: "auto", label: t("create.auto") },
     { value: "dockerfile", label: t("create.dockerfile") },
     { value: "nixpacks", label: t("create.nixpacks") },
+    { value: "railpack", label: t("create.railpack") },
     { value: "static", label: t("create.staticSite") },
     { value: "compose", label: t("create.compose") },
   ]
@@ -268,6 +269,24 @@ function buildFields(
       mono: true,
     },
   ]
+  if (buildMethod === "railpack") {
+    return [
+      ...base,
+      {
+        key: "nodeVersion",
+        label: t("build.nodeVersion"),
+        placeholder: placeholders.nodeVersion,
+        mono: true,
+      },
+      ...commands,
+      {
+        key: "startCommand",
+        label: t("create.startCommand"),
+        placeholder: placeholders.startCommand,
+        mono: true,
+      },
+    ]
+  }
   return [
     ...base,
     ...(buildMethod === "nixpacks" ? [] : dockerfile),
