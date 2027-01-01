@@ -141,12 +141,22 @@ function readSetupToken(
 }
 
 // Les routes /auth/setup/* sont exemptées du double-submit CSRF (aucune session
-// active au first boot). Tant que le token venait du corps, un POST cross-site
-// ne pouvait pas le deviner ; porté par un cookie, il partirait tout seul. Un
-// navigateur ne peut pas supprimer Origin, donc son absence = appel serveur.
-function setupOriginTrusted(req: Request): boolean {
+// active au first boot). Un navigateur ne peut pas supprimer Origin sur un POST
+// cross-site. En prod, Origin doit donc être présent et égal à WEB_ORIGIN.
+// Hors prod, l'absence d'Origin reste un appel serveur (tests, curl).
+export function setupOriginTrusted(req: Request): boolean {
   const origin = req.headers.get("origin")
-  return origin === null || origin === env.WEB_ORIGIN
+  if (origin === env.WEB_ORIGIN) return true
+  if (origin === null) return env.NODE_ENV !== "prod"
+  return false
+}
+
+function rejectUntrustedSetupOrigin(c: Context): Response | null {
+  if (setupOriginTrusted(c.req.raw)) return null
+  return c.json(
+    { error: { code: "ORIGIN_NOT_ALLOWED", message: "Origin rejected" } },
+    403
+  )
 }
 
 function clearSetupSessionCookie(headers: Headers): void {
@@ -313,6 +323,9 @@ export function createAuthRouter(db: Db): Hono {
   // une page tierce de faire émettre le cookie à la place du wizard.
   // -------------------------------------------------------------------------
   auth.post("/auth/setup/session", async (c) => {
+    const originRejected = rejectUntrustedSetupOrigin(c)
+    if (originRejected) return originRejected
+
     const existingUser = await db.select({ id: users.id }).from(users).limit(1)
     if (existingUser.length > 0) {
       clearSetupToken()
@@ -338,13 +351,6 @@ export function createAuthRouter(db: Db): Hono {
               "Setup sessions are disabled on this instance — open /setup with the token printed at first boot",
           },
         },
-        403
-      )
-    }
-
-    if (!setupOriginTrusted(c.req.raw)) {
-      return c.json(
-        { error: { code: "ORIGIN_NOT_ALLOWED", message: "Origin rejected" } },
         403
       )
     }
@@ -375,6 +381,9 @@ export function createAuthRouter(db: Db): Hono {
   // login, when the instance has a trusted HTTPS origin.
   // -------------------------------------------------------------------------
   auth.post("/auth/setup/password", async (c) => {
+    const originRejected = rejectUntrustedSetupOrigin(c)
+    if (originRejected) return originRejected
+
     const raw = await c.req.json<unknown>().catch(() => ({}))
 
     const existingUser = await db.select({ id: users.id }).from(users).limit(1)
@@ -409,12 +418,6 @@ export function createAuthRouter(db: Db): Hono {
     const { email, display_name: displayName, password } = parsed.data
 
     const credential = readSetupToken(c.req.raw, parsed.data.token)
-    if (credential.fromCookie && !setupOriginTrusted(c.req.raw)) {
-      return c.json(
-        { error: { code: "ORIGIN_NOT_ALLOWED", message: "Origin rejected" } },
-        403
-      )
-    }
 
     if (
       env.PLOYDOK_SETUP_TOKEN_REQUIRED &&
@@ -524,6 +527,9 @@ export function createAuthRouter(db: Db): Hono {
   // bootstrapped with no usable login method.
   // -------------------------------------------------------------------------
   auth.post("/auth/setup/options", async (c) => {
+    const originRejected = rejectUntrustedSetupOrigin(c)
+    if (originRejected) return originRejected
+
     const body = await c.req
       .json<{ token?: string; email?: string; display_name?: string }>()
       .catch(
@@ -545,12 +551,6 @@ export function createAuthRouter(db: Db): Hono {
     }
 
     const credential = readSetupToken(c.req.raw, body.token)
-    if (credential.fromCookie && !setupOriginTrusted(c.req.raw)) {
-      return c.json(
-        { error: { code: "ORIGIN_NOT_ALLOWED", message: "Origin rejected" } },
-        403
-      )
-    }
 
     if (!validateSetupToken(credential.token)) {
       return c.json(
@@ -609,6 +609,9 @@ export function createAuthRouter(db: Db): Hono {
   // wipes the setup token.
   // -------------------------------------------------------------------------
   auth.post("/auth/setup/verify", async (c) => {
+    const originRejected = rejectUntrustedSetupOrigin(c)
+    if (originRejected) return originRejected
+
     const body = (await c.req.json()) as {
       userId?: string
       credential?: unknown

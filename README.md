@@ -57,7 +57,8 @@ command again: it keeps the secrets already created. If the error says that
 services still run, run `ploydok uninstall --yes` first.
 
 1. Open the HTTPS address ending in `/setup` printed by the installer.
-2. As root, read the single-use code in `/var/lib/ploydok/secrets/setup-token`.
+2. As root, read the single-use code:
+   `sudo cat /var/lib/ploydok/secrets/setup-token`.
    Enter it in the masked field and create the owner account. Keep the code
    out of URLs and logs.
 3. Choose a [deployment source](#first-deployment). For generated application
@@ -795,15 +796,18 @@ the first-boot URL if no administrator exists:
 http://localhost:5173/setup
 ```
 
-That URL needs no token. The first person to submit the form becomes the
-admin, then registration closes. Set `PLOYDOK_SETUP_TOKEN_REQUIRED=1` to lock
-the form behind a one-shot token. In that mode, outside production the page
-asks the API for a setup session and the token is handed over in an `HttpOnly`
-cookie. If the API cannot grant a session, `make check` prints the same
-`/setup` URL. Enter the configured `PLOYDOK_SETUP_TOKEN` in the form.
+That URL needs no token while `NODE_ENV` is not `prod`. The first person to
+submit the form becomes the admin, then registration closes. Production
+defaults `PLOYDOK_SETUP_TOKEN_REQUIRED` to on, so `/setup` stays locked until
+the operator presents the one-shot code. Outside production, set
+`PLOYDOK_SETUP_TOKEN_REQUIRED=1` to enable the same lock. In that mode, the
+page asks the API for a setup session and the token is handed over in an
+`HttpOnly` cookie. If the API cannot grant a session, `make check` prints the
+same `/setup` URL. Enter the configured `PLOYDOK_SETUP_TOKEN` in the form.
 For local development, `make secrets-init` writes it to `apps/api/.env.local`.
 With the lock enabled and no configured code, the API generates a temporary
-link that expires after 30 minutes.
+link that expires after 30 minutes. On a VPS install, read the code with
+`sudo cat /var/lib/ploydok/secrets/setup-token`.
 
 Run the development servers on an already-installed checkout:
 

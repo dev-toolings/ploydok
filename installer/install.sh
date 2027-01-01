@@ -273,11 +273,10 @@ resolve_public_endpoint() {
     PUBLIC_PORT="$HTTP_PORT"
   fi
 
-  # Default matches Coolify, Dokploy and OpenShip: /setup is a registration
-  # form until the first admin exists. Set PLOYDOK_SETUP_TOKEN_REQUIRED=1 to
-  # keep the one-shot token lock.
+  # Production installs lock /setup behind a one-shot token. Set
+  # PLOYDOK_SETUP_TOKEN_REQUIRED=0 only for an explicitly open first boot.
   if [[ -z "$SETUP_TOKEN_REQUIRED" ]]; then
-    SETUP_TOKEN_REQUIRED="0"
+    SETUP_TOKEN_REQUIRED="1"
   fi
 
   DOMAIN_BASE="$(derive_domain_base "$PUBLIC_HOST")"
@@ -1133,11 +1132,12 @@ main() {
       "$(real_path "$DATA_DIR/.env")"
   fi
   generate_secrets
-  if [[ "$SERVER_INSTALL" == 1 ]]; then
+  SETUP_TOKEN_REQUIRED="$(read_env_value "$(real_path "$DATA_DIR/.env")" PLOYDOK_SETUP_TOKEN_REQUIRED)"
+  if [[ "$SETUP_TOKEN_REQUIRED" == "1" ]]; then
     local code
     code="$(read_env_value "$(real_path "$DATA_DIR/.env")" PLOYDOK_SETUP_TOKEN)"
     [[ -n "$code" ]] || code="$(openssl rand -hex 32)"
-    write_file "$DATA_DIR/secrets/setup-token" 0400 root:root <<<"$code"
+    write_file "$DATA_DIR/secrets/setup-token" 0600 root:root <<<"$code"
     append_env_if_missing "$(real_path "$DATA_DIR/.env")" PLOYDOK_SETUP_TOKEN "$code"
   fi
   generate_mtls
@@ -1155,10 +1155,9 @@ main() {
   wait_health
   db_migrate
   wait_health
-  if [[ "$SERVER_INSTALL" == 1 ]]; then
-    log "Open ${PUBLIC_ORIGIN}/setup. Read the setup code as root in $DATA_DIR/secrets/setup-token."
-  elif [[ "$SETUP_TOKEN_REQUIRED" == "1" ]]; then
-    log "Ploydok installed. First admin is locked: open the URL printed in the API logs, or set PLOYDOK_SETUP_TOKEN."
+  if [[ "$SETUP_TOKEN_REQUIRED" == "1" ]]; then
+    log "Open ${PUBLIC_ORIGIN}/setup."
+    log "Read the setup code: sudo cat $DATA_DIR/secrets/setup-token"
   else
     log "Ploydok installed. Open ${PUBLIC_ORIGIN}/setup and create the first admin. The first person to submit the form owns the instance."
   fi
